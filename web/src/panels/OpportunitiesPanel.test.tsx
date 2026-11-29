@@ -277,7 +277,7 @@ describe('OpportunitiesPanel — capital basis', () => {
     expect(screen.getByTitle(/Locked fixed spread annualized/)).toHaveTextContent('7.0%');
     expect(screen.getByText('(30d)')).toBeInTheDocument();
     expect(screen.getByText('~$1,512')).toBeInTheDocument();
-    expect(screen.getByTitle('Estimated profit at maturity on $10,000 per position')).toHaveTextContent(
+    expect(screen.getByTitle('Est. PnL at maturity on $10,000 per position')).toHaveTextContent(
       '$9',
     );
     expect(screen.getByTitle('$10,000 per position')).toHaveTextContent('$10k');

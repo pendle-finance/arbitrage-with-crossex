@@ -190,7 +190,7 @@ const tradableHandlersSeq = (next: () => Record<string, unknown>, collateral: st
           collateral,
           spreadApr: 0.045,
           worstCaseSpreadApr: 0.02,
-          legs: [{ marketId: HL_M, direction: 'short', execApr: 0.09, feeSize: 4, marginRequired: 1, sizing: { currentSize: 0, resultingSize: -1000, flips: false } }, { marketId: BN_M, direction: 'long', execApr: 0.042, feeSize: 4, marginRequired: 1, sizing: { currentSize: 0, resultingSize: 1000, flips: false } }],
+          legs: [{ marketId: HL_M, venue: 'HYPERLIQUID', direction: 'short', execApr: 0.09, feeSize: 4, marginRequired: 1, sizing: { currentSize: 0, resultingSize: -1000, flips: false } }, { marketId: BN_M, venue: 'BINANCE', direction: 'long', execApr: 0.042, feeSize: 4, marginRequired: 1, sizing: { currentSize: 0, resultingSize: 1000, flips: false } }],
           takerFeeSize: 8,
           costToCrossSize,
           feeDragApr: 0.003,

@@ -155,7 +155,7 @@ const stepTexts = () =>
       .filter(Boolean),
   );
 
-const moreSteps = () => screen.queryByRole('button', { name: 'Show all steps' });
+const moreSteps = () => screen.queryByRole('button', { name: 'Show steps' });
 
 async function openSteps(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement[]> {
   const more = moreSteps();
@@ -168,7 +168,7 @@ function Loaded() {
   return reads.every(Boolean) ? <span>reads loaded</span> : null;
 }
 
-async function hoverCard(user: ReturnType<typeof userEvent.setup>, name: string) {
+async function hoverCard(user: ReturnType<typeof userEvent.setup>, name: string | RegExp) {
   const [trigger] = await within(dialog()).findAllByRole('button', { name });
   const card = await waitFor(async () => {
     if (!screen.queryByRole('tooltip')) {
@@ -299,10 +299,12 @@ describe('RebalanceModal plan state', () => {
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(1);
   });
 
-  it('shows one or two steps with no fold, over one hold to confirm button', async () => {
+  it('folds two steps behind Show steps, over one hold to confirm button', async () => {
+    const user = userEvent.setup();
     show(rebalanceViews.twoBorrows);
-    expect(innerItems()).toHaveLength(2);
-    expect(moreSteps()).toBeNull();
+    expect(within(dialog()).queryAllByRole('listitem')).toHaveLength(0);
+    expect(moreSteps()).toBeInTheDocument();
+    expect(await openSteps(user)).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: HOLD })).toHaveLength(1);
   });
 
@@ -317,7 +319,7 @@ describe('RebalanceModal plan state', () => {
   it('explains a round and why more than one in the step control hover', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.twoBorrows);
-    expect((await hoverCard(user, 'Steps')).text).toBe(
+    expect((await hoverCard(user, /^A round is one trip/)).text).toBe(
       'A round is one trip through Gate spot, capped by your free margin. Gate locks $48.80 of initial margin for your borrow. Each round repays some borrow, so the next round is bigger.',
     );
   });
@@ -941,6 +943,7 @@ describe('RebalanceModal where the money is', () => {
     expect(screen.getAllByText('Done')[0]).toBeInTheDocument();
     expect(screen.getByText('Moved $498.00')).toBeInTheDocument();
     expect(facts()).toEqual({ Route: 'Convert', Took: '2s', 'Total cost': '$2.00' });
+    await openSteps(userEvent.setup());
     const rows = within(dialog()).getAllByRole('listitem');
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain(
@@ -1016,7 +1019,7 @@ describe('RebalanceModal route and step content', () => {
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
   });
 
-  it('three or more steps fold behind Show all steps, which opens all five and Hide steps folds again', async () => {
+  it('five steps fold behind Show steps, which opens all five, and Hide steps folds again', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.accountA);
     expect(within(dialog()).queryAllByRole('listitem')).toHaveLength(0);
@@ -1152,7 +1155,7 @@ describe('RebalanceModal hovers and facts', () => {
   it('the step control names the margin the borrow holds', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.exampleD);
-    expect((await hoverCard(user, 'Steps')).text).toContain('Gate locks $1,922.48 of initial margin for your borrow.');
+    expect((await hoverCard(user, /^A round is one trip/)).text).toContain('Gate locks $1,922.48 of initial margin for your borrow.');
   });
 
   it('recommended hover', async () => {

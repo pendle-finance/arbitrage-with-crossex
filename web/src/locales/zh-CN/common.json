@@ -61,5 +61,8 @@
   "error": "错误",
   "viewOnly": "仅查看",
   "payRate": "支付 {{rate}}",
-  "receiveRate": "收取 {{rate}}"
+  "receiveRate": "收取 {{rate}}",
+  "showSteps": "显示步骤",
+  "hideSteps": "隐藏步骤",
+  "topUp": "需追加"
 }

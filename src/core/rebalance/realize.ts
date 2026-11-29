@@ -82,10 +82,16 @@ export interface RealizeLeg {
 
 export type RealizeRefusalReason = 'no-fee-rate' | 'no-margin' | 'past-book' | 'over-cap';
 
+export interface MarginShort {
+  requiredUsd: number;
+  availableUsd: number;
+}
+
 export interface RealizeRefusal {
   reason: RealizeRefusalReason;
   bp: number | null;
   capUsd?: number;
+  margin?: MarginShort;
 }
 
 export type RealizeExec = 'maker' | 'market';
@@ -171,6 +177,7 @@ interface Order {
   margin: RealizeMargin | null;
   hedgedFirstQty?: number;
   unfunded: boolean;
+  short?: MarginShort;
   cashIn: number;
   net: number;
 }
@@ -190,6 +197,7 @@ interface MarginFit {
   slices: number[];
   need: number;
   unfunded: boolean;
+  short?: MarginShort;
   hedgedFirstQty?: number;
 }
 
@@ -464,6 +472,7 @@ const convertCapOf = (state: State, cashIn: number, costUsd: number): number =>
 
 interface FirstCost {
   closeUsd: number;
+  requiredUsd: number;
   shortUsd: number;
   convert: number;
   priced: Priced;
@@ -483,7 +492,7 @@ function firstSliceCost(leg: Paying, qty: number, state: State, gap: boolean): F
     nakedSec: leg.nakedSec,
   });
   const shortUsd = reserve + closeUsd - state.available;
-  return { closeUsd, shortUsd, convert: convertToLift(shortUsd, leg.lift, leg.minConvert), priced };
+  return { closeUsd, requiredUsd: reserve + closeUsd, shortUsd, convert: convertToLift(shortUsd, leg.lift, leg.minConvert), priced };
 }
 
 function gapLotsOf(leg: Paying, qty: number, state: State, fromLots: number): number | null {
@@ -545,13 +554,20 @@ function marginFitOf(leg: Paying, qty: number, state: State, mode: FitMode): Mar
   if (imRatioOf(state.marginBalance, state.initialMargin) >= MIN_CONVERT_RATIO && PLAN_CASH_HEADROOM * start.convert <= Math.min(state.cash, state.equity) && start.convert <= state.borrowLeft / (1 - CONVERT_RATE)) {
     return { margin: { at: 'before', amount: start.convert, firstQty: first }, slices, need, unfunded: false };
   }
+  const unfunded: MarginFit = {
+    margin: null,
+    slices,
+    need,
+    unfunded: true,
+    ...(Number.isFinite(start.requiredUsd) ? { short: { requiredUsd: start.requiredUsd, availableUsd: state.available } } : {}),
+  };
   const lot = Number(leg.lot);
   const restCount = leg.split.twapSlices !== undefined && leg.split.twapSlices > 0 ? Math.max(1, leg.split.twapSlices - 1) : undefined;
   if (mode !== 'gap') {
     const sized = mode === 'largest' ? largestHedgedOf(leg, state, Math.round(first / lot)) : hedgedQtyOf(leg, qty, state, Math.round(first / lot));
-    if (sized === null) return { margin: null, slices, need, unfunded: true };
+    if (sized === null) return unfunded;
     const rest = sized < qty ? slicesOf(leg, Number(roundToStep(qty - sized, leg.lot, 'nearest')), restCount) : [];
-    if (!fundsSecondOf(leg, sized, rest[0], state)) return { margin: null, slices, need, unfunded: true };
+    if (!fundsSecondOf(leg, sized, rest[0], state)) return unfunded;
     return { margin: null, slices: [sized, ...rest], need: 0, unfunded: false, hedgedFirstQty: sized };
   }
   const fromFirst = gapLotsOf(leg, qty, state, Math.round(first / lot));
@@ -561,7 +577,7 @@ function marginFitOf(leg: Paying, qty: number, state: State, mode: FitMode): Mar
     return { margin: null, slices: [hedged, ...hedgedRest], need: 0, unfunded: false, hedgedFirstQty: hedged };
   }
   const lots = fromFirst ?? gapLotsOf(leg, qty, state, Math.ceil(leg.minQty / lot - 1e-9));
-  if (lots === null) return { margin: null, slices, need, unfunded: true };
+  if (lots === null) return unfunded;
   const q1 = Number(roundToStep(lots * lot, leg.lot, 'nearest'));
   const rest = q1 < qty ? slicesOf(leg, Number(roundToStep(qty - q1, leg.lot, 'nearest')), restCount) : [];
   const cost = firstSliceCost(leg, q1, state, true);
@@ -583,7 +599,7 @@ function orderOf(leg: Paying, qty: number, state: State, mode: FitMode): Order {
   const convert = fit.need;
   const cashIn = realizedUsd - priced.closeFeeUsd - priced.reopenFeeUsd - priced.closeImpactUsd;
   const margin = fit.margin && fit.margin.firstQty >= closed ? { ...fit.margin, firstQty: closed } : fit.margin;
-  return { qty: closed, priced, realizedUsd, convert, margin, ...(fit.hedgedFirstQty === undefined ? {} : { hedgedFirstQty: Math.min(fit.hedgedFirstQty, closed) }), unfunded: fit.unfunded, cashIn, net: cashIn - priced.reopenImpactUsd - convert * MARGIN_CONVERT_FEE };
+  return { qty: closed, priced, realizedUsd, convert, margin, ...(fit.hedgedFirstQty === undefined ? {} : { hedgedFirstQty: Math.min(fit.hedgedFirstQty, closed) }), unfunded: fit.unfunded, ...(fit.short ? { short: fit.short } : {}), cashIn, net: cashIn - priced.reopenImpactUsd - convert * MARGIN_CONVERT_FEE };
 }
 
 function sizeOrder(leg: Paying, state: State): Order {
@@ -678,11 +694,12 @@ export function capsUsdOf(perps: RealizePerp[], rules: Record<string, PerpRule>)
   );
 }
 
-function refusalOf(verdicts: SliceVerdict[], unfunded: boolean): RealizeRefusal | null {
+function refusalOf(verdicts: SliceVerdict[], unfunded: boolean, short: MarginShort | undefined): RealizeRefusal | null {
   const capUsd = verdicts.find((verdict) => verdict.overCapUsd !== null)?.overCapUsd;
   if (capUsd != null) return { reason: 'over-cap', bp: null, capUsd };
   if (verdicts.some((verdict) => verdict.pastBook)) return { reason: 'past-book', bp: null };
-  return unfunded ? { reason: 'no-margin', bp: null } : null;
+  if (!unfunded) return null;
+  return short ? { reason: 'no-margin', bp: null, margin: short } : { reason: 'no-margin', bp: null };
 }
 
 export function realizeEstimateOf(plan: Pick<RealizePlan, 'legs'>, exec: RealizeExec): RealizeEstimate {
@@ -797,7 +814,7 @@ export function planRealize(input: RealizeInput): RealizePlan | null {
     planned.push(shown[shown.length - 1]);
     state = stateAfter(leg, order, state);
   }
-  const refused = refusalOf(verdicts, unfunded);
+  const refused = refusalOf(verdicts, unfunded, orders.find((order) => order.unfunded && order.short)?.short);
   // Every close loses money even with no Convert: there is nothing to realize,
   // and "no margin" would send the trader to add margin that does not help.
   if (planned.length === 0 && refused?.reason === 'no-margin' && orders.every((order) => order.convert === 0)) return null;

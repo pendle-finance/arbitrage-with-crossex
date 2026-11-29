@@ -194,6 +194,14 @@ export function fmtPct(ratio: number | string, dp = 2): string {
   return `${num(n * 100, dp)}%`;
 }
 
+export function fmtPctTrim(ratio: number | string, maxDp = 2): string {
+  const n = typeof ratio === 'number' ? ratio : Number(ratio);
+  if (!Number.isFinite(n)) return '—';
+  const text = n.toLocaleString('en-US', { style: 'percent', minimumFractionDigits: 0, maximumFractionDigits: maxDp });
+  if (/[1-9]/.test(text)) return text;
+  return n === 0 ? '0%' : `${n < 0 ? '>-' : '<'}${(10 ** -maxDp).toFixed(maxDp)}%`;
+}
+
 /** Fee fraction → basis points: bps(0.0002) → "2.0 bps". */
 export function bps(rate: number | string): string {
   const n = typeof rate === 'number' ? rate : Number(rate);

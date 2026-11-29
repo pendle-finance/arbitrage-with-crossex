@@ -56,7 +56,6 @@ export function MoveCashTab({
   const [customTo, setCustomTo] = useState<Pool>('CROSSEX');
   const [acceptNext, setAcceptNext] = useState(false);
   const [pick, setPick] = useState<RouteName | null>(null);
-  const [stepsOpen, setStepsOpen] = useState(false);
 
   const moveOf = (text: string): CustomMove | null => {
     const amount = parsedAmount(text);
@@ -194,8 +193,6 @@ export function MoveCashTab({
           </div>
           {route.steps.length > 0 && (
             <StepsFold
-              open={stepsOpen}
-              onToggle={() => setStepsOpen(!stepsOpen)}
               hover={stepsHoverOf(route.rounds, receivingHeld(buckets, planSteps(plan)))}
               rows={planRows(route)}
             />

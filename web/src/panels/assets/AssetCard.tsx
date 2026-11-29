@@ -68,9 +68,9 @@ import { legNotional } from '../../trade/previewBits';
 import { usePreviewDebounced } from '../../trade/usePreview';
 import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
-import { aprCost, AvailableMarginLines, BlockerList, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
-import { CanFundCard, EstimateAge, EstimateRow, slipCostText, SlippageLine, SummaryCard } from '../../trade/PairTicketBits';
-import { StepList } from '../RebalanceBits';
+import { aprCost, AvailableMarginLines, BlockerList, borosFundShort, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
+import { CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
+import { StepsFold } from '../RebalancePlanBits';
 import { StopBox } from '../RebalanceJobBits';
 import { ResultBox } from '../../components/ResultBox';
 import { FoldRow } from '../../trade/FoldRow';
@@ -144,7 +144,6 @@ import { SinceChip } from './SinceChip';
 import {
   ROLL_OPPORTUNITY_SHARE,
   exitLegBodies,
-  exitPnlOf,
   fitAtBand,
   fitLegsAtBand,
   inRollUnits,
@@ -1559,50 +1558,31 @@ const usdOrDash = (usd: number | null): string => (usd === null ? '—' : fmtUsd
 
 const slipUsd = (usd: number): string => fmtUsd(usd, Math.abs(usd) < 100 ? 2 : 0);
 
+const coinPrice = (coin: string, px: number | null | undefined): Pick<FundShort, 'coin' | 'usdPerCoin'> => ({
+  coin,
+  usdPerCoin: px != null && px > 0 ? px : null,
+});
+
 function MarginNeedRows({
   need,
   fees,
-  coin,
-  usdNote,
+  price,
   blank,
 }: {
   need: number | null;
   fees: number | null;
-  coin: string;
-  usdNote: (tokens: number) => ReactNode;
+  price: Pick<FundShort, 'coin' | 'usdPerCoin'>;
   blank: ReactNode;
 }) {
   return (
     <>
-      <EstimateRow
-        label={t('assetCard.review.requiredMargin')}
-        value={
-          need !== null ? (
-            <>
-              {fmtTokenQty(need, coin)}
-              {usdNote(need)}
-            </>
-          ) : (
-            blank
-          )
-        }
-      />
-      {fees !== null && fees > 0 && (
-        <EstimateRow
-          label={t('assetCard.review.openFees')}
-          value={
-            <>
-              {fmtTokenQty(fees, coin)}
-              {usdNote(fees)}
-            </>
-          }
-        />
-      )}
+      <EstimateRow label={t('assetCard.review.requiredMargin')} value={need !== null ? fundAmountText(need, price) : blank} />
+      {fees !== null && fees > 0 && <EstimateRow label={t('assetCard.review.openFees')} value={fundAmountText(fees, price)} />}
     </>
   );
 }
 
-const ROLL_SHARES = ['25', '50', '75', '100'] as const;
+const ROLL_SHARES =['25', '50', '75', '100'] as const;
 const ROLL_OPTION_GRID = 'grid grid-cols-[minmax(0,1fr)_6rem_7rem_5.5rem] items-center gap-x-3';
 type RollShare = (typeof ROLL_SHARES)[number];
 
@@ -1618,10 +1598,7 @@ interface RollLeg {
 function RollLegCells({ leg, coin }: { leg: RollLeg; coin: string }) {
   return (
     <>
-      <span className="flex min-w-0 items-center gap-1.5 text-ink-200">
-        {leg.spreadVenues ? <SpreadIcon venues={leg.spreadVenues} size={14} /> : <VenueIcon venue={leg.venue} size={14} />}
-        <span className="truncate">{leg.name}</span>
-      </span>
+      <VenueName venue={leg.venue} spreadVenues={leg.spreadVenues} name={leg.name} className="text-ink-200" />
       <Chip sm tone={leg.side === 'LONG' ? 'green' : 'red'} className="justify-self-start font-semibold">
         {t(leg.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
       </Chip>
@@ -1654,20 +1631,6 @@ function rollLegsOf(
   });
 }
 
-function HoverRows({ lead, rows }: { lead?: string; rows: Array<[string, string]> }) {
-  return (
-    <span className="flex flex-col gap-1">
-      {lead && <span>{lead}</span>}
-      {rows.map(([label, value]) => (
-        <span key={label} className="flex justify-between gap-4">
-          <span>{label}</span>
-          <span className="num">{value}</span>
-        </span>
-      ))}
-    </span>
-  );
-}
-
 function AfterRates({ sim, legs, liqWarn }: { sim: BorosPairSimulation | null; legs: RollLeg[]; liqWarn: (leg: BorosSimulatedLeg) => boolean }) {
   if (sim) {
     return (
@@ -1683,9 +1646,11 @@ function AfterRates({ sim, legs, liqWarn }: { sim: BorosPairSimulation | null; l
       {legs.length === 1 ? (
         <EstimateRow label={t('pairTicket.borosBits.liquidationApr')} value="—" strong />
       ) : (
-        legs.map((leg) => (
-          <EstimateRow key={leg.marketId} label={t('pairTicket.borosBits.venueLiquidationApr', { venue: leg.venue })} value="—" strong />
-        ))
+        <VenueRows
+          label={t('pairTicket.borosBits.liquidationApr')}
+          strong
+          rows={legs.map((leg) => ({ key: String(leg.marketId), venue: leg.venue, spreadVenues: leg.spreadVenues, value: '—' }))}
+        />
       )}
     </>
   );
@@ -1718,7 +1683,8 @@ interface RollBatch {
 
 function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string; busy: boolean }) {
   return (
-    <StepList
+    <StepsFold
+      head={t('accounts.moveCash.cost')}
       rows={batches.map((b) => ({
         key: b.key,
         coin,
@@ -1741,20 +1707,7 @@ function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string
   );
 }
 
-function RollCostCard({
-  batches,
-  age,
-  coin,
-  busy,
-  exitPnl,
-}: {
-  batches: RollBatch[];
-  age: ReactNode;
-  coin: string;
-  busy: boolean;
-  exitPnl?: ReactNode;
-}) {
-  const [stepsOpen, setStepsOpen] = useState(false);
+function RollCostCard({ batches, age }: { batches: RollBatch[]; age: ReactNode }) {
   const costs = batches.map((b) => batchCost(b.sim, b.slip.apr));
   return (
     <SummaryCard title={t('accounts.moveCash.cost')} aside={age}>
@@ -1765,12 +1718,13 @@ function RollCostCard({
           <div key={b.key} className="flex flex-col gap-1.5">
             <SlippageLine
               label={b.slipLabel}
-              est={b.sim?.slippageApr != null ? `${fmtPct(b.sim.slippageApr)} APR` : null}
+              est={b.sim?.slippageApr ?? null}
               cost={slipCostText(
                 cost.estSlipUsd === null ? null : slipUsd(cost.estSlipUsd),
                 cost.maxSlipUsd === null ? null : slipUsd(cost.maxSlipUsd),
               )}
-              max={`${fmtPct(b.slip.apr * Math.max(1, b.legs.length))} APR`}
+              max={b.slip.apr * Math.max(1, b.legs.length)}
+              unit="apr"
               open={b.slip.open}
               onToggle={b.slip.onToggle}
               value={b.slip.str}
@@ -1792,10 +1746,6 @@ function RollCostCard({
       <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
         <EstimateRow label={t('pairTicket.borosBits.totalCost')} value={usdOrDash(sumUsd(costs.map((c) => c.totalUsd)))} strong />
       </div>
-      {exitPnl && <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">{exitPnl}</div>}
-      <FoldRow label={t('assetCard.roll.showSteps')} summary={null} open={stepsOpen} onToggle={() => setStepsOpen((v) => !v)}>
-        <RollSteps batches={batches} coin={coin} busy={busy} />
-      </FoldRow>
     </SummaryCard>
   );
 }
@@ -2448,16 +2398,10 @@ function RollReview({
   // between the closes and the opens, which is what the opens were judged on.
   const availableAfterExit = margin?.availableAfterExit ?? null;
   const marginShort = margin?.shortfall ?? 0;
-  const openFees =
-    availableAfter === null && marginShort > 0 && entrySim
-      ? entrySim.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0)
-      : null;
   /** Deposit the new legs still need for the suggested liquidation rate,
    * after the margin the roll leaves free; null on an older server. */
   const suggestedTopUp = margin?.suggestedTopUp ?? null;
-  const px = exitSim?.collateralPriceUsd ?? entrySim?.collateralPriceUsd ?? null;
-  const usdNote = (tokens: number) =>
-    px !== null && px > 0 ? <span className="text-[11px] text-ink-400"> ≈ {fmtUsd(tokens * px)}</span> : null;
+  const price = coinPrice(collateral, exitSim?.collateralPriceUsd ?? entrySim?.collateralPriceUsd);
 
   // ---- blockers ---------------------------------------------------------
   /**
@@ -2596,10 +2540,6 @@ function RollReview({
   const allMarkets = [...ctx.markets, ...(ctx.spreadMarkets ?? [])];
   const exitRows = rollLegsOf(rollExitLegs, allMarkets, heldSide, (i) => yuLegs[i]?.venue ?? '');
   const entryRows = rollLegsOf(rollEntryLegs, allMarkets, openSide, () => '');
-  const exitPnl = exitPnlOf(exitSim, yuLegs, nowSec);
-  const money = (n: number) =>
-    px !== null && px > 0 ? <SignedNumber value={n * px} format={fmtUsd} /> : <SignedNumber value={n} format={(v) => fmtTokenQty(v, collateral)} />;
-  const afterAvail = availableAfter ?? availableAfterExit;
   const blank = <span className="text-ink-500">{pending ? '…' : '—'}</span>;
   const reasons = [...new Set([...(exitSim?.reasons ?? []), ...(entrySim?.reasons ?? [])])];
   const fundWaiting = pending || roll.isPlaceholderData || settling || roll.isError || stale;
@@ -2609,6 +2549,12 @@ function RollReview({
     margin?.marginRefused === true ||
     (roll.data?.gate.blockers ?? []).some((b) => b.code === 'cross-short-margin' || b.code === 'isolated-short-margin');
   const canFund: boolean | null = fundWaiting ? null : fundShort ? false : availableAfter === null || margin === null ? null : true;
+  const fundGap = Math.max(marginShort, availableAfter !== null && availableAfter < 0 ? -availableAfter : 0);
+  const fundFrom = availableBefore ?? availableAfterExit;
+  const rollShort: FundShort[] | null =
+    fundGap > 0 && fundFrom !== null
+      ? [{ account: t('pairTicket.borosBits.crossAccount'), required: fundFrom + fundGap, available: fundFrom, ...price }]
+      : null;
   const batches: RollBatch[] = [
     {
       key: 'exit',
@@ -2635,34 +2581,34 @@ function RollReview({
   return (
     <div className="flex flex-col gap-3">
       {roll.isError && <QueryError title={t('assetCard.review.quoteFailed')} error={roll.error} onRetry={() => roll.refetch()} />}
+      <RollSteps batches={batches} coin={collateral} busy={busy} />
       <RollCostCard
         batches={batches}
-        coin={collateral}
-        busy={busy}
         age={<EstimateAge dataUpdatedAt={roll.dataUpdatedAt} estimating={roll.isPlaceholderData} isError={roll.isError} />}
-        exitPnl={
-          <EstimateRow
-            label={
-              <HoverCard label={t('assetCard.review.exitPnl')} widthPx={300}>
-                <HoverRows
-                  lead={t('assetCard.exitPnl.title')}
-                  rows={exitPnl.legs.map((l) => [
-                    `${prettyVenue(l.venue)} · ${fmtPct(l.lockedApr)} → ${l.execApr !== null ? fmtPct(l.execApr) : '—'}`,
-                    l.pnl !== null ? (px !== null && px > 0 ? fmtUsd(l.pnl * px) : fmtTokenQty(l.pnl, collateral)) : '—',
-                  ])}
-                />
-              </HoverCard>
-            }
-            value={exitPnl.total !== null ? money(exitPnl.total) : blank}
-            strong
-          />
-        }
       />
 
       <SummaryCard title={t('accounts.moveCash.after')}>
         <div className="flex flex-col gap-1.5">
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={entrySim} legs={entryRows} liqWarn={() => suggestedTopUp === null || suggestedTopUp > 0} />
+          {suggestedTopUp !== null && suggestedTopUp > fundGap && (
+            <EstimateRow
+              label={
+                <span className="text-amber-300">
+                  <HoverCard label={t('pairTicket.borosBits.suggestedTopUp')} widthPx={260}>
+                    {t('pairTicket.borosBits.suggestedTopUpHint')}
+                  </HoverCard>
+                </span>
+              }
+              value={<span className="text-amber-300">+{fundAmountText(suggestedTopUp, price, true)}</span>}
+            />
+          )}
+          {(roll.data?.cancelOrdersOn.length ?? 0) > 0 && (
+            <EstimateRow
+              label={t('assetCard.roll.openOrders', { date: fmtDateLocal(oldMaturity) })}
+              value={size < pairRollGeometry(pair).heldSize ? t('assetCard.roll.cancelledPart') : t('assetCard.roll.cancelled')}
+            />
+          )}
         </div>
         {reasons.length > 0 && (
           <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
@@ -2673,66 +2619,13 @@ function RollReview({
         )}
       </SummaryCard>
 
-      <CanFundCard ok={canFund}>
+      <CanFundCard ok={canFund} short={rollShort}>
         <div className="flex flex-col gap-1.5">
-          <MarginNeedRows need={marginNeed} fees={openFees} coin={collateral} usdNote={usdNote} blank={blank} />
-          {availableAfter === null && availableAfterExit !== null && availableBefore !== null && (
-            <EstimateRow
-              label={t('assetCard.review.availNow')}
-              value={
-                <>
-                  {fmtTokenQty(availableBefore, collateral)}
-                  {usdNote(availableBefore)}
-                </>
-              }
-            />
-          )}
+          <MarginNeedRows need={marginNeed} fees={null} price={price} blank={blank} />
           <EstimateRow
-            label={
-              availableAfter === null && availableAfterExit !== null ? (
-                <HoverCard label={t('assetCard.review.availAfterClose')} widthPx={260}>
-                  {t('assetCard.review.availTitleExit')}
-                </HoverCard>
-              ) : (
-                <HoverCard label={t('assetCard.review.availableMargin')} widthPx={260}>
-                  {t('assetCard.review.availTitleAfter')}
-                </HoverCard>
-              )
-            }
-            value={
-              availableBefore !== null && afterAvail !== null ? (
-                <span className={afterAvail < 0 || marginShort > 0 ? 'text-rose-300' : ''}>
-                  {availableAfter === null ? fmtTokenQty(afterAvail, collateral) : `${fmtTokenQty(availableBefore, collateral)} → ${fmtTokenQty(afterAvail, collateral)}`}
-                  {usdNote(afterAvail)}
-                </span>
-              ) : (
-                blank
-              )
-            }
+            label={t('pairTicket.borosBits.availableMargin')}
+            value={fundFrom !== null ? fundAmountText(fundFrom, price) : blank}
           />
-          {suggestedTopUp !== null && suggestedTopUp > 0 && (
-            <EstimateRow
-              label={
-                <span className="text-amber-300">
-                  <HoverCard label={t('pairTicket.borosBits.suggestedTopUp')} widthPx={260}>
-                    {t('pairTicket.borosBits.suggestedTopUpHint')}
-                  </HoverCard>
-                </span>
-              }
-              value={
-                <span className="text-amber-300">
-                  +{depositQty(suggestedTopUp, collateral)}
-                  {usdNote(suggestedTopUp)}
-                </span>
-              }
-            />
-          )}
-          {(roll.data?.cancelOrdersOn.length ?? 0) > 0 && (
-            <EstimateRow
-              label={t('assetCard.roll.openOrders', { date: fmtDateLocal(oldMaturity) })}
-              value={size < pairRollGeometry(pair).heldSize ? t('assetCard.roll.cancelledPart') : t('assetCard.roll.cancelled')}
-            />
-          )}
         </div>
       </CanFundCard>
 
@@ -3013,17 +2906,12 @@ function OpenOnlyReview({
     fundBlockers.some((x) => x.code === 'margin-unknown');
   const canFund: boolean | null = fundWaiting ? null : fundShort ? false : fundUnknown ? null : true;
   const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
-  const openUsdNote = (tokens: number) => {
-    const price = simulation?.collateralPriceUsd ?? null;
-    return price !== null && price > 0 ? <span className="text-[11px] text-ink-400"> ≈ {fmtUsd(tokens * price)}</span> : null;
-  };
   return (
     <div className="flex flex-col gap-3">
       {sim.isError && <QueryError title={t('assetCard.openOnly.cantPrice')} error={sim.error} onRetry={() => sim.refetch()} />}
+      <RollSteps batches={[batch]} coin={collateral} busy={busy} />
       <RollCostCard
         batches={[batch]}
-        coin={collateral}
-        busy={busy}
         age={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />}
       />
 
@@ -3031,6 +2919,9 @@ function OpenOnlyReview({
         <div className="flex flex-col gap-1.5">
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={simulation} legs={openRows} liqWarn={liqWarnOf(sim.data?.gate.funding)} />
+          {simulation && sim.data?.gate.funding && (
+            <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
+          )}
         </div>
         {simulation && simulation.reasons.length > 0 && (
           <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
@@ -3041,13 +2932,10 @@ function OpenOnlyReview({
         )}
       </SummaryCard>
 
-      <CanFundCard ok={canFund}>
-        <MarginNeedRows need={simulation?.marginRequiredTotal ?? null} fees={openFees} coin={collateral} usdNote={openUsdNote} blank={blank} />
-        {simulation && sim.data?.gate.funding && (
-          <>
-            <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
-            <AvailableMarginLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
-          </>
+      <CanFundCard ok={canFund} short={simulation && openFunding ? borosFundShort(simulation, openFunding, nameOfAccount) : null}>
+        <MarginNeedRows need={simulation?.marginRequiredTotal ?? null} fees={openFees} price={coinPrice(collateral, simulation?.collateralPriceUsd)} blank={blank} />
+        {simulation && openFunding && (
+          <AvailableMarginLines sim={simulation} funding={openFunding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
         )}
       </CanFundCard>
 

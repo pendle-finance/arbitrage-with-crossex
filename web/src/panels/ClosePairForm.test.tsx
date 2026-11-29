@@ -371,24 +371,25 @@ describe('ClosePairForm — Limit + hedge close', () => {
   }, 15_000);
 });
 
-describe('ClosePairForm: After card', () => {
+describe('ClosePairForm: no After card, price PnL in the Cost card', () => {
   it('names the open Boros side, with its size, only when the caller says it stays unhedged', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     const first = renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
-    const after = await screen.findByRole('region', { name: 'After' });
-    expect(within(after).queryByText(/not hedged/)).toBeNull();
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    expect(within(cost).queryByText(/not hedged/)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
     first.unmount();
 
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} borosUnhedged={{ qty: 1.89, coin: 'HYPE' }} />);
-    const after2 = await screen.findByRole('region', { name: 'After' });
-    const boros = within(after2).getByText('1.89 HYPE fixed rate · not hedged');
+    const cost2 = await screen.findByRole('region', { name: 'Cost' });
+    const boros = within(cost2).getByText('1.89 HYPE fixed rate · not hedged');
     expect(boros).toHaveClass('text-amber-300');
   });
 
   it('a 25% close says only 25% of the Boros loses its hedge', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} borosUnhedged={{ qty: 1.89, coin: 'HYPE' }} />);
-    const after = await screen.findByRole('region', { name: 'After' });
+    const after = await screen.findByRole('region', { name: 'Cost' });
     expect(within(after).getByText('1.89 HYPE fixed rate · not hedged')).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Share shortcuts' })).getByRole('radio', { name: '25%' }));
     expect(await within(after).findByText('0.4725 HYPE fixed rate · not hedged', {}, { timeout: 4000 })).toBeInTheDocument();
@@ -404,11 +405,8 @@ describe('ClosePairForm: After card', () => {
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} />);
     const cost = await screen.findByRole('region', { name: 'Cost' });
     await waitFor(() => expect(within(cost).getAllByText('1.89 → 0 HYPE')).toHaveLength(2));
-    const after = await screen.findByRole('region', { name: 'After' });
-    expect(within(after).queryByText('1.89 → 0 HYPE')).toBeNull();
-    expect(within(after).queryByText('Flat')).toBeNull();
-    expect(within(after).queryByText('Both legs · before fees')).toBeNull();
-    await userEvent.setup().hover(await within(after).findByText('Realized price PnL'));
+    expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
+    await userEvent.setup().hover(await within(cost).findByText('Realized price PnL'));
     const card = await screen.findByRole('tooltip');
     expect(card).toHaveTextContent('The price gain or loss on each leg, realized when it closes. Before fees.');
     expect(card).toHaveTextContent('Bybit LONG');
@@ -422,13 +420,29 @@ describe('ClosePairForm: After card', () => {
       ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: '-1.89', upnl: '21000' }],
     ]) as unknown as Map<string, CrossexPosition>;
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} bookedBefore={{ usd: 29_530, sinceSec: 1_792_108_800 }} />);
-    const after = await screen.findByRole('region', { name: 'After' });
-    expect(await within(after).findByText('$30.00')).toBeInTheDocument();
+    const after = await screen.findByRole('region', { name: 'Cost' });
+    expect(await within(after).findByText('+$30.00')).toHaveClass('text-emerald-400');
     expect(within(after).queryByText('-$29,500.00')).toBeNull();
     await userEvent.setup().hover(within(after).getByText('Realized price PnL'));
     const card = await screen.findByRole('tooltip');
     expect(card).toHaveTextContent(/since the pair opened on 2026-10-16/);
     expect(card).toHaveTextContent(/Realized earlier\s*\+?\$29,530\.00/);
+  });
+
+  it('a price loss sits above Total cost with a minus sign in red, not summed into the cost', async () => {
+    server.use(...baseHandlers(), previewSpy([]));
+    const live = new Map([
+      ['BYBIT_FUTURE_HYPE_USDT', { symbol: 'BYBIT_FUTURE_HYPE_USDT', positionQty: '1.89', upnl: '-50500' }],
+      ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: '-1.89', upnl: '21000' }],
+    ]) as unknown as Map<string, CrossexPosition>;
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} />);
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    const loss = await within(cost).findByText('-$29,500.00');
+    expect(loss).toHaveClass('text-rose-400');
+    const pnlLabel = within(cost).getByText('Realized price PnL');
+    const total = within(cost).getByText('Total cost');
+    expect(pnlLabel.compareDocumentPosition(total) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((total.closest('.justify-between') as HTMLElement).textContent).not.toContain('29,500');
   });
 
   it('says on this perp when the earlier closes are shared with another pair', async () => {
@@ -438,7 +452,7 @@ describe('ClosePairForm: After card', () => {
       ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: '-1.89', upnl: '21000' }],
     ]) as unknown as Map<string, CrossexPosition>;
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} bookedBefore={{ usd: 29_530, sinceSec: 1_792_108_800, shared: true }} />);
-    const after = await screen.findByRole('region', { name: 'After' });
+    const after = await screen.findByRole('region', { name: 'Cost' });
     await userEvent.setup().hover(await within(after).findByText('Realized price PnL'));
     const card = await screen.findByRole('tooltip');
     expect(card).toHaveTextContent(/Realized earlier on this perp\s*\+?\$29,530\.00/);
