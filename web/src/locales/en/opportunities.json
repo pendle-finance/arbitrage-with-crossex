@@ -205,6 +205,8 @@
     "cost": "Cost",
     "convertCount": "Converts",
     "avgCost": "Avg cost",
+    "notCounted_one": "{{count}} Convert not counted",
+    "notCounted_other": "{{count}} Converts not counted",
     "quoteId": "Quote id",
     "orderId": "Order id",
     "gateFee": "Gate fee",

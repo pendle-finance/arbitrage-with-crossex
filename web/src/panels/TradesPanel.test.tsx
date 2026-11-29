@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -59,7 +59,7 @@ describe('TradesPanel (grouped by order, default ON)', () => {
     mockTrades(fills);
     renderWithClient(<TradesPanel />);
 
-    expect(await screen.findByText('$0.01')).toBeInTheDocument();
+    expect(await screen.findByText('$0.0093')).toBeInTheDocument();
     expect(screen.getByText('$130.01')).toBeInTheDocument();
     expect(screen.getByText('Taker')).toBeInTheDocument();
     expect(screen.getByText('LMT IOC')).toBeInTheDocument();
@@ -70,12 +70,14 @@ describe('TradesPanel (grouped by order, default ON)', () => {
   it('expands a group to its fill rows with per-fill bps rates', async () => {
     mockTrades(fills);
     renderWithClient(<TradesPanel />);
-    await screen.findByText('$0.01');
+    await screen.findByText('$0.0093');
 
     await userEvent.click(screen.getByLabelText('toggle details'));
 
     expect(await screen.findByText('txn-1')).toBeInTheDocument();
     expect(screen.getByText('txn-2')).toBeInTheDocument();
+    expect(screen.getByText('$0.0046')).toBeInTheDocument();
+    expect(screen.getByText('$0.0047')).toBeInTheDocument();
     // Group row rate + two fill rows, all at 2.0 bps.
     expect(screen.getAllByText('2.0 bps')).toHaveLength(3);
     expect(screen.getAllByText('Taker')).toHaveLength(3);
@@ -136,11 +138,43 @@ describe('TradesPanel type filter', () => {
     mockTrades(mixed);
     renderWithClient(<TradesPanel />);
 
-    expect(await screen.findByText('16.4 bps in rate')).toBeInTheDocument();
-    expect(screen.getByText('$19.84')).toBeInTheDocument();
+    expect(await screen.findByText('16.4 bps in rate')).toHaveClass('text-rose-400');
+    expect(screen.getByText('$19.84')).toHaveClass('text-rose-400');
     expect(screen.getByText('$12,100.00')).toBeInTheDocument();
     expect(screen.getAllByText('Quote')).toHaveLength(3);
     expect(screen.getByText('$2,666.00')).toBeInTheDocument();
+  });
+
+  it('shows a dash for the Fee and Value of a Convert the server could not read', async () => {
+    mockTrades(mixed);
+    renderWithClient(<TradesPanel />);
+
+    const bad = (await screen.findAllByText(/^10\.0000/))[0].closest('tr');
+    expect(bad).not.toBeNull();
+    expect(within(bad as HTMLElement).getAllByText('—')).toHaveLength(2);
+    expect(screen.queryByText('$9.98')).not.toBeInTheDocument();
+  });
+
+  it('shows a Convert gain as a plus in green, never a minus', async () => {
+    mockTrades([
+      convertFill('g1', 1_751_300_000, { from: 'USDC', to: 'USDT', sent: 6_000_000, received: 6_003_000, rate: 1.0005, costUsd: -3_000 }),
+      convertFill('g2', 1_751_200_000, { from: 'USDC', to: 'USDT', sent: 50, received: 50.5, rate: 1.01, costUsd: -0.5 }),
+      convertFill('bad1', 1_751_100_000, undefined),
+      convertFill('bad2', 1_751_000_000, undefined),
+    ]);
+    renderWithClient(<TradesPanel />);
+
+    expect(await screen.findByText('+$3,000.00')).toHaveClass('text-emerald-400');
+    expect(screen.getByText('5.0 bps in rate')).toHaveClass('text-emerald-400');
+    expect(screen.getByText('+$0.50')).toHaveClass('text-emerald-400');
+    expect(screen.getByText('100.0 bps in rate')).toHaveClass('text-emerald-400');
+    expect(screen.queryByText(/-\$|-\d.* bps/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('radio', { name: /^Converts/ }));
+    expect(screen.getByText('+$3,000.50')).toHaveClass('text-emerald-400');
+    expect(screen.getAllByText('5.0 bps')).toHaveLength(2);
+    expect(screen.getByText('2 Converts not counted')).toBeInTheDocument();
+    expect(screen.queryByText(/-\$|-\d.* bps/)).not.toBeInTheDocument();
   });
 
   it('Converts view: strip totals, columns and the expanded quote', async () => {
@@ -154,8 +188,9 @@ describe('TradesPanel type filter', () => {
     }
     expect(screen.getByText('$20,100.00')).toBeInTheDocument();
     expect(screen.getByText('$20,066.56')).toBeInTheDocument();
-    expect(screen.getByText('$33.44')).toBeInTheDocument();
-    expect(screen.getByText('16.6 bps')).toBeInTheDocument();
+    expect(screen.getByText('$33.44')).toHaveClass('text-rose-400');
+    expect(screen.getByText('16.6 bps')).toHaveClass('text-rose-400');
+    expect(screen.getByText('1 Convert not counted')).toBeInTheDocument();
     expect(screen.getByText('12,080.16')).toBeInTheDocument();
     expect(screen.getByText('0.99836')).toBeInTheDocument();
     expect(screen.getAllByLabelText('toggle details')).toHaveLength(2);
@@ -163,6 +198,7 @@ describe('TradesPanel type filter', () => {
     await userEvent.click(screen.getAllByLabelText('toggle details')[0]);
     expect(screen.getByText('quote-a')).toBeInTheDocument();
     expect(screen.getByText('o-a')).toBeInTheDocument();
+    expect(screen.getByText('$0.0000')).toBeInTheDocument();
     expect(screen.getByText(/Gate charges no fee on a Convert/)).toBeInTheDocument();
   });
 

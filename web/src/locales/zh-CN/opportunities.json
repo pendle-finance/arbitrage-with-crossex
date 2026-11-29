@@ -200,6 +200,7 @@
     "cost": "成本",
     "convertCount": "兑换笔数",
     "avgCost": "平均成本",
+    "notCounted_other": "{{count}} 笔兑换未计入",
     "quoteId": "报价编号",
     "orderId": "订单编号",
     "gateFee": "Gate 手续费",

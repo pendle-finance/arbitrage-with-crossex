@@ -8,6 +8,7 @@ import { SignedNumber } from '../components/SignedNumber';
 import { microLabelClass } from '../components/Th';
 import { SideChip, SymbolCell } from '../components/VenueChip';
 import { t as tr } from '../i18n';
+import { isUsdCollateral } from '../lib/boros';
 import { bps, fmtTime, fmtUsd, num, parseSymbol, sig, toDate } from '../lib/fmt';
 
 type Role = 'maker' | 'taker' | 'mixed';
@@ -25,8 +26,6 @@ const KIND_TAG = {
   spot: 'opportunities.trades.tagSpot',
   convert: 'opportunities.trades.tagConvert',
 } as const satisfies Partial<Record<MarketKind, string>>;
-
-const DOLLAR_COINS = new Set(['USD', 'USDT', 'USDC']);
 
 function asRole(v: string): Role {
   const k = v.toLowerCase();
@@ -135,10 +134,8 @@ export function groupByOrder(trades: Trade[]): TradeRow[] {
 
 export const fillRows = (trades: Trade[]): TradeRow[] => trades.map((t) => summarize(t.transactionId, [t]));
 
-export const money = (amount: number, coin: string): string =>
-  DOLLAR_COINS.has(coin) ? fmtUsd(amount) : `${num(amount, 4)} ${coin}`.trim();
-
-export const costBps = (c: ConvertFill): string => bps(c.costUsd / c.sent);
+export const money = (amount: number, coin: string, dp = 2): string =>
+  isUsdCollateral(coin) ? fmtUsd(amount, dp) : `${num(amount, 4)} ${coin}`.trim();
 
 export function SubCell({ value, sub }: { value: ReactNode; sub: ReactNode }) {
   return (
@@ -168,7 +165,11 @@ export function Amount({ value, coin, dp = 4 }: { value: number; coin: string; d
 }
 
 export function CostValue({ c }: { c: ConvertFill }) {
-  return <SignedNumber value={-c.costUsd} format={(n) => fmtUsd(-n)} />;
+  return <SignedNumber value={-c.costUsd} format={(n) => fmtUsd(Math.abs(n))} plus />;
+}
+
+export function CostBps({ c, label = (b) => b }: { c: ConvertFill; label?: (bps: string) => string }) {
+  return <SignedNumber value={-c.costUsd / c.sent} format={(n) => label(bps(Math.abs(n)))} />;
 }
 
 export function ConvertFlow({ c }: { c: ConvertFill }) {
@@ -203,13 +204,23 @@ function MarketCell({ row }: { row: TradeRow }) {
 
 function FeeCell({ row }: { row: TradeRow }) {
   const { t } = useTranslation();
-  if (row.convert) {
-    return <SubCell value={<CostValue c={row.convert} />} sub={t('opportunities.trades.costInRate', { bps: costBps(row.convert) })} />;
+  if (row.kind === 'convert') {
+    if (!row.convert) return dash;
+    return (
+      <SubCell value={<CostValue c={row.convert} />} sub={<CostBps c={row.convert} label={(b) => t('opportunities.trades.costInRate', { bps: b })} />} />
+    );
   }
-  return <SubCell value={money(row.fee, row.feeCoin)} sub={bps(row.feeRate)} />;
+  return <SubCell value={money(row.fee, row.feeCoin, 4)} sub={bps(row.feeRate)} />;
 }
 
 const dash = <span className="text-ink-500">—</span>;
+
+const priceCell =(r: TradeRow) => <span className="num">{sig(r.convert?.rate ?? r.price)}</span>;
+
+function valueCell(r: TradeRow): ReactNode {
+  if (r.kind !== 'convert') return <span className="num">{money(r.value, r.quote)}</span>;
+  return r.convert ? <span className="num">{money(r.convert.sent, r.convert.from)}</span> : dash;
+}
 
 export const COL = {
   time: { key: 'time', header: <Trans i18nKey="opportunities.trades.time" />, render: (r) => <span className="num text-xs text-ink-300">{fmtTime(r.time)}</span> },
@@ -222,14 +233,9 @@ export const COL = {
     align: 'right',
     render: (r) => (r.convert ? <Amount value={r.convert.sent} coin={r.convert.from} /> : <Amount value={r.qty} coin={r.base} />),
   },
-  avg: { key: 'avg', header: <Trans i18nKey="opportunities.trades.avgPrice" />, align: 'right', render: (r) => <span className="num">{sig(r.convert?.rate ?? r.price)}</span> },
-  price: { key: 'price', header: <Trans i18nKey="opportunities.trades.price" />, align: 'right', render: (r) => <span className="num">{sig(r.convert?.rate ?? r.price)}</span> },
-  value: {
-    key: 'value',
-    header: <Trans i18nKey="opportunities.trades.value" />,
-    align: 'right',
-    render: (r) => <span className="num">{r.convert ? money(r.convert.sent, r.convert.from) : money(r.value, r.quote)}</span>,
-  },
+  avg: { key: 'avg', header: <Trans i18nKey="opportunities.trades.avgPrice" />, align: 'right', render: priceCell },
+  price: { key: 'price', header: <Trans i18nKey="opportunities.trades.price" />, align: 'right', render: priceCell },
+  value: { key: 'value', header: <Trans i18nKey="opportunities.trades.value" />, align: 'right', render: valueCell },
   fee: { key: 'fee', header: <Trans i18nKey="common.fee" />, align: 'right', render: (r) => <FeeCell row={r} /> },
   role: { key: 'role', header: <Trans i18nKey="opportunities.trades.role" />, render: (r) => <RoleChip role={r.role} /> },
   order: {
