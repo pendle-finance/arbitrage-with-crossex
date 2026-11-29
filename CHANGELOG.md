@@ -259,6 +259,12 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   Convert count. When the Convert history cannot be read, the total says it left the loss out.
 - **The Trades tab filters by type and lists Converts.** Each USDT ⇄ USDC Convert shows what
   was sent, what came back, the rate and its cost. Each column keeps one money format.
+- **Action panels, round 2.** "Can it fund?" shows only when the action is short, with the
+  margin required, the margin available and the top-up. Slippage reads "Est 0.12%, Max 1%". The
+  steps sit in one fold above the cards. Roll over drops the Exit PnL row. Close perps shows the
+  realized price PnL above Total cost. Leverage is a column in the leg table. Delever shows one
+  "Hedged pair 400 → 320 ETH each" row when every leg matches. With TWAP off, the price impact
+  row says what TWAP would save. "Trade cost" is now "Total cost".
 - **The single ticket puts Order type first,** then Reduce only, then Size.
 
 ## 1.7.10 — 2026-11-27
