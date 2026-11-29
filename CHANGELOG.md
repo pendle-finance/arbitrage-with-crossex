@@ -254,6 +254,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Roll over says "Est. PnL", "Exit" and "Roll into".** Close perps has one leg table with an
   After column, and Close Boros adds a Mark column.
 - **Positions say "Cost" and "Funding",** and the pair list says "Est. PnL".
+- **Total PnL counts the Convert loss.** Assets subtracts what each USDT ⇄ USDC Convert lost
+  since the account's first open, beside borrow interest. A hover gives the dollar loss and the
+  Convert count. When the Convert history cannot be read, the total says it left the loss out.
 - **The single ticket puts Order type first,** then Reduce only, then Size.
 
 ## 1.7.10 — 2026-11-27
