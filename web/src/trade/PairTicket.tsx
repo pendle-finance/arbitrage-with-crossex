@@ -8,7 +8,7 @@ import { SegmentedToggle } from '../components/SegmentedToggle';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
 import { formatRestPrice } from '../lib/ticks';
-import { fieldValue, fmtUsd, parseSymbol, prettyVenue } from '../lib/fmt';
+import { fieldValue, fmtUsd, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
 import { useDebounced } from '../lib/useDebounced';
 import { uuid } from '../lib/uuid';
 import type { DealOpts } from './deal';
@@ -497,6 +497,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             repegBehindBp={repegBp}
             repegLocked={pinned}
             onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
+            pinnedPrice={pinned && !twapOn && makerPriceStr !== '' ? sigGrouped(Number(makerPriceStr)) : null}
             price={
               !twapOn && makerSym ? (
                 <div className="flex flex-col gap-1.5">

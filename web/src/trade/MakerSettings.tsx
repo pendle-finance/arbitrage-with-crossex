@@ -141,8 +141,10 @@ export function MakerSettings({
   marketSlippage,
   symbols = [],
   price,
+  pinnedPrice = null,
 }: {
   price?: ReactNode;
+  pinnedPrice?: string | null;
   legs: { name: string; side: Side }[] | null;
   symbols?: readonly string[];
   makerLeg: 'auto' | LegPick;
@@ -171,7 +173,9 @@ export function MakerSettings({
   const repegOnBp = !repegLocked ? repegBehindBp : null;
   const repegText = repegOnBp !== null ? pct(repegOnBp / 100) : t('pairTicket.makerSettings.repegOff');
   const summary = legs
-    ? t('pairTicket.makerSettings.foldValue', {
+    ? pinnedPrice
+      ? t('pairTicket.makerSettings.foldValuePinned', { leg: pickedLeg?.name ?? t('pairTicket.makerSettings.auto'), price: pinnedPrice, taker: takerText })
+      : t('pairTicket.makerSettings.foldValue', {
         leg: pickedLeg?.name ?? t('pairTicket.makerSettings.auto'),
         taker: takerText,
         repeg: repegText,

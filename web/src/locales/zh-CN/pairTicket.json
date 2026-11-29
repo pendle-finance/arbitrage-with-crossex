@@ -254,6 +254,7 @@
   "makerSettings": {
     "title": "挂单设置",
     "foldValue": "{{leg}} 挂单 · 吃单 {{taker}} · 改价 {{repeg}}",
+    "foldValuePinned": "{{leg}} 挂单 {{price}} · 吃单 {{taker}}",
     "foldValueSingle": "吃单 {{taker}} · 改价 {{repeg}}",
     "takerNever": "永不",
     "repegOff": "关",

@@ -256,6 +256,7 @@
   "makerSettings": {
     "title": "Maker settings",
     "foldValue": "{{leg}} maker · taker {{taker}} · re-peg {{repeg}}",
+    "foldValuePinned": "{{leg}} maker at {{price}} · taker {{taker}}",
     "foldValueSingle": "Taker {{taker}} · re-peg {{repeg}}",
     "takerNever": "never",
     "repegOff": "off",

@@ -1092,6 +1092,8 @@ describe('PairTicket layout C', () => {
     await userEvent.clear(limitPrice());
     await userEvent.type(limitPrice(), '2450');
     expect(within(screen.getByRole('radiogroup', { name: 'Re-peg if behind' })).getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(foldRow());
+    expect(foldRow()).toHaveTextContent('maker at 2,450');
     await holdExecute('Execute pair', 1, dealCalls);
     expect(dealCalls[0]).toMatchObject({ pricePolicy: 'fixed', price: '2450', repegBehindBp: null });
   });
