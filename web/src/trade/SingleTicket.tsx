@@ -293,6 +293,20 @@ export function SingleTicket() {
         />
       )}
 
+      {type === 'LIMIT' && (
+        <TwapArea
+          on={twap.on}
+          onToggle={twap.setOn}
+          input={twap.input}
+          onInput={twap.setInput}
+          preview={twapPreview}
+          impact={impact}
+          waiting={twapWait}
+          coin={base ?? ''}
+          lot={detail.data?.lotSize}
+        />
+      )}
+
       {twapOn && (
         <MakerSettings
           legs={null}
@@ -306,20 +320,6 @@ export function SingleTicket() {
           repegBehindBp={repeg}
           repegLocked={false}
           onRepeg={(v) => setRepeg(v === 2 || v === 5 || v === 10 ? v : null)}
-        />
-      )}
-
-      {type === 'LIMIT' && (
-        <TwapArea
-          on={twap.on}
-          onToggle={twap.setOn}
-          input={twap.input}
-          onInput={twap.setInput}
-          preview={twapPreview}
-          impact={impact}
-          waiting={twapWait}
-          coin={base ?? ''}
-          lot={detail.data?.lotSize}
         />
       )}
 

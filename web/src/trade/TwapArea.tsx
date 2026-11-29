@@ -5,7 +5,7 @@ import type { PriceImpactPreview, TwapDefault, TwapPlanPreview, TwapPlanView, Tw
 import { HoverCard } from '../components/HoverCard';
 import { Switch } from '../components/Switch';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtUsd, qtyGrouped } from '../lib/fmt';
+import { fmtPct, fmtUsd, qtyGrouped } from '../lib/fmt';
 import { parseSpan, spanText } from '../lib/span';
 import { sectionHeadClass } from './FoldRow';
 import type { ExecMode } from './PairTicketBits';
@@ -133,19 +133,36 @@ export function useTwapDefault(twap: TwapInputState, value: TwapDefault | null |
   return landed && value === undefined && !twap.decided;
 }
 
-export function ImpactPair({ impact }: { impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> }) {
+function impactUsd(value: number): string {
+  return fmtUsd(value, Math.abs(value) < 100 ? 2 : 0);
+}
+
+export function ImpactRow({
+  impact,
+  notionalUsd,
+}: {
+  impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>;
+  notionalUsd?: number | null;
+}) {
   const { t } = useTranslation();
+  const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
+  const slicedPct = hasPct ? fmtPct(impact.sliced / notionalUsd, 3) : '';
+  const label = !hasPct
+    ? t('trade.twap.area.priceImpact')
+    : impact.whole === null
+      ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
+      : t('trade.twap.area.priceImpactPct', { from: fmtPct(impact.whole / notionalUsd, 3), to: slicedPct });
   return (
-    <span className="ml-auto flex items-center gap-1.5 text-[11px] text-ink-400">
-      <HoverCard label={t('trade.twap.area.priceImpact')} widthPx={260}>
+    <div className="flex items-center justify-between gap-2 text-[11px] text-ink-400">
+      <HoverCard label={label} widthPx={260}>
         {t('trade.twap.area.priceImpactTitle')}
-      </HoverCard>{' '}
-      <span className="num text-ink-200">
-        {impact.whole === null ? t('trade.twap.area.tooThin') : fmtUsd(impact.whole, 0)}
-      </span>{' '}
-      <ArrowRight size={12} aria-hidden />{' '}
-      <span className="num text-grass">{fmtUsd(impact.sliced, 0)}</span>
-    </span>
+      </HoverCard>
+      <span className="flex items-center gap-1.5">
+        <span className="num text-ink-200">{impact.whole === null ? t('trade.twap.area.tooThin') : impactUsd(impact.whole)}</span>
+        <ArrowRight size={12} aria-hidden />
+        <span className="num text-grass">{impactUsd(impact.sliced)}</span>
+      </span>
+    </div>
   );
 }
 
@@ -193,6 +210,7 @@ export function TwapArea({
   onInput,
   preview,
   impact,
+  notionalUsd,
   coin,
   lot,
   waiting = false,
@@ -203,6 +221,7 @@ export function TwapArea({
   onInput: (input: TwapInput) => void;
   preview: TwapPlanPreview | null;
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null;
+  notionalUsd?: number | null;
   coin: string;
   lot?: string;
   waiting?: boolean;
@@ -273,11 +292,7 @@ export function TwapArea({
         <HoverCard underline={false} wrapsControl widthPx={260} label={<Switch on={on} onChange={onToggle} label={t('trade.twap.area.title')} heading />}>
           {t('trade.twap.area.hover')}
         </HoverCard>
-        {waiting ? (
-          <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>
-        ) : (
-          impact && <ImpactPair impact={impact} />
-        )}
+        {waiting && <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>}
       </div>
       {on && (
         <div className="flex flex-col gap-2.5 border-t border-ink-700 px-3 py-2.5">
@@ -289,6 +304,7 @@ export function TwapArea({
           {!isComplete(input) && (
             <span className="text-[11px] text-ink-400">{t('trade.twap.area.needTwo')}</span>
           )}
+          {!waiting && impact && <ImpactRow impact={impact} notionalUsd={notionalUsd} />}
           {plan && !refusal && isComplete(input) && (
             <span className="num text-[11px] text-ink-300">
               {plan.lastQty === plan.sliceQty

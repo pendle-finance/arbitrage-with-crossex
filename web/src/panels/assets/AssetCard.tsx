@@ -5,7 +5,6 @@
  *
  * All numbers arrive derived (assetModel.ts) — this file only renders.
  */
-import { createPortal } from 'react-dom';
 import { cloneElement, createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { t } from '../../i18n';
@@ -70,7 +69,7 @@ import { usePreviewDebounced } from '../../trade/usePreview';
 import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
 import { aprCost, AvailableMarginLines, BlockerList, LegFillLine, legLetter, LiquidationLines, liqWarnOf, MarginUsageRow, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
-import { EstimateAge, EstimateRow, SlippageLine, SummaryCard } from '../../trade/PairTicketBits';
+import { CanFundCard, EstimateAge, EstimateRow, SlippageLine, SummaryCard } from '../../trade/PairTicketBits';
 import { StepList } from '../RebalanceBits';
 import { StopBox } from '../RebalanceJobBits';
 import { ResultBox } from '../../components/ResultBox';
@@ -1697,7 +1696,20 @@ function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string
   );
 }
 
-function RollCostCard({ batches, age }: { batches: RollBatch[]; age: ReactNode }) {
+function RollCostCard({
+  batches,
+  age,
+  coin,
+  busy,
+  exitPnl,
+}: {
+  batches: RollBatch[];
+  age: ReactNode;
+  coin: string;
+  busy: boolean;
+  exitPnl?: ReactNode;
+}) {
+  const [stepsOpen, setStepsOpen] = useState(false);
   const costs = batches.map((b) => batchCost(b.sim, b.slip.apr));
   return (
     <SummaryCard title={t('accounts.moveCash.cost')} aside={age}>
@@ -1732,6 +1744,10 @@ function RollCostCard({ batches, age }: { batches: RollBatch[]; age: ReactNode }
       <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
         <EstimateRow label={t('pairTicket.borosBits.totalCost')} value={usdOrDash(sumUsd(costs.map((c) => c.totalUsd)))} strong />
       </div>
+      {exitPnl && <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">{exitPnl}</div>}
+      <FoldRow label={t('assetCard.roll.showSteps')} summary={null} open={stepsOpen} onToggle={() => setStepsOpen((v) => !v)}>
+        <RollSteps batches={batches} coin={coin} busy={busy} />
+      </FoldRow>
     </SummaryCard>
   );
 }
@@ -2012,7 +2028,6 @@ export function RollOverModal({
     setBusyState(b);
   };
   const [sent, setSent] = useState(false);
-  const [stepsSlot, setStepsSlot] = useState<HTMLDivElement | null>(null);
 
   return (
     <Modal
@@ -2050,10 +2065,6 @@ export function RollOverModal({
                     ),
                   },
                 ]}
-              />
-              <div
-                ref={setStepsSlot}
-                className="overflow-hidden border border-ink-700 empty:hidden [&_li]:rounded-none [&_li]:border-x-0 [&_li]:border-b-0 [&_ol]:gap-0"
               />
             </div>
 
@@ -2155,7 +2166,6 @@ export function RollOverModal({
               markets={markets ?? []}
               entrySeedPct={seeds?.entry}
               settling={size !== simSize || seeds === null}
-              stepsSlot={stepsSlot}
               onBusy={setBusy}
               onResult={setSent}
               onClose={onClose}
@@ -2176,7 +2186,6 @@ export function RollOverModal({
               exitSeedPct={seeds?.exit}
               entrySeedPct={seeds?.entry}
               settling={size !== simSize || seeds === null}
-              stepsSlot={stepsSlot}
               onBusy={setBusy}
               onResult={setSent}
               onClose={onClose}
@@ -2277,7 +2286,6 @@ function RollReview({
   exitSeedPct,
   entrySeedPct,
   settling,
-  stepsSlot,
   onBusy,
   onResult,
 }: {
@@ -2298,7 +2306,6 @@ function RollReview({
   exitSeedPct?: number;
   entrySeedPct?: number;
   settling: boolean;
-  stepsSlot: HTMLElement | null;
   onBusy: (busy: boolean) => void;
   onResult: (shown: boolean) => void;
   onClose: () => void;
@@ -2547,6 +2554,8 @@ function RollReview({
   const afterAvail = availableAfter ?? availableAfterExit;
   const blank = <span className="text-ink-500">{pending ? '…' : '—'}</span>;
   const reasons = [...new Set([...(exitSim?.reasons ?? []), ...(entrySim?.reasons ?? [])])];
+  const fundShort = (afterAvail !== null && afterAvail < 0) || marginShort > 0 || (suggestedTopUp !== null && suggestedTopUp > 0);
+  const canFund: boolean | null = fundShort ? false : afterAvail === null ? null : true;
   const batches: RollBatch[] = [
     {
       key: 'exit',
@@ -2573,12 +2582,12 @@ function RollReview({
   return (
     <div className="flex flex-col gap-3">
       {roll.isError && <QueryError title={t('assetCard.review.quoteFailed')} error={roll.error} onRetry={() => roll.refetch()} />}
-      {stepsSlot && createPortal(<RollSteps batches={batches} coin={collateral} busy={busy} />, stepsSlot)}
-      <RollCostCard batches={batches} age={<EstimateAge dataUpdatedAt={roll.dataUpdatedAt} estimating={roll.isPlaceholderData} isError={roll.isError} />} />
-
-      <SummaryCard title={t('accounts.moveCash.after')}>
-        <div className="flex flex-col gap-1.5">
-          <RollFixedAprRow rate={fixedApr} />
+      <RollCostCard
+        batches={batches}
+        coin={collateral}
+        busy={busy}
+        age={<EstimateAge dataUpdatedAt={roll.dataUpdatedAt} estimating={roll.isPlaceholderData} isError={roll.isError} />}
+        exitPnl={
           <EstimateRow
             label={
               <HoverCard label={t('assetCard.review.exitPnl')} widthPx={300}>
@@ -2594,9 +2603,18 @@ function RollReview({
             value={exitPnl.total !== null ? money(exitPnl.total) : blank}
             strong
           />
+        }
+      />
+
+      <SummaryCard title={t('accounts.moveCash.after')}>
+        <div className="flex flex-col gap-1.5">
+          <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={entrySim} legs={entryRows} liqWarn={() => suggestedTopUp === null || suggestedTopUp > 0} />
         </div>
-        <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
+      </SummaryCard>
+
+      <CanFundCard ok={canFund}>
+        <div className="flex flex-col gap-1.5">
           <EstimateRow
             label={t('assetCard.review.requiredMargin')}
             value={
@@ -2686,7 +2704,7 @@ function RollReview({
             ))}
           </ul>
         )}
-      </SummaryCard>
+      </CanFundCard>
 
       {(roll.data?.gate.warnings ?? []).map((w) => (
         <p
@@ -2750,7 +2768,6 @@ function OpenOnlyReview({
   markets,
   entrySeedPct,
   settling,
-  stepsSlot,
   onBusy,
   onResult,
   onClose,
@@ -2770,7 +2787,6 @@ function OpenOnlyReview({
    * APR — wider than the per-market seed when the size needed it. */
   entrySeedPct?: number;
   settling: boolean;
-  stepsSlot: HTMLElement | null;
   onBusy: (busy: boolean) => void;
   onResult: (shown: boolean) => void;
   onClose: () => void;
@@ -2954,26 +2970,38 @@ function OpenOnlyReview({
     slipHint: t('assetCard.openOnly.slipHint'),
   };
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
+  const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
+  const canFund: boolean | null =
+    openFunding === null || openFunding.length === 0
+      ? null
+      : openFunding.some((f) => (f.suggestedTopUp !== null && f.suggestedTopUp > 0) || (f.availableAfter !== null && f.availableAfter < 0))
+        ? false
+        : true;
   return (
     <div className="flex flex-col gap-3">
       {sim.isError && <QueryError title={t('assetCard.openOnly.cantPrice')} error={sim.error} onRetry={() => sim.refetch()} />}
-      {stepsSlot && createPortal(<RollSteps batches={[batch]} coin={collateral} busy={busy} />, stepsSlot)}
-      <RollCostCard batches={[batch]} age={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />} />
+      <RollCostCard
+        batches={[batch]}
+        coin={collateral}
+        busy={busy}
+        age={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />}
+      />
 
       <SummaryCard title={t('accounts.moveCash.after')}>
         <div className="flex flex-col gap-1.5">
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={simulation} legs={openRows} liqWarn={liqWarnOf(sim.data?.gate.funding)} />
         </div>
-        <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
-          {simulation ? <MarginUsageRow sim={simulation} /> : <EstimateRow label={t('pairTicket.borosBits.marginUsage')} value={blank} strong />}
-          {simulation && sim.data?.gate.funding && (
-            <>
-              <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
-              <AvailableMarginLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
-            </>
-          )}
-        </div>
+      </SummaryCard>
+
+      <CanFundCard ok={canFund}>
+        {simulation ? <MarginUsageRow sim={simulation} /> : <EstimateRow label={t('pairTicket.borosBits.marginUsage')} value={blank} strong />}
+        {simulation && sim.data?.gate.funding && (
+          <>
+            <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
+            <AvailableMarginLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
+          </>
+        )}
         {simulation && simulation.reasons.length > 0 && (
           <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
             {simulation.reasons.map((r) => (
@@ -2981,7 +3009,7 @@ function OpenOnlyReview({
             ))}
           </ul>
         )}
-      </SummaryCard>
+      </CanFundCard>
 
       {ackShown && simulation && <OpposingAcknowledgement sim={simulation} checked={acked.checked} onChange={acked.set} />}
       <BlockerList

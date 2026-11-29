@@ -47,7 +47,7 @@ import { useActiveWallet } from '../panels/trackedAddress';
 import { StepList, type StepRow } from '../panels/RebalanceBits';
 import { BorosLogInButton } from './BorosAgentSetup';
 import { localizeServerText } from '../i18n/serverMessages';
-import { microLabelClass } from '../components/Th';
+import { FoldRow } from './FoldRow';
 
 const newOrderIds = (count: number): string[] => Array.from({ length: count }, (_, i) => `${i}-${uuid()}`);
 
@@ -170,6 +170,7 @@ export function CloseBorosForm({
   const [slipEdited, setSlipEdited] = useState<string | null>(null);
   /** The tolerance popover — closed until asked for. */
   const [slipOpen, setSlipOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
   const slipStr = slipEdited ?? String(seededSlipPct);
 
   const [sizeEdited, setSizeEdited] = useState<string | null>(null);
@@ -633,11 +634,6 @@ export function CloseBorosForm({
         )}
       </CloseSizePresets>
 
-      <div className="flex flex-col gap-1.5">
-        <span className={microLabelClass}>{t('accounts.rebalanceModal.steps')}</span>
-        <StepList rows={stepRows} />
-      </div>
-
       <SummaryCard
         title={t('accounts.moveCash.cost')}
         aside={
@@ -649,12 +645,19 @@ export function CloseBorosForm({
         }
       >
         {closable.length === 1 ? (
-          <EstimateRow label={t('pairTicket.closeBoros.estRate')} value={rateOf(legFacts[0].q)} />
+          <>
+            <EstimateRow
+              label={t('trade.closeBoros.markCol')}
+              value={knownRate(closable[0].markApr) ? fmtPct(closable[0].markApr) : '—'}
+            />
+            <EstimateRow label={t('pairTicket.closeBoros.estRate')} value={rateOf(legFacts[0].q)} />
+          </>
         ) : (
           <table className="w-full">
             <thead>
               <tr className="text-[11px] text-ink-400">
                 <th className="pb-1 text-left font-normal">{t('common.position')}</th>
+                <th className="pb-1 text-right font-normal">{t('trade.closeBoros.markCol')}</th>
                 <th className="pb-1 text-right font-normal">{t('pairTicket.closeBoros.estRate')}</th>
                 <th className="pb-1 text-right font-normal">{t('pairTicket.borosBits.tradeFee')}</th>
               </tr>
@@ -678,6 +681,9 @@ export function CloseBorosForm({
                           </span>
                         )}
                       </span>
+                    </td>
+                    <td className="num py-1.5 text-right text-[12px] text-ink-300">
+                      {knownRate(f.l.markApr) ? fmtPct(f.l.markApr) : '—'}
                     </td>
                     <td className="num py-1.5 text-right text-[12.5px] text-ink-50">{rateOf(f.q)}</td>
                     <td className="num py-1.5 text-right text-[12px] text-ink-50">{feeOf(f.q, f.l.collateral ?? '')}</td>
@@ -712,6 +718,14 @@ export function CloseBorosForm({
             <EstimateRow strong label={t('pairTicket.borosBits.totalCost')} value="—" />
           )}
         </div>
+        <FoldRow
+          label={t('trade.closeBoros.showSteps')}
+          summary=""
+          open={stepsOpen}
+          onToggle={() => setStepsOpen((v) => !v)}
+        >
+          <StepList rows={stepRows} />
+        </FoldRow>
       </SummaryCard>
 
       <SummaryCard title={t('accounts.moveCash.after')}>

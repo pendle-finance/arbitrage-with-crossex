@@ -116,6 +116,7 @@
     "fixedAprHint": "APR on the capital the roll ties up, after fees and exit PnL.",
     "estProfit": "Est. PnL",
     "stepClose": "Exit {{date}}",
+    "showSteps": "Show steps",
     "title": "Roll over Boros position",
     "stepOpen": "Roll into {{date}}",
     "slipClose": "Exit slippage",

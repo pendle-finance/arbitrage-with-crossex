@@ -148,8 +148,6 @@ export function MoveCashTab({
     { value: 'custom' as const, label: t('accounts.moveCash.custom') },
   ];
 
-  const priced = !customPending && !pricing;
-
   let body: ReactNode;
   if (customPending) {
     const hint = customMove === null ? t('accounts.rebalanceModal.typeAmount') : customQuery.isError ? customQuery.error.message : t('common.refreshing');
@@ -264,9 +262,10 @@ export function MoveCashTab({
       </div>
       <MoveCashWallets
         custom={goal === 'custom'}
-        flow={flow}
+        sent={fromPools}
+        arrives={toPools}
+        hasBorrow={flow.hasBorrow}
         pools={walletPools}
-        priced={priced}
         from={customFrom}
         to={customTo}
         text={customText}

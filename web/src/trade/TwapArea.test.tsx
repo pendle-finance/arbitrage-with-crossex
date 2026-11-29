@@ -68,12 +68,14 @@ function Ticket({
   impact = null,
   onStart = () => undefined,
   lot,
+  notionalUsd,
 }: {
   previewOf: (input: TwapInput) => TwapPlanPreview;
   coin: string;
   impact?: PriceImpactPreview | null;
   onStart?: () => void;
   lot?: string;
+  notionalUsd?: number;
 }) {
   const twap = useTwapInput();
   const preview = twap.on ? previewOf(twap.input) : null;
@@ -86,6 +88,7 @@ function Ticket({
         onInput={twap.setInput}
         preview={preview}
         impact={impact}
+        notionalUsd={notionalUsd}
         coin={coin}
         lot={lot}
       />
@@ -114,12 +117,30 @@ describe('TwapArea', () => {
     expect(twapSwitch()).toHaveAttribute('aria-checked', 'false');
   });
 
-  it('price impact pair from preview', () => {
+  it('price impact pair from preview, under the inputs, in dollars', async () => {
     const impact: PriceImpactPreview = { whole: 1_320, sliced: 240, slicedLegs: [240] };
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-    const row = twapSwitch().closest('div.flex') as HTMLElement;
+    expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
+    await turnOn();
+    const row = screen.getByText(/Price impact/).closest('div.flex') as HTMLElement;
     expect(row).toHaveTextContent(/Price impact.*\$1,320.*\$240/);
+    expect(twapSwitch().closest('div.flex')).not.toHaveTextContent(/Price impact/);
     expect(screen.getByText('$240')).toHaveClass('text-grass');
+  });
+
+  it('the label carries the percent of the order notional', async () => {
+    renderWithClient(
+      <Ticket previewOf={ethPreview} coin="ETH" notionalUsd={31_700} impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />,
+    );
+    await turnOn();
+    expect(screen.getByText('Price impact (0.013% → 0.003%)')).toBeInTheDocument();
+  });
+
+  it('dollars keep 2 decimals under $100 so a drop never rounds flat', async () => {
+    renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />);
+    await turnOn();
+    expect(screen.getByText('$4.12')).toBeInTheDocument();
+    expect(screen.getByText('$1.03')).toBeInTheDocument();
   });
 
   it('last slice keeps the lot digit and a comma at whale size', async () => {
@@ -135,13 +156,15 @@ describe('TwapArea', () => {
   it('the impact pair shows one order against the slices with no total label', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 1_320, sliced: 240, slicedLegs: [120, 120] }} />);
     await turnOn();
-    expect(twapSwitch().closest('div.flex')).toHaveTextContent(/Price impact.*\$1,320.*\$240/);
-    expect(twapSwitch().closest('div.flex')).not.toHaveTextContent(/\btotal\b/);
+    const row = screen.getByText(/Price impact/).closest('div.flex') as HTMLElement;
+    expect(row).toHaveTextContent(/Price impact.*\$1,320.*\$240/);
+    expect(row).not.toHaveTextContent(/\btotal\b/);
   });
 
-  it('price impact reads too thin when the book ends before the whole size', () => {
+  it('price impact reads too thin when the book ends before the whole size', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: null, sliced: 240, slicedLegs: [240] }} />);
-    expect(twapSwitch().closest('div.flex')).toHaveTextContent(/Price impact.*Book too thin to price.*\$240/);
+    await turnOn();
+    expect(screen.getByText(/Price impact/).closest('div.flex')).toHaveTextContent(/Price impact.*Book too thin to price.*\$240/);
   });
 
   it('area opens with two equal boxes', async () => {

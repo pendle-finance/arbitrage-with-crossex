@@ -280,7 +280,6 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
           ];
     return (
       <>
-        <PlanSteps label={t('accounts.deleverTab.steps')} rows={steps} />
         {!plan.refused && (
           <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderTime} whole={perMode(() => oneOrder)}>
             {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={pair.perps.map((p) => p.symbol)} />}
@@ -296,6 +295,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
             />
           </OrdersGroup>
         )}
+        <PlanSteps label={t('accounts.deleverTab.steps')} rows={steps} />
         {costBox}
         {!plan.refused && <RebalanceBeforeAfter rows={afterChanges(plan, pair)} mode="after" />}
         {walletBlocked && !wallet.loginLabel && (

@@ -16,7 +16,7 @@ import { ExecuteControl } from '../trade/ExecuteControl';
 import { MakerSettings, REPEG_DEFAULT_BP } from '../trade/MakerSettings';
 import { type ExecMode, SlippageLine, storedExecMode } from '../trade/PairTicketBits';
 import { pairModeFees, ViolationList } from '../trade/previewBits';
-import { type CloseAfterRow, ClosePairAfter, ClosePairCost, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
+import { type CloseCostRow, ClosePairAfter, ClosePairCost, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
 import {
   buildCloseActions,
   closeCosts,
@@ -182,16 +182,19 @@ export function ClosePairForm({
     : undefined;
 
   const { tradeCost, makerSaving } = closeCosts(previews, maker, makerIdx, twapOn);
-  const legRows = (previews ?? []).map((p, i) => {
-    const rests = maker && i === makerIdx;
-    return { side: sideOf(p.symbol), p: shownLegOf(p, rests), rests };
-  });
-  const afterRows: CloseAfterRow[] = legs.flatMap((l, i) => {
+  const costRows: CloseCostRow[] = legs.map((l, i) => {
     const p = previews?.find((x) => x.symbol === l.symbol) ?? previews?.[i];
+    const rests = maker && i === makerIdx;
     const eps = Math.max(1e-9, l.qty * 1e-7);
     const closing = qtyInvalid ? null : p && Number(p.qty) > 0 ? Number(p.qty) : closeQtyOf(l.qty);
-    if (closing === null) return [];
-    return [{ symbol: l.symbol, venue: l.venue, side: sideOf(l.symbol), before: sig(l.qty), after: l.qty - closing > eps ? sig(l.qty - closing) : '0' }];
+    return {
+      symbol: l.symbol,
+      venue: l.venue,
+      side: sideOf(l.symbol),
+      p: p ? shownLegOf(p, rests) : undefined,
+      rests,
+      size: closing === null ? null : { before: sig(l.qty), after: l.qty - closing > eps ? sig(l.qty - closing) : '0' },
+    };
   });
   const legPnl = (previews ?? []).map((p, i) => ({
     venue: legs.find((l) => l.symbol === p.symbol)?.venue ?? legs[i]?.venue ?? '',
@@ -231,6 +234,18 @@ export function ClosePairForm({
         seconds={{ maker: twapOn ? (plan ? plan.durationSec / Math.max(1, plan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
+        {maker && allowTwap && (
+          <TwapArea
+            on={twap.on}
+            onToggle={twap.setOn}
+            input={twap.input}
+            onInput={twap.setInput}
+            preview={actions ? (preview.data?.twap ?? null) : null}
+            impact={preview.data?.priceImpact ?? null}
+            waiting={twapWait}
+            coin={base}
+          />
+        )}
         {maker && (
           <MakerSettings
             legs={legs.map((l) => ({ name: prettyVenue(l.venue), side: sideOf(l.symbol) }))}
@@ -249,18 +264,6 @@ export function ClosePairForm({
             marketSlippage={{ value: slip, onChange: (v) => setSlipStr(String(v)) }}
           />
         )}
-        {maker && allowTwap && (
-          <TwapArea
-            on={twap.on}
-            onToggle={twap.setOn}
-            input={twap.input}
-            onInput={twap.setInput}
-            preview={actions ? (preview.data?.twap ?? null) : null}
-            impact={preview.data?.priceImpact ?? null}
-            waiting={twapWait}
-            coin={base}
-          />
-        )}
       </OrdersGroup>
       <ClosePairCost
         previews={previews}
@@ -269,7 +272,8 @@ export function ClosePairForm({
         estimating={preview.estimating}
         dataUpdatedAt={preview.dataUpdatedAt}
         twapOn={twapOn}
-        rows={legRows}
+        rows={costRows}
+        coin={base}
         tradeCost={tradeCost}
         slippage={
           maker ? null : (
@@ -291,11 +295,9 @@ export function ClosePairForm({
       />
 
       <ClosePairAfter
-        base={base}
         twapOn={twapOn}
         totalPnl={totalPnl}
         legPnl={legPnl}
-        rows={afterRows}
         borosUnhedged={borosLeft}
         bookedBefore={bookedBefore}
       />

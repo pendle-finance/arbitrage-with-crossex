@@ -295,15 +295,6 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
         {sentence && <p className="num text-xs text-ink-300">{sentence}</p>}
       </div>
 
-      {active && active.legs.length > 0 && (
-        <PlanSteps
-          label={t('accounts.realizeTab.closeReopen')}
-          rows={realizeStepRows(active.legs, legCosts, never)}
-        />
-      )}
-
-      {active && !refusal && <BigFirstSlice legs={active.legs} twap={activeTwap} never={never} />}
-
       {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
         <>
           <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderSec} whole={perMode(() => oneOrder)}>
@@ -317,6 +308,13 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
                 </div>
               )}
           </OrdersGroup>
+
+          <PlanSteps
+            label={t('accounts.realizeTab.closeReopen')}
+            rows={realizeStepRows(active.legs, legCosts, never)}
+          />
+
+          {!refusal && <BigFirstSlice legs={active.legs} twap={activeTwap} never={never} />}
 
           {rows.length > 0 && <TotalCost rows={rows} />}
 

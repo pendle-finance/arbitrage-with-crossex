@@ -46,7 +46,7 @@ import type {
 import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { legLetter, OpposingAcknowledgement, type SoloLeg } from './BorosPairBits';
-import { AffixedInput, EstimateAge, LegHeader, ShareSlider, SlippageCostHead, SummaryCard } from './PairTicketBits';
+import { AffixedInput, CanFundCard, EstimateAge, LegHeader, ShareSlider, SlippageCostHead, SummaryCard } from './PairTicketBits';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SpreadIcon } from '../components/AssetIcon';
@@ -952,6 +952,14 @@ export function BorosPairTicket({
   const quoteAgeMs = receivedAtMs > 0 ? Math.max(0, now - receivedAtMs) : Number.POSITIVE_INFINITY;
   const quoteStale = simulation !== null && quoteAgeMs > SIMULATION_MAX_AGE_MS;
 
+  const canFundOk: boolean | null =
+    !simulation || sim.isPlaceholderData
+      ? null
+      : (gate?.blockers ?? []).some((b) => b.code.endsWith('short-margin')) ||
+          (gate?.funding ?? []).some((f) => f.suggestedTopUp !== null && f.suggestedTopUp > 0)
+        ? false
+        : true;
+
   const blockers = [
     ...(gate?.blockers ?? []),
     ...(slipInvalid
@@ -1257,20 +1265,30 @@ export function BorosPairTicket({
           The size box, with what the bucket can fund beside its caption (a
           click sizes to it) and the collateral unit inside the box. What the
           position becomes sits right under it, as the Boros app puts it. */}
+      {/* The wizard has no intent control: it always opens the size typed. */}
+      {!guided && (
+        <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-200">
+          <input
+            type="checkbox"
+            className="chk"
+            aria-label={t('pairTicket.boros.reduceOnly')}
+            checked={intent === 'close'}
+            onChange={(e) => setIntent(e.target.checked ? 'close' : 'open')}
+          />
+          <span>{t('pairTicket.boros.reduceOnly')}</span>
+          {/* Boros has no reduce-only order type: the cap is applied HERE, by
+              us, not guaranteed by the venue. Whose promise it is matters, so
+              the qualification survives — on the caption that makes the claim. */}
+          <span
+            className="text-[11px] text-ink-400"
+            title={t('pairTicket.boros.reduceOnlyHint')}
+          >
+            {t('pairTicket.boros.reduceOnlyNote')}
+          </span>
+        </label>
+      )}
+
       <div className="flex flex-col gap-1.5">
-        {/* What the trade leaves held and what the account keeps free sit
-            above the size, the size box carries its own label, and a slider
-            sizes against the max — as the Boros app lays out its ticket. */}
-        {simulation && (
-          <PositionArithmetic sim={simulation} singleLeg={activeLeg} spreadVenues={rowA?.spreadVenues} base={rowA?.base} inline />
-        )}
-        <AvailableMarginLines
-          sim={simulation}
-          funding={gate?.funding}
-          nameOf={fundingName}
-          fallback={freeCollateral}
-          unit={simulation?.collateral || rowA?.collateral || ''}
-        />
         <div className="relative">
           <label
             htmlFor="boros-size"
@@ -1336,28 +1354,6 @@ export function BorosPairTicket({
         )}
       </div>
 
-      {/* The wizard has no intent control: it always opens the size typed. */}
-      {!guided && (
-        <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-200">
-          <input
-            type="checkbox"
-            className="chk"
-            aria-label={t('pairTicket.boros.reduceOnly')}
-            checked={intent === 'close'}
-            onChange={(e) => setIntent(e.target.checked ? 'close' : 'open')}
-          />
-          <span>{t('pairTicket.boros.reduceOnly')}</span>
-          {/* Boros has no reduce-only order type: the cap is applied HERE, by
-              us, not guaranteed by the venue. Whose promise it is matters, so
-              the qualification survives — on the caption that makes the claim. */}
-          <span
-            className="text-[11px] text-ink-400"
-            title={t('pairTicket.boros.reduceOnlyHint')}
-          >
-            {t('pairTicket.boros.reduceOnlyNote')}
-          </span>
-        </label>
-      )}
 
       {/* --- Simulation (§3) ---------------------------------------------- */}
       </div>
@@ -1441,13 +1437,10 @@ export function BorosPairTicket({
             )}
         </SummaryCard>
         <SummaryCard title={t('accounts.moveCash.after')}>
+          <PositionArithmetic sim={simulation} singleLeg={activeLeg} spreadVenues={rowA?.spreadVenues} base={rowA?.base} inline />
           <SpreadReadout sim={simulation} singleLeg={activeLeg} />
           <div className="flex flex-col gap-1.5">
             <LiquidationLines sim={simulation} singleLeg={activeLeg} warn={liqWarn} />
-            <div className="mt-0.5 flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
-              <MarginUsageRow sim={simulation} singleLeg={activeLeg} />
-              {gate?.funding && <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />}
-            </div>
           </div>
           {simulation.reasons.length ? (
             <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
@@ -1458,6 +1451,19 @@ export function BorosPairTicket({
           ) : null}
         </SummaryCard>
         </>
+      )}
+      {intent !== 'close' && (simulation || freeCollateral !== null) && (
+        <CanFundCard ok={canFundOk}>
+          {simulation && <MarginUsageRow sim={simulation} singleLeg={activeLeg} />}
+          <AvailableMarginLines
+            sim={simulation}
+            funding={gate?.funding}
+            nameOf={fundingName}
+            fallback={freeCollateral}
+            unit={simulation?.collateral || rowA?.collateral || ''}
+          />
+          {simulation && gate?.funding && <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />}
+        </CanFundCard>
       )}
       {/* --- §4 acknowledgement ------------------------------------------- */}
       {gate?.requiresAcknowledgement && simulation && (
