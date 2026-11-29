@@ -462,12 +462,14 @@ const oldestSec = (rows: HistoryPositionLike[]): number => {
 };
 
 const REOPEN_GAP_SEC = 600;
+const CLOCK_SKEW_SEC = 60;
 
 function heldOf(
   rows: readonly HistoryPositionLike[],
   symbol: string,
   side: 'LONG' | 'SHORT',
   openedAt: number | null,
+  reopenSecs: readonly number[],
 ): AssetPerpHeldOut | null {
   if (openedAt === null) return null;
   const mine = rows.flatMap((r) => {
@@ -476,9 +478,12 @@ function heldOf(
     if (r.symbol !== symbol || closedAt === null || ((rowSide === 'LONG' || rowSide === 'SHORT') && rowSide !== side)) return [];
     return [{ closedAt, openedAt: fin(r.createTime) > 0 ? epochToSec(fin(r.createTime)) : null, pnl: fin(r.closedPnl) }];
   });
+  const byReopen = (closedAt: number): boolean => reopenSecs.some((t) => t >= closedAt - REOPEN_GAP_SEC && t <= closedAt + CLOCK_SKEW_SEC);
   let sinceSec = openedAt;
   for (;;) {
-    const before = mine.flatMap((r) => (r.openedAt !== null && r.openedAt < sinceSec && r.closedAt >= sinceSec - REOPEN_GAP_SEC ? [r.openedAt] : []));
+    const before = mine.flatMap((r) =>
+      r.openedAt !== null && r.openedAt < sinceSec && r.closedAt >= sinceSec - REOPEN_GAP_SEC && byReopen(r.closedAt) ? [r.openedAt] : [],
+    );
     if (before.length === 0) break;
     sinceSec = Math.min(...before);
   }
@@ -1048,6 +1053,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
       if (g.earliestSec === null || t < g.earliestSec) g.earliestSec = t;
     };
 
+    const reopenBySymbol = new Map<string, number[]>();
+    for (const r of closedAvailable ? (deps.engine?.store.closeAndReopenTimes() ?? []) : []) {
+      reopenBySymbol.set(r.contract, [...(reopenBySymbol.get(r.contract) ?? []), epochToSec(r.createdAt)]);
+    }
+
     const openFeesBySymbol = new Map<string, number>();
     for (const pos of perpPositions) {
       const qty = fin(pos.positionQty);
@@ -1085,7 +1095,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         fundingApr7d: fundingApr7dOf(pid, notionalUsd, openedAt),
         quoteTwin: isQuoteTwin(exchange, quote),
-        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt) : null,
+        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? []) : null,
       });
     }
 

@@ -8,6 +8,8 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CoreError } from '../../src/core/errors';
+import { Store } from '../../src/engine/db';
+import type { PairRow, VenuePort } from '../../src/engine/types';
 import { BOROS_LIVE_TTL_MS } from '../../src/server/routes/assetView';
 import { TtlCache } from '../../src/server/cache';
 import { INTEREST_PAGE_SIZE } from '../../src/server/interestLedger';
@@ -889,8 +891,34 @@ describe('open perp held window', () => {
   });
   const GATE = 'GATE_FUTURE_ETH_USDT';
   const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';
-  const view = async (positions: unknown[], history: unknown[], since = 0) => {
-    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+  const leg = (contract: string, side: 'BUY' | 'SELL', reduceOnly: boolean) => ({ contract, side, lot: '0.001', minSize: '0.001', minNotional: '1', tick: '0.01', reduceOnly });
+  const realizeDeal = (contract: string, atSec: number, side: 'BUY' | 'SELL' = 'BUY'): PairRow => ({
+    id: `job${atSec}-s1-1`,
+    mode: 'DONE',
+    a: leg(contract, side, true),
+    b: leg(contract, side === 'BUY' ? 'SELL' : 'BUY', false),
+    targetQty: '66',
+    limitPrice: null,
+    pricePolicy: 'touch',
+    deadlineAt: null,
+    makerNotBefore: 0,
+    hedgeNotBefore: 0,
+    pocRejects: 0,
+    hedgeRejectStreak: 0,
+    maxClip: null,
+    clipBandBp: null,
+    repegBehindBp: null,
+    repegAutoBp: null,
+    repegNotBefore: 0,
+    haltKind: null,
+    haltReason: null,
+    reportJson: null,
+    createdAt: atSec * 1000,
+  });
+  const view = async (positions: unknown[], history: unknown[], since = 0, deals: PairRow[] = []) => {
+    const store = new Store(':memory:');
+    for (const deal of deals) store.createPair(deal);
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()), engine: { store, venue: {} as VenuePort, clock: { now: () => Date.now() } } });
     mockGateGet('/positions', { body: positions });
     mockGateGet('/history_positions', { body: history });
     mockGateGet('/history_margin_interests', { body: [] });
@@ -920,6 +948,8 @@ describe('open perp held window', () => {
         closed(HL, 'SHORT', NOW - 60 * DAY, NOW - 40 * DAY - 120, 1_000, 'h1'),
         closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'),
       ],
+      0,
+      [realizeDeal(HL, reopen - 310), realizeDeal(HL, NOW - 40 * DAY - 125)],
     );
     expect(held(HL).sinceSec).toBe(NOW - 60 * DAY);
     expect(held(HL).bookedUsd).toBeCloseTo(100 + realized + 1_000, 6);
@@ -932,9 +962,33 @@ describe('open perp held window', () => {
         closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 3 * DAY - 30, -52_240.98, 'g1'),
         closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY, 29_447.48, 'h1'),
       ],
+      0,
+      [realizeDeal(GATE, NOW - 3 * DAY - 35, 'SELL'), realizeDeal(HL, NOW - 3 * DAY - 2)],
     );
     expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98 });
     expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 });
+  });
+
+  it.each([12.4, 5_871_204.37])('a pair closed and opened again within 10 min starts fresh, at %s', async (earlier) => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 120, 'g2'), pos(HL, 'SHORT', NOW - 115, 'h2')],
+      [
+        closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 300, -earlier, 'g1'),
+        closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 298, earlier, 'h1'),
+      ],
+    );
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 120, bookedUsd: 0 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 115, bookedUsd: 0 });
+  });
+
+  it('a Realize deal more than 10 min before the close does not join the windows', async () => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 3 * DAY, 'h2')],
+      [closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY - 60, 29_447.48, 'h1')],
+      0,
+      [realizeDeal(HL, NOW - 3 * DAY - 60 - 601), realizeDeal(GATE, NOW - 3 * DAY - 30)],
+    );
+    expect(held(HL)).toEqual({ sinceSec: NOW - 3 * DAY, bookedUsd: 0 });
   });
 
   it('skips a close with no close time, in the window and in the held sum', async () => {

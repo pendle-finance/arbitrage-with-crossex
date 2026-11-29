@@ -359,6 +359,14 @@ export class Store {
     return (this.db.prepare(sql).all() as unknown as PairDbRow[]).map(toPair);
   }
 
+  closeAndReopenTimes(): { contract: string; createdAt: number }[] {
+    return (
+      this.db
+        .prepare('SELECT a_contract AS contract, created_at AS createdAt FROM pair WHERE b_contract = a_contract AND a_reduce_only = 1 AND b_reduce_only = 0')
+        .all() as unknown as { contract: string; createdAt: number }[]
+    ).map((r) => ({ contract: r.contract, createdAt: r.createdAt }));
+  }
+
   updatePair(id: string, patch: PairPatch): void {
     const keys = Object.keys(patch) as Array<keyof PairPatch>;
     if (!keys.length) return;
