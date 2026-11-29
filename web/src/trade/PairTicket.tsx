@@ -292,6 +292,11 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   const dealOpts: DealOpts | undefined =
     mode === 'maker' ? { makerLeg, repegBehindBp: repegBp, timeoutSec: takerSec } : undefined;
   const twapControl = twapControlOf(twapOn, twapPlan, twapOn && twap.blockedBy(twapPreview));
+  const modeCost = pairModeFees(
+    [legLong, legShort],
+    makerLeg !== 'auto' ? (makerLeg === 'a' ? 0 : 1) : autoPick ? (autoPick.auto === 'a' ? 0 : 1) : null,
+    twapOn ? (previewData?.priceImpact?.slicedLegs ?? null) : null,
+  );
   const makerSaving = (() => {
     const fl = legLong?.fees;
     const fs = legShort?.fees;
@@ -457,7 +462,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           setMode(m);
           setPricePinned(false);
         }}
-        cost={pairModeFees([legLong, legShort], makerLeg !== 'auto' ? (makerLeg === 'a' ? 0 : 1) : autoPick ? (autoPick.auto === 'a' ? 0 : 1) : null, twapOn ? (previewData?.priceImpact?.slicedLegs ?? null) : null)}
+        cost={modeCost}
         seconds={{ maker: twapOn ? (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
@@ -543,6 +548,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           }
           twapOn={twapOn}
           typedQty={sizeUnit === 'base' ? notionalStr : null}
+          tradeCost={modeCost[mode]}
         />
       )}
 

@@ -672,7 +672,9 @@ export function PairEstimate({
   canFund,
   twapOn = false,
   typedQty = null,
+  tradeCost,
 }: {
+  tradeCost: number | null;
   previews: PreviewResult[] | undefined;
   isError: boolean;
   error: unknown;
@@ -700,9 +702,6 @@ export function PairEstimate({
     return { exchange: prettyVenue(parseSymbol(leg.symbol).exchange), lot: leg.rule!.lotSize };
   }, [legLong, legShort]);
 
-  // What OPENING costs: the maker leg at its maker rate (POC) and the other
-  // at taker, or both taker. Closing is a separate trade with its own ticket.
-  const tradeCost = legLong?.fees && legShort?.fees ? estFeeOf(legLong) + estFeeOf(legShort) : null;
   const refPx = legLong?.refPrice?.value ?? legShort?.refPrice?.value;
   const spreadBps =
     legLong?.fillEstimate && legShort?.fillEstimate && refPx
