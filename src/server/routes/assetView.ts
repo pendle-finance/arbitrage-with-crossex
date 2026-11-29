@@ -55,6 +55,7 @@ import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
+import { jobIdOf } from '../rebalanceJob';
 import { currentRebateClient, loggedInRoot } from '../borosRebate';
 import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
@@ -462,12 +463,43 @@ const oldestSec = (rows: HistoryPositionLike[]): number => {
 };
 
 const REOPEN_GAP_SEC = 600;
+const CLOCK_SKEW_SEC = 60;
+
+interface CloseWindow {
+  fromSec: number;
+  toSec: number;
+}
+
+export function closeAndReopenWindows(
+  legs: readonly { dealId: string; contract: string; reduceOnly: boolean; createdAt: number; resolvedAt: number | null }[],
+  nowSec: number,
+): Map<string, CloseWindow[]> {
+  const opens = new Map<string, number[]>();
+  for (const leg of legs) {
+    const job = jobIdOf(leg.dealId);
+    if (job === null || leg.reduceOnly) continue;
+    const key = `${job} ${leg.contract}`;
+    opens.set(key, [...(opens.get(key) ?? []), epochToSec(leg.createdAt)]);
+  }
+  const out = new Map<string, CloseWindow[]>();
+  for (const leg of legs) {
+    const job = jobIdOf(leg.dealId);
+    if (job === null || !leg.reduceOnly) continue;
+    const toSec = leg.resolvedAt === null ? nowSec : epochToSec(leg.resolvedAt);
+    if (!(opens.get(`${job} ${leg.contract}`) ?? []).some((t) => t >= toSec - CLOCK_SKEW_SEC && t <= toSec + REOPEN_GAP_SEC)) continue;
+    const windows = out.get(leg.contract) ?? [];
+    windows.push({ fromSec: epochToSec(leg.createdAt), toSec });
+    out.set(leg.contract, windows);
+  }
+  return out;
+}
 
 function heldOf(
   rows: readonly HistoryPositionLike[],
   symbol: string,
   side: 'LONG' | 'SHORT',
   openedAt: number | null,
+  closes: readonly CloseWindow[],
 ): AssetPerpHeldOut | null {
   if (openedAt === null) return null;
   const mine = rows.flatMap((r) => {
@@ -476,9 +508,12 @@ function heldOf(
     if (r.symbol !== symbol || closedAt === null || ((rowSide === 'LONG' || rowSide === 'SHORT') && rowSide !== side)) return [];
     return [{ closedAt, openedAt: fin(r.createTime) > 0 ? epochToSec(fin(r.createTime)) : null, pnl: fin(r.closedPnl) }];
   });
+  const byReopen = (closedAt: number): boolean => closes.some((w) => closedAt >= w.fromSec - CLOCK_SKEW_SEC && closedAt <= w.toSec + CLOCK_SKEW_SEC);
   let sinceSec = openedAt;
   for (;;) {
-    const before = mine.flatMap((r) => (r.openedAt !== null && r.openedAt < sinceSec && r.closedAt >= sinceSec - REOPEN_GAP_SEC ? [r.openedAt] : []));
+    const before = mine.flatMap((r) =>
+      r.openedAt !== null && r.openedAt < sinceSec && r.closedAt >= sinceSec - REOPEN_GAP_SEC && byReopen(r.closedAt) ? [r.openedAt] : [],
+    );
     if (before.length === 0) break;
     sinceSec = Math.min(...before);
   }
@@ -1048,6 +1083,8 @@ export function createAssetViewBuilder(deps: AppDeps) {
       if (g.earliestSec === null || t < g.earliestSec) g.earliestSec = t;
     };
 
+    const reopenBySymbol = closedAvailable ? closeAndReopenWindows(deps.engine?.store.filledLegs() ?? [], epochToSec(Date.now())) : new Map<string, CloseWindow[]>();
+
     const openFeesBySymbol = new Map<string, number>();
     for (const pos of perpPositions) {
       const qty = fin(pos.positionQty);
@@ -1085,7 +1122,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         fundingApr7d: fundingApr7dOf(pid, notionalUsd, openedAt),
         quoteTwin: isQuoteTwin(exchange, quote),
-        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt) : null,
+        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? []) : null,
       });
     }
 

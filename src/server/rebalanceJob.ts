@@ -255,6 +255,8 @@ const CHILD_SUFFIX = /^(s[1-9]\d*-[1-9]\d*|f[1-9]\d*(-[1-9]\d*)?)$/;
 export const isChildOf = (jobId: string, dealId: string): boolean =>
   jobId !== '' && dealId.startsWith(`${jobId}-`) && CHILD_SUFFIX.test(dealId.slice(jobId.length + 1));
 
+export const jobIdOf = (dealId: string): string | null => dealId.match(/^(.+)-(?:s[1-9]\d*-[1-9]\d*|f[1-9]\d*(?:-[1-9]\d*)?|g\d+)$/)?.[1] ?? null;
+
 export const isGapChildOf = (jobId: string, dealId: string): boolean =>
   jobId !== '' && dealId.startsWith(`${jobId}-`) && /^g\d+$/.test(dealId.slice(jobId.length + 1));
 

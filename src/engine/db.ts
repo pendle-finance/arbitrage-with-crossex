@@ -359,6 +359,20 @@ export class Store {
     return (this.db.prepare(sql).all() as unknown as PairDbRow[]).map(toPair);
   }
 
+  filledLegs(): { dealId: string; contract: string; reduceOnly: boolean; createdAt: number; resolvedAt: number | null }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT p.id AS dealId,
+           CASE o.leg WHEN 'A' THEN p.a_contract ELSE p.b_contract END AS contract,
+           CASE o.leg WHEN 'A' THEN p.a_reduce_only ELSE p.b_reduce_only END AS reduceOnly,
+           o.created_at AS createdAt, o.resolved_at AS resolvedAt
+         FROM orders o JOIN pair p ON p.id = o.pair_id
+         WHERE CAST(o.cum_qty AS REAL) > 0`,
+      )
+      .all() as unknown as { dealId: string; contract: string | null; reduceOnly: number; createdAt: number; resolvedAt: number | null }[];
+    return rows.flatMap((r) => (r.contract ? [{ dealId: r.dealId, contract: r.contract, reduceOnly: r.reduceOnly === 1, createdAt: r.createdAt, resolvedAt: r.resolvedAt }] : []));
+  }
+
   updatePair(id: string, patch: PairPatch): void {
     const keys = Object.keys(patch) as Array<keyof PairPatch>;
     if (!keys.length) return;

@@ -8,6 +8,8 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CoreError } from '../../src/core/errors';
+import { Store } from '../../src/engine/db';
+import type { PairRow, VenuePort } from '../../src/engine/types';
 import { BOROS_LIVE_TTL_MS } from '../../src/server/routes/assetView';
 import { TtlCache } from '../../src/server/cache';
 import { INTEREST_PAGE_SIZE } from '../../src/server/interestLedger';
@@ -889,8 +891,54 @@ describe('open perp held window', () => {
   });
   const GATE = 'GATE_FUTURE_ETH_USDT';
   const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';
-  const view = async (positions: unknown[], history: unknown[], since = 0) => {
-    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+  const leg = (contract: string, side: 'BUY' | 'SELL', reduceOnly: boolean) => ({ contract, side, lot: '0.001', minSize: '0.001', minNotional: '1', tick: '0.01', reduceOnly });
+  type Fill = ['A' | 'B', number, number | null, string?];
+  interface Deal {
+    id: string;
+    a: ReturnType<typeof leg>;
+    b: ReturnType<typeof leg> | null;
+    fills: Fill[];
+  }
+  const realizeDeal = (contract: string, closeSec: number, side: 'BUY' | 'SELL' = 'BUY', restSec = 2): Deal => ({
+    id: `job${closeSec}-s1-1`,
+    a: leg(contract, side, true),
+    b: leg(contract, side === 'BUY' ? 'SELL' : 'BUY', false),
+    fills: [['A', closeSec - restSec, closeSec], ['B', closeSec + 1, closeSec + 2]],
+  });
+  const pairOf = (deal: Deal): PairRow => ({
+    id: deal.id,
+    mode: 'DONE',
+    a: deal.a,
+    b: deal.b,
+    targetQty: '66',
+    limitPrice: null,
+    pricePolicy: 'touch',
+    deadlineAt: null,
+    makerNotBefore: 0,
+    hedgeNotBefore: 0,
+    pocRejects: 0,
+    hedgeRejectStreak: 0,
+    maxClip: null,
+    clipBandBp: null,
+    repegBehindBp: null,
+    repegAutoBp: null,
+    repegNotBefore: 0,
+    haltKind: null,
+    haltReason: null,
+    reportJson: null,
+    createdAt: Math.min(...deal.fills.map(([, from]) => from)) * 1000,
+  });
+  const view = async (positions: unknown[], history: unknown[], since = 0, deals: Deal[] = []) => {
+    const store = new Store(':memory:');
+    for (const deal of deals) {
+      store.createPair(pairOf(deal));
+      for (const [name, from, to, filled = '66'] of deal.fills) {
+        const spec = name === 'A' ? deal.a : deal.b;
+        const order = store.insertPendingOrder({ pairId: deal.id, leg: name, kind: 'taker', side: spec?.side ?? 'BUY', qty: '66', price: null, tif: 'ioc', now: from * 1000 });
+        store.updateOrder(deal.id, name, order.seq, { state: filled === '0' ? 'OPEN' : 'CLOSED', cumQty: filled, resolvedAt: to === null ? null : to * 1000 });
+      }
+    }
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()), engine: { store, venue: {} as VenuePort, clock: { now: () => Date.now() } } });
     mockGateGet('/positions', { body: positions });
     mockGateGet('/history_positions', { body: history });
     mockGateGet('/history_margin_interests', { body: [] });
@@ -920,6 +968,8 @@ describe('open perp held window', () => {
         closed(HL, 'SHORT', NOW - 60 * DAY, NOW - 40 * DAY - 120, 1_000, 'h1'),
         closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'),
       ],
+      0,
+      [realizeDeal(HL, reopen - 300), realizeDeal(HL, NOW - 40 * DAY - 120)],
     );
     expect(held(HL).sinceSec).toBe(NOW - 60 * DAY);
     expect(held(HL).bookedUsd).toBeCloseTo(100 + realized + 1_000, 6);
@@ -932,9 +982,70 @@ describe('open perp held window', () => {
         closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 3 * DAY - 30, -52_240.98, 'g1'),
         closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY, 29_447.48, 'h1'),
       ],
+      0,
+      [realizeDeal(GATE, NOW - 3 * DAY - 30, 'SELL'), realizeDeal(HL, NOW - 3 * DAY)],
     );
     expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98 });
     expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 });
+  });
+
+  it.each([12.4, 5_871_204.37])('a pair closed and opened again within 10 min starts fresh, at %s', async (earlier) => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 120, 'g2'), pos(HL, 'SHORT', NOW - 115, 'h2')],
+      [
+        closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 300, -earlier, 'g1'),
+        closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 298, earlier, 'h1'),
+      ],
+    );
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 120, bookedUsd: 0 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 115, bookedUsd: 0 });
+  });
+
+  const C = NOW - 3 * DAY;
+  const hlChain = (deals: Deal[]) =>
+    view([pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', C + 30, 'h2')], [closed(HL, 'SHORT', NOW - 20 * DAY, C, 29_447.48, 'h1')], 0, deals);
+  const joined = { sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 };
+  const fresh = { sinceSec: C + 30, bookedUsd: 0 };
+
+  it('a plain close 8 min after a Realize does not join the windows', async () => {
+    const { held } = await hlChain([realizeDeal(HL, C - 480), { id: 'plain-close', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 1, C], ['B', C, C + 1]] }]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a Realize close that rested 15 min as a Limit order joins at its fill', async () => {
+    const { held } = await hlChain([realizeDeal(HL, C, 'BUY', 900)]);
+    expect(held(HL)).toEqual(joined);
+  });
+
+  it('a gap-first Realize: a close-only slice, then a reopen in its own deal, joins', async () => {
+    const { held } = await hlChain([
+      { id: 'jgap-s1-1', a: leg(HL, 'BUY', true), b: null, fills: [['A', C - 5, C]] },
+      { id: 'jgap-g1', a: leg(HL, 'SELL', false), b: null, fills: [['A', C + 20, C + 25]] },
+    ]);
+    expect(held(HL)).toEqual(joined);
+  });
+
+  it('a TWAP close, then a new pair from the ticket, starts fresh', async () => {
+    const { held } = await hlChain([
+      { id: 'jtwap-s2-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 5, C], ['B', C, C + 1]] },
+      { id: 'new-pair', a: leg(GATE, 'BUY', false), b: leg(HL, 'SELL', false), fills: [['A', C + 25, C + 26], ['B', C + 26, C + 30]] },
+    ]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a TWAP close unwound once, whose last slice flattens the perp before a new pair, starts fresh', async () => {
+    const { held } = await hlChain([
+      { id: 'jtw-s2-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 905, C - 900]] },
+      { id: 'jtw-f2', a: leg(HL, 'SELL', false), b: null, fills: [['A', C - 880, C - 878]] },
+      { id: 'jtw-s4-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 5, C], ['B', C, C + 1]] },
+      { id: 'new-pair', a: leg(GATE, 'BUY', false), b: leg(HL, 'SELL', false), fills: [['A', C + 25, C + 26], ['B', C + 26, C + 30]] },
+    ]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a Realize close order that has not filled joins nothing', async () => {
+    const { held } = await hlChain([{ ...realizeDeal(HL, C), fills: [['A', C - 30, null, '0'], ['B', C + 1, C + 2]] }]);
+    expect(held(HL)).toEqual(fresh);
   });
 
   it('skips a close with no close time, in the window and in the held sum', async () => {
