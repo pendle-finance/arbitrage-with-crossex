@@ -29,7 +29,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { QueryError } from '../../components/QueryError';
 import { TableSkeleton } from '../../components/Skeleton';
 import { SignedNumber } from '../../components/SignedNumber';
-import { fmtPct, fmtUsd, num } from '../../lib/fmt';
+import { fmtPct, fmtUsd } from '../../lib/fmt';
 import { lineFor as lineIn, liquidationLines } from '../../lib/liquidation';
 import { bookKey, useBookId } from '../bookId';
 import { short } from '../HomeControls';
@@ -191,7 +191,16 @@ export function AssetsHome() {
   const interestUsd = interestAvailable ? data!.interest!.paidUsd : 0;
   const convertAvailable = data?.convertLoss?.available === true;
   const convertLossUsd = convertAvailable ? data!.convertLoss!.lossUsd : 0;
-  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd - convertLossUsd;
+  const costsUsd = interestUsd + convertLossUsd;
+  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - costsUsd;
+  const costRows = [
+    ...(interestUsd > 0 ? [`${t('assets.home.interestPaid')}\t${fmtUsd(-interestUsd)}`] : []),
+    ...(Math.abs(convertLossUsd) >= 0.005
+      ? [
+          `${t(convertLossUsd > 0 ? 'assets.home.convertLossCount' : 'assets.home.convertGainCount', { count: data!.convertLoss!.count })}\t${fmtUsd(-convertLossUsd)}`,
+        ]
+      : []),
+  ];
   const totalCapital = derived.reduce((s, a) => s + a.derived.totals.capitalUsd, 0);
   // Blended APR: Σpnl over Σ(capital · its own elapsed clock) — each asset
   // keeps its clock, so a young asset doesn't dilute an old one's rate.
@@ -333,40 +342,17 @@ export function AssetsHome() {
             <span className="num text-[34px] font-bold leading-none tracking-[-0.01em]">
               <SignedNumber value={totalPnl} format={fmtUsd} />
             </span>
-            {/* Only stated when the interest is actually known: with it
-                unreadable the total IS just the cards summed, and the phrase
-                would assert an arithmetic that did not happen. */}
-            {interestAvailable && interestUsd > 0 && (
-              <span
-                className="tip-label num text-[14px] text-ink-300"
-                title={(() => {
-                  // Per-coin rows only when there ARE any: the rule and the
-                  // total on their own read as a breakdown with nothing in it.
-                  const byCoin = Object.entries(data?.interest?.byCoin ?? {});
-                  return byCoin.length > 0
-                    ? [
-                        t('assets.home.interestPaid'),
-                        ...byCoin.map(([c, n]) => `${c}\t${num(n, 2)}`),
-                        '---',
-                        `${t('assets.home.interestTotal')}\t${fmtUsd(interestUsd)}`,
-                      ].join('\n')
-                    : `${t('assets.home.interestPaid')}\t${fmtUsd(interestUsd)}`;
-                })()}
-              >
-                {t('assets.home.afterInterest', { amount: fmtUsd(interestUsd) })}
-              </span>
-            )}
-            {convertAvailable && Math.abs(convertLossUsd) >= 0.005 && (
+            {costRows.length > 0 && (
               <span
                 className="tip-label num text-[14px] text-ink-300"
                 title={[
-                  `${t('assets.home.convertLoss')}\t${fmtUsd(convertLossUsd)}`,
-                  `${t('assets.home.convertCount')}\t${num(data.convertLoss!.count, 0)}`,
+                  `${t('assets.home.beforeCosts')}\t${fmtUsd(totalPnl + costsUsd)}`,
+                  ...costRows,
+                  '---',
+                  `${t('assets.home.totalPnl')}\t${fmtUsd(totalPnl)}`,
                 ].join('\n')}
               >
-                {convertLossUsd > 0
-                  ? t('assets.home.afterConvertLoss', { amount: fmtUsd(convertLossUsd) })
-                  : t('assets.home.withConvertGain', { amount: fmtUsd(-convertLossUsd) })}
+                {t('assets.home.afterCosts', { amount: fmtUsd(costsUsd) })}
               </span>
             )}
           </div>
