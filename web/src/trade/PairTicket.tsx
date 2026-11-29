@@ -484,6 +484,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             onInput={twap.setInput}
             preview={twapPreview}
             impact={previewData?.priceImpact ?? null}
+            notionalUsd={sizeUnit === 'usd' && notionalOk ? notionalNum : (legLong?.estNotional ?? legShort?.estNotional ?? null)}
             waiting={twapWait}
             coin={base ?? ''}
             lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}

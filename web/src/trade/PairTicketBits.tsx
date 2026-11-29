@@ -526,11 +526,13 @@ function isMakerLeg(p: PreviewResult): boolean {
   return 'pairRole' in p.input && p.input.pairRole === 'maker';
 }
 
-function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests?: boolean }) {
+type LegRowInput = { side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests?: boolean; venue?: string; after?: string };
+
+function LegRow({ side, p, rests, venue: fallbackVenue, after }: LegRowInput) {
   const { t } = useTranslation();
-  if (!p) return null;
-  const isMaker = rests ?? isMakerLeg(p);
-  const venue = parseSymbol(p.symbol).exchange;
+  const venue = p ? parseSymbol(p.symbol).exchange : fallbackVenue;
+  if (venue === undefined) return null;
+  const isMaker = rests ?? (p ? isMakerLeg(p) : false);
   return (
     <>
       <tr className="border-t border-ink-800/80">
@@ -549,13 +551,13 @@ function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult |
           </span>
         </td>
         <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
-          {p.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p.price ? sigGrouped(p.price) : '—'}
+          {p?.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p?.price ? sigGrouped(p.price) : '—'}
         </td>
         <td className="num py-1.5 text-right text-[12px] text-ink-300">
-          {p.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker ? t('pairTicket.bits.rests') : '—'}
+          {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
         </td>
         <td className="num py-1.5 text-right text-[12px] text-ink-50">
-          {p.fees ? (
+          {p?.fees ? (
             <>
               {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
             </>
@@ -563,14 +565,15 @@ function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult |
             '—'
           )}
         </td>
+        {after !== undefined && <td className="num py-1.5 text-right text-[12px] text-ink-50">{after}</td>}
       </tr>
       {/* The walk ran past the book: the tail of the size was priced at the
           last level, so the avg price and the badge above are partly invented.
           Said inline, as the single ticket does — a tooltip is not a warning. */}
-      {p.fillEstimate?.partialDepth && (
+      {p?.fillEstimate?.partialDepth && (
         <tr>
-          <td colSpan={4} className="pb-1 text-[10.5px] text-amber-400">
-            {t('pairTicket.bits.partialDepth', { venue: parseSymbol(p.symbol).exchange })}
+          <td colSpan={after === undefined ? 4 : 5} className="pb-1 text-[10.5px] text-amber-400">
+            {t('pairTicket.bits.partialDepth', { venue })}
           </td>
         </tr>
       )}
@@ -578,8 +581,9 @@ function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult |
   );
 }
 
-export function LegTable({ rows }: { rows: { side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests?: boolean }[] }) {
+export function LegTable({ rows }: { rows: LegRowInput[] }) {
   const { t } = useTranslation();
+  const withAfter = rows.some((row) => row.after !== undefined);
   return (
     <table className="w-full text-xs">
       <thead>
@@ -588,11 +592,12 @@ export function LegTable({ rows }: { rows: { side: 'LONG' | 'SHORT'; p: PreviewR
           <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colPrice')}</th>
           <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colSlip')}</th>
           <th className="pb-1 text-right font-normal">{t('pairTicket.preview.estFee')}</th>
+          {withAfter && <th className="pb-1 text-right font-normal">{t('accounts.moveCash.after')}</th>}
         </tr>
       </thead>
       <tbody>
         {rows.map((row) => (
-          <LegRow key={row.side} side={row.side} p={row.p} rests={row.rests} />
+          <LegRow key={`${row.side}-${row.venue ?? row.p?.symbol ?? ''}`} {...row} />
         ))}
       </tbody>
     </table>

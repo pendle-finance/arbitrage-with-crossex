@@ -242,6 +242,7 @@ export function ClosePairForm({
             onInput={twap.setInput}
             preview={actions ? (preview.data?.twap ?? null) : null}
             impact={preview.data?.priceImpact ?? null}
+            notionalUsd={plan ? (Number(plan.sliceQty) * (plan.slices - 1) + Number(plan.lastQty)) * (previews?.[0]?.refPrice?.value ?? previews?.[0]?.closing?.mark ?? 0) : null}
             waiting={twapWait}
             coin={base}
           />

@@ -301,6 +301,7 @@ export function SingleTicket() {
           onInput={twap.setInput}
           preview={twapPreview}
           impact={impact}
+          notionalUsd={p && p.estNotional > 0 ? p.estNotional : null}
           waiting={twapWait}
           coin={base ?? ''}
           lot={detail.data?.lotSize}

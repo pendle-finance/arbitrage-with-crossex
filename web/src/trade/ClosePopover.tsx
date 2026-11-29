@@ -422,6 +422,7 @@ export function ClosePopover({
           onInput={twapState.setInput}
           preview={twapOn && action ? twapPreview : null}
           impact={preview.data?.priceImpact ?? null}
+          notionalUsd={markOk && qtyNum > 0 ? qtyNum * mark : null}
           waiting={twapWait}
           coin={base}
           lot={detail.data?.lotSize}

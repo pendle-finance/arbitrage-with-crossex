@@ -1,15 +1,13 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PreviewResult } from '../api/types';
-import { VenueIcon } from '../components/AssetIcon';
-import { Chip } from '../components/Chip';
 import { HoverCard } from '../components/HoverCard';
 import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
-import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, stripZeros } from '../lib/ticks';
-import { EstimateAge, EstimateRow, SummaryCard } from '../trade/PairTicketBits';
-import { estFeeOf, PreviewFallback, SlippageBadge } from '../trade/previewBits';
+import { EstimateAge, EstimateRow, LegTable, SummaryCard } from '../trade/PairTicketBits';
+import { PreviewFallback } from '../trade/previewBits';
 import { FieldLabel } from '../trade/SymbolCombobox';
 import { fmtTradeCost } from '../trade/TicketEstimateBits';
 
@@ -114,78 +112,6 @@ export type CloseCostRow = {
   size: { before: string; after: string } | null;
 };
 
-function CloseCostTable({ rows, coin }: { rows: CloseCostRow[]; coin: string }) {
-  const { t } = useTranslation();
-  return (
-    <table className="w-full text-xs">
-      <thead>
-        <tr className="text-[12px] font-normal text-ink-300">
-          <th className="pb-1 text-left font-normal">{t('pairTicket.bits.colLeg')}</th>
-          <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colPrice')}</th>
-          <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colSlip')}</th>
-          <th className="pb-1 text-right font-normal">{t('pairTicket.preview.estFee')}</th>
-          <th className="pb-1 text-right font-normal">{t('accounts.moveCash.after')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <CloseCostRowView key={r.symbol} row={r} coin={coin} />
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function CloseCostRowView({ row, coin }: { row: CloseCostRow; coin: string }) {
-  const { t } = useTranslation();
-  const { p, rests, side, venue, size } = row;
-  return (
-    <>
-      <tr className="border-t border-ink-800/80">
-        <td className="py-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-50">
-            <Chip sm tone={side === 'LONG' ? 'green' : 'red'} className="font-semibold">
-              {t(side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
-            </Chip>
-            <VenueIcon venue={venue} size={16} />
-            {prettyVenue(venue)}
-            {rests && (
-              <Chip sm tone="cyan" title={t('pairTicket.bits.makerChipHint')}>
-                {t('pairTicket.bits.maker')}
-              </Chip>
-            )}
-          </span>
-        </td>
-        <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
-          {p?.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : rests && p?.price ? sigGrouped(p.price) : '—'}
-        </td>
-        <td className="num py-1.5 text-right text-[12px] text-ink-300">
-          {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : rests && p ? t('pairTicket.bits.rests') : '—'}
-        </td>
-        <td className="num py-1.5 text-right text-[12px] text-ink-50">
-          {p?.fees ? (
-            <>
-              {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
-            </>
-          ) : (
-            '—'
-          )}
-        </td>
-        <td className="num py-1.5 text-right text-[12px] text-ink-50">
-          {size ? `${qtyGrouped(size.before)} → ${qtyGrouped(size.after)} ${coin}` : '—'}
-        </td>
-      </tr>
-      {p?.fillEstimate?.partialDepth && (
-        <tr>
-          <td colSpan={5} className="pb-1 text-[10.5px] text-amber-400">
-            {t('pairTicket.bits.partialDepth', { venue })}
-          </td>
-        </tr>
-      )}
-    </>
-  );
-}
-
 export function ClosePairCost({
   previews,
   isError,
@@ -216,7 +142,15 @@ export function ClosePairCost({
       sub={twapOn ? t('trade.twap.area.wholeRun') : undefined}
       aside={<EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />}
     >
-      <CloseCostTable rows={rows} coin={coin} />
+      <LegTable
+        rows={rows.map((r) => ({
+          side: r.side,
+          p: r.p,
+          rests: r.rests,
+          venue: r.venue,
+          after: r.size ? `${qtyGrouped(r.size.before)} → ${qtyGrouped(r.size.after)} ${coin}` : '—',
+        }))}
+      />
       {!(previews && previews.length > 0) && (
         <div className="text-[11px]">
           <PreviewFallback isError={isError} error={error} />

@@ -290,6 +290,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
               onInput={twap.setInput}
               preview={plan.twap ?? null}
               impact={twapBlocked ? null : (plan.priceImpact ?? null)}
+              notionalUsd={plan.twap?.plan ? (Number(plan.twap.plan.sliceQty) * (plan.twap.plan.slices - 1) + Number(plan.twap.plan.lastQty)) * plan.twap.price : null}
               waiting={twapWait}
               coin={pair.base}
             />
