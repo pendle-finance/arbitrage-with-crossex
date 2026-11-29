@@ -10,7 +10,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, http } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetBorosOpen, AssetGroup, AssetPerpOpen, BorosRollGate, PreviewResult } from '../../api/types';
 import { previewFor } from '../../test/fixtures';
 import { server } from '../../test/server';
@@ -189,6 +189,10 @@ const rollGateBase = () => ({
   margin: { need: 5, availableBefore: 895, availableAfter: 900, shortfall: 0 } as BorosRollGate['margin'],
 });
 
+async function openSteps(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement): Promise<void> {
+  await user.click(await within(dialog).findByRole('button', { name: /Show steps/ }));
+}
+
 type Leg = { marketId: number; direction: 'long' | 'short'; slippageApr: number; size: number; clientOrderId?: string };
 type Step = { legs: Leg[] };
 type RollBody = {
@@ -325,6 +329,10 @@ beforeEach(() => {
   spreadCloseOnly = false;
   otherCollateral = false;
   hlNewCloseOnly = false;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('RollOverModal — the pick page', () => {
@@ -523,6 +531,7 @@ describe('RollOverModal — spread target', () => {
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    await openSteps(user, dialog);
     expect((await within(dialog).findAllByText('ETH Spread HL-GATE')).length).toBeGreaterThan(0);
     await waitFor(() => expect(entries.at(-1)!.legs).toEqual([expect.objectContaining({ marketId: SPREAD_NEW, direction: 'short' })]), { timeout: 4_000 });
   });
@@ -731,11 +740,12 @@ describe('RollOverModal — the atomic roll', () => {
     const dialog = await screen.findByRole('dialog');
     const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
-    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Close|Open) /.test(li.textContent ?? ''));
+    await openSteps(user, dialog);
+    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Exit|Roll into) /.test(li.textContent ?? ''));
     for (const step of steps) expect(step.textContent).toMatch(/LONG100 ETH.*SHORT100 ETH|SHORT100 ETH.*LONG100 ETH/);
     expect(steps).toHaveLength(2);
     for (const step of steps) {
-      const title = within(step).getByText(/^(Close|Open) /);
+      const title = within(step).getByText(/^(Exit|Roll into) /);
       expect(title).toHaveClass('min-w-[8.5rem]');
       expect(title.parentElement).toHaveClass('items-center');
     }
@@ -919,7 +929,10 @@ describe('RollOverModal — the review page', () => {
     expect(within(row).getByText('5 ETH')).toBeInTheDocument();
     // Before → after, as the venue simulated it.
     expect(within(dialog).getByText(/4 ETH → -2 ETH/)).toBeInTheDocument();
-    expect(within(dialog).queryByText(/Can it fund/)).not.toBeInTheDocument();
+    const fund = within(dialog).getByRole('region', { name: 'Can it fund?' });
+    expect(within(fund).getByText('Margin required')).toBeInTheDocument();
+    expect(within(fund).getByLabelText('Not enough margin')).toBeInTheDocument();
+    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
   });
 
   it('a batch the venue refused for margin shows the account once the old legs are closed, and the shortfall from it', async () => {
@@ -938,7 +951,9 @@ describe('RollOverModal — the review page', () => {
     const afterClose = within(dialog).getByText('Available after the close').closest('div')!.parentElement as HTMLElement;
     expect(afterClose.textContent).toMatch(/0\.084 ETH/);
     expect(afterClose.textContent).not.toMatch(/→/);
-    expect(within(dialog).queryByText(/Can it fund/)).not.toBeInTheDocument();
+    const fund = within(dialog).getByRole('region', { name: 'Can it fund?' });
+    expect(within(fund).getByText('Available after the close')).toBeInTheDocument();
+    expect(within(fund).getByLabelText('Not enough margin')).toBeInTheDocument();
     await user.hover(within(dialog).getByText('Available after the close'));
     expect(await screen.findByText(/once the old positions close/)).toBeInTheDocument();
     expect(within(dialog).queryByText('Simulation failed')).not.toBeInTheDocument();
@@ -952,8 +967,65 @@ describe('RollOverModal — the review page', () => {
     const row = required.parentElement!.parentElement as HTMLElement;
     expect(within(row).getByText('5 ETH')).toBeInTheDocument();
     expect(within(dialog).getByText(/895 ETH → 900 ETH/)).toBeInTheDocument();
-    expect(within(dialog).queryByText(/Can it fund/)).not.toBeInTheDocument();
+    const fund = within(dialog).getByRole('region', { name: 'Can it fund?' });
+    expect(within(fund).getByText('Margin required')).toBeInTheDocument();
+    expect(within(fund).getByLabelText('Enough margin')).toBeInTheDocument();
+    expect(within(fund).queryByLabelText('Not enough margin')).toBeNull();
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a short roll shows the amber cross and the top-up row in Can it fund?', async () => {
+    install({
+      gate: () => rollGate({ margin: { need: 5, availableBefore: 4, availableAfter: -2, shortfall: 2, suggestedTopUp: 2.5 } as BorosRollGate['margin'] }),
+    });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
+    await within(fund).findByText('Margin required');
+    expect(within(fund).getByLabelText('Not enough margin')).toBeInTheDocument();
+    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
+    expect(within(fund).getByText('Suggested top-up amount')).toBeInTheDocument();
+    expect(within(fund).getByText(/^\+2\.5 ETH/)).toBeInTheDocument();
+  });
+
+  it('a margin refusal with no figure for the account still shows the cross', async () => {
+    install({
+      gate: () =>
+        rollGate({
+          blockers: [{ code: 'venue-refused', message: 'The venue refuses this roll — Not enough margin. Add margin or roll a smaller size.' }],
+          margin: { need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, shortfall: 0, marginRefused: true },
+        }),
+    });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
+    await within(fund).findByLabelText('Not enough margin', undefined, { timeout: 4_000 });
+    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
+  });
+
+  it('a quote that has aged out shows neither the check nor the cross', async () => {
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
+    await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 60_000);
+    await waitFor(() => expect(within(fund).queryByLabelText('Enough margin')).toBeNull(), { timeout: 3_000 });
+    expect(within(fund).queryByLabelText('Not enough margin')).toBeNull();
+  });
+
+  it('a pending quote shows neither the check nor the cross', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    install({ rollSimGate: gate });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
+    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
+    expect(within(fund).queryByLabelText('Not enough margin')).toBeNull();
+    release();
+    await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
   });
 
   it('one panel: the picker stays above the two numbered steps, and the cost shows the slippage of each step in dollars', async () => {
@@ -965,18 +1037,15 @@ describe('RollOverModal — the review page', () => {
     expect(within(dialog).getByRole('heading', { name: 'Roll over Boros position' })).toBeInTheDocument();
     expect(within(dialog).getByText('Pair picker')).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
-    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Close|Open) /.test(li.textContent ?? ''));
-    expect(steps.map((li) => li.textContent?.match(/^\d(Close|Open)/)?.[0])).toEqual(['1Close', '2Open']);
+    expect(within(dialog).queryAllByRole('listitem').filter((li) => /^\d(Exit|Roll into) /.test(li.textContent ?? ''))).toHaveLength(0);
+    await openSteps(user, dialog);
+    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Exit|Roll into) /.test(li.textContent ?? ''));
+    expect(steps.map((li) => li.textContent?.match(/^\d(Exit|Roll into)/)?.[0])).toEqual(['1Exit', '2Roll into']);
     const cost = within(dialog).getByRole('region', { name: 'Cost' });
-    for (const label of ['Close slippage', 'Open slippage']) {
-      const line = within(cost).getByText(label).closest('.justify-between') as HTMLElement;
-      expect(within(line).getByTitle('Change max slippage').textContent).toMatch(/^\$[\d,.]+$/);
-      expect(line.textContent).not.toMatch(/Est\.|Max/);
+    for (const label of ['Exit slippage', 'Roll into slippage']) {
+      const line = (await within(cost).findByText(new RegExp(`^${label} \\(Est \\d[\\d.,]*% APR, Max \\d[\\d.,]*% APR( \\(\\$[\\d,.]+\\))?\\)$`))).closest('.justify-between') as HTMLElement;
+      expect(within(line).getByTitle('Change max slippage').textContent).toMatch(/^\$[\d,.]+( · max \$[\d,.]+)?$/);
     }
-    await user.hover(within(cost).getByText('Close slippage'));
-    const card = await screen.findByRole('tooltip');
-    expect(card.textContent).toMatch(/Est\.\s*\d[\d.,]*% APR \(\$[\d,.]+\)/);
-    expect(card.textContent).toMatch(/Max\s*\d[\d.,]*% APR \(\$[\d,.]+\)/);
     expect(within(cost).getByText('Total cost')).toBeInTheDocument();
   });
 
@@ -1005,6 +1074,34 @@ describe('RollOverModal — the review page', () => {
     expect(within(dialog).queryByRole('button', { name: 'Refreshing…' })).not.toBeInTheDocument();
   });
 
+  it('Exit PnL sits in the Cost card under Total cost and is not added into it', async () => {
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const cost = await within(dialog).findByRole('region', { name: 'Cost' });
+    expect(await within(cost).findByText('$219.18')).toBeInTheDocument();
+    const total = within(cost).getByText('Total cost');
+    const pnl = within(cost).getByText('Exit PnL');
+    expect(total.compareDocumentPosition(pnl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const totalRow = total.closest('.justify-between') as HTMLElement;
+    expect(totalRow.textContent).not.toContain('219.18');
+    expect(within(within(dialog).getByRole('region', { name: 'After' })).queryByText('Exit PnL')).toBeNull();
+  });
+
+  it('Show steps is closed by default and opening it shows both steps', async () => {
+    const user = userEvent.setup();
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const toggle = await within(dialog).findByRole('button', { name: /Show steps/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const stepItems = () => within(dialog).queryAllByRole('listitem').filter((li) => /^\d(Exit|Roll into) /.test(li.textContent ?? ''));
+    expect(stepItems()).toHaveLength(0);
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(stepItems().map((li) => li.textContent?.match(/^\d(Exit|Roll into)/)?.[0])).toEqual(['1Exit', '2Roll into']);
+  });
+
   it('the exit shows the PnL of closing, not a spread: (locked − exec) × size × years, per leg', async () => {
     const user = userEvent.setup();
     install();
@@ -1013,10 +1110,13 @@ describe('RollOverModal — the review page', () => {
     // Gate LONG locked 4%, closed at 6% → gains 2% × 100 ETH × 8/365y; the
     // Hyperliquid SHORT locked 8%, closed at 6% → gains the same. 0.0877 ETH
     // at $2,500 = $219.18, before the fees PairCosts lists.
-    const label = await within(dialog).findByText('Exit PnL');
     expect(await within(dialog).findByText('$219.18')).toBeInTheDocument();
-    await user.hover(label);
-    const tip = await screen.findByRole('tooltip');
+    await waitFor(async () => {
+      await user.unhover(within(dialog).getByText('Exit PnL'));
+      await user.hover(within(dialog).getByText('Exit PnL'));
+      expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    });
+    const tip = screen.getByRole('tooltip');
     // One row per leg: "venue · locked → exec" on the left, its PnL on the right.
     expect(tip).toHaveTextContent(/Gate · 4\.00% → 6\.00%\s*\$109\.59/);
     expect(tip).toHaveTextContent(/Hyperliquid · 8\.00% → 6\.00%\s*\$109\.59/);

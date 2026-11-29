@@ -311,6 +311,7 @@ export interface RealizeTab {
 
 export interface RealizeTwap extends TwapPlanPreview {
   price: number;
+  notionalUsd: number;
   legs: { symbol: string; slices: number; plan: TwapPlanView | null }[];
   estimates: { maker: RealizeEstimate; market: RealizeEstimate } | null;
 }
@@ -1825,6 +1826,7 @@ export interface BorosRollMargin {
   /** Deposit that puts the new legs at the suggested liquidation rate after
    * the margin left free; null without an after. Absent on older servers. */
   suggestedTopUp?: number | null;
+  marginRefused?: boolean;
 }
 
 export interface BorosRollGate {

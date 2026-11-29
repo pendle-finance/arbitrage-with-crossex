@@ -7,7 +7,6 @@ import { TokenIcon } from '../components/AssetIcon';
 import { ListPicker } from '../components/ListPicker';
 import { microLabelClass } from '../components/Th';
 import { num } from '../lib/fmt';
-import type { MoveFlow } from './moveCashPlan';
 import { poolCoin } from './rebalanceCopy';
 import { walletOf } from './RebalancePlanBits';
 
@@ -29,9 +28,10 @@ function WalletLine({ label, wallet, children }: { label?: string; wallet?: Reac
 
 export function MoveCashWallets({
   custom,
-  flow,
+  sent,
+  arrives,
+  hasBorrow,
   pools,
-  priced,
   from,
   to,
   text,
@@ -41,9 +41,10 @@ export function MoveCashWallets({
   onText,
 }: {
   custom: boolean;
-  flow: MoveFlow;
+  sent: Pool[];
+  arrives: Pool[];
+  hasBorrow: boolean;
   pools: Pool[];
-  priced: boolean;
   from: Pool;
   to: Pool;
   text: string;
@@ -54,7 +55,6 @@ export function MoveCashWallets({
 }) {
   const { t } = useTranslation();
   const rows = pools.map((pool) => ({ key: pool, icon: <TokenIcon symbol={poolCoin(pool)} size={16} />, name: walletOf(pool) }));
-  const amountText = (amount: number, pool: Pool, size = 'text-sm') => <span className={`num ${size} font-semibold text-ink-50`}>{`${num(amount)} ${poolCoin(pool)}`}</span>;
   const walletName = (pool: Pool) => (
     <span className="flex items-center gap-1.5 font-medium text-ink-50">
       <TokenIcon symbol={poolCoin(pool)} size={16} />
@@ -63,14 +63,13 @@ export function MoveCashWallets({
   );
   const fromLabel = t('accounts.moveCash.from');
   const toLabel = t('accounts.moveCash.to');
-  const stacked = flow.sent.length > 1 || flow.arrives.length > 1;
-  const walletRows = (label: string, legs: { pool: Pool; amount: number }[], shown: boolean) => (
+  const stacked = sent.length > 1 || arrives.length > 1;
+  const walletRows = (label: string, pools: Pool[]) => (
     <>
       <span className={microLabelClass}>{label}</span>
-      {legs.map(({ pool, amount }) => (
+      {pools.map((pool) => (
         <div key={pool} className="flex min-w-0 items-center justify-between gap-3">
           {walletName(pool)}
-          {shown && amountText(amount, pool)}
         </div>
       ))}
     </>
@@ -95,13 +94,9 @@ export function MoveCashWallets({
       <AmountBox className="w-full" inputLabel={t('accounts.rebalanceModal.amount')} value={text} onChange={onText} suffix={poolCoin(from)} />
     </>
   ) : stacked ? (
-    walletRows(fromLabel, flow.sent, true)
+    walletRows(fromLabel, sent)
   ) : (
-    flow.sent.map(({ pool, amount }, i) => (
-      <WalletLine key={pool} label={i === 0 ? fromLabel : undefined} wallet={walletName(pool)}>
-        {amountText(amount, pool)}
-      </WalletLine>
-    ))
+    sent.map((pool, i) => <WalletLine key={pool} label={i === 0 ? fromLabel : undefined} wallet={walletName(pool)} />)
   );
   return (
     <div className="flex flex-col gap-2">
@@ -115,20 +110,16 @@ export function MoveCashWallets({
             <>
               <WalletLine label={toLabel} />
               <ListPicker label={t('accounts.rebalanceModal.to')} value={to} onChange={onTo} rows={rows} />
-              <div className="flex h-[35px] items-center gap-2 pl-2.5">
-                {priced ? flow.arrives.map(({ pool, amount }) => <span key={pool}>{amountText(amount, pool, 'text-xs')}</span>) : <span className="text-ink-500">–</span>}
-              </div>
             </>
           ) : stacked ? (
             <>
-              {walletRows(toLabel, flow.arrives, priced)}
-              {flow.hasBorrow && <span className="text-ink-400">{t('accounts.moveCash.repays')}</span>}
+              {walletRows(toLabel, arrives)}
+              {hasBorrow && <span className="text-ink-400">{t('accounts.moveCash.repays')}</span>}
             </>
           ) : (
-            flow.arrives.map(({ pool, amount }, i) => (
+            arrives.map((pool, i) => (
               <WalletLine key={pool} label={i === 0 ? toLabel : undefined} wallet={walletName(pool)}>
-                {priced && amountText(amount, pool)}
-                {flow.hasBorrow && <span className="ml-auto text-ink-400">{t('accounts.moveCash.repays')}</span>}
+                {hasBorrow && <span className="ml-auto text-ink-400">{t('accounts.moveCash.repays')}</span>}
               </WalletLine>
             ))
           )}

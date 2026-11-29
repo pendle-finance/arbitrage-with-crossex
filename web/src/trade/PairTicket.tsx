@@ -8,7 +8,7 @@ import { SegmentedToggle } from '../components/SegmentedToggle';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
 import { formatRestPrice } from '../lib/ticks';
-import { fieldValue, fmtUsd, parseSymbol, prettyVenue } from '../lib/fmt';
+import { fieldValue, fmtUsd, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
 import { useDebounced } from '../lib/useDebounced';
 import { uuid } from '../lib/uuid';
 import type { DealOpts } from './deal';
@@ -16,7 +16,7 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, pairModeFees } from './previewBits';
-import { AffixedInput, PairEstimate, PairVenues, type ExecMode, storedExecMode } from './PairTicketBits';
+import { AffixedInput, PairEstimate, PairVenues, PerpCanFundCard, perpFundVerdict, type ExecMode, storedExecMode } from './PairTicketBits';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
@@ -292,6 +292,11 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   const dealOpts: DealOpts | undefined =
     mode === 'maker' ? { makerLeg, repegBehindBp: repegBp, timeoutSec: takerSec } : undefined;
   const twapControl = twapControlOf(twapOn, twapPlan, twapOn && twap.blockedBy(twapPreview));
+  const modeCost = pairModeFees(
+    [legLong, legShort],
+    makerLeg !== 'auto' ? (makerLeg === 'a' ? 0 : 1) : autoPick ? (autoPick.auto === 'a' ? 0 : 1) : null,
+    twapOn ? (previewData?.priceImpact?.slicedLegs ?? null) : null,
+  );
   const makerSaving = (() => {
     const fl = legLong?.fees;
     const fs = legShort?.fees;
@@ -321,9 +326,13 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   // Total initial margin the pair posts — Σ notional/leverage over the open legs, from
   // the same estimator (and the same live positions/mode) the execute gate uses, or an
   // unwind reads as $197 of IM on a ticket that opens nothing.
-  const marginRequired = preview.previews
-    ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode).required
+  const margin = preview.previews
+    ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode)
     : null;
+  const availableMargin = Number(account.data?.availableMargin ?? NaN);
+  const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
+  const canFundOk = perpFundVerdict(margin, availableMargin, quoteSettled);
+  const twapNotional = quoteSettled && notionalOk && legLong && legShort ? legLong.estNotional + legShort.estNotional : null;
 
   // The coin's live price beside the "Coin" caption: the preview's reference
   // once a size is typed, else the long (or short) venue's own mid.
@@ -453,10 +462,27 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           setMode(m);
           setPricePinned(false);
         }}
-        cost={pairModeFees([legLong, legShort], makerLeg !== 'auto' ? (makerLeg === 'a' ? 0 : 1) : autoPick ? (autoPick.auto === 'a' ? 0 : 1) : null, twapOn ? (previewData?.priceImpact?.slicedLegs ?? null) : null)}
+        cost={modeCost}
         seconds={{ maker: twapOn ? (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
+        {mode === 'maker' && allowTwap && (
+          <TwapArea
+            on={twap.on}
+            onToggle={(on) => {
+              twap.setOn(on);
+              setPricePinned(false);
+            }}
+            input={twap.input}
+            onInput={twap.setInput}
+            preview={twapPreview}
+            impact={previewData?.priceImpact ?? null}
+            notionalUsd={twapNotional}
+            waiting={twapWait}
+            coin={base ?? ''}
+            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
+          />
+        )}
         {mode === 'maker' && (
           <MakerSettings
             legs={legs}
@@ -471,53 +497,35 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             repegBehindBp={repegBp}
             repegLocked={pinned}
             onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
-          />
-        )}
-        {mode === 'maker' && allowTwap && (
-          <TwapArea
-            on={twap.on}
-            onToggle={(on) => {
-              twap.setOn(on);
-              setPricePinned(false);
-            }}
-            input={twap.input}
-            onInput={twap.setInput}
-            preview={twapPreview}
-            impact={previewData?.priceImpact ?? null}
-            waiting={twapWait}
-            coin={base ?? ''}
-            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
+            pinnedPrice={pinned && !twapOn && makerPriceStr !== '' ? sigGrouped(Number(makerPriceStr)) : null}
+            price={
+              !twapOn && makerSym ? (
+                <div className="flex flex-col gap-1.5">
+                  <LimitPriceBox
+                    bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
+                    value={pinned ? makerPriceStr : null}
+                    onChange={(price) => {
+                      if (price === null) {
+                        setPricePinned(false);
+                        return;
+                      }
+                      setMakerPriceStr(price);
+                      setPricePinned(true);
+                    }}
+                    tick={makerTick ?? ''}
+                    unit={(makerSym && parseSymbol(makerSym).quote) || 'USDT'}
+                  />
+                  {!pinned && touchPx !== undefined && !rest && (
+                    <span className="text-[11px] text-amber-400/90" title={t('pairTicket.bits.bookUnavailableHint')}>
+                      {t('pairTicket.bits.bookUnavailable')}
+                    </span>
+                  )}
+                </div>
+              ) : null
+            }
           />
         )}
       </OrdersGroup>
-
-      {mode === 'maker' && (
-        <>
-          {!twapOn && makerSym && (
-            <>
-            <LimitPriceBox
-              bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
-              value={pinned ? makerPriceStr : null}
-              onChange={(price) => {
-                if (price === null) {
-                  setPricePinned(false);
-                  return;
-                }
-                setMakerPriceStr(price);
-                setPricePinned(true);
-              }}
-              tick={makerTick ?? ''}
-              unit={(makerSym && parseSymbol(makerSym).quote) || 'USDT'}
-            />
-            {!pinned && touchPx !== undefined && !rest && (
-              <span className="text-[11px] text-amber-400/90" title={t('pairTicket.bits.bookUnavailableHint')}>
-                {t('pairTicket.bits.bookUnavailable')}
-              </span>
-            )}
-            </>
-          )}
-        </>
-      )}
 
       {actions && (
         <PairEstimate
@@ -529,9 +537,19 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           legLong={legLong}
           legShort={legShort}
           leverage={leverageText}
-          marginRequired={marginRequired}
+          canFund={
+            <PerpCanFundCard
+              ok={canFundOk}
+              available={Number.isFinite(availableMargin) ? availableMargin : null}
+              required={margin && margin.confident && quoteSettled ? margin.required : null}
+              gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
+              requiredLabel={t('pairTicket.bits.marginRequired')}
+              requiredTitle={t('pairTicket.bits.marginRequiredHint')}
+            />
+          }
           twapOn={twapOn}
           typedQty={sizeUnit === 'base' ? notionalStr : null}
+          tradeCost={modeCost[mode]}
         />
       )}
 

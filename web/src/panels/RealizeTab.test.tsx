@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -26,12 +26,13 @@ const planOf = (slices: number, sliceQty: string, lastQty: string): TwapPlanView
   takerAfterSec: 240,
 });
 
-function twapOf(legs: RealizeLeg[], counts: number[], totalUsd: number): RealizeTwap {
+function twapOf(legs: RealizeLeg[], counts: number[], totalUsd: number, notionalUsd = legs.reduce((sum, leg) => sum + leg.qty * 3200, 0)): RealizeTwap {
   const slices = counts.reduce((sum, n) => sum + n, 0);
   return {
     plan: planOf(slices, String(legs[0]!.qty / counts[0]!), String(legs[0]!.qty / counts[0]!)),
     refusal: null,
     price: 3200,
+    notionalUsd,
     legs: legs.map((leg, i) => ({ symbol: leg.symbol, slices: counts[i]!, plan: planOf(counts[i]!, String(leg.qty / counts[i]!), String(leg.qty / counts[i]!)) })),
     estimates: { maker: { feeUsd: totalUsd * 0.8, impactUsd: totalUsd * 0.2, totalUsd }, market: { feeUsd: totalUsd, impactUsd: totalUsd * 0.5, totalUsd: totalUsd * 1.5 } },
   };
@@ -73,7 +74,7 @@ describe('RealizeTab TWAP', () => {
     await waitFor(() => expect(asked.some((q) => q.get('twapDurationSec') === '3600' && q.get('twapSlices') === '12')).toBe(true));
     const hold = await screen.findByRole('button', { name: 'Hold to realize · TWAP 1h' });
     await waitFor(() => expect(hold).toBeEnabled());
-    expect(screen.getByText('Slices 12')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('12');
     fireEvent.pointerDown(hold);
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.kind).toBe('realize');
@@ -115,7 +116,7 @@ describe('RealizeTab TWAP', () => {
   });
 
   describe('price impact line', () => {
-    const impactRow = (): Element | null => document.querySelector('span.ml-auto.text-ink-400');
+    const impactRow = (): Element | null => screen.queryByText(/^Price impact \(/)?.closest('div.flex') ?? null;
     const impactView = (pastBook: boolean): RebalanceView => {
       const owner = rebalanceViews.ownerAccount;
       const lead: RealizeLeg = { ...owner.realize!.clearDebt!.legs[0]!, closeImpactUsd: 15, reopenImpactUsd: 25 };
@@ -155,7 +156,27 @@ describe('RealizeTab TWAP', () => {
     expect(screen.getByText(`ETH · ${eth.exchange === 'GATE' ? 'Gate' : 'Hyperliquid'}`)).toBeInTheDocument();
     expect(screen.getByText('Slices 8')).toBeInTheDocument();
     expect(screen.getByText('Slices 4')).toBeInTheDocument();
-    expect(screen.getByText('Slices 12')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('12');
+  });
+
+  it('the impact percent divides by the notional of every walk: both legs, and twice that in Market', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const eth = owner.realize!.clearDebt!.legs[0]!;
+    const btc: RealizeLeg = { ...eth, symbol: 'GATE_FUTURE_BTC_USDT', exchange: 'GATE', base: 'BTC', qty: 0.4, positionQty: 1.2 };
+    render(withLegs(owner, [eth, btc]), () => twapOf([eth, btc], [8, 4], 50, 50_000));
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    expect(await screen.findByText(/^Price impact \(.*→ 0\.020%\)$/)).toBeInTheDocument();
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
+    expect(await screen.findByText(/^Price impact \(.*→ 0\.025%\)$/)).toBeInTheDocument();
+  });
+
+  it('the impact label carries no percent when the plan has no notional', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const lead = owner.realize!.clearDebt!.legs[0]!;
+    render(owner, () => twapOf([lead], [12], 41.5, 0));
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    await screen.findByRole('button', { name: 'Hold to realize · TWAP 1h' });
+    expect(screen.queryByText(/%\)$/)).not.toBeInTheDocument();
   });
 
   it('shows the size of the TWAP plan, not the plan without TWAP', async () => {
@@ -189,7 +210,7 @@ describe('RealizeTab TWAP', () => {
     const refused = (): RealizeTwap => ({ ...twapOf([lead], [12], 41.5), plan: null, estimates: null, refusal: { field: 'interval', text: 'Interval at least 1m.', fix: null } });
     render(owner, refused);
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
-    expect(await screen.findByText('Interval at least 1m.')).toBeInTheDocument();
+    expect(await screen.findByText(/^At most \d+ slices: interval at least 1m\.$/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hold to realize' })).toBeDisabled();
   });
 
@@ -242,6 +263,28 @@ async function typeCustom(text: string) {
 }
 
 describe('RealizeTab amounts', () => {
+  it('the steps sit right after Orders, before Cost and Can it fund?', async () => {
+    renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd));
+    const orders = screen.getByRole('radiogroup', { name: 'Orders' });
+    const steps = await screen.findByText('Close and reopen');
+    const fund = screen.getByRole('region', { name: 'Can it fund?' });
+    expect(orders.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(steps.compareDocumentPosition(fund) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('Total cost')).toBeTruthy();
+    expect(steps.compareDocumentPosition(screen.getByText('Total cost')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('Can it fund? gives no verdict while the Custom quote fails', async () => {
+    const { client } = renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd));
+    await typeCustom('5000');
+    expect(await screen.findByRole('img', { name: 'Enough margin' })).toBeInTheDocument();
+    server.use(http.get('/api/rebalance', ({ request }) => (new URL(request.url).searchParams.has('realizeUsd') ? HttpResponse.json({ ok: false }, { status: 500 }) : HttpResponse.json(env(rebalanceViews.ownerAccount)))));
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Enough margin' })).not.toBeInTheDocument());
+    expect(screen.getByText('Close and reopen')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Not enough margin' })).not.toBeInTheDocument();
+  });
+
   it('a Custom realize sends the amount it was priced at, not the net after cost', async () => {
     const { sent } = renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd + 200));
     await typeCustom('5000');

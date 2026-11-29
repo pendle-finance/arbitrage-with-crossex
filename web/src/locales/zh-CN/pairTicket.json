@@ -22,14 +22,17 @@
     "hedgeAtMarketNote": "— 第一条腿按中间价 ± 滑点限价；对冲腿按市价"
   },
   "bits": {
+    "canFund": "保证金够吗？",
+    "canFundYes": "保证金充足",
+    "canFundNo": "保证金不足",
     "bookUnavailable": "≈ 估算（订单簿不可用）",
     "bookUnavailableHint": "订单簿不可用。价格为跨交易所中间价估算，执行前请核对。",
     "estimate": "预估",
     "previewFailed": "预览失败",
     "ago": "{{age}}前",
     "slippage": "滑点",
-    "est": "预估",
-    "max": "上限",
+    "costWithMax": "{{est}} · 上限 {{max}}",
+    "slipHead": "{{name}}（预估 {{est}}，上限 {{max}}）",
     "thisTradeOnly": "仅用于本笔交易。",
     "changeTolerance": "修改最大滑点",
     "venueMax": "交易所上限",
@@ -57,7 +60,9 @@
     "netSpreadSub": "多头 − 空头，相对参考价的基点",
     "leverage": "杠杆",
     "marginRequired": "所需保证金",
-    "marginRequiredHint": "两腿合计的初始保证金：每条腿的名义规模除以其杠杆"
+    "marginRequiredHint": "两腿合计的初始保证金：每条腿的名义规模除以其杠杆",
+    "marginReserve": "缓冲与手续费预留",
+    "marginReserveHint": "安全缓冲（保证金的 5%）加规模 0.1% 的手续费预留。下单前应用会检查是否够用。"
   },
   "closeBoros": {
     "legsReasonAll": "这些仓位的抵押品不同（{{list}}），无法对所有仓位使用同一规模。请在仓位列表中逐个平仓。",
@@ -249,6 +254,7 @@
   "makerSettings": {
     "title": "挂单设置",
     "foldValue": "{{leg}} 挂单 · 吃单 {{taker}} · 改价 {{repeg}}",
+    "foldValuePinned": "{{leg}} 挂单 {{price}} · 吃单 {{taker}}",
     "foldValueSingle": "吃单 {{taker}} · 改价 {{repeg}}",
     "takerNever": "永不",
     "repegOff": "关",

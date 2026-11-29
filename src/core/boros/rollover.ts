@@ -109,6 +109,7 @@ export interface RollMargin {
   /** Deposit that puts the new legs at the suggested liquidation rate after
    * the margin left free (borosSuggestedTopUp); null without an after. */
   suggestedTopUp: number | null;
+  marginRefused: boolean;
 }
 
 export interface RollGate {
@@ -482,6 +483,9 @@ export function evaluateRollGate(input: EvaluateRollInput): RollGate {
       newLegs.map((l) => l.sim),
       venue?.availableAfter ?? shortAfterExit,
     ),
+    marginRefused:
+      marginRefused ||
+      (venue?.status === 'Refused' && venue.orders.some((o) => o.error !== null && classifyLegFailure(o.error) === 'insufficient-margin')),
   };
   // Account-level notices (gas) come from both steps' gates; say them once.
   return { blockers, warnings: [...new Set(warnings)], margin };
