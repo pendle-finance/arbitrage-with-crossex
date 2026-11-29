@@ -266,6 +266,26 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   "Hedged pair 400 → 320 ETH each" row when every leg matches. With TWAP off, the price impact
   row says what TWAP would save. "Trade cost" is now "Total cost".
 - **The single ticket puts Order type first,** then Reduce only, then Size.
+- **Coin card PnL breakdown:** one list button beside Total PnL shows each part and the total,
+  with a per-leg link. Total account PnL shows one costs line, split in its hover, and a net
+  Convert gain reads as a gain.
+- **Hovers stay steady** while the pointer crosses a label, and Current capital opens only on
+  its own text.
+- **Trades tab:** "Search symbol" box, one control height, and pages of 50 with Previous and
+  Next. Next on the last page loads more fills from Gate and never skips a row.
+- **Tab counts sit in a rounded badge** (Funding Bundles 4), not "(4)".
+- **Close perps realized PnL counts every close on the pair since it opened,** so an earlier
+  Realize uPnL close is in it. Every pair, perp-only pairs too, opens with the Pair picker.
+- **Funding Bundles History:** closed and matured legs move to one folded History list; the
+  venue rows show only live legs and say how much of their total is in History.
+- **TWAP's price impact sits on the TWAP switch line,** with TWAP on or off.
+- **Move cash From and To show the cash that leaves and lands** in each wallet's own coin,
+  the same figures as the After card. Idle Gate USDC that funds the round shows on From.
+- **A custom move under the smallest amount says so** ("Move at least 11.07 USDC"), not that
+  cash is short.
+- **Realize uPnL:** a reopen refused for margin converts the whole need plus 5%; one Convert
+  check quote runs before the first close, and a run never closes a leg without the quotes it
+  needs to finish. A slice short of quotes says how many are left and how many it needs.
 
 ## 1.7.10 — 2026-11-27
 
