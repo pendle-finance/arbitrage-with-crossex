@@ -17,7 +17,7 @@ type Mode = 'grouped' | 'flat';
 type KindFilter = Exclude<MarketKind, 'other'> | 'all';
 
 const KIND_FILTERS = [
-  { value: 'all', label: 'opportunities.trades.kindAll' },
+  { value: 'all', label: 'common.all' },
   { value: 'perp', label: 'opportunities.trades.kindPerp' },
   { value: 'spot', label: 'opportunities.trades.kindSpot' },
   { value: 'convert', label: 'opportunities.trades.kindConvert' },

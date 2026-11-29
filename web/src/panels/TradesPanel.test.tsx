@@ -131,7 +131,7 @@ describe('TradesPanel type filter', () => {
     expect(screen.getByRole('radio', { name: /^Perps\s*1$/ })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /^Spot\s*1$/ })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /^Converts\s*3$/ })).toBeInTheDocument();
-    expect(screen.getByText(/^5 fills · since /)).toBeInTheDocument();
+    expect(screen.getByText(/^5 fills loaded · since /)).toBeInTheDocument();
   });
 
   it('shows a Convert in All with its cost in the Fee cell and Quote as the order', async () => {
@@ -165,6 +165,8 @@ describe('TradesPanel type filter', () => {
     renderWithClient(<TradesPanel />);
 
     expect(await screen.findByText('+$3,000.00')).toHaveClass('text-emerald-400');
+    expect(screen.getByText('1.00050')).toBeInTheDocument();
+    expect(screen.getByText('1.01000')).toBeInTheDocument();
     expect(screen.getByText('5.0 bps in rate')).toHaveClass('text-emerald-400');
     expect(screen.getByText('+$0.50')).toHaveClass('text-emerald-400');
     expect(screen.getByText('100.0 bps in rate')).toHaveClass('text-emerald-400');
@@ -193,6 +195,9 @@ describe('TradesPanel type filter', () => {
     expect(screen.getByText('1 Convert not counted')).toBeInTheDocument();
     expect(screen.getByText('12,080.16')).toBeInTheDocument();
     expect(screen.getByText('0.99836')).toBeInTheDocument();
+    expect(screen.getByText('0.99830')).toBeInTheDocument();
+    const since = screen.getByText(/^5 fills loaded · since /);
+    expect(since.compareDocumentPosition(screen.getByText('Avg cost')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByLabelText('toggle details')).toHaveLength(2);
 
     await userEvent.click(screen.getAllByLabelText('toggle details')[0]);

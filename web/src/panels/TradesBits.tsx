@@ -5,11 +5,10 @@ import type { ConvertFill, MarketKind, Trade } from '../api/types';
 import { Chip, type ChipTone } from '../components/Chip';
 import type { Column } from '../components/DataTable';
 import { SignedNumber } from '../components/SignedNumber';
-import { microLabelClass } from '../components/Th';
 import { SideChip, SymbolCell } from '../components/VenueChip';
 import { t as tr } from '../i18n';
 import { isUsdCollateral } from '../lib/boros';
-import { bps, fmtTime, fmtUsd, num, parseSymbol, sig, toDate } from '../lib/fmt';
+import { bps, fmtTime, fmtUsd, num, orderTypeLabel, parseSymbol, sig, toDate } from '../lib/fmt';
 
 type Role = 'maker' | 'taker' | 'mixed';
 
@@ -22,7 +21,7 @@ const ROLE_LABEL = {
 } as const satisfies Record<Role, string>;
 
 const KIND_TAG = {
-  perp: 'opportunities.trades.tagPerp',
+  perp: 'common.perp',
   spot: 'opportunities.trades.tagSpot',
   convert: 'opportunities.trades.tagConvert',
 } as const satisfies Partial<Record<MarketKind, string>>;
@@ -32,15 +31,9 @@ function asRole(v: string): Role {
   return k === 'maker' || k === 'taker' ? k : 'mixed';
 }
 
-function orderTypeLabel(t: Trade): string | null {
+function tradeTypeLabel(t: Trade): string | null {
   if (t.kind === 'convert') return tr('opportunities.trades.orderQuote');
-  if (!t.orderType) return null;
-  const type = t.orderType.toUpperCase();
-  if (type === 'MARKET') return tr('opportunities.trades.typeMarket');
-  const tif = (t.orderTif ?? '').toUpperCase();
-  if (tif === 'POC') return tr('opportunities.orders.postOnly');
-  const base = type === 'LIMIT' ? tr('opportunities.trades.typeLimit') : type;
-  return tif ? `${base} ${tif}` : base;
+  return t.orderType ? orderTypeLabel(t.orderType, t.orderTif ?? '') : null;
 }
 
 export interface TradeRow {
@@ -116,7 +109,7 @@ export function summarize(key: string, fills: Trade[]): TradeRow {
     feeRate: value > 0 ? weightedRate / value : 0,
     rpnl,
     role: roles.size === 1 ? asRole(fills[0].matchRole) : 'mixed',
-    typeLabel: orderTypeLabel(withType),
+    typeLabel: tradeTypeLabel(withType),
     convert: converts.length === fills.length ? sumConverts(converts) : null,
   };
 }
@@ -139,18 +132,9 @@ export const money = (amount: number, coin: string, dp = 2): string =>
 
 export function SubCell({ value, sub }: { value: ReactNode; sub: ReactNode }) {
   return (
-    <span className="inline-flex flex-col gap-0.5">
+    <span className="inline-flex flex-col items-end gap-0.5">
       <span className="num">{value}</span>
       <span className="num text-xs text-ink-500">{sub}</span>
-    </span>
-  );
-}
-
-export function LabelValue({ label, children }: { label: ReactNode; children: ReactNode }) {
-  return (
-    <span className="flex flex-col gap-0.5">
-      <span className={microLabelClass}>{label}</span>
-      <span className="num font-medium text-ink-50">{children}</span>
     </span>
   );
 }
@@ -215,7 +199,9 @@ function FeeCell({ row }: { row: TradeRow }) {
 
 const dash = <span className="text-ink-500">—</span>;
 
-const priceCell =(r: TradeRow) => <span className="num">{sig(r.convert?.rate ?? r.price)}</span>;
+export const convertRate = (c: ConvertFill) => num(c.rate, 5);
+
+const priceCell = (r: TradeRow) => <span className="num">{r.convert ? convertRate(r.convert) : sig(r.price)}</span>;
 
 function valueCell(r: TradeRow): ReactNode {
   if (r.kind !== 'convert') return <span className="num">{money(r.value, r.quote)}</span>;
@@ -225,7 +211,7 @@ function valueCell(r: TradeRow): ReactNode {
 export const COL = {
   time: { key: 'time', header: <Trans i18nKey="opportunities.trades.time" />, render: (r) => <span className="num text-xs text-ink-300">{fmtTime(r.time)}</span> },
   txn: { key: 'txn', header: <Trans i18nKey="opportunities.trades.transaction" />, render: (r) => <span className="num text-xs text-ink-400">{r.fills[0].transactionId}</span> },
-  market: { key: 'market', header: <Trans i18nKey="opportunities.trades.market" />, render: (r) => <MarketCell row={r} /> },
+  market: { key: 'market', header: <Trans i18nKey="common.market" />, render: (r) => <MarketCell row={r} /> },
   side: { key: 'side', header: <Trans i18nKey="common.side" />, render: (r) => (r.convert ? <ConvertFlow c={r.convert} /> : <SideChip side={r.side} />) },
   size: {
     key: 'size',
