@@ -240,6 +240,21 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   mode or wallet switch, Leave it, Dismiss or a card's Open ends an armed completion.
 - **Settings → About has a Check for updates button.** It reads GitHub now instead of waiting up to
   6 hours, at most once in 5 minutes. A failed read keeps the last good answer.
+- **Action panels read top to bottom.** Every ticket, Roll over, Close and Rebalance tab shows
+  the choices first (size, orders, TWAP, maker settings), then Cost and After, then "Can it
+  fund?", then the button. A choice lower down never changes a figure above it. The limit price
+  sits in Maker settings, under the maker leg.
+- **"Can it fund?" on every action that needs margin.** Opens, rolls and the Realize reopen show
+  the margin, the buffer the venue adds and the margin left after, and the figures add up to the
+  check. The card gives no verdict while the quote refreshes or fails.
+- **TWAP takes Duration and Slices.** Interval and slice size show as a result line.
+- **Slippage rows show Est and Max.** Boros rows also show the dollars. Price impact shows in
+  dollars, with the percent in the label.
+- **Trade cost matches the Orders row** on the pair ticket and Close perps, slippage included.
+- **Roll over says "Est. PnL", "Exit" and "Roll into".** Close perps has one leg table with an
+  After column, and Close Boros adds a Mark column.
+- **Positions say "Cost" and "Funding",** and the pair list says "Est. PnL".
+- **The single ticket puts Order type first,** then Reduce only, then Size.
 
 ## 1.7.10 — 2026-11-27
 
