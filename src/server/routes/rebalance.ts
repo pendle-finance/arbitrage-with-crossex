@@ -47,8 +47,8 @@ import {
   type Pool,
   type RouteName,
 } from '../../core/rebalance/plan';
-import { touchOf } from '../../core/estimate/books';
-import { depthOf, legsTwapDefaultOf, makerLegOf, priceImpactOf, TWAP_DEFAULT_INPUT, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../../core/preview';
+import { depthOf, touchOf } from '../../core/estimate/books';
+import { legsTwapDefaultOf, makerLegOf, priceImpactOf, TWAP_DEFAULT_INPUT, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../../core/preview';
 import { planSlices, splitFixOf, type SplitLeg, splitPlans, splitSlices, takerAfterCapSec, type TwapInput, type TwapLegRule, type TwapPlan, type TwapPlanResult, type TwapRefusal } from '../../core/twap';
 import type { Store } from '../../engine/db';
 import { fx, FX_ZERO, type Fx } from '../../engine/fx';

@@ -373,6 +373,7 @@ export function SlippageLine({
   value,
   onChange,
   invalid,
+  inputInvalid = invalid,
   invalidText,
   inputAriaLabel,
   title,
@@ -380,6 +381,7 @@ export function SlippageLine({
   hint,
   cost,
   quick = ['0.2', '0.4', '1', '2'],
+  children,
 }: {
   /** The estimated give-up, already formatted; null while unknown. */
   est: string | null;
@@ -392,6 +394,7 @@ export function SlippageLine({
   value: string;
   onChange: (v: string) => void;
   invalid: boolean;
+  inputInvalid?: boolean;
   invalidText: string;
   inputAriaLabel: string;
   title?: string;
@@ -399,6 +402,7 @@ export function SlippageLine({
   /** The editor's explanatory line. */
   hint: string;
   quick?: string[];
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const name = label ?? t('pairTicket.bits.slippage');
@@ -422,7 +426,7 @@ export function SlippageLine({
               </button>
             ))}
             <input
-              className={`input num h-7 flex-1 px-2 py-0.5 text-[12px] ${invalid ? '!border-rose-500/60' : ''}`}
+              className={`input num h-7 flex-1 px-2 py-0.5 text-[12px] ${inputInvalid ? '!border-rose-500/60' : ''}`}
               inputMode="decimal"
               aria-label={inputAriaLabel}
               value={value}
@@ -431,6 +435,7 @@ export function SlippageLine({
             <span className="text-[11px] text-ink-400">%</span>
           </div>
           {invalid && <span className="text-[11px] text-rose-300">{invalidText}</span>}
+          {children}
         </div>
       )}
     </div>

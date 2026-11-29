@@ -14,7 +14,6 @@
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useSymbolDetail } from '../api/queries';
 import type { ActionInput, CrossexPosition } from '../api/types';
 import { Modal } from '../components/Modal';
 import { SegmentedToggle } from '../components/SegmentedToggle';
@@ -219,7 +218,6 @@ export function ClosePopover({
     };
   }, [slipInvalid, qtyInvalid, position.symbol, slip, closesEverything, qtyNum]);
 
-  const detail = useSymbolDetail(position.symbol);
   const twapState = useTwapInput();
   const twapOn = twapState.on;
   const taker = useTakerAfter();
@@ -425,7 +423,6 @@ export function ClosePopover({
           notionalUsd={markOk && qtyNum > 0 && !estimating && !preview.isPlaceholderData ? qtyNum * mark : null}
           waiting={twapWait}
           coin={base}
-          lot={detail.data?.lotSize}
         />
         {twapOn && (
           <MakerSettings

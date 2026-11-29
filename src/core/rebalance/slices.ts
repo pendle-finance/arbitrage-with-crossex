@@ -1,4 +1,4 @@
-import { type NormalizedBook, touchOf } from '../estimate/books';
+import { depthOf, type NormalizedBook, touchOf } from '../estimate/books';
 import { walkBook } from '../estimate/fill';
 import { DEFAULT_STEP, decimalsOf, floorToStep, roundToStep } from '../numbers';
 import { TWAP_LIMITS } from '../twap';
@@ -110,8 +110,7 @@ export function sliceSizeOf(input: { book: NormalizedBook | null; side: Side; mi
     const cheapest = Math.min(...inBook.map((row) => row.bp));
     return inBook.find((row) => row.bp <= cheapest + TWAP_MIN_SAVING_BP)?.sizeUsd ?? fallback;
   }
-  const levels = side === 'BUY' ? book.asks : book.bids;
-  const depthUsd = levels.reduce((total, [, size]) => (size > 0 ? total + size : total), 0) * mid;
+  const depthUsd = (depthOf({ book, side }) ?? 0) * mid;
   return depthUsd > 0 ? Math.min(fallback, depthUsd / 2) : fallback;
 }
 

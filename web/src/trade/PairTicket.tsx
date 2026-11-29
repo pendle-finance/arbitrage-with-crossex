@@ -480,7 +480,6 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             notionalUsd={twapNotional}
             waiting={twapWait}
             coin={base ?? ''}
-            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
           />
         )}
         {mode === 'maker' && (

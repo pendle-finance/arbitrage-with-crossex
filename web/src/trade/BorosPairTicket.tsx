@@ -46,7 +46,8 @@ import type {
 import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { legLetter, OpposingAcknowledgement, type SoloLeg } from './BorosPairBits';
-import { AffixedInput, CanFundCard, EstimateAge, LegHeader, ShareSlider, slipCostText, SlippageCostHead, SummaryCard } from './PairTicketBits';
+import { pairFundVerdict } from './pairFund';
+import { AffixedInput, CanFundCard, EstimateAge, LegHeader, ShareSlider, slipCostText, SlippageLine, SummaryCard } from './PairTicketBits';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SpreadIcon } from '../components/AssetIcon';
@@ -952,14 +953,7 @@ export function BorosPairTicket({
   const quoteAgeMs = receivedAtMs > 0 ? Math.max(0, now - receivedAtMs) : Number.POSITIVE_INFINITY;
   const quoteStale = simulation !== null && quoteAgeMs > SIMULATION_MAX_AGE_MS;
 
-  const fundBlockers = gate?.blockers ?? [];
-  const fundFacts = gate?.funding ?? [];
-  const fundShort =
-    fundBlockers.some((b) => b.code.endsWith('short-margin')) || fundFacts.some((f) => f.availableAfter !== null && f.availableAfter < 0);
-  const fundUnknown =
-    fundFacts.length === 0 || fundFacts.some((f) => f.availableAfter === null) || fundBlockers.some((b) => b.code === 'margin-unknown');
-  const canFundOk: boolean | null =
-    !simulation || sim.isPlaceholderData || sim.isError || quoteStale ? null : fundShort ? false : fundUnknown ? null : true;
+  const canFundOk = pairFundVerdict(gate?.funding, gate?.blockers ?? [], !simulation || sim.isPlaceholderData || sim.isError || quoteStale);
 
   const blockers = [
     ...(gate?.blockers ?? []),
@@ -1363,69 +1357,43 @@ export function BorosPairTicket({
           title={t('accounts.moveCash.cost')}
           aside={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />}
         >
-            <div className="flex flex-col gap-1.5">
-              <SlippageCostHead
-                name={t('pairTicket.bits.slippage')}
-                est={estSlippageApr === null ? null : `${fmtPct(estSlippageApr)} APR`}
-                max={`${fmtPct(loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB)} APR`}
-                cost={slipCostText(amountText(simulation, slip?.est ?? null), slip?.max != null ? amountText(simulation, slip.max) : null)}
-                title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
-                onToggle={() => setSlipOpen((v) => !v)}
-              />
-              {slipOpen && (
-                <div className="flex flex-col gap-1.5 rounded border border-ink-700 bg-ink-900/60 px-2.5 py-2">
-                  <span className="text-[10.5px] leading-relaxed text-ink-400">
-                    <span className="text-ink-200">{t('pairTicket.bits.thisTradeOnly')}</span> {t('trade.close.bandHint')}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {['0.2', '0.4', '1', '2'].map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        className={`btn-ghost-xs ${slipStrShared === q ? '!border-info/60 !text-pastel-blue' : ''}`}
-                        onClick={() => setSharedSlip(q)}
-                      >
-                        {q}%
-                      </button>
-                    ))}
-                    <input
-                      className="input num h-7 flex-1 px-2 py-0.5 text-[12px]"
-                      inputMode="decimal"
-                      aria-label={t('pairTicket.boros.slipAria')}
-                      value={slipStrShared}
-                      onChange={(e) => setSharedSlip(e.target.value)}
-                    />
-                    <span className="text-[11px] text-ink-400">%</span>
-                  </div>
-                  {slipInvalid && (
-                    <span className="text-[11px] text-rose-300">
-                      {t('pairTicket.boros.slipInvalid', { max: MAX_SLIP_PCT })}
-                    </span>
+            <SlippageLine
+              est={estSlippageApr === null ? null : `${fmtPct(estSlippageApr)} APR`}
+              max={`${fmtPct(loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB)} APR`}
+              cost={slipCostText(amountText(simulation, slip?.est ?? null), slip?.max != null ? amountText(simulation, slip.max) : null)}
+              title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
+              open={slipOpen}
+              onToggle={() => setSlipOpen((v) => !v)}
+              value={slipStrShared}
+              onChange={setSharedSlip}
+              invalid={slipInvalid}
+              inputInvalid={false}
+              invalidText={t('pairTicket.boros.slipInvalid', { max: MAX_SLIP_PCT })}
+              inputAriaLabel={t('pairTicket.boros.slipAria')}
+              hint={t('trade.close.bandHint')}
+            >
+              {!guided && mode === 'pair' && onlyLeg === null && !isSpread && (
+                <>
+                  <button
+                    type="button"
+                    className="self-start text-[10.5px] text-ink-400 underline decoration-dotted hover:text-ink-200"
+                    onClick={() => {
+                      setPerLeg((v) => !v);
+                      setSlipA(slipStrShared);
+                      setSlipB(slipStrShared);
+                    }}
+                  >
+                    {perLeg ? t('pairTicket.boros.oneValue') : t('pairTicket.boros.eachLeg')}
+                  </button>
+                  {perLeg && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <SlipInput id="boros-slip-a" label={t('pairTicket.boros.legPct', { letter: 'A' })} value={slipStrA} onChange={setSlipA} />
+                      <SlipInput id="boros-slip-b" label={t('pairTicket.boros.legPct', { letter: 'B' })} value={slipStrB} onChange={setSlipB} />
+                    </div>
                   )}
-                  {!guided && mode === 'pair' && onlyLeg === null && !isSpread && (
-                    <>
-                      <button
-                        type="button"
-                        className="self-start text-[10.5px] text-ink-400 underline decoration-dotted hover:text-ink-200"
-                        onClick={() => {
-                          setPerLeg((v) => !v);
-                          setSlipA(slipStrShared);
-                          setSlipB(slipStrShared);
-                        }}
-                      >
-                        {perLeg ? t('pairTicket.boros.oneValue') : t('pairTicket.boros.eachLeg')}
-                      </button>
-                      {perLeg && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <SlipInput id="boros-slip-a" label={t('pairTicket.boros.legPct', { letter: 'A' })} value={slipStrA} onChange={setSlipA} />
-                          <SlipInput id="boros-slip-b" label={t('pairTicket.boros.legPct', { letter: 'B' })} value={slipStrB} onChange={setSlipB} />
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
+                </>
               )}
-            </div>
+            </SlippageLine>
             <TradeFeeRow sim={simulation} singleLeg={activeLeg} />
             {slip && (
               <div className="mt-0.5 border-t border-ink-800 pt-1.5">

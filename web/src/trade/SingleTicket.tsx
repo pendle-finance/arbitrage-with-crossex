@@ -316,7 +316,6 @@ export function SingleTicket() {
           notionalUsd={!estimating && !preview.isPlaceholderData && p && p.estNotional > 0 ? p.estNotional : null}
           waiting={twapWait}
           coin={base ?? ''}
-          lot={detail.data?.lotSize}
         />
       )}
 

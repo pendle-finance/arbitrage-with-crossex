@@ -67,14 +67,12 @@ function Ticket({
   coin,
   impact = null,
   onStart = () => undefined,
-  lot,
   notionalUsd,
 }: {
   previewOf: (input: TwapInput) => TwapPlanPreview;
   coin: string;
   impact?: PriceImpactPreview | null;
   onStart?: () => void;
-  lot?: string;
   notionalUsd?: number;
 }) {
   const twap = useTwapInput();
@@ -90,7 +88,6 @@ function Ticket({
         impact={impact}
         notionalUsd={notionalUsd}
         coin={coin}
-        lot={lot}
       />
       <HoldToConfirmButton holdMs={50} disabled={twap.blockedBy(preview)} onConfirm={onStart}>
         Start TWAP
@@ -312,16 +309,16 @@ describe('TwapArea', () => {
     expect(screen.getByText('Set duration and slices.')).toBeInTheDocument();
   });
 
-  it('a refusal hides the stale Slices line and rounds the fix size to the lot', async () => {
+  it('a refusal hides the stale Slices line and shows the fix size', async () => {
     const thin: TwapPlanPreview = {
       plan: ETH_PLAN,
       refusal: {
         field: 'sliceSize',
-        text: 'Book too thin for 439.97234 BTC a slice.',
-        fix: { label: 'Use 439.97234 BTC', patch: { sliceQty: '439.972' } },
+        text: 'Book too thin for 439.972 BTC a slice.',
+        fix: { label: 'Use 439.972 BTC', patch: { sliceQty: '439.972' } },
       },
     };
-    renderWithClient(<Ticket previewOf={() => thin} coin="BTC" lot="0.001" />);
+    renderWithClient(<Ticket previewOf={() => thin} coin="BTC" />);
     await turnOn();
     expect(screen.queryByText(/Every 5m/)).not.toBeInTheDocument();
     expect(screen.getByText(/Book too thin for 439\.972 BTC a slice\./)).toBeInTheDocument();
