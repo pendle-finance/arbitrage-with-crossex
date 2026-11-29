@@ -83,10 +83,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const closedQty = leg?.filledQty ?? 0;
   const perpBefore = delever?.legs.find((l) => l.symbol === leg?.symbol)?.before ?? delever?.legs[0]?.before ?? 0;
   const perpNow = Math.max(0, perpBefore - closedQty);
-  const borosNow = (delever?.boros ?? []).reduce((sum, row) => sum + row.before - row.closed, 0);
-  const borosBefore = (delever?.boros ?? []).reduce((sum, row) => sum + row.before, 0);
-  const borosTarget = (delever?.boros ?? []).reduce((sum, row) => sum + row.before - row.after, 0);
-  const borosEnd = (delever?.boros ?? []).reduce((sum, row) => sum + row.after, 0);
+  const borosRows = (delever?.boros ?? []).map((row) => ({ before: Math.abs(row.before), after: Math.abs(row.after), closed: row.closed }));
+  const borosNow = borosRows.reduce((sum, row) => sum + row.before - row.closed, 0);
+  const borosBefore = borosRows.reduce((sum, row) => sum + row.before, 0);
+  const borosTarget = borosRows.reduce((sum, row) => sum + row.before - row.after, 0);
+  const borosEnd = borosRows.reduce((sum, row) => sum + row.after, 0);
   const addedLegs = job.steps.find((step) => step.addBack)?.addBack?.legs ?? [];
   const closedOf = (symbol: string): number =>
     legs.find((l) => l.symbol === symbol)?.filledQty ??
@@ -98,10 +99,10 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const sameSize = (a: number, b: number): boolean => sizeText(a) === sizeText(b);
   const hedged =
     delever !== null &&
-    delever.boros.length > 0 &&
+    borosRows.length > 0 &&
     delever.legs.every((l) => sameSize(l.before, perpBefore)) &&
     perpSizes.every((p) => sameSize(p.qty, perpNow)) &&
-    delever.boros.every((row) => sameSize(row.before, perpBefore) && sameSize(row.before - row.closed, perpNow));
+    borosRows.every((row) => sameSize(row.before, perpBefore) && sameSize(row.before - row.closed, perpNow));
   const pairRows = (perpsLabel: string, borosRow: { label: string; value: string }[]) =>
     hedged
       ? [{ label: dk('hedgedPair'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }]

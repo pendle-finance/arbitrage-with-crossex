@@ -350,7 +350,6 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
     setMakerLeg('auto');
   };
 
-
   return (
     <div className="flex flex-col gap-4">
       <CoinCombobox

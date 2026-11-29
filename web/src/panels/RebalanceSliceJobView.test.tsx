@@ -88,6 +88,12 @@ describe('SliceJobView, a done Delever', () => {
     expect(screen.queryByText('Perps')).toBeNull();
   });
 
+  it('reads a Short Boros leg by its size, so it still merges into one Hedged pair row', () => {
+    const job = rebalanceViews.deleverDone.job!;
+    show(rebalanceViews.deleverDone, { delever: { ...job.delever!, boros: job.delever!.boros.map((row) => ({ ...row, before: -row.before, after: -row.after })) } });
+    expect(screen.getByText('Hedged pair').parentElement!.parentElement).toHaveTextContent(/^Hedged pair900(\.0+)? → 720(\.0+)? BTC each/);
+  });
+
   it('keeps the Perps and Boros rows when Boros closed less than the perps', () => {
     const job = rebalanceViews.deleverDone.job!;
     show(rebalanceViews.deleverDone, { delever: { ...job.delever!, boros: job.delever!.boros.map((row) => ({ ...row, closed: row.closed / 2 })) } });

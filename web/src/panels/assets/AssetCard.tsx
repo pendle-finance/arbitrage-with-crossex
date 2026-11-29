@@ -1582,8 +1582,7 @@ function MarginNeedRows({
   );
 }
 
-
-const ROLL_SHARES = ['25', '50', '75', '100'] as const;
+const ROLL_SHARES =['25', '50', '75', '100'] as const;
 const ROLL_OPTION_GRID = 'grid grid-cols-[minmax(0,1fr)_6rem_7rem_5.5rem] items-center gap-x-3';
 type RollShare = (typeof ROLL_SHARES)[number];
 

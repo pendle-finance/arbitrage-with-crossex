@@ -483,7 +483,7 @@ export function SlippageCostHead({
 }) {
   const { t } = useTranslation();
   const dp = unit === 'apr' ? 2 : 3;
-  const values = { name, est: slipPctText(est, dp), max: slipPctText(max, dp) };
+  const values = { name, est: slipPctText(est, dp), max: slipPctText(max, 3) };
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-[12px] text-ink-200">
