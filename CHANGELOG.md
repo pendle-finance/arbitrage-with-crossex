@@ -276,6 +276,8 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Tab counts sit in a rounded badge** (Funding Bundles 4), not "(4)".
 - **Close perps realized PnL counts every close on the pair since it opened,** so an earlier
   Realize uPnL close is in it. Every pair, perp-only pairs too, opens with the Pair picker.
+- **Close perps realized PnL starts fresh on a new pair.** A pair closed and opened again within
+  10 minutes no longer counts the old pair's PnL; only a Realize uPnL close-and-reopen carries over.
 - **Funding Bundles History:** closed and matured legs move to one folded History list; the
   venue rows show only live legs and say how much of their total is in History.
 - **TWAP's price impact sits on the TWAP switch line,** with TWAP on or off.
