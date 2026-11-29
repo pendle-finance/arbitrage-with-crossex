@@ -54,7 +54,7 @@ function ConvertDetail({ row, c }: { row: TradeRow; c: ConvertFill }) {
   );
 }
 
-export function TradesConverts({ rows, empty }: { rows: TradeRow[]; empty: ReactNode }) {
+export function TradesConverts({ rows, shown, empty }: { rows: TradeRow[]; shown: TradeRow[]; empty: ReactNode }) {
   const { t } = useTranslation();
   const valid = rows.flatMap((r) => (r.convert ? [r.convert] : []));
   const total = sumConverts(valid);
@@ -77,7 +77,7 @@ export function TradesConverts({ rows, empty }: { rows: TradeRow[]; empty: React
           {left > 0 && <span className="num self-center text-xs text-warning">{t('opportunities.trades.notCounted', { count: left })}</span>}
         </div>
       )}
-      <DataTable columns={COLUMNS} rows={rows} rowKey={(r) => r.key} emptyState={empty} renderExpanded={(r) => (r.convert ? <ConvertDetail row={r} c={r.convert} /> : null)} />
+      <DataTable columns={COLUMNS} rows={shown} rowKey={(r) => r.key} emptyState={empty} renderExpanded={(r) => (r.convert ? <ConvertDetail row={r} c={r.convert} /> : null)} />
     </>
   );
 }

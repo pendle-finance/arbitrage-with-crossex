@@ -525,6 +525,7 @@ export interface EvenPlan {
   recommended: RouteName | null;
   realize?: RealizePlan | null;
   customMaxUsd?: number | null;
+  customMinUsd?: number;
 }
 
 export interface RebalanceStep {
@@ -1977,6 +1978,7 @@ export interface AssetPerpOpen {
    * when unknown. Absent from older servers. */
   fundingApr7d?: number | null;
   quoteTwin?: boolean;
+  held?: { sinceSec: number; bookedUsd: number } | null;
 }
 
 /** Closed positions since the start date, aggregated per symbol. */

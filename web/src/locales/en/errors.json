@@ -240,6 +240,8 @@
   "haltRatioLow": "The margin ratio is under 103%, so the app will not Convert. Add margin, then Resume.",
   "haltFallbackCap": "Free margin ran short again after 5 Converts in this run. Both legs are hedged. Add margin, then Resume.",
   "haltQuotesLow": "Too few Convert quotes are left today for {{base}} slice 1. No {{base}} was closed. Press Resume later.",
+  "haltQuotesShort": "Convert quotes left today: {{left}}. The next {{base}} slice needs {{need}}. It was not closed. Press Resume later.",
+  "haltQuotesShortRetry": "Convert quotes left today: {{left}}. The next {{base}} slice needs {{need}}, {{retries}} of them in case Gate wants more margin at the reopen. It was not closed. Press Resume later.",
   "haltGapNoFit": "Free margin and cash are too low to close {{base}} slice 1 and reopen it. No {{base}} was closed. Add margin, then Resume.",
   "haltGapGrew": "{{base}} slice 1 must close {{now}} {{base}}, not the planned {{planned}} {{base}}, to fund its Convert. No {{base}} was closed. Press Resume to close {{now}} {{base}}.",
   "haltMarginShort": "Not enough free margin to reopen. Add margin, then Resume.",

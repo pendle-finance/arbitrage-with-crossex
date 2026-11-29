@@ -16,7 +16,8 @@ import {
   keptSlice,
   pairBorosCloseLegs,
   pairLockedSpread,
-  pairPerpBookedUsd,
+  perpBookedSince,
+  closedRowSeveralCloses,
   pairPerpCloseLegs,
   pairRollDue,
   perpKey,
@@ -740,25 +741,35 @@ describe('closing from a pair row', () => {
     ]);
   });
 
-  it('booked perp price PnL counts every close on the pair perps since the Boros open, and flags a perp two pairs share', () => {
+  it('booked earlier reads each leg from its own held window, and the date is the earliest of the legs and the Boros open', () => {
     const d = deriveAsset(hype, {}, 0, NOW);
-    const row = (closedAt: number | null, priceUsd: number) => ({ closedAt, qty: 1, openPx: 1, closePx: 1, priceUsd, fundingUsd: 0, feesUsd: 0, complete: true, dedupedIntoOpen: false });
-    const closed = (symbol: string, venue: string, rows: ReturnType<typeof row>[]) => ({ symbol, venue, closedPnlUsd: 0, fundingUsd: 0, feesUsd: 0, count: rows.length, lastClosedAt: null, rows });
-    const group = {
-      perpClosed: [
-        closed('HL_HYPE', 'HYPERLIQUID', [row(900, 7), row(1_000, 29_500), row(null, 3)]),
-        closed('GATE_HYPE', 'GATE', [row(2_000, -100)]),
-        closed('BYBIT_HYPE', 'BYBIT', [row(2_000, 50)]),
+    const legs = pairPerpCloseLegs(d.pairs[0]);
+    const open = (gate: number, hl: number) => ({
+      perpOpen: [
+        perp({ symbol: 'GATE_HYPE', openedAt: 9_000, held: { sinceSec: 5_000, bookedUsd: gate } }),
+        perp({ symbol: 'HL_HYPE', openedAt: 9_000, held: { sinceSec: 7_000, bookedUsd: hl } }),
+        perp({ symbol: 'BYBIT_HYPE', openedAt: 100, held: { sinceSec: 100, bookedUsd: 40_000 } }),
       ],
-    };
-    const pair = { ...d.pairs[0], borosOpenedSec: 1_000 };
-    expect(pairPerpBookedUsd(pair, group)).toEqual({ usd: 29_400, sinceSec: 1_000, shared: false });
-    const half = { ...pair, legs: pair.legs.map((l) => (l.kind === 'perp' ? { ...l, share: 0.5 } : l)) };
-    expect(pairPerpBookedUsd(half, group)).toEqual({ usd: 29_400, sinceSec: 1_000, shared: true });
-    const big = (n: number) => ({ perpClosed: [closed('HL_HYPE', 'HYPERLIQUID', [row(1_000, n)]), closed('GATE_HYPE', 'GATE', [row(2_000, -n / 3)])] });
-    expect(pairPerpBookedUsd(pair, big(50))?.usd).toBeCloseTo(50 - 50 / 3, 9);
-    expect(pairPerpBookedUsd(pair, big(6_000_000))?.usd).toBeCloseTo(6_000_000 - 2_000_000, 6);
-    expect(pairPerpBookedUsd({ ...pair, borosOpenedSec: null }, group)).toBeNull();
+    });
+    expect(perpBookedSince(legs, open(-100, 29_447.48))).toEqual({ sinceSec: 5_000, shared: false, bySymbol: { GATE_HYPE: -100, HL_HYPE: 29_447.48 } });
+    expect(perpBookedSince(legs, open(0, 0), 1_000)?.sinceSec).toBe(1_000);
+    expect(perpBookedSince(legs, open(0, 0), 8_000)?.sinceSec).toBe(5_000);
+    expect(perpBookedSince(legs.map((l) => ({ ...l, partial: true })), open(0, 0))?.shared).toBe(true);
+    expect(perpBookedSince(legs, { perpOpen: [perp({ symbol: 'GATE_HYPE', held: null }), perp({ symbol: 'HL_HYPE' })] }, 2_000)).toBeNull();
+    for (const n of [50, 6_000_000]) {
+      const b = perpBookedSince(legs, open(-n / 3, n));
+      expect(b?.bySymbol.HL_HYPE).toBe(n);
+      expect(b?.bySymbol.GATE_HYPE).toBeCloseTo(-n / 3, 9);
+    }
+  });
+
+  it('several closes: a near-breakeven single close at size is not flagged, a moved entry average is, at $50 and $6M', () => {
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 3_000, closePx: 3_000, priceUsd: 4 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 3_000, closePx: 2_990, priceUsd: 20_000 + 30 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 2_021.36, closePx: 1_823.92, priceUsd: 2 * 394_880 })).toBe(true);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 2_000, priceUsd: 0.004 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 1_990, priceUsd: 0.25 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 1_990, priceUsd: 0.5 })).toBe(true);
   });
 
   it('Boros close legs carry the collateral-token size and the same slice in dollars', () => {

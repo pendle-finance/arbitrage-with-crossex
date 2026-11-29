@@ -5,7 +5,7 @@ import { AccountStatusStrip } from './panels/accounts/AccountsUi';
 import { ActiveWalletChip } from './components/ActiveWalletChip';
 import { BorrowChip } from './components/BorrowChip';
 import { BrandMark } from './components/BrandMark';
-import { Chip } from './components/Chip';
+import { CountBadge } from './components/CountBadge';
 import { DisclaimerGate } from './components/DisclaimerGate';
 import { FinishSetupPill } from './components/FinishSetupPill';
 import { FreshnessIndicator } from './components/FreshnessIndicator';
@@ -90,16 +90,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
   const isTrading = !credentials.isPending && !showsChecklist;
   const orderCount = openOrders.data?.length ?? 0;
   const ordersBadge =
-    orderCount > 0 ? (
-      <Chip
-        tab
-        tone="info"
-        className="num"
-        title={t('app.openOrders', { count: orderCount })}
-      >
-        {orderCount}
-      </Chip>
-    ) : undefined;
+    orderCount > 0 ? <CountBadge n={orderCount} tone="info" title={t('app.openOrders', { count: orderCount })} /> : undefined;
 
   const openSettings = useCallback(() => {
     setSettingsFocus(null);

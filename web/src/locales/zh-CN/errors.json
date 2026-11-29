@@ -240,6 +240,8 @@
   "haltRatioLow": "保证金率低于 103%，因此应用不会兑换。请补充保证金，然后点击恢复。",
   "haltFallbackCap": "本次运行已兑换 5 次后，可用保证金再次不足。两条腿都已对冲。请补充保证金，然后点击恢复。",
   "haltQuotesLow": "今天剩余的兑换报价不足以完成 {{base}} 第 1 片。{{base}} 没有平仓。请稍后点击恢复。",
+  "haltQuotesShort": "今天只剩 {{left}} 次兑换报价。下一个 {{base}} 分片需要 {{need}} 次。它没有平仓。请稍后点击恢复。",
+  "haltQuotesShortRetry": "今天只剩 {{left}} 次兑换报价。下一个 {{base}} 分片需要 {{need}} 次，其中 {{retries}} 次留给重开时 Gate 要求追加保证金的情况。它没有平仓。请稍后点击恢复。",
   "haltGapNoFit": "可用保证金和现金不足以平仓并重开 {{base}} 第 1 片。{{base}} 没有平仓。请补充保证金，然后点击恢复。",
   "haltGapGrew": "为支付兑换，{{base}} 第 1 片需平仓 {{now}} {{base}}，而不是计划的 {{planned}} {{base}}。{{base}} 没有平仓。请点击恢复以平仓 {{now}} {{base}}。",
   "haltMarginShort": "可用保证金不足以重开。请补充保证金，然后点击恢复。",
