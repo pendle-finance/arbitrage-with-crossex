@@ -2135,6 +2135,12 @@ export interface AssetViewResponse {
     coversFromSec: number;
     available: boolean;
   };
+  convertLoss?: {
+    lossUsd: number;
+    count: number;
+    coversFromSec: number;
+    available: boolean;
+  };
   warnings: string[];
 }
 

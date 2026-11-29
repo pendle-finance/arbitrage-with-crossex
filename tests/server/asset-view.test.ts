@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CoreError } from '../../src/core/errors';
 import { BOROS_LIVE_TTL_MS } from '../../src/server/routes/assetView';
 import { TtlCache } from '../../src/server/cache';
+import { INTEREST_PAGE_SIZE } from '../../src/server/interestLedger';
 import { marketAcc, raw } from '../helpers/boros-fixtures';
 import { borosStub } from '../helpers/boros-stub';
 import { HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
@@ -239,6 +240,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: withIds });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     const tick = (pid: string, usd: number, ageDays: number) => ({
       business_id: `${pid}_${ageDays}`,
       change: String(usd),
@@ -273,6 +275,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const light = await get(`/api/boros/margin/${ADDR}`);
     expect(light.statusCode).toBe(200);
@@ -294,6 +297,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     expect((await get(`/api/boros/margin/${ADDR}`)).statusCode).toBe(200);
     expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
@@ -311,6 +315,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
@@ -432,6 +437,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
@@ -469,6 +475,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
@@ -498,6 +505,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     // The rebate is offered only for the account this install is logged in AS.
     process.env.BOROS_ROOT_ADDRESS = ADDR;
     process.env.BOROS_AGENT_PRIVATE_KEY = AGENT_KEY;
@@ -537,6 +545,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     process.env.BOROS_ROOT_ADDRESS = ADDR;
     process.env.BOROS_AGENT_PRIVATE_KEY = AGENT_KEY;
 
@@ -559,6 +568,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     // Logged in as a DIFFERENT root than the one being viewed.
     process.env.BOROS_ROOT_ADDRESS = '0x0000000000000000000000000000000000000001';
     process.env.BOROS_AGENT_PRIVATE_KEY = AGENT_KEY;
@@ -575,6 +585,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     // Between the NOW−5d and NOW−4d closed rows, and after every fill.
     const since = NOW - 4 * DAY - DAY / 2;
@@ -663,6 +674,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}`);
     const { data } = res.json();
@@ -703,6 +715,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const { data } = (await get(`/api/asset-view/${ADDR}`)).json();
     const btc = data.assets.find((a: { base: string }) => a.base === 'BTC');
@@ -728,6 +741,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}`);
     const { data } = res.json();
@@ -736,6 +750,78 @@ describe('GET /api/asset-view/:address', () => {
     );
     expect(allSettle.reduce((s: number, v: number) => s + v, 0)).toBeCloseTo(160, 6);
     expect(data.warnings.join(' ')).toMatch(/no longer listed/);
+  });
+
+  it('sums the Convert loss of stable Convert fills inside the window, from $50 to $6M', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/account_book', { body: [] }).persist();
+    const fill = (symbol: string, side: string, qty: number, price: number, ageDays: number) => ({
+      symbol,
+      side,
+      qty: String(qty),
+      price: String(price),
+      fee: '0',
+      create_time: String((NOW - ageDays * DAY) * 1000),
+    });
+    mockGateGet('/history_trades', {
+      body: [
+        fill('HYPERLIQUID_CONVERT_USDC_USDT', 'SELL', 12_100, 0.99836, 1),
+        fill('LIGHTER_CONVERT_USDT_USDC', 'SELL', 50, 0.998, 1),
+        fill('HYPERLIQUID_CONVERT_USDC_USDT', 'SELL', 6_000_000, 0.9977, 1),
+        fill('LIGHTER_CONVERT_USDT_USDC', 'SELL', 1_000, 1.0005, 1),
+        fill('GATE_FUTURE_ETH_USDT', 'BUY', 10, 3_000, 1),
+        fill('LIGHTER_CONVERT_USDC_USDT', '', 10, 0.998, 1),
+        fill('HYPERLIQUID_CONVERT_USDC_USDT', 'SELL', 50_000, 0.99, 5),
+      ],
+    }).persist();
+
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 3 * DAY}`);
+    expect(res.statusCode).toBe(200);
+    const { convertLoss, warnings } = res.json().data;
+    expect(convertLoss.available).toBe(true);
+    expect(convertLoss.count).toBe(4);
+    expect(convertLoss.lossUsd).toBeCloseTo(19.844 + 0.1 + 13_800 - 0.5, 6);
+    expect(convertLoss.coversFromSec).toBe(0);
+    expect(warnings.join(' ')).toMatch(/Convert fills on LIGHTER_CONVERT_USDC_USDT could not be read/);
+  });
+
+  it('warns when the fill history hits its page cap before the start date', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/account_book', { body: [] }).persist();
+    const page = Array.from({ length: INTEREST_PAGE_SIZE }, () => ({
+      symbol: 'GATE_FUTURE_ETH_USDT',
+      side: 'BUY',
+      qty: '1',
+      price: '3000',
+      fee: '0',
+      create_time: String((NOW - DAY) * 1000),
+    }));
+    mockGateGet('/history_trades', { body: page }).persist();
+
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 3 * DAY}`);
+    const { convertLoss, warnings } = res.json().data;
+    expect(convertLoss.coversFromSec).toBe(NOW - DAY);
+    expect(warnings.join(' ')).toMatch(/Convert loss may be missing early Converts/);
+  });
+
+  it('reports the Convert loss unavailable, with a warning, when the fill history fails', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { status: 500, body: { label: 'INTERNAL' } });
+
+    const res = await get(`/api/asset-view/${ADDR}?since=0`);
+    expect(res.statusCode).toBe(200);
+    const { convertLoss, warnings } = res.json().data;
+    expect(convertLoss).toEqual({ lossUsd: 0, count: 0, coversFromSec: 0, available: false });
+    expect(warnings.join(' ')).toMatch(/Convert loss unavailable — the total PnL omits it/);
   });
 });
 
@@ -760,6 +846,7 @@ describe('what the asset view costs Boros in computing units', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
 

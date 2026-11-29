@@ -189,7 +189,9 @@ export function AssetsHome() {
   // total then differs from the cards' sum by exactly this line.
   const interestAvailable = data?.interest?.available === true;
   const interestUsd = interestAvailable ? data!.interest!.paidUsd : 0;
-  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd;
+  const convertAvailable = data?.convertLoss?.available === true;
+  const convertLossUsd = convertAvailable ? data!.convertLoss!.lossUsd : 0;
+  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd - convertLossUsd;
   const totalCapital = derived.reduce((s, a) => s + a.derived.totals.capitalUsd, 0);
   // Blended APR: Σpnl over Σ(capital · its own elapsed clock) — each asset
   // keeps its clock, so a young asset doesn't dilute an old one's rate.
@@ -207,7 +209,7 @@ export function AssetsHome() {
     },
     { pnl: 0, capYears: 0 },
   );
-  const blendedApr = aprAgg.capYears > 0 ? (aprAgg.pnl - interestUsd) / aprAgg.capYears : null;
+  const blendedApr = aprAgg.capYears > 0 ? (aprAgg.pnl - interestUsd - convertLossUsd) / aprAgg.capYears : null;
   const header = (
     <div className="mb-4 flex flex-wrap items-baseline gap-2">
       <h2
@@ -316,11 +318,14 @@ export function AssetsHome() {
         <div className="flex min-w-0 flex-col gap-2">
           <div
             className="tip-label w-fit text-[14px] font-normal leading-[16.94px] text-ink-300"
-            title={
+            title={[
               interestAvailable
                 ? t('assets.home.totalPnlTitleWithInterest')
-                : t('assets.home.totalPnlTitleNoInterest')
-            }
+                : t('assets.home.totalPnlTitleNoInterest'),
+              convertAvailable
+                ? t('assets.home.totalPnlTitleWithConvert')
+                : t('assets.home.totalPnlTitleNoConvert'),
+            ].join('\n')}
           >
             {t('assets.home.totalPnl')}
           </div>
@@ -349,6 +354,19 @@ export function AssetsHome() {
                 })()}
               >
                 {t('assets.home.afterInterest', { amount: fmtUsd(interestUsd) })}
+              </span>
+            )}
+            {convertAvailable && Math.abs(convertLossUsd) >= 0.005 && (
+              <span
+                className="tip-label num text-[14px] text-ink-300"
+                title={[
+                  `${t('assets.home.convertLoss')}\t${fmtUsd(convertLossUsd)}`,
+                  `${t('assets.home.convertCount')}\t${num(data.convertLoss!.count, 0)}`,
+                ].join('\n')}
+              >
+                {convertLossUsd > 0
+                  ? t('assets.home.afterConvertLoss', { amount: fmtUsd(convertLossUsd) })
+                  : t('assets.home.withConvertGain', { amount: fmtUsd(-convertLossUsd) })}
               </span>
             )}
           </div>
