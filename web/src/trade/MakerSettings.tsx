@@ -140,7 +140,11 @@ export function MakerSettings({
   onRepeg,
   marketSlippage,
   symbols = [],
+  price,
+  pinnedPrice = null,
 }: {
+  price?: ReactNode;
+  pinnedPrice?: string | null;
   legs: { name: string; side: Side }[] | null;
   symbols?: readonly string[];
   makerLeg: 'auto' | LegPick;
@@ -169,7 +173,9 @@ export function MakerSettings({
   const repegOnBp = !repegLocked ? repegBehindBp : null;
   const repegText = repegOnBp !== null ? pct(repegOnBp / 100) : t('pairTicket.makerSettings.repegOff');
   const summary = legs
-    ? t('pairTicket.makerSettings.foldValue', {
+    ? pinnedPrice
+      ? t('pairTicket.makerSettings.foldValuePinned', { leg: pickedLeg?.name ?? t('pairTicket.makerSettings.auto'), price: pinnedPrice, taker: takerText })
+      : t('pairTicket.makerSettings.foldValue', {
         leg: pickedLeg?.name ?? t('pairTicket.makerSettings.auto'),
         taker: takerText,
         repeg: repegText,
@@ -202,6 +208,25 @@ export function MakerSettings({
               })}
               {makerLeg === 'auto' && autoWhy && <span className="text-ink-400">{autoWhy}</span>}
             </SettingLabel>
+          </div>
+          <SegmentedToggle<LegPick | ''>
+            ariaLabel={t('pairTicket.makerSettings.makerLeg')}
+            fill
+            value={picked ?? ''}
+            onChange={(v) => {
+              if (v) onMakerLeg(v);
+            }}
+            options={legs.slice(0, 2).map((leg, i) => ({
+              value: i === 0 ? 'a' : 'b',
+              label: (
+                <>
+                  {leg.name}{' '}
+                  <span className={leg.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}>{t(sideKey(leg.side, false))}</span>
+                </>
+              ),
+            }))}
+          />
+          <div className="flex items-center gap-2">
             {makerLeg === 'auto' ? (
               <Chip sm tone="info" title={autoWhy}>
                 {t('pairTicket.makerSettings.auto')}
@@ -221,25 +246,10 @@ export function MakerSettings({
               </span>
             )}
           </div>
-          <SegmentedToggle<LegPick | ''>
-            ariaLabel={t('pairTicket.makerSettings.makerLeg')}
-            fill
-            value={picked ?? ''}
-            onChange={(v) => {
-              if (v) onMakerLeg(v);
-            }}
-            options={legs.slice(0, 2).map((leg, i) => ({
-              value: i === 0 ? 'a' : 'b',
-              label: (
-                <>
-                  {leg.name}{' '}
-                  <span className={leg.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}>{t(sideKey(leg.side, false))}</span>
-                </>
-              ),
-            }))}
-          />
         </div>
       )}
+
+      {price}
 
       <div className="flex flex-col gap-1.5">
         <SettingLabel label={t('pairTicket.makerSettings.takerAfter')}>

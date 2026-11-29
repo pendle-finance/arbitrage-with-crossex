@@ -256,6 +256,7 @@ interface RealizeTwap {
   plan: TwapPlan | null;
   refusal: TwapRefusal | null;
   price: number;
+  notionalUsd: number;
   legs: { symbol: string; slices: number; plan: TwapPlan | null }[];
   estimates: Record<RealizeExec, RealizeEstimate> | null;
 }
@@ -891,6 +892,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const orderLeg = (leg: RealizeLeg): OrderLeg => ({ symbol: leg.symbol, side: leg.side === 'LONG' ? 'SELL' : 'BUY' });
       const usd = legs.map((leg) => leg.qty * (markOf(leg.symbol) ?? 0));
       const lead = usd.indexOf(Math.max(...usd));
+      const notionalUsd = usd.reduce((total, value) => total + value, 0);
       const whole = await twapPlanFor([orderLeg(legs[lead])], qtyText(legs[lead].qty), input, fresh, markOf(legs[lead].symbol));
       const refusalOf = (result: TwapPlanResult): TwapRefusal | null => (result.ok ? null : result.refusal);
       const estimatesOf = (rows: RealizeTwap['legs']): RealizeTwap['estimates'] => {
@@ -901,14 +903,14 @@ export function rebalanceRoutes(deps: AppDeps) {
         const { plan: one } = whole.result;
         const refusal = refusalOf(whole.result);
         const rows = [{ symbol: legs[0].symbol, slices: one?.slices ?? 0, plan: one }];
-        return { plan: one, refusal, price: whole.price, legs: rows, estimates: one && !refusal ? estimatesOf(rows) : null };
+        return { plan: one, refusal, price: whole.price, notionalUsd, legs: rows, estimates: one && !refusal ? estimatesOf(rows) : null };
       }
       const shape = whole.result.plan;
       const shapeRefusal = refusalOf(whole.result);
-      if (!shape || (shapeRefusal && shapeRefusal.field !== 'sliceSize')) return { plan: null, refusal: shapeRefusal, price: whole.price, legs: [], estimates: null };
+      if (!shape || (shapeRefusal && shapeRefusal.field !== 'sliceSize')) return { plan: null, refusal: shapeRefusal, price: whole.price, notionalUsd, legs: [], estimates: null };
       if (legs.length > shape.slices) {
         const fix = { label: `Use ${legs.length} slices`, patch: { ...input, slices: legs.length } };
-        return { plan: null, refusal: { field: 'sliceSize', text: `Use at least ${legs.length} slices, one for each perp.`, fix }, price: whole.price, legs: [], estimates: null };
+        return { plan: null, refusal: { field: 'sliceSize', text: `Use at least ${legs.length} slices, one for each perp.`, fix }, price: whole.price, notionalUsd, legs: [], estimates: null };
       }
       const counts = splitSlices(shape.slices, usd).map((count) => Math.max(2, count));
       const split: SplitLeg[] = [];
@@ -925,7 +927,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const refusal: TwapRefusal | null = failed ? { ...failed, fix: splitFixOf(input, leadLeg, split, usd) ?? offFix } : null;
       const slices = rows.reduce((total, row) => total + row.slices, 0);
       const joined: TwapPlan = { ...shape, slices, durationSec: slices === shape.slices ? shape.durationSec : slices * shape.intervalSec };
-      return { plan: refusal ? null : joined, refusal, price: whole.price, legs: rows, estimates: refusal ? null : estimatesOf(rows) };
+      return { plan: refusal ? null : joined, refusal, price: whole.price, notionalUsd, legs: rows, estimates: refusal ? null : estimatesOf(rows) };
     };
 
     app.post('/rebalance/delever/plan', async (req, reply) => {

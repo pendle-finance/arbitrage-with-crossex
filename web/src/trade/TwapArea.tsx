@@ -5,24 +5,22 @@ import type { PriceImpactPreview, TwapDefault, TwapPlanPreview, TwapPlanView, Tw
 import { HoverCard } from '../components/HoverCard';
 import { Switch } from '../components/Switch';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtUsd, qtyGrouped } from '../lib/fmt';
+import { fmtPct, fmtUsd, qtyGrouped } from '../lib/fmt';
 import { parseSpan, spanText } from '../lib/span';
 import { sectionHeadClass } from './FoldRow';
-import { AffixedInput, type ExecMode } from './PairTicketBits';
+import type { ExecMode } from './PairTicketBits';
 import { ViolationList } from './previewBits';
 
 import type { TwapInput } from '../api/types';
 
 export type { TwapInput };
 
-type Box = 'durationSec' | 'intervalSec' | 'sliceQty';
-
-const BOXES: Box[] = ['durationSec', 'intervalSec', 'sliceQty'];
+type Box = 'durationSec' | 'slices';
 
 const BOX_OF_FIELD: Record<TwapRefusalView['field'], Box> = {
   duration: 'durationSec',
-  interval: 'intervalSec',
-  sliceSize: 'sliceQty',
+  interval: 'slices',
+  sliceSize: 'slices',
 };
 
 const EMPTY_PLAN: TwapPlanView = { slices: 0, sliceQty: '0', lastQty: '0', intervalSec: 0, durationSec: 0, takerAfterSec: 0 };
@@ -52,48 +50,42 @@ function atLot(text: string, coin: string, lot: string | undefined): string {
   });
 }
 
-const DEFAULT_INPUT: TwapInput = { durationSec: 3_600, intervalSec: 300 };
+const MIN_INTERVAL_SEC = 60;
 
-function parseQty(raw: string): string | null {
+const DEFAULT_INPUT: TwapInput = { durationSec: 3_600, slices: 12 };
+
+function slicesAt(durationSec: number, intervalSec: number): number {
+  return intervalSec > 0 ? Math.max(1, Math.floor(durationSec / intervalSec)) : 1;
+}
+
+function parseCount(raw: string): number | null {
   const text = raw.trim();
-  return /^\d*\.?\d+$/.test(text) && Number(text) > 0 ? text : null;
+  return /^\d+$/.test(text) && Number(text) > 0 ? Number(text) : null;
 }
 
 function isParsed(box: Box, raw: string): boolean {
-  return (box === 'sliceQty' ? parseQty(raw) : parseSpan(raw)) !== null;
-}
-
-function entryOf(box: Box, input: TwapInput): TwapInput {
-  if (box === 'durationSec') return { durationSec: input.durationSec };
-  if (box === 'intervalSec') return { intervalSec: input.intervalSec };
-  return { sliceQty: input.sliceQty };
+  return (box === 'slices' ? parseCount(raw) : parseSpan(raw)) !== null;
 }
 
 function typedEntry(box: Box, raw: string): TwapInput | null {
-  if (box === 'sliceQty') {
-    const qty = parseQty(raw);
-    return qty === null ? null : { sliceQty: qty };
+  if (box === 'slices') {
+    const count = parseCount(raw);
+    return count === null ? null : { slices: count };
   }
   const sec = parseSpan(raw);
-  if (sec === null) return null;
-  return box === 'durationSec' ? { durationSec: sec } : { intervalSec: sec };
+  return sec === null ? null : { durationSec: sec };
 }
 
-function nextInput(input: TwapInput, box: Box, own: TwapInput, recent: Box[], plan: TwapPlanView | null): TwapInput {
-  const kept = BOXES.filter((other) => other !== box && input[other] !== undefined).sort(
-    (a, b) => recent.indexOf(b) - recent.indexOf(a),
-  )[0];
-  if (kept) return { ...entryOf(kept, input), ...own };
-  if (input.slices !== undefined && box !== 'sliceQty') return { slices: input.slices, ...own };
-  if (box === 'durationSec') return { ...own, intervalSec: plan?.intervalSec ?? DEFAULT_INPUT.intervalSec };
-  return { ...own, durationSec: plan?.durationSec ?? DEFAULT_INPUT.durationSec };
+function patchOf(input: TwapInput, patch: TwapInput): TwapInput {
+  const durationSec = patch.durationSec ?? input.durationSec;
+  const slices =
+    patch.slices ??
+    (patch.intervalSec !== undefined && durationSec !== undefined ? slicesAt(durationSec, patch.intervalSec) : input.slices);
+  return { durationSec, slices };
 }
 
 function isComplete(input: TwapInput): boolean {
-  const has = (value: unknown): boolean => value !== undefined && value !== null;
-  if (has(input.durationSec)) return has(input.slices) || has(input.intervalSec) || has(input.sliceQty);
-  if (has(input.intervalSec)) return has(input.sliceQty) || has(input.slices);
-  return false;
+  return input.durationSec !== undefined && input.slices !== undefined;
 }
 
 type Suggested = { on: boolean; input: TwapInput };
@@ -134,24 +126,47 @@ export function useTwapDefault(twap: TwapInputState, value: TwapDefault | null |
   const { suggest } = twap;
   useEffect(() => {
     if (none) suggest(null);
-    else if (on !== undefined && durationSec !== undefined && intervalSec !== undefined) suggest({ on, input: { durationSec, intervalSec } });
+    else if (on !== undefined && durationSec !== undefined && intervalSec !== undefined) {
+      suggest({ on, input: { durationSec, slices: slicesAt(durationSec, intervalSec) } });
+    }
   }, [suggest, none, on, durationSec, intervalSec]);
   return landed && value === undefined && !twap.decided;
 }
 
-export function ImpactPair({ impact }: { impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> }) {
+function impactPct(ratio: number): string {
+  return ratio !== 0 && fmtPct(ratio, 3) === fmtPct(0, 3) ? '<0.001%' : fmtPct(ratio, 3);
+}
+
+function impactUsd(value: number): string {
+  return fmtUsd(value, Math.abs(value) < 100 ? 2 : 0);
+}
+
+export function ImpactRow({
+  impact,
+  notionalUsd,
+}: {
+  impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>;
+  notionalUsd?: number | null;
+}) {
   const { t } = useTranslation();
+  const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
+  const slicedPct = hasPct ? impactPct(impact.sliced / notionalUsd) : '';
+  const label = !hasPct
+    ? t('trade.twap.area.priceImpact')
+    : impact.whole === null
+      ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
+      : t('trade.twap.area.priceImpactPct', { from: impactPct(impact.whole / notionalUsd), to: slicedPct });
   return (
-    <span className="ml-auto flex items-center gap-1.5 text-[11px] text-ink-400">
-      <HoverCard label={t('trade.twap.area.priceImpact')} widthPx={260}>
+    <div className="flex items-center justify-between gap-2 text-[11px] text-ink-400">
+      <HoverCard label={label} widthPx={260}>
         {t('trade.twap.area.priceImpactTitle')}
-      </HoverCard>{' '}
-      <span className="num text-ink-200">
-        {impact.whole === null ? t('trade.twap.area.tooThin') : fmtUsd(impact.whole, 0)}
-      </span>{' '}
-      <ArrowRight size={12} aria-hidden />{' '}
-      <span className="num text-grass">{fmtUsd(impact.sliced, 0)}</span>
-    </span>
+      </HoverCard>
+      <span className="flex items-center gap-1.5">
+        <span className="num text-ink-200">{impact.whole === null ? t('trade.twap.area.tooThin') : impactUsd(impact.whole)}</span>
+        <ArrowRight size={12} aria-hidden />
+        <span className="num text-grass">{impactUsd(impact.sliced)}</span>
+      </span>
+    </div>
   );
 }
 
@@ -160,19 +175,34 @@ function RefusalLine({
   onFix,
   coin,
   lot,
+  durationSec,
 }: {
   refusal: TwapRefusalView;
   onFix: (patch: TwapInput) => void;
   coin: string;
   lot?: string;
+  durationSec: number | undefined;
 }) {
+  const { t } = useTranslation();
   const fix = refusal.fix;
+  const slicesFix = fix && refusal.field !== 'duration' && fix.patch.intervalSec !== undefined && fix.patch.durationSec !== undefined;
+  let text = atLot(localizeServerText(refusal.text), coin, lot);
+  const tooMany = /^([\d,]+) slices\. Max (\d+)/.exec(refusal.text);
+  if (refusal.field === 'interval') {
+    if (/^Interval at most /.test(refusal.text)) text = t('trade.twap.area.slicesMin');
+    else if (tooMany) text = t('trade.twap.area.slicesTooMany', { count: tooMany[1], max: tooMany[2] });
+    else if (/^Interval at least /.test(refusal.text)) {
+      text = t('trade.twap.area.slicesMax', { n: slicesAt(durationSec ?? 0, MIN_INTERVAL_SEC) });
+    }
+  }
   return (
     <div>
-      <ViolationList violations={[{ message: atLot(localizeServerText(refusal.text), coin, lot) }]} />
+      <ViolationList violations={[{ message: text }]} />
       {fix && (
         <button type="button" className="btn-link text-[11px]" onClick={() => onFix(fix.patch)}>
-          {atLot(localizeServerText(fix.label), coin, lot)}
+          {slicesFix
+            ? t('trade.twap.area.useSlices', { n: slicesAt(fix.patch.durationSec ?? 0, fix.patch.intervalSec ?? 0) })
+            : atLot(localizeServerText(fix.label), coin, lot)}
         </button>
       )}
     </div>
@@ -186,6 +216,7 @@ export function TwapArea({
   onInput,
   preview,
   impact,
+  notionalUsd,
   coin,
   lot,
   waiting = false,
@@ -196,21 +227,21 @@ export function TwapArea({
   onInput: (input: TwapInput) => void;
   preview: TwapPlanPreview | null;
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null;
+  notionalUsd?: number | null;
   coin: string;
   lot?: string;
   waiting?: boolean;
 }) {
   const { t } = useTranslation();
   const [drafts, setDrafts] = useState<Partial<Record<Box, string>>>({});
-  const [recent, setRecent] = useState<Box[]>([]);
   const plan = preview?.plan ?? null;
   const refusal = preview?.refusal ?? null;
 
   const shown = (box: Box): string => {
     const draft = drafts[box];
     if (draft !== undefined) return draft;
-    if (box === 'sliceQty') return input.sliceQty ?? plan?.sliceQty ?? '';
-    const sec = input[box] ?? plan?.[box];
+    if (box === 'slices') return String(input.slices ?? plan?.slices ?? '');
+    const sec = input.durationSec ?? plan?.durationSec;
     return sec === undefined ? '' : spanText(sec);
   };
 
@@ -224,8 +255,7 @@ export function TwapArea({
       }
       return;
     }
-    setRecent((current) => [...current.filter((other) => other !== box), box]);
-    onInput(nextInput(input, box, own, recent, plan));
+    onInput({ ...input, ...own });
   };
 
   const settle = (box: Box) =>
@@ -237,9 +267,8 @@ export function TwapArea({
 
   const applyFix = (patch: TwapInput) => {
     setDrafts({});
-    setRecent([]);
     if (Object.keys(patch).length === 0) onToggle(false);
-    else onInput(patch);
+    else onInput(patchOf(input, patch));
   };
 
   const isBad = (box: Box): boolean => {
@@ -248,29 +277,20 @@ export function TwapArea({
     return draft !== undefined && draft.trim() !== '' && !isParsed(box, draft);
   };
 
-  const field = (box: Box, label: string) => {
-    const isTyped = input[box] !== undefined;
-    const control = (
+  const field = (box: Box, label: string) => (
+    <label className="flex min-w-0 flex-col gap-1 text-[11px] text-ink-400">
+      {label}
       <input
         aria-label={label}
-        className={`input num ${box === 'sliceQty' ? 'pr-12' : ''} ${isTyped ? 'text-ink-50' : 'text-ink-400'} ${
-          isBad(box) ? '!border-rose-500/60' : ''
-        }`}
-        inputMode={box === 'sliceQty' ? 'decimal' : 'text'}
-        data-source={isTyped ? 'typed' : 'app'}
+        className={`input num text-ink-50 ${isBad(box) ? '!border-rose-500/60' : ''}`}
+        inputMode={box === 'slices' ? 'numeric' : 'text'}
         aria-invalid={isBad(box) || undefined}
         value={shown(box)}
         onChange={(e) => type(box, e.target.value)}
         onBlur={() => settle(box)}
       />
-    );
-    return (
-      <label className="flex min-w-0 flex-col gap-1 text-[11px] text-ink-400">
-        {label}
-        {box === 'sliceQty' ? <AffixedInput affix={coin}>{control}</AffixedInput> : control}
-      </label>
-    );
-  };
+    </label>
+  );
 
   return (
     <div className="flex flex-col rounded-md border border-ink-700">
@@ -278,28 +298,29 @@ export function TwapArea({
         <HoverCard underline={false} wrapsControl widthPx={260} label={<Switch on={on} onChange={onToggle} label={t('trade.twap.area.title')} heading />}>
           {t('trade.twap.area.hover')}
         </HoverCard>
-        {waiting ? (
-          <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>
-        ) : (
-          impact && <ImpactPair impact={impact} />
-        )}
+        {waiting && <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>}
       </div>
       {on && (
         <div className="flex flex-col gap-2.5 border-t border-ink-700 px-3 py-2.5">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {field('durationSec', t('trade.twap.area.duration'))}
-            {field('intervalSec', t('trade.twap.area.interval'))}
-            {field('sliceQty', t('trade.twap.area.sliceSize'))}
+            {field('slices', t('trade.twap.area.sliceCount'))}
           </div>
-          {refusal && <RefusalLine refusal={refusal} onFix={applyFix} coin={coin} lot={lot} />}
+          {refusal && <RefusalLine refusal={refusal} onFix={applyFix} coin={coin} lot={lot} durationSec={input.durationSec ?? plan?.durationSec} />}
           {!isComplete(input) && (
             <span className="text-[11px] text-ink-400">{t('trade.twap.area.needTwo')}</span>
           )}
+          {!waiting && impact && <ImpactRow impact={impact} notionalUsd={notionalUsd} />}
           {plan && !refusal && isComplete(input) && (
             <span className="num text-[11px] text-ink-300">
               {plan.lastQty === plan.sliceQty
-                ? t('trade.twap.area.slicesOnly', { n: plan.slices })
-                : t('trade.twap.area.slices', { n: plan.slices, qty: qtyGrouped(plan.lastQty), coin })}
+                ? t('trade.twap.area.result', { interval: spanText(plan.intervalSec), qty: qtyGrouped(plan.sliceQty), coin })
+                : t('trade.twap.area.resultLast', {
+                    interval: spanText(plan.intervalSec),
+                    qty: qtyGrouped(plan.sliceQty),
+                    last: qtyGrouped(plan.lastQty),
+                    coin,
+                  })}
             </span>
           )}
         </div>

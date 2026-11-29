@@ -117,7 +117,7 @@ export function MoveCashTab({
   const moves = movesOf(planSteps(plan));
   const fromPools = goal === 'custom' ? [customFrom] : unique(moves.map((move) => move.from));
   const toPools = goal === 'custom' ? [customTo] : unique(moves.map((move) => move.to));
-  const flow = flowOf(buckets, route, fromPools, toPools);
+  const flow = flowOf(buckets, route, toPools);
   const aboveMost = goal === 'custom' && plan.goal.kind === 'custom' && plan.customMaxUsd != null && plan.goal.amount > plan.customMaxUsd;
   const pricing = goal === 'custom' && !customPending && (acceptNext || !quotes(plan, typedMove));
   const stale = !pricing && isStale(accepted, plan, chosen);
@@ -147,8 +147,6 @@ export function MoveCashTab({
     { value: 'even' as const, label: t('accounts.moveCash.balancePositions'), disabled: view.plans.even.balanced, title: presetOffText('even', view.plans.even) },
     { value: 'custom' as const, label: t('accounts.moveCash.custom') },
   ];
-
-  const priced = !customPending && !pricing;
 
   let body: ReactNode;
   if (customPending) {
@@ -264,9 +262,10 @@ export function MoveCashTab({
       </div>
       <MoveCashWallets
         custom={goal === 'custom'}
-        flow={flow}
+        sent={fromPools}
+        arrives={toPools}
+        hasBorrow={flow.hasBorrow}
         pools={walletPools}
-        priced={priced}
         from={customFrom}
         to={customTo}
         text={customText}

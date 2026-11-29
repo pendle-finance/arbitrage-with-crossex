@@ -182,7 +182,7 @@ async function pickMarket(): Promise<void> {
 }
 
 async function openSlippage(): Promise<void> {
-  await userEvent.click(await screen.findByRole('button', { name: '0.5%' }));
+  await userEvent.click(await screen.findByTitle('Change max slippage'));
 }
 
 const qtysOf = (as: ActionInput[] | undefined) => as?.map((a) => (a.kind === 'close-position' ? a.qty : undefined));
@@ -402,8 +402,10 @@ describe('ClosePairForm: After card', () => {
       ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: '-1.89', upnl: '2' }],
     ]) as unknown as Map<string, CrossexPosition>;
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} />);
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    await waitFor(() => expect(within(cost).getAllByText('1.89 → 0 HYPE')).toHaveLength(2));
     const after = await screen.findByRole('region', { name: 'After' });
-    await waitFor(() => expect(within(after).getAllByText('1.89 HYPE → 0 HYPE')).toHaveLength(2));
+    expect(within(after).queryByText('1.89 → 0 HYPE')).toBeNull();
     expect(within(after).queryByText('Flat')).toBeNull();
     expect(within(after).queryByText('Both legs · before fees')).toBeNull();
     await userEvent.setup().hover(await within(after).findByText('Realized price PnL'));
@@ -467,8 +469,8 @@ describe('ClosePairForm: After card', () => {
     );
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
     fireEvent.change(screen.getByLabelText('Close size, applied to both legs'), { target: { value: '1' } });
-    const after = await screen.findByRole('region', { name: 'After' });
-    await waitFor(() => expect(within(after).getAllByText(/^1\.89 HYPE → 0\.89 HYPE$/)).toHaveLength(2), { timeout: 4000 });
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    await waitFor(() => expect(within(cost).getAllByText(/^1\.89 → 0\.89 HYPE$/)).toHaveLength(2), { timeout: 4000 });
     expect(screen.queryByText(/rounds down to its lot size/)).toBeNull();
   });
 });

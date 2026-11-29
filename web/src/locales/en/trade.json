@@ -236,26 +236,37 @@
     "favorable": "Favorable",
     "adverse": "Adverse"
   },
+  "closeBoros": {
+    "showSteps": "Show steps",
+    "markCol": "Mark"
+  },
   "twap": {
     "ownAccount": "This TWAP runs on this terminal's Gate account.",
     "area": {
       "title": "TWAP",
       "priceImpact": "Price impact",
+      "priceImpactOne": "Price impact ({{to}})",
+      "priceImpactPct": "Price impact ({{from}} → {{to}})",
       "priceImpactTitle": "Impact of the whole size at once, then the sum over all slices",
       "tooThin": "Book too thin to price",
       "readingBook": "Reading the order book… Turn TWAP on or off to go on.",
       "wholeRun": "total",
       "duration": "Duration",
-      "interval": "Interval",
-      "sliceSize": "Slice size",
       "slices": "Slices {{n}} · Last slice {{qty}} {{coin}}",
       "start": "Start TWAP",
       "useInterval": "Use {{value}} interval",
       "use": "Use {{value}}",
       "turnOff": "Turn TWAP off",
       "slicesOnly": "Slices {{n}}",
-      "needTwo": "Set two of duration, interval and slice size.",
-      "hover": "Splits the order into slices sent one interval apart."
+      "needTwo": "Set duration and slices.",
+      "hover": "Splits the order into slices sent one interval apart.",
+      "sliceCount": "Slices",
+      "result": "Every {{interval}} · {{qty}} {{coin}} a slice",
+      "resultLast": "Every {{interval}} · {{qty}} {{coin}} a slice · Last slice {{last}} {{coin}}",
+      "useSlices": "Use {{n}} slices",
+      "slicesMin": "At least 2 slices.",
+      "slicesMax": "At most {{n}} slices: interval at least 1m.",
+      "slicesTooMany": "{{count}} slices. Max {{max}}."
     },
     "server": {
       "sliceMin": "{{venue}} takes at least {{min}} {{coin}} ({{usd}}) a slice.",

@@ -4,6 +4,7 @@
  * PairTicket owns all state and the preview query. */
 import { useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { t as tr } from '../i18n';
 import type { BorosLegDirection, PreviewResult, SymbolRule } from '../api/types';
 import { Chip } from '../components/Chip';
 import { HoverCard } from '../components/HoverCard';
@@ -13,9 +14,9 @@ import { SpreadIcon, VenueIcon } from '../components/AssetIcon';
 import { OPPORTUNITIES_STORAGE_KEY, readJson } from '../lib/storage';
 import { bpsOf, fmtAge, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
-import { estFeeOf, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
+import { estFeeOf, legNotional, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
 import { fmtTradeCost } from './TicketEstimateBits';
-import { RotateCw } from 'lucide-react';
+import { Check, RotateCw, X } from 'lucide-react';
 
 export type ExecMode = 'market' | 'maker';
 
@@ -133,6 +134,95 @@ export function SummaryCard({
   );
 }
 
+export function CanFundCard({ ok, children }: { ok: boolean | null; children: ReactNode }) {
+  const { t } = useTranslation();
+  const title = t('pairTicket.bits.canFund');
+  return (
+    <section aria-label={title} className="card flex flex-col gap-2 px-3.5 py-3">
+      <span className="flex items-center gap-1.5">
+        <span className="text-[14px] font-semibold text-ink-50">{title}</span>
+        {ok === true && <Check role="img" aria-label={t('pairTicket.bits.canFundYes')} className="size-4 text-grass" />}
+        {ok === false && <X role="img" aria-label={t('pairTicket.bits.canFundNo')} className="size-4 text-amber-300" />}
+      </span>
+      {children}
+    </section>
+  );
+}
+
+export function perpFundVerdict(
+  margin: { required: number; gateRequired: number; confident: boolean } | null,
+  available: number,
+  settled: boolean,
+): boolean | null {
+  if (!settled || !margin || !margin.confident || !Number.isFinite(available)) return null;
+  return !(margin.gateRequired > 0 && margin.gateRequired > available);
+}
+
+export function PerpCanFundCard({
+  ok,
+  available,
+  required,
+  gateRequired,
+  requiredLabel,
+  requiredTitle,
+}: {
+  ok: boolean | null;
+  available: number | null;
+  required: number | null;
+  gateRequired: number | null;
+  requiredLabel: string;
+  requiredTitle?: string;
+}) {
+  const { t } = useTranslation();
+  const known = required !== null && gateRequired !== null;
+  const after = available !== null && known ? available - gateRequired : null;
+  return (
+    <CanFundCard ok={ok}>
+      <EstimateRow
+        label={requiredLabel}
+        title={requiredTitle}
+        value={known ? `≈ ${fmtUsd(required)}` : '—'}
+      />
+      {known && (
+        <EstimateRow
+          label={t('pairTicket.bits.marginReserve')}
+          title={t('pairTicket.bits.marginReserveHint')}
+          value={`≈ ${fmtUsd(gateRequired - required)}`}
+        />
+      )}
+      <EstimateRow
+        label={t('pairTicket.borosBits.availableMargin')}
+        value={
+          available !== null ? (
+            <>
+              {fmtUsd(available)}
+              {after !== null && (
+                <>
+                  <span className="mx-1 text-ink-600">→</span>
+                  <span className={after < 0 ? 'text-rose-300' : 'font-semibold'}>{fmtUsd(after)}</span>
+                </>
+              )}
+            </>
+          ) : (
+            '—'
+          )
+        }
+      />
+    </CanFundCard>
+  );
+}
+
+export function fillSlippageUsd(previews: readonly PreviewResult[] | undefined): string | null {
+  if (!previews || previews.length === 0) return null;
+  let sum = 0;
+  for (const p of previews) {
+    const notional = legNotional(p);
+    if (!p.fillEstimate || notional === null) return null;
+    sum += (Math.max(0, p.fillEstimate.slippagePct) / 100) * notional;
+  }
+  return fmtUsd(sum, sum < 100 ? 2 : 0);
+}
+
 /** The estimate card's frame: an "ESTIMATE" caption, the preview's age, and
  * whatever the caller puts in the top-right (the pair's Book toggle). */
 export function EstimateCard({
@@ -236,15 +326,16 @@ export function LegCard({
 }
 
 /**
- * The estimate card's slippage line: "Est. X / Max: Y" with the bound as a
- * button that reveals the tolerance editor (quick picks + a box). The same
- * shape on every close and ticket, whether the unit is % of price or APR.
+ * The estimate card's slippage line: "Name (Est X, Max Y)" on the left and the
+ * dollar cost as a button that reveals the tolerance editor.
  */
+export const slipCostText = (est: string | null, max: string | null): string | null =>
+  est === null ? null : max === null ? est : tr('pairTicket.bits.costWithMax', { est, max });
+
 export function SlippageCostHead({
   name,
   est,
   max,
-  unit,
   cost,
   onToggle,
   title,
@@ -252,7 +343,6 @@ export function SlippageCostHead({
   name: string;
   est: string | null;
   max: string;
-  unit?: string;
   cost: string | null;
   onToggle: () => void;
   title?: string;
@@ -261,12 +351,7 @@ export function SlippageCostHead({
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-[12px] text-ink-200">
-        <HoverCard label={name} widthPx={240}>
-          <span className="num flex flex-col gap-0.5">
-            <span>{t('pairTicket.bits.est')} {est ?? '—'}</span>
-            <span>{t('pairTicket.bits.max')} {max}{unit ? ` ${unit}` : ''}</span>
-          </span>
-        </HoverCard>
+        {t('pairTicket.bits.slipHead', { name, est: est ?? '—', max })}
       </span>
       <button
         type="button"
@@ -283,7 +368,6 @@ export function SlippageCostHead({
 export function SlippageLine({
   est,
   max,
-  unit,
   open,
   onToggle,
   value,
@@ -299,11 +383,9 @@ export function SlippageLine({
 }: {
   /** The estimated give-up, already formatted; null while unknown. */
   est: string | null;
-  cost?: string | null;
+  cost: string | null;
   /** The bound, already formatted (what the button shows). */
   max: string;
-  /** Trailing unit word after the bound, e.g. "APR"; omitted for % of price. */
-  unit?: string;
   open: boolean;
   onToggle: () => void;
   /** The editor's raw value (percent). */
@@ -322,28 +404,7 @@ export function SlippageLine({
   const name = label ?? t('pairTicket.bits.slippage');
   return (
     <div className="flex flex-col gap-1.5">
-      {cost !== undefined ? (
-        <SlippageCostHead name={name} est={est} max={max} unit={unit} cost={cost} onToggle={onToggle} />
-      ) : (
-        <div className="flex items-baseline justify-between gap-3">
-          <span className="text-[12px] text-ink-200" title={title}>
-            {name}
-          </span>
-          <span className="num text-[12px] text-ink-400">
-            {t('pairTicket.bits.est')} <span className="text-ink-50">{est ?? '—'}</span>
-            {' / '}{t('pairTicket.bits.max')}{' '}
-            <button
-              type="button"
-              className="text-link underline decoration-link/40 underline-offset-2 hover:text-ink-50"
-              title={t('pairTicket.bits.changeTolerance')}
-              onClick={onToggle}
-            >
-              {max}
-            </button>
-            {unit ? ` ${unit}` : ''}
-          </span>
-        </div>
-      )}
+      <SlippageCostHead name={name} est={est} max={max} cost={cost} onToggle={onToggle} title={title} />
       {open && (
         <div className="flex flex-col gap-1.5 rounded border border-ink-700 bg-ink-900/60 px-2.5 py-2">
           <span className="text-[10.5px] leading-relaxed text-ink-400">
@@ -517,11 +578,13 @@ function isMakerLeg(p: PreviewResult): boolean {
   return 'pairRole' in p.input && p.input.pairRole === 'maker';
 }
 
-function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests?: boolean }) {
+type LegRowInput = { side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests?: boolean; venue?: string; after?: string };
+
+function LegRow({ side, p, rests, venue: fallbackVenue, after }: LegRowInput) {
   const { t } = useTranslation();
-  if (!p) return null;
-  const isMaker = rests ?? isMakerLeg(p);
-  const venue = parseSymbol(p.symbol).exchange;
+  const venue = p ? parseSymbol(p.symbol).exchange : fallbackVenue;
+  if (venue === undefined) return null;
+  const isMaker = rests ?? (p ? isMakerLeg(p) : false);
   return (
     <>
       <tr className="border-t border-ink-800/80">
@@ -540,13 +603,13 @@ function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult |
           </span>
         </td>
         <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
-          {p.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p.price ? sigGrouped(p.price) : '—'}
+          {p?.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p?.price ? sigGrouped(p.price) : '—'}
         </td>
         <td className="num py-1.5 text-right text-[12px] text-ink-300">
-          {p.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker ? t('pairTicket.bits.rests') : '—'}
+          {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
         </td>
         <td className="num py-1.5 text-right text-[12px] text-ink-50">
-          {p.fees ? (
+          {p?.fees ? (
             <>
               {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
             </>
@@ -554,14 +617,15 @@ function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult |
             '—'
           )}
         </td>
+        {after !== undefined && <td className="num py-1.5 text-right text-[12px] text-ink-50">{after}</td>}
       </tr>
       {/* The walk ran past the book: the tail of the size was priced at the
           last level, so the avg price and the badge above are partly invented.
           Said inline, as the single ticket does — a tooltip is not a warning. */}
-      {p.fillEstimate?.partialDepth && (
+      {p?.fillEstimate?.partialDepth && (
         <tr>
-          <td colSpan={4} className="pb-1 text-[10.5px] text-amber-400">
-            {t('pairTicket.bits.partialDepth', { venue: parseSymbol(p.symbol).exchange })}
+          <td colSpan={after === undefined ? 4 : 5} className="pb-1 text-[10.5px] text-amber-400">
+            {t('pairTicket.bits.partialDepth', { venue })}
           </td>
         </tr>
       )}
@@ -569,8 +633,9 @@ function LegRow({ side, p, rests }: { side: 'LONG' | 'SHORT'; p: PreviewResult |
   );
 }
 
-export function LegTable({ rows }: { rows: { side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests?: boolean }[] }) {
+export function LegTable({ rows }: { rows: LegRowInput[] }) {
   const { t } = useTranslation();
+  const withAfter = rows.some((row) => row.after !== undefined);
   return (
     <table className="w-full text-xs">
       <thead>
@@ -579,11 +644,12 @@ export function LegTable({ rows }: { rows: { side: 'LONG' | 'SHORT'; p: PreviewR
           <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colPrice')}</th>
           <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colSlip')}</th>
           <th className="pb-1 text-right font-normal">{t('pairTicket.preview.estFee')}</th>
+          {withAfter && <th className="pb-1 text-right font-normal">{t('accounts.moveCash.after')}</th>}
         </tr>
       </thead>
       <tbody>
         {rows.map((row) => (
-          <LegRow key={row.side} side={row.side} p={row.p} rests={row.rests} />
+          <LegRow key={`${row.side}-${row.venue ?? row.p?.symbol ?? ''}`} {...row} />
         ))}
       </tbody>
     </table>
@@ -603,10 +669,12 @@ export function PairEstimate({
   legLong,
   legShort,
   leverage,
-  marginRequired,
+  canFund,
   twapOn = false,
   typedQty = null,
+  tradeCost,
 }: {
+  tradeCost: number | null;
   previews: PreviewResult[] | undefined;
   isError: boolean;
   error: unknown;
@@ -616,8 +684,7 @@ export function PairEstimate({
   legShort: PreviewResult | undefined;
   /** "10x long / 50x short" once both caps are known; null while loading. */
   leverage: string | null;
-  /** Total initial margin the two legs post, in USD; null while unknown. */
-  marginRequired: number | null;
+  canFund?: ReactNode;
   twapOn?: boolean;
   typedQty?: string | null;
 }) {
@@ -635,9 +702,6 @@ export function PairEstimate({
     return { exchange: prettyVenue(parseSymbol(leg.symbol).exchange), lot: leg.rule!.lotSize };
   }, [legLong, legShort]);
 
-  // What OPENING costs: the maker leg at its maker rate (POC) and the other
-  // at taker, or both taker. Closing is a separate trade with its own ticket.
-  const tradeCost = legLong?.fees && legShort?.fees ? estFeeOf(legLong) + estFeeOf(legShort) : null;
   const refPx = legLong?.refPrice?.value ?? legShort?.refPrice?.value;
   const spreadBps =
     legLong?.fillEstimate && legShort?.fillEstimate && refPx
@@ -701,16 +765,10 @@ export function PairEstimate({
             />
           )}
           <EstimateRow label={t('pairTicket.bits.leverage')} value={<LeverageValue text={leverage} />} />
-          <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-            <EstimateRow
-              label={t('pairTicket.bits.marginRequired')}
-              title={t('pairTicket.bits.marginRequiredHint')}
-              value={marginRequired !== null ? `≈ ${fmtUsd(marginRequired)}` : '—'}
-              strong
-            />
-          </div>
         </SummaryCard>
       )}
+
+      {previews && canFund}
 
       {previews && (
         <ViolationList

@@ -28,7 +28,7 @@ import { costOf, hasPlan, legCostsOf, netOf, sliceOf, twapQueryOf, type Cost, ty
 import { CloseMakerSettings, useCloseMaker, withMakerWait } from './closeMaker';
 import { useTwapTakerAfter } from '../trade/useTwapTakerAfter';
 import { TwapArea, useTwapDefault, useTwapInput } from '../trade/TwapArea';
-import { EstimateRow } from '../trade/PairTicketBits';
+import { CanFundCard, EstimateRow } from '../trade/PairTicketBits';
 
 type AmountPick = 'clear' | 'all' | 'custom';
 
@@ -173,6 +173,8 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const net = active && cost ? netOf(active, cost) : 0;
   const twapBlocked = twap.blockedBy(activeTwap);
   const wholeOption = options.find((o) => o.whole) ?? null;
+  const twapNotional =
+    twap.on && !pricing && active && activeTwap && activeTwap.notionalUsd > 0 ? activeTwap.notionalUsd * (exec === 'market' ? 2 : 1) : null;
   const wholeSlice = active ? sliceOf(options, shownSliceUsd, active.legs[0], true) : null;
   const impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null =
     twap.on && !twapBlocked && !pricing && active && active === pricedPlan && wholeOption && activeTwap?.estimates
@@ -212,6 +214,16 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const landed = converts.reduce((total, c) => total + c.amount - c.feeUsd, 0);
   const targetKey = poolKey(CONVERT_TO[tab.pool]);
   const target = landed > 0 ? view.buckets.find((b) => keyOf(b) === targetKey && b.borrow > 0) : undefined;
+  const settled = !pricing && !customQuery.isError && !(twap.on && twapBlocked);
+  const cashAfter = active && !refusal && settled ? cents(cashNow + net - landed) : null;
+  const canFundOk: boolean | null =
+    !active || !settled
+      ? null
+      : refusal
+        ? active.refused?.reason === 'no-margin'
+          ? false
+          : null
+        : true;
   const after: WalletChange[] = active
     ? [
         {
@@ -219,7 +231,6 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
           label: wallet,
           rows: [
             { label: t('accounts.realizeTab.realizedAfterCost'), before: null, after: net, unit: 'coin' },
-            { label: hoverCash(), before: cents(cashNow), after: cents(cashNow + net - landed), unit: 'coin' },
           ],
         },
         ...(target ? [{ key: targetKey, label: WALLET_LABEL[targetKey] ?? targetKey, rows: borrowRows(target, Math.max(0, target.borrow - landed), null) }] : []),
@@ -295,6 +306,20 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
         {sentence && <p className="num text-xs text-ink-300">{sentence}</p>}
       </div>
 
+      {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
+        <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderSec} whole={perMode(() => oneOrder)}>
+          <TwapArea on={twap.on} onToggle={twap.setOn} input={twap.input} onInput={twap.setInput} preview={activeTwap} impact={impact} notionalUsd={twapNotional} coin={twapCoin} />
+          {legSlices.length > 1 && (
+            <div className="flex flex-col gap-1.5 px-3">
+              {legSlices.map((row) => (
+                <EstimateRow key={row.key} label={row.label} value={<span className="num">{row.value}</span>} />
+              ))}
+            </div>
+          )}
+          {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={active?.legs.map((l) => l.symbol)} />}
+        </OrdersGroup>
+      )}
+
       {active && active.legs.length > 0 && (
         <PlanSteps
           label={t('accounts.realizeTab.closeReopen')}
@@ -302,26 +327,34 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
         />
       )}
 
-      {active && !refusal && <BigFirstSlice legs={active.legs} twap={activeTwap} never={never} />}
-
       {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
         <>
-          <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderSec} whole={perMode(() => oneOrder)}>
-              {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={active?.legs.map((l) => l.symbol)} />}
-              <TwapArea on={twap.on} onToggle={twap.setOn} input={twap.input} onInput={twap.setInput} preview={activeTwap} impact={impact} coin={twapCoin} />
-              {legSlices.length > 1 && (
-                <div className="flex flex-col gap-1.5 px-3">
-                  {legSlices.map((row) => (
-                    <EstimateRow key={row.key} label={row.label} value={<span className="num">{row.value}</span>} />
-                  ))}
-                </div>
-              )}
-          </OrdersGroup>
+          {!refusal && <BigFirstSlice legs={active.legs} twap={activeTwap} never={never} />}
 
           {rows.length > 0 && <TotalCost rows={rows} />}
 
           <RebalanceBeforeAfter rows={after} mode="after" />
         </>
+      )}
+
+      {active && active.legs.length > 0 && (
+        <CanFundCard ok={canFundOk}>
+          <EstimateRow
+            label={hoverCash()}
+            value={
+              <>
+                {num(cents(cashNow), 2)}
+                {cashAfter !== null && (
+                  <>
+                    <span className="mx-1 text-ink-600">→</span>
+                    <span className={cashAfter < 0 ? 'text-rose-300' : 'font-semibold'}>{num(cashAfter, 2)}</span>
+                  </>
+                )}{' '}
+                {poolCoin(tab.pool)}
+              </>
+            }
+          />
+        </CanFundCard>
       )}
 
       {refusal ? (

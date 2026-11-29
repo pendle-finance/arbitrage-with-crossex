@@ -572,6 +572,18 @@ describe('BorosPairTicket', () => {
     expect(netted).toHaveTextContent(/50,000/);
   });
 
+  it('Can it fund? shows on an open and hides in Reduce-only mode', async () => {
+    const user = userEvent.setup();
+    server.use(...handlers({}));
+    renderWithClient(<BorosPairTicket />);
+    await fillTicket(user);
+    expect(await screen.findByRole('region', { name: 'Can it fund?' })).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Reduce-only' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull());
+    await user.click(screen.getByRole('checkbox', { name: 'Reduce-only' }));
+    expect(await screen.findByRole('region', { name: 'Can it fund?' })).toBeInTheDocument();
+  });
+
   it('blocks confirm behind the acknowledgement, and retracts it when the trade changes', async () => {
     const user = userEvent.setup();
     server.use(

@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PreviewResult } from '../api/types';
-import { VenueIcon } from '../components/AssetIcon';
-import { Chip } from '../components/Chip';
 import { HoverCard } from '../components/HoverCard';
 import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
@@ -105,7 +103,14 @@ export function matchedCloseOf(
   };
 }
 
-export type CloseAfterRow = { symbol: string; venue: string; side: 'LONG' | 'SHORT'; before: string; after: string };
+export type CloseCostRow = {
+  symbol: string;
+  venue: string;
+  side: 'LONG' | 'SHORT';
+  p: PreviewResult | undefined;
+  rests: boolean;
+  size: { before: number; after: number } | null;
+};
 
 export function ClosePairCost({
   previews,
@@ -115,6 +120,7 @@ export function ClosePairCost({
   dataUpdatedAt,
   twapOn,
   rows,
+  coin,
   tradeCost,
   slippage,
 }: {
@@ -124,7 +130,8 @@ export function ClosePairCost({
   estimating: boolean;
   dataUpdatedAt: number;
   twapOn: boolean;
-  rows: Array<{ side: 'LONG' | 'SHORT'; p: PreviewResult | undefined; rests: boolean }>;
+  rows: CloseCostRow[];
+  coin: string;
   tradeCost: number | null;
   slippage: ReactNode;
 }) {
@@ -135,9 +142,16 @@ export function ClosePairCost({
       sub={twapOn ? t('trade.twap.area.wholeRun') : undefined}
       aside={<EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />}
     >
-      {previews && previews.length > 0 ? (
-        <LegTable rows={rows} />
-      ) : (
+      <LegTable
+        rows={rows.map((r) => ({
+          side: r.side,
+          p: r.p,
+          rests: r.rests,
+          venue: r.venue,
+          after: r.size ? `${qtyGrouped(r.size.before)} → ${qtyGrouped(r.size.after)} ${coin}` : '—',
+        }))}
+      />
+      {!(previews && previews.length > 0) && (
         <div className="text-[11px]">
           <PreviewFallback isError={isError} error={error} />
         </div>
@@ -150,35 +164,18 @@ export function ClosePairCost({
   );
 }
 
-function LegName({ side, venue }: { side: 'LONG' | 'SHORT'; venue: string }) {
-  const { t } = useTranslation();
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <Chip sm tone={side === 'LONG' ? 'green' : 'red'} className="font-semibold">
-        {t(side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
-      </Chip>
-      <VenueIcon venue={venue} size={16} />
-      {prettyVenue(venue)}
-    </span>
-  );
-}
-
 export type ClosePairLegPnl = { venue: string; side: 'LONG' | 'SHORT'; pnl: number | null };
 
 export function ClosePairAfter({
-  base,
   twapOn,
   totalPnl,
   legPnl,
-  rows,
   borosUnhedged,
   bookedBefore,
 }: {
-  base: string;
   twapOn: boolean;
   totalPnl: number | null;
   legPnl: ClosePairLegPnl[];
-  rows: CloseAfterRow[];
   borosUnhedged: { qty: number; coin: string } | null;
   bookedBefore: { usd: number; sinceSec: number; shared?: boolean } | null;
 }) {
@@ -219,25 +216,16 @@ export function ClosePairAfter({
         value={total !== null ? <SignedNumber value={total} format={(n) => fmtUsd(n)} /> : '—'}
         strong
       />
-      {(rows.length > 0 || borosUnhedged) && (
+      {borosUnhedged && (
         <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
-          {rows.map((r) => (
-            <EstimateRow
-              key={r.symbol}
-              label={<LegName side={r.side} venue={r.venue} />}
-              value={`${qtyGrouped(r.before)} ${base} → ${qtyGrouped(r.after)} ${base}`}
-            />
-          ))}
-          {borosUnhedged && (
-            <EstimateRow
-              label={t('accounts.closePair.after.boros')}
-              value={
-                <span className="text-amber-300">
-                  {t('accounts.closePair.after.borosUnhedged', { qty: qtyGrouped(borosUnhedged.qty), coin: borosUnhedged.coin })}
-                </span>
-              }
-            />
-          )}
+          <EstimateRow
+            label={t('accounts.closePair.after.boros')}
+            value={
+              <span className="text-amber-300">
+                {t('accounts.closePair.after.borosUnhedged', { qty: qtyGrouped(borosUnhedged.qty), coin: borosUnhedged.coin })}
+              </span>
+            }
+          />
         </div>
       )}
     </SummaryCard>

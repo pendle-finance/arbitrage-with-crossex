@@ -17,7 +17,7 @@ import { formatRestPrice } from '../lib/ticks';
 import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
-import { AffixedInput, EstimateAge, EstimateRow, LegTable, LeverageValue, SummaryCard, VenueSelect } from './PairTicketBits';
+import { AffixedInput, EstimateAge, EstimateRow, LegTable, LeverageValue, PerpCanFundCard, perpFundVerdict, SummaryCard, VenueSelect } from './PairTicketBits';
 import {
   estimateMargin,
   PREFLIGHT_MARGIN_BUFFER,
@@ -181,9 +181,12 @@ export function SingleTicket() {
         ? t('trade.single.maxUsd', { amount: fmtUsd(maxSize, 0) })
         : t('trade.single.maxBase', { amount: qtyGrouped(maxSize, 4), base: base ?? '' });
 
-  const marginRequired = preview.previews
-    ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode).required
+  const margin = preview.previews
+    ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode)
     : null;
+  const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
+  const canFundOk = perpFundVerdict(margin, available, quoteSettled);
+  const canFundShown = !(type === 'LIMIT' && reduceOnly) && !p?.reduceOnly;
 
   const resetCoin = () => {
     setUnitPinned(false);
@@ -224,6 +227,28 @@ export function SingleTicket() {
         venues={venueRules}
         loading={base !== null && venues.isPending}
       />
+
+      <SegmentedToggle<'MARKET' | 'LIMIT'>
+        ariaLabel={t('trade.single.orderType')}
+        fill
+        value={type}
+        onChange={setType}
+        options={[
+          { value: 'LIMIT', label: t('trade.single.limit') },
+          { value: 'MARKET', label: t('trade.single.market') },
+        ]}
+      />
+
+      <label className="flex items-center gap-2 text-[11.5px] text-ink-200">
+        <input
+          type="checkbox"
+          className="chk"
+          checked={reduceOnly && type === 'LIMIT'}
+          disabled={type !== 'LIMIT'}
+          onChange={(e) => setReduceOnly(e.target.checked)}
+        />
+        {t('trade.single.reduceOnly')}
+      </label>
 
       <div className="flex flex-col gap-1.5">
         <div className="flex items-baseline justify-between gap-2">
@@ -280,16 +305,18 @@ export function SingleTicket() {
         )}
       </div>
 
-      {!twapOn && (
-        <SegmentedToggle<'MARKET' | 'LIMIT'>
-          ariaLabel={t('trade.single.orderType')}
-          fill
-          value={type}
-          onChange={setType}
-          options={[
-            { value: 'LIMIT', label: t('trade.single.limit') },
-            { value: 'MARKET', label: t('trade.single.market') },
-          ]}
+      {type === 'LIMIT' && (
+        <TwapArea
+          on={twap.on}
+          onToggle={twap.setOn}
+          input={twap.input}
+          onInput={twap.setInput}
+          preview={twapPreview}
+          impact={impact}
+          notionalUsd={!estimating && !preview.isPlaceholderData && p && p.estNotional > 0 ? p.estNotional : null}
+          waiting={twapWait}
+          coin={base ?? ''}
+          lot={detail.data?.lotSize}
         />
       )}
 
@@ -309,22 +336,6 @@ export function SingleTicket() {
         />
       )}
 
-      {type === 'LIMIT' && (
-        <TwapArea
-          on={twap.on}
-          onToggle={twap.setOn}
-          input={twap.input}
-          onInput={twap.setInput}
-          preview={twapPreview}
-          impact={impact}
-          waiting={twapWait}
-          coin={base ?? ''}
-          lot={detail.data?.lotSize}
-        />
-      )}
-
-      {sliceMin && <p className="text-[11px] text-rose-400">{sliceMin}</p>}
-
       {type === 'LIMIT' && !twapOn && symbol && (
         <div className="flex flex-col gap-1.5">
           <LimitPriceBox
@@ -336,13 +347,6 @@ export function SingleTicket() {
           />
           <span className="text-[10.5px] text-ink-400">{t('trade.single.postOnlyNote')}</span>
         </div>
-      )}
-
-      {type === 'LIMIT' && (
-        <label className="flex items-center gap-2 text-[11.5px] text-ink-200">
-          <input type="checkbox" className="chk" checked={reduceOnly} onChange={(e) => setReduceOnly(e.target.checked)} />
-          {t('trade.single.reduceOnly')}
-        </label>
       )}
 
       {action && (
@@ -385,16 +389,19 @@ export function SingleTicket() {
                 label={t('trade.single.leverage')}
                 value={<LeverageValue text={levMax > 0 ? `${levMax}x` : symbol ? t('common.loading') : null} />}
               />
-              <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-                <EstimateRow
-                  label={t('common.margin')}
-                  title={t('trade.single.marginTitle')}
-                  value={marginRequired !== null ? `≈ ${fmtUsd(marginRequired)}` : '—'}
-                  strong
-                />
-              </div>
             </SummaryCard>
           )}
+          {p && canFundShown && (
+            <PerpCanFundCard
+              ok={canFundOk}
+              available={Number.isFinite(available) ? available : null}
+              required={margin && margin.confident && quoteSettled ? margin.required : null}
+              gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
+              requiredLabel={t('common.margin')}
+              requiredTitle={t('trade.single.marginTitle')}
+            />
+          )}
+          {sliceMin && <p className="text-[11px] text-rose-400">{sliceMin}</p>}
           {p && (
             <ViolationList violations={sliceMin ? p.violations.filter((v) => !/rounds down to zero/.test(v.message)) : p.violations} warnings={p.warnings} />
           )}

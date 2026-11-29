@@ -293,7 +293,7 @@ describe('no Review card on a single order', () => {
 describe('SingleTicket: the Estimate card', () => {
   const fees = { makerRate: 0.0002, takerRate: 0.0005, specialOverride: false, quote: 'USDT', est: { maker: 13.84, taker: 34.6 } };
 
-  it('limit: Cost holds the leg row as maker and the maker trade cost; After holds size, leverage and margin', async () => {
+  it('limit: Cost holds the leg row as maker and the maker trade cost; After holds size and leverage; Can it fund? holds margin', async () => {
     server.use(...baseHandlers(), ...btcSymbolHandlers(), bookHandler(), echoPreviewHandler({ overrides: { fees, qty: '1.5' } }));
     renderWithClient(<SingleTicket />);
     await pickBinanceBtc();
@@ -308,7 +308,8 @@ describe('SingleTicket: the Estimate card', () => {
     const after = screen.getByRole('region', { name: 'After' });
     expect(within(after).getByText('1.5 BTC')).toBeInTheDocument();
     expect(within(after).getByText('Leverage')).toBeInTheDocument();
-    expect(within(after).getByText('Margin')).toBeInTheDocument();
+    expect(within(after).queryByText('Margin')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Can it fund?' })).getByText('Margin')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
     expect(document.querySelector('[data-price-graph]')).toBeNull();
   });
@@ -431,14 +432,43 @@ describe('SingleTicket with TWAP', () => {
     expect(screen.queryByText('Maker settings')).toBeNull();
   });
 
-  it('twap on hides type and price', async () => {
+  it('twap on hides the price and leaves Market pickable', async () => {
     setup();
     await pickBinanceBtc();
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
 
-    expect(screen.queryByRole('radio', { name: 'Limit' })).toBeNull();
-    expect(screen.queryByRole('radio', { name: 'Market' })).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Limit' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: 'Market' })).toBeEnabled();
     expect(screen.queryByLabelText('Limit price')).toBeNull();
+  });
+
+  it('picking Market with TWAP on sends a market order and no TWAP', async () => {
+    const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
+    setup(bodies);
+    await pickBinanceBtc();
+    await userEvent.type(screen.getByLabelText('Size'), '100');
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    await waitFor(() => expect(bodies.some((b) => b.twap !== undefined)).toBe(true));
+
+    await marketMode();
+    expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
+    await waitFor(() => {
+      const last = bodies[bodies.length - 1];
+      expect(last.actions[0]?.kind).toBe('open-market');
+      expect(last.twap).toBeUndefined();
+    });
+    expect(await screen.findByRole('button', { name: /Execute now/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Start TWAP/ })).toBeNull();
+  });
+
+  it('Order type sits above Reduce-only and Size', async () => {
+    setup();
+    await pickBinanceBtc();
+    const type = screen.getByRole('radio', { name: 'Limit' });
+    const reduce = screen.getByRole('checkbox', { name: 'Reduce-only' });
+    const size = screen.getByLabelText('Size');
+    expect(type.compareDocumentPosition(reduce) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(type.compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('single fold row', async () => {
@@ -449,8 +479,8 @@ describe('SingleTicket with TWAP', () => {
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
     await userEvent.clear(screen.getByLabelText('Duration'));
     await userEvent.type(screen.getByLabelText('Duration'), '30m');
-    await userEvent.clear(screen.getByLabelText('Interval'));
-    await userEvent.type(screen.getByLabelText('Interval'), '2m 30s');
+    await userEvent.clear(screen.getByLabelText('Slices'));
+    await userEvent.type(screen.getByLabelText('Slices'), '12');
 
     expect(await screen.findByText('Taker 2m · re-peg 0.05%')).toBeInTheDocument();
     expect(screen.getByText('Maker settings')).toBeInTheDocument();
@@ -543,10 +573,11 @@ describe('SingleTicket TWAP under the venue minimum', () => {
     expect(screen.queryByText(/rounds down to zero/)).toBeNull();
   });
 
-  it('keeps Start TWAP off with a reason on screen when the slice size is empty', async () => {
+  it('keeps Start TWAP off with a reason on screen when the slice size rounds to zero', async () => {
     await open();
     await screen.findByText('Binance takes at least 0.001 BTC ($3) a slice.');
-    expect(screen.getByLabelText('Slice size')).toHaveValue('');
+    expect(screen.queryByLabelText('Slice size')).toBeNull();
+    expect(screen.queryByText(/a slice$/, { selector: 'span.num' })).toBeNull();
     expect(screen.getByRole('button', { name: /Start TWAP/ })).toBeDisabled();
   });
 

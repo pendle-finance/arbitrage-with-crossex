@@ -1,8 +1,8 @@
 {
   "spreadVenue": "Spread {{platform}}",
   "bars": {
-    "fixedFundingTitle": "固定资金费：Boros 结算 {{settle}}（已扣结算手续费）+ 永续资金费 {{funding}}，含持有中和已完成的仓位，合计 {{amount}}",
-    "fixedFunding": "固定资金费",
+    "fixedFundingTitle": "资金费：Boros 结算 {{settle}}（已扣结算手续费）+ 永续资金费 {{funding}}，含持有中和已完成的仓位，合计 {{amount}}",
+    "fixedFunding": "资金费",
     "tradeTitle": "Boros 交易盈亏（未扣交易手续费）{{amount}}",
     "trade": "Boros 交易",
     "tradeFeeTitle": "Boros 交易手续费 {{amount}}",
@@ -14,7 +14,7 @@
     "rebateTitle": "已到账的 Boros 结算手续费返佣 {{amount}}",
     "rebate": "结算返佣",
     "netTitle": "净盈亏 {{amount}}",
-    "caption": "固定资金费即锁定的利差。其后是 Boros 交易盈亏、交易手续费、永续手续费和永续价格盈亏。"
+    "caption": "资金费即 Boros 结算加永续资金费。其后是 Boros 交易盈亏、交易手续费、永续手续费和永续价格盈亏。"
   },
   "home": {
     "headingTitle": "所有仓位按标的资产分组。",
