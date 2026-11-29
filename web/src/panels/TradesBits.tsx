@@ -139,10 +139,10 @@ export function SubCell({ value, sub }: { value: ReactNode; sub: ReactNode }) {
   );
 }
 
-export function Amount({ value, coin, dp }: { value: number; coin: string; dp?: number }) {
+export function Amount({ value, coin }: { value: number; coin: string }) {
   return (
     <span className="num">
-      {num(value, dp ?? (isUsdCollateral(coin) ? 2 : 4))}
+      {num(value, isUsdCollateral(coin) ? 2 : 4)}
       <span className="ml-1 text-xs text-ink-500">{coin}</span>
     </span>
   );
@@ -186,7 +186,7 @@ function MarketCell({ row }: { row: TradeRow }) {
   );
 }
 
-export const feeDp = (usd: number): number => (Math.abs(usd) < 1 ? 4 : 2);
+const feeDp =(usd: number): number => (Math.abs(usd) < 1 ? 4 : 2);
 
 function FeeCell({ row }: { row: TradeRow }) {
   const { t } = useTranslation();
