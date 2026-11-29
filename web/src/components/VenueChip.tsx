@@ -49,7 +49,7 @@ export function VenueChip({ exchange, crossex }: { exchange: string; crossex?: b
 
 /** Venue chip + base coin (+ dim non-USDT quote) for a full CrossEx symbol. */
 export function SymbolCell({ symbol }: { symbol: string }) {
-  const { exchange, base, quote } = parseSymbol(symbol);
+  const { exchange, business, base, quote } = parseSymbol(symbol);
   return (
     <span className="inline-flex items-center gap-2">
       <VenueChip exchange={exchange} />
@@ -57,7 +57,7 @@ export function SymbolCell({ symbol }: { symbol: string }) {
         <TokenIcon symbol={base} size={14} />
         {base || symbol}
       </span>
-      {quote && quote !== 'USDT' && <span className="text-[10px] text-ink-400">{quote}</span>}
+      {quote && (quote !== 'USDT' || business !== 'FUTURE') && <span className="text-[10px] text-ink-400">{quote}</span>}
     </span>
   );
 }

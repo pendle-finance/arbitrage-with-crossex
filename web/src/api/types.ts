@@ -1082,6 +1082,20 @@ export interface Trade {
   /** Present when join=1 matched the order. */
   orderType?: string;
   orderTif?: string;
+  text?: string;
+  kind: MarketKind;
+  convert?: ConvertFill;
+}
+
+export type MarketKind = 'perp' | 'spot' | 'convert' | 'other';
+
+export interface ConvertFill {
+  from: string;
+  to: string;
+  sent: number;
+  received: number;
+  rate: number;
+  costUsd: number;
 }
 
 export interface TradesResponse {

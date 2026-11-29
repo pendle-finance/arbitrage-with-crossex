@@ -49,6 +49,7 @@ import {
 } from '../../core/boros/opportunities';
 import { normalizeVenue, type PerpPositionLike } from '../../core/boros/venue';
 import { isSupportedCoin, SUPPORTED_COINS } from '../../core/coins';
+import { convertFill } from '../../core/convert';
 import { classifyGateError, CoreError } from '../../core/errors';
 import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
@@ -411,14 +412,12 @@ async function fetchConvertLoss(
         const sec = t > 0 ? epochToSec(t) : 0;
         if (sec > 0) oldest = Math.min(oldest, sec);
         if (sec < sinceSec || String(r.symbol ?? '').toUpperCase() !== symbol) continue;
-        const qty = fin(r.qty);
-        const price = fin(r.price);
-        const side = String(r.side ?? '').toUpperCase();
-        if (!(qty > 0) || !(price > 0) || (side !== 'SELL' && side !== 'BUY')) {
+        const fill = convertFill(symbol, r.side, r.qty, r.price);
+        if (!fill) {
           skipped.add(symbol);
           continue;
         }
-        lossUsd += side === 'BUY' ? qty * price - qty : qty * (1 - price);
+        lossUsd += fill.costUsd;
         count += 1;
       }
       if (batch.length < PAGE_LIMIT) break;
