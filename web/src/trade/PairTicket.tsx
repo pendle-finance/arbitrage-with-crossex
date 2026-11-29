@@ -461,8 +461,25 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
         seconds={{ maker: twapOn ? (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
+        {mode === 'maker' && allowTwap && (
+          <TwapArea
+            on={twap.on}
+            onToggle={(on) => {
+              twap.setOn(on);
+              setPricePinned(false);
+            }}
+            input={twap.input}
+            onInput={twap.setInput}
+            preview={twapPreview}
+            impact={previewData?.priceImpact ?? null}
+            notionalUsd={twapNotional}
+            waiting={twapWait}
+            coin={base ?? ''}
+            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
+          />
+        )}
         {mode === 'maker' && !twapOn && makerSym && (
-          <>
+          <div className="flex flex-col gap-1.5 rounded-md border border-ink-700 px-3 py-2.5">
             <LimitPriceBox
               bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
               value={pinned ? makerPriceStr : null}
@@ -482,24 +499,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
                 {t('pairTicket.bits.bookUnavailable')}
               </span>
             )}
-          </>
-        )}
-        {mode === 'maker' && allowTwap && (
-          <TwapArea
-            on={twap.on}
-            onToggle={(on) => {
-              twap.setOn(on);
-              setPricePinned(false);
-            }}
-            input={twap.input}
-            onInput={twap.setInput}
-            preview={twapPreview}
-            impact={previewData?.priceImpact ?? null}
-            notionalUsd={twapNotional}
-            waiting={twapWait}
-            coin={base ?? ''}
-            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
-          />
+          </div>
         )}
         {mode === 'maker' && (
           <MakerSettings
