@@ -27,6 +27,7 @@ import { TwapArea, useTwapDefault, useTwapInput } from '../trade/TwapArea';
 import { usePreviewDebounced } from '../trade/usePreview';
 import { useTakerAfter, useTwapTakerAfter } from '../trade/useTwapTakerAfter';
 import { useTradeFlowOptional } from '../trade/TradeFlow';
+import type { PerpBookedBefore } from './assets/assetModel';
 
 /**
  * ⚠ The pair note (`accounts.closePair.pairNote`) is accurate for a PAIR,
@@ -81,7 +82,7 @@ export function ClosePairForm({
   livePositions?: Map<string, CrossexPosition>;
   allowTwap?: boolean;
   borosUnhedged?: { qty: number; coin: string } | null;
-  bookedBefore?: { usd: number; sinceSec: number; shared?: boolean } | null;
+  bookedBefore?: PerpBookedBefore | null;
   closed?: boolean;
   onSent?: () => void;
 }) {
@@ -162,19 +163,18 @@ export function ClosePairForm({
 
   /** The uPnL a leg's close realises: its slice of the position's uPnL,
    * scaled by the close qty the resolver stamped over what the venue holds. */
-  const realizedFor = (p: PreviewResult, i: number): number | null => {
-    const live = livePositions?.get(legs[i]?.symbol ?? '');
+  const realizedFor = (p: PreviewResult, i: number): { pnl: number; earlier: number | null } | null => {
+    const symbol = legs[i]?.symbol ?? '';
+    const live = livePositions?.get(symbol);
     if (!live) return null;
     const held = Math.abs(Number(live.positionQty));
     const closing = Number(p.qty);
     const frac = held > 0 && Number.isFinite(closing) ? Math.min(1, closing / held) : 1;
-    return Number(live.upnl) * frac;
+    const earlier = bookedBefore !== null ? (bookedBefore.bySymbol[symbol] ?? 0) * frac : null;
+    return { pnl: Number(live.upnl) * frac, earlier };
   };
   const previews = preview.previews;
   const realized = previews?.map(realizedFor) ?? [];
-  const totalPnl = realized.some((r) => r !== null)
-    ? realized.reduce<number>((s, r) => s + (r ?? 0), 0)
-    : null;
   // Which leg is the hedge (market IOC) vs the band-carrying first leg: see accounts.closePair.pairNote.
   const sideOf = (symbol: string): 'LONG' | 'SHORT' => {
     const live = livePositions?.get(symbol);
@@ -214,7 +214,8 @@ export function ClosePairForm({
   const legPnl = (previews ?? []).map((p, i) => ({
     venue: legs.find((l) => l.symbol === p.symbol)?.venue ?? legs[i]?.venue ?? '',
     side: sideOf(p.symbol),
-    pnl: realized[i] ?? null,
+    pnl: realized[i]?.pnl ?? null,
+    earlier: realized[i]?.earlier ?? null,
   }));
   const planQty = plan ? Number(plan.sliceQty) * (plan.slices - 1) + Number(plan.lastQty) : null;
   const legPrices = (previews ?? []).map((p) => p.refPrice?.value ?? p.closing?.mark ?? 0);
@@ -296,7 +297,7 @@ export function ClosePairForm({
         rows={costRows}
         coin={base}
         tradeCost={tradeCost}
-        pnl={<ClosePairPnl twapOn={twapOn} totalPnl={totalPnl} legPnl={legPnl} bookedBefore={bookedBefore} />}
+        pnl={<ClosePairPnl twapOn={twapOn} legPnl={legPnl} booked={bookedBefore} />}
         borosUnhedged={borosLeft}
         slippage={
           maker ? null : (

@@ -1,4 +1,10 @@
 {
+  "pager": {
+    "aria": "分页",
+    "range": "第 {{from}}–{{to}} 条，共 {{total}} 条",
+    "prev": "上一页",
+    "next": "下一页"
+  },
   "long": "多头",
   "short": "空头",
   "longUpper": "做多",

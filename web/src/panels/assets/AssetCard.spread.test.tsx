@@ -166,7 +166,7 @@ describe('AssetCard with a spread leg', () => {
 
   it('tab reads Pairs', () => {
     renderCard(book([spreadLeg]));
-    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs \(\d+\)$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs\s*\d+$/ })).toBeInTheDocument();
     expect(screen.queryByText(/4 Leg Pairs/)).toBeNull();
   });
 
@@ -283,7 +283,7 @@ describe('AssetCard with a spread leg', () => {
     renderCard({ ...book([spreadLeg]), perpOpen: [perp('HYPERLIQUID', 'SHORT', 0.555)] });
     await showBundles(user);
     expect(screen.getByRole('button', { name: /^Gate Perp leg missing 1 active$/ })).toBeInTheDocument();
-    expect(screen.getAllByRole('tab', { name: 'Funding Bundles (2)' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('tab', { name: /^Funding Bundles\s*2$/ }).length).toBeGreaterThan(0);
     expect(screen.queryByText('Closed funding bundles')).not.toBeInTheDocument();
   });
 
@@ -361,7 +361,7 @@ describe('AssetCard with a spread leg', () => {
       perpOpen: [perp('HYPERLIQUID', 'SHORT', 0.855), perp('GATE', 'LONG', 0.855)],
     };
     renderCard(g);
-    expect(screen.getByRole('tab', { name: 'Fixed Rate Pairs (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs\s*2$/ })).toBeInTheDocument();
     await showPairs(user);
     const rows = screen.getAllByRole('button', { name: /^Gate\s*LONG/ });
     expect(rows).toHaveLength(2);
