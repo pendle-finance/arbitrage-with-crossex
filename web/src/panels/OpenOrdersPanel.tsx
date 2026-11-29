@@ -11,8 +11,7 @@ import { TableSkeleton } from '../components/Skeleton';
 import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { SideChip, SymbolCell } from '../components/VenueChip';
-import { t } from '../i18n';
-import { fmtAge, sig, toDate } from '../lib/fmt';
+import { fmtAge, orderTypeLabel, sig, toDate } from '../lib/fmt';
 import { Hourglass } from 'lucide-react';
 
 /** DEFENSIVE state → tone map. Gate's order-state enum is undocumented: match
@@ -26,20 +25,6 @@ function stateTone(state: string): ChipTone {
   if (s === 'cancelled' || s === 'canceled') return 'neutral';
   if (s === 'rejected') return 'red';
   return 'neutral';
-}
-
-/** POC → "Post-only"; otherwise "LMT GTC" / "MKT" style. */
-function typeLabel(o: OpenOrder): string {
-  const type = (o.type ?? '').toUpperCase();
-  const tif = (o.timeInForce ?? '').toUpperCase();
-  if (tif === 'POC') return t('opportunities.orders.postOnly');
-  const base =
-    type === 'LIMIT'
-      ? t('opportunities.trades.typeLimit')
-      : type === 'MARKET'
-        ? t('opportunities.trades.typeMarket')
-        : type || '—';
-  return tif && type !== 'MARKET' ? `${base} ${tif}` : base;
 }
 
 function FillProgress({ o }: { o: OpenOrder }) {
@@ -109,7 +94,7 @@ export function OpenOrdersPanel() {
       header: t('opportunities.trades.type'),
       render: (o) => (
         <span className="inline-flex items-center gap-1.5">
-          <Chip sm className="num">{typeLabel(o)}</Chip>
+          <Chip sm className="num">{orderTypeLabel(o.type ?? '', o.timeInForce ?? '')}</Chip>
           {o.reduceOnly && <Chip sm title={t('opportunities.orders.reduceOnly')}>{t('opportunities.orders.reduceOnlyShort')}</Chip>}
         </span>
       ),

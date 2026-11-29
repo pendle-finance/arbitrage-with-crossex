@@ -91,6 +91,15 @@ export function prettyVenue(v: string): string {
   return v.length <= 3 ? v : v.charAt(0).toUpperCase() + v.slice(1).toLowerCase();
 }
 
+export function orderTypeLabel(type: string, tif: string): string {
+  const kind = type.toUpperCase();
+  const force = tif.toUpperCase();
+  if (force === 'POC') return t('opportunities.orders.postOnly');
+  if (kind === 'MARKET') return t('opportunities.trades.typeMarket');
+  const base = kind === 'LIMIT' ? t('opportunities.trades.typeLimit') : kind || '—';
+  return force ? `${base} ${force}` : base;
+}
+
 export const WALLET_SHORT: Readonly<Record<string, string>> = {
   'USDT/CROSSEX': 'CrossEx',
   'USDC/HYPERLIQUID': 'Hyperliquid',
