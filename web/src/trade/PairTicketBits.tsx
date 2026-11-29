@@ -316,7 +316,6 @@ export function PerpCanFundCard({
 }) {
   const { t } = useTranslation();
   const known = required !== null && gateRequired !== null;
-  const after = available !== null && known ? available - gateRequired : null;
   const short =
     known && available !== null ? [{ account, required: gateRequired, available, coin: null, usdPerCoin: null }] : null;
   return (
@@ -335,17 +334,7 @@ export function PerpCanFundCard({
       )}
       <EstimateRow
         label={t('pairTicket.borosBits.availableMargin')}
-        value={
-          available !== null ? (
-            after !== null ? (
-              <BeforeAfter before={fmtUsd(available)} after={fmtUsd(after)} tone={after < 0 ? 'text-guava' : 'font-semibold'} />
-            ) : (
-              fmtUsd(available)
-            )
-          ) : (
-            '—'
-          )
-        }
+        value={available !== null ? fmtUsd(available) : '—'}
       />
     </CanFundCard>
   );

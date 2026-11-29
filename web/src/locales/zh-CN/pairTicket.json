@@ -23,7 +23,6 @@
   },
   "bits": {
     "canFund": "保证金够吗？",
-    "canFundYes": "保证金充足",
     "canFundNo": "保证金不足",
     "bookUnavailable": "≈ 估算（订单簿不可用）",
     "bookUnavailableHint": "订单簿不可用。价格为跨交易所中间价估算，执行前请核对。",

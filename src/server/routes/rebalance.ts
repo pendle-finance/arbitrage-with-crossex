@@ -855,13 +855,18 @@ export function rebalanceRoutes(deps: AppDeps) {
       const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
       const twapOf = (plan: RealizePlan | null) => (twapInput ? realizeTwapOf(plan, perps, books, twapInput, false).catch(() => null) : null);
       const realizeTwap = twapInput && realize ? { clearDebt: await twapOf(realize.clearDebt), all: await twapOf(realize.all), custom: await twapOf(realize.custom) } : null;
-      const impactOf = (key: 'clearDebt' | 'all' | 'custom'): Promise<RealizeTwap | null> => {
-        const span = close.exec && realize ? realize.twapDefault[key][close.exec] : undefined;
-        const input = span ? { durationSec: span.durationSec, slices: Math.max(1, Math.floor(span.durationSec / span.intervalSec)) } : TWAP_DEFAULT_INPUT;
-        return realizeTwapOf(realize?.[key] ?? null, perps, books, input, false).catch(() => null);
+      const impactOf = (key: 'clearDebt' | 'all' | 'custom', exec: RealizeExec, view: NonNullable<typeof realize>): Promise<RealizeTwap | null> => {
+        const span = view.twapDefault[key][exec];
+        const input = { durationSec: span.durationSec, slices: Math.max(1, Math.floor(span.durationSec / span.intervalSec)) };
+        return realizeTwapOf(view[key], perps, books, input, false).catch(() => null);
       };
+      const exec = close.exec;
       const realizeImpact =
-        !twapInput && realizePool !== undefined && realize ? { clearDebt: await impactOf('clearDebt'), all: await impactOf('all'), custom: await impactOf('custom') } : null;
+        !twapInput && realizePool !== undefined && exec !== undefined && realize
+          ? await Promise.all([impactOf('clearDebt', exec, realize), impactOf('all', exec, realize), impactOf('custom', exec, realize)]).then(
+              ([clearDebt, all, custom]) => ({ clearDebt, all, custom }),
+            )
+          : null;
       const job = jobs?.read() ?? null;
       const twapView = job && jobs && (job.kind === 'twap' || isSlicedTwap(job)) ? await twapViewFor(jobs, job) : {};
       return reply.ok(

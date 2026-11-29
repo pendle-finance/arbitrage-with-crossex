@@ -938,13 +938,16 @@ describe('POST /api/rebalance with a close and reopen', () => {
     mockAccount(ownerAccount());
     const h = boot();
 
-    const res = await h.get('/api/rebalance?realizePool=HYPERLIQUID');
+    const res = await h.get('/api/rebalance?realizePool=HYPERLIQUID&realizeExec=maker');
 
     expect(res.statusCode, res.body).toBe(200);
     const { realize, realizeTwap, realizeImpact } = res.json().data;
     expect(realizeTwap).toBeNull();
     const impact = realizeImpact.clearDebt;
+    const span = realize.twapDefault.clearDebt.maker;
+    expect(impact.plan.slices).toBe(Math.max(1, Math.floor(span.durationSec / span.intervalSec)));
     expect(impact.plan.slices).toBeGreaterThan(1);
+    expect((await h.get('/api/rebalance?realizePool=HYPERLIQUID')).json().data.realizeImpact).toBeNull();
     for (const exec of ['maker', 'market'] as const) {
       expect(impact.estimates[exec].impactUsd).toBeLessThanOrEqual(realize.clearDebt.estimates[exec].impactUsd + 1e-9);
     }

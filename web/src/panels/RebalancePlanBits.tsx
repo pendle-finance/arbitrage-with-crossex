@@ -132,7 +132,7 @@ export function StepsFold({
   const toggle = onToggle ?? (() => setOwn((v) => !v));
   const limit = open ? null : 0;
   const shown = rows ? shownSteps(rows, limit).length > 0 : open;
-  const right = rows ? t('accounts.rebalanceModal.time') : head;
+  const right = head !== undefined ? head : rows ? t('accounts.rebalanceModal.time') : null;
   return (
     <div className="flex flex-col gap-1.5">
       <div className={`flex items-center justify-between gap-3 pr-3 ${microLabelClass}`}>

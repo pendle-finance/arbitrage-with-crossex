@@ -23,7 +23,6 @@
   },
   "bits": {
     "canFund": "Can it fund?",
-    "canFundYes": "Enough margin",
     "canFundNo": "Not enough margin",
     "bookUnavailable": "≈ est. (book unavailable)",
     "bookUnavailableHint": "Order book unavailable. The price is a cross-venue mid estimate — verify before executing.",

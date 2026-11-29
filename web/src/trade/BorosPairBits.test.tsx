@@ -113,9 +113,9 @@ describe('AvailableMarginLines / SuggestedTopUpLines', () => {
     expect(screen.getByText('Suggested top-up amount').parentElement!.textContent).toMatch(/\+3\.25 ETH/);
   });
 
-  it('a short open shows the margin available now, no arrow, and no suggested top-up beside the shortfall', () => {
+  it('a short open shows the margin available now, no arrow, and the suggested top-up only when it is larger than the shortfall', () => {
     const funding = [{ ...cross, availableBefore: 0.205284, availableAfter: -0.075725 }];
-    render(
+    const { unmount } = render(
       <>
         <AvailableMarginLines sim={sim} funding={funding} nameOf={nameOf} fallback={null} unit="ETH" />
         <SuggestedTopUpLines sim={sim} funding={funding} nameOf={nameOf} />
@@ -124,6 +124,9 @@ describe('AvailableMarginLines / SuggestedTopUpLines', () => {
     const row = screen.getByText('Available margin').closest('.justify-between')!.textContent!;
     expect(row).toMatch(/0\.205284 ETH$/);
     expect(row).not.toContain('→');
+    expect(screen.getByText('Suggested top-up amount')).toBeInTheDocument();
+    unmount();
+    render(<SuggestedTopUpLines sim={sim} funding={[{ ...funding[0], suggestedTopUp: 0.075725 }]} nameOf={nameOf} />);
     expect(screen.queryByText('Suggested top-up amount')).toBeNull();
   });
 

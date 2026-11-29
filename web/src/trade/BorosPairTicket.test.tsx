@@ -604,7 +604,7 @@ describe('BorosPairTicket', () => {
     expect(card).toHaveTextContent(/Available margin\s*1,000 USDT/);
     expect(card).not.toHaveTextContent('→');
     expect(within(card).getByRole('img', { name: /./ })).toHaveClass('text-guava');
-    expect(screen.getByRole('region', { name: 'After' })).not.toHaveTextContent(/Suggested top-up/);
+    expect(screen.getByRole('region', { name: 'After' })).toHaveTextContent(/Suggested top-up amount\s*\+500/);
   });
 
   it('blocks confirm behind the acknowledgement, and retracts it when the trade changes', async () => {

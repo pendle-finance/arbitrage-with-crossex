@@ -542,7 +542,7 @@ export function CloseBorosForm({
       coin: l.base,
       text: (
         <span className="inline-flex max-w-full items-center gap-1.5">
-          <span className="font-semibold text-ink-50">{t('common.close')}</span>
+          <span className="font-semibold text-ink-50">{t('common.closePosition')}</span>
           <span className="num shrink-0 text-ink-50">{anySizeInvalid ? '—' : `${sigGrouped(sizeOf(l))} ${l.collateral ?? ''}`}</span>
           <VenueName venue={l.venue} spreadVenues={venues} name={venueLabel(l)} />
           <Chip sm tone={l.side === 'LONG' ? 'green' : 'red'} className="font-semibold">
@@ -553,7 +553,13 @@ export function CloseBorosForm({
       ),
       sub: null,
       right: mark,
-      state: done.some((d) => d.marketId === l.marketId) ? 'done' : busy && pending.includes(l) ? 'running' : 'pending',
+      state: done.some((d) => d.marketId === l.marketId)
+        ? 'done'
+        : failed.some((x) => x.marketId === l.marketId)
+          ? 'stopped'
+          : busy && pending.includes(l)
+            ? 'running'
+            : 'pending',
       progress: null,
     };
   });
@@ -624,7 +630,7 @@ export function CloseBorosForm({
         )}
       </CloseSizePresets>
 
-      <StepsFold rows={stepRows} />
+      <StepsFold rows={stepRows} head={null} />
 
       <SummaryCard
         title={t('accounts.moveCash.cost')}

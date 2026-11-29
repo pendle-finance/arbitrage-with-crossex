@@ -70,7 +70,6 @@ import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
 import { aprCost, AvailableMarginLines, BlockerList, borosFundShort, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
 import { CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
-import { StepList } from '../RebalanceBits';
 import { StepsFold } from '../RebalancePlanBits';
 import { StopBox } from '../RebalanceJobBits';
 import { ResultBox } from '../../components/ResultBox';
@@ -1685,9 +1684,9 @@ interface RollBatch {
 
 function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string; busy: boolean }) {
   return (
-    <StepsFold head={t('accounts.moveCash.cost')}>
-      <StepList
-        rows={batches.map((b) => ({
+    <StepsFold
+      head={t('accounts.moveCash.cost')}
+      rows={batches.map((b) => ({
         key: b.key,
         coin,
         text: (
@@ -1705,8 +1704,7 @@ function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string
         state: busy ? 'running' : 'pending',
         progress: null,
       }))}
-      />
-    </StepsFold>
+    />
   );
 }
 
@@ -2401,10 +2399,6 @@ function RollReview({
   // between the closes and the opens, which is what the opens were judged on.
   const availableAfterExit = margin?.availableAfterExit ?? null;
   const marginShort = margin?.shortfall ?? 0;
-  const openFees =
-    availableAfter === null && marginShort > 0 && entrySim
-      ? entrySim.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0)
-      : null;
   /** Deposit the new legs still need for the suggested liquidation rate,
    * after the margin the roll leaves free; null on an older server. */
   const suggestedTopUp = margin?.suggestedTopUp ?? null;
@@ -2558,13 +2552,10 @@ function RollReview({
   const canFund: boolean | null = fundWaiting ? null : fundShort ? false : availableAfter === null || margin === null ? null : true;
   const fundGap = Math.max(marginShort, availableAfter !== null && availableAfter < 0 ? -availableAfter : 0);
   const fundFrom = availableBefore ?? availableAfterExit;
-  const isolatedShort = roll.data?.gate.blockers.find((b) => b.code === 'isolated-short-margin' && b.marketId !== undefined);
-  const isolatedName = isolatedShort ? allMarkets.find((m) => m.marketId === isolatedShort.marketId)?.name : undefined;
-  const fundAccount = isolatedName
-    ? t('assetCard.liq.isolatedAccount', { market: isolatedName })
-    : t('assetCard.liq.crossAccount', { coin: collateral });
   const rollShort: FundShort[] | null =
-    fundGap > 0 && fundFrom !== null ? [{ account: fundAccount, required: fundFrom + fundGap, available: fundFrom, ...price }] : null;
+    fundGap > 0 && fundFrom !== null
+      ? [{ account: t('pairTicket.borosBits.crossAccount'), required: fundFrom + fundGap, available: fundFrom, ...price }]
+      : null;
   const batches: RollBatch[] = [
     {
       key: 'exit',
@@ -2631,7 +2622,7 @@ function RollReview({
 
       <CanFundCard ok={canFund} short={rollShort}>
         <div className="flex flex-col gap-1.5">
-          <MarginNeedRows need={marginNeed} fees={openFees} price={price} blank={blank} />
+          <MarginNeedRows need={marginNeed} fees={null} price={price} blank={blank} />
           <EstimateRow
             label={t('pairTicket.borosBits.availableMargin')}
             value={fundFrom !== null ? fundAmountText(fundFrom, price) : blank}

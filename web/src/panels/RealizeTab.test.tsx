@@ -321,6 +321,16 @@ describe('RealizeTab amounts', () => {
     expect(within(card).queryByText(/→/)).toBeNull();
   });
 
+  it('a realize short of margin shows the top-up while TWAP is on by default and the refused plan has no TWAP', async () => {
+    const view = rebalanceViews.ownerAccount;
+    const realize = view.realize!;
+    const twapOn = { clearDebt: { ...realize.twapDefault.clearDebt, on: true }, all: { ...realize.twapDefault.all, on: true }, custom: { ...realize.twapDefault.custom, on: true } };
+    renderCustom({ ...view, realize: { ...realize, twapDefault: twapOn } }, refusedFor(1500, 380));
+    await typeCustom('5000');
+    const card = await screen.findByRole('region', { name: 'Can it fund?' });
+    expect(within(card).getByText('Top up').parentElement!.parentElement!).toHaveTextContent(`${fmtUsd(1120)} · USDT · CrossEx`);
+  });
+
   it('a margin refusal with no shortfall read shows no Can it fund?, and the card hides while the Custom quote fails', async () => {
     const short = refusedFor(62.5, 12.25);
     let known = false;

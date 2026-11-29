@@ -31,7 +31,7 @@
     "thinBookWhy": "Boros 订单簿深度不足，无法锁定此规模。",
     "chipThin": "深度不足",
     "chipCosts": "成本不全",
-    "chipCostsTitle": "部分永续成本未知，净利润不完整。",
+    "chipCostsTitle": "部分永续成本未知，盈亏不完整。",
     "chipNoSymbol": "无 CrossEx 永续 · {{venue}}",
     "chipNoSymbolTitle": "{{venue}} 在 CrossEx 上没有 {{base}} 永续合约，该腿不会预填",
     "capitalWhy": "本金未知：缺少利率、保证金参数或最大杠杆。",

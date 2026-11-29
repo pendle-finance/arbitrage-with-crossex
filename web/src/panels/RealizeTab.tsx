@@ -211,8 +211,7 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const landed = converts.reduce((total, c) => total + c.amount - c.feeUsd, 0);
   const targetKey = poolKey(CONVERT_TO[tab.pool]);
   const target = landed > 0 ? view.buckets.find((b) => keyOf(b) === targetKey && b.borrow > 0) : undefined;
-  const settled = !pricing && !customQuery.isError && !(twap.on && twapBlocked);
-  const marginShort = active && settled && active.refused?.reason === 'no-margin' ? (active.refused.margin ?? null) : null;
+  const marginShort = active && !pricing && !customQuery.isError && active.refused?.reason === 'no-margin' ? (active.refused.margin ?? null) : null;
   const fundShort: FundShort[] | null = marginShort
     ? [{ account: WALLET_LABEL['USDT/CROSSEX'], required: marginShort.requiredUsd, available: marginShort.availableUsd, coin: null, usdPerCoin: null }]
     : null;

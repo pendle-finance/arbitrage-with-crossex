@@ -927,16 +927,16 @@ describe('RollOverModal — the review page', () => {
     const rowText = (label: string) => (within(fund).getByText(label).closest('.justify-between') as HTMLElement).textContent;
     expect(rowText('Margin required')).toMatch(/6 ETH ≈ \$15,000/);
     expect(rowText('Available margin')).toMatch(/4 ETH ≈ \$10,000/);
-    expect(rowText('Top up')).toMatch(/2 ETH ≈ \$5,000 · CrossEx ETH/);
+    expect(rowText('Top up')).toMatch(/2 ETH ≈ \$5,000 · Cross\b/);
     expect(fund.textContent).not.toMatch(/→/);
     expect(within(fund).getByLabelText('Not enough margin')).toHaveClass('text-guava');
   });
 
   for (const [label, before, gap, topUp] of [
-    ['$50', 0.004, 0.0200001234, /0\.020001 ETH ≈ \$50\.00 · CrossEx ETH/],
-    ['$6M', 900, 2400.123456, /2,400(\.\d+)? ETH ≈ \$6,000,\d{3} · CrossEx ETH/],
+    ['$50', 0.004, 0.0200001234, /0\.020001 ETH ≈ \$50\.00 · Cross\b/],
+    ['$6M', 900, 2400.123456, /2,400(\.\d+)? ETH ≈ \$6,000,\d{3} · Cross\b/],
   ] as const) {
-    it(`a roll short by ${label} names the top-up, rounded up, and the CrossEx account to fund`, async () => {
+    it(`a roll short by ${label} names the top-up, rounded up, and the Boros account to fund, and keeps the larger suggested top-up`, async () => {
       install({
         gate: () => rollGate({ margin: { need: before + gap, availableBefore: before, availableAfter: -gap, shortfall: gap, suggestedTopUp: gap * 2 } as BorosRollGate['margin'] }),
       });
@@ -945,7 +945,8 @@ describe('RollOverModal — the review page', () => {
       const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
       const top = await within(fund).findByText('Top up', undefined, { timeout: 4_000 });
       expect((top.closest('.justify-between') as HTMLElement).textContent).toMatch(topUp);
-      expect(within(dialog).queryByText('Suggested top-up amount')).toBeNull();
+      const after = within(dialog).getByRole('region', { name: 'After' });
+      expect(within(after).getByText('Suggested top-up amount')).toBeInTheDocument();
     });
   }
 
@@ -964,7 +965,7 @@ describe('RollOverModal — the review page', () => {
     const fund = within(dialog).getByRole('region', { name: 'Can it fund?' });
     const rowText = (label: string) => (within(fund).getByText(label).closest('.justify-between') as HTMLElement).textContent;
     expect(rowText('Available margin')).toMatch(/0\.0525 ETH/);
-    expect(rowText('Top up')).toMatch(/0\.029 ETH ≈ \$72\.50 · CrossEx ETH/);
+    expect(rowText('Top up')).toMatch(/0\.029 ETH ≈ \$72\.50 · Cross\b/);
     expect(fund.textContent).not.toMatch(/→/);
     expect(within(dialog).queryByText('Simulation failed')).not.toBeInTheDocument();
   });
@@ -995,7 +996,6 @@ describe('RollOverModal — the review page', () => {
     const dialog = await screen.findByRole('dialog');
     const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
     await within(fund).findByLabelText('Not enough margin', undefined, { timeout: 4_000 });
-    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
   });
 
   it('a quote that has aged out brings Can it fund? back with no cross', async () => {
@@ -1271,7 +1271,7 @@ describe('RollOverModal — open only (keep old legs)', () => {
       const top = await within(fund).findByText('Top up', undefined, { timeout: 4_000 });
       expect((top.closest('.justify-between') as HTMLElement).textContent).toMatch(topUp);
       expect(within(fund).getByLabelText('Not enough margin')).toHaveClass('text-guava');
-      expect(within(dialog).queryByText('Suggested top-up amount')).toBeNull();
+      expect(within(dialog).queryByText('Suggested top-up amount') !== null).toBe(1 > -after);
     });
   }
 
