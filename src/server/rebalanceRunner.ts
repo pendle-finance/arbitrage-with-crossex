@@ -2079,7 +2079,8 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
   };
 
   const retryQuotesOf = async (step: Step, leg: RealizeJobLeg, qty: number): Promise<number> => {
-    if (!(qty > 0)) return 0;
+    const retriesLeft = Math.max(0, RETRY_CONVERT_CAP - job.retryConverts);
+    if (!(qty > 0) || retriesLeft === 0) return 0;
     const account = await readAccount(crossEx());
     const { entry, mark } = await heldOf(leg, step);
     const profit = Math.max(0, qty * (leg.side === 'SHORT' ? entry - mark : mark - entry));
@@ -2088,13 +2089,16 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const cash = floorCents(Math.max(0, Math.min(account.cash(sender) + profit, account.equity(sender), account.borrow(poolWallet(to)) / (1 - CONVERT_RATE))));
     if (cash < convertMinOf(leg.pool)) return 0;
     const retry = retryAmountOf(leg, account, await reopenNeedOf(step, leg, account, qty), cash);
-    return convertSteps(leg.pool, to, retry).length * RETRY_CONVERT_CAP;
+    return convertSteps(leg.pool, to, retry).length * retriesLeft;
   };
 
   const mayClose = async (step: Step, leg: RealizeJobLeg, qty: number): Promise<boolean> => {
     const checks = step.cut ? [] : await quoteChecksOf();
-    if (quotesLeft() < checks.length + unsentConverts().length + (await retryQuotesOf(step, leg, qty))) {
-      halt(HALT_TEXT.quotesUsed);
+    const retries = await retryQuotesOf(step, leg, qty);
+    const need = checks.length + unsentConverts().length + retries;
+    const left = quotesLeft();
+    if (left < need) {
+      halt(left <= 0 ? HALT_TEXT.quotesUsed : REOPEN_HALT.quotesShort(leg, left, need, retries));
       return false;
     }
     if (step.cut) return true;

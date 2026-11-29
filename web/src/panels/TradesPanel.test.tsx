@@ -303,4 +303,29 @@ describe('TradesPanel type filter', () => {
     release();
     expect(await screen.findByText('1–50 of 150')).toBeInTheDocument();
   });
+
+  it('a page number clicked while the next fills load keeps that page', async () => {
+    const fills = Array.from({ length: 150 }, (_, i) =>
+      convertFill(`p-${i}`, 1_751_000_000 + i, { from: 'USDC', to: 'USDT', sent: 10, received: 9.99, rate: 0.999, costUsd: 0.01 }),
+    );
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('/api/trades', async ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        if (page !== 1) await held;
+        const slice = page === 1 ? fills.slice(0, 100) : fills.slice(100);
+        return HttpResponse.json(env<TradesResponse>({ trades: slice, page, limit: 100, hasMore: page === 1 }));
+      }),
+    );
+    renderWithClient(<TradesPanel />);
+    await userEvent.click(await screen.findByRole('radio', { name: /^Converts/ }));
+    await userEvent.click(await screen.findByRole('button', { name: '2' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await userEvent.click(screen.getByRole('button', { name: '1' }));
+    release();
+    expect(await screen.findByText('1–50 of 150')).toBeInTheDocument();
+  });
 });

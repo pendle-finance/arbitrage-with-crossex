@@ -26,8 +26,11 @@ function WalletLine({ label, wallet, children }: { label?: string; wallet?: Reac
   );
 }
 
-function amountOf(moved: number | null, pool: Pool): string | null {
-  return moved === null || num(moved) === num(0) ? null : `${num(moved)} ${poolCoin(pool)}`;
+export type MovedCoin = { amount: number; coin: string };
+
+function amountOf(moved: MovedCoin[]): string | null {
+  const parts = moved.filter((part) => num(part.amount) !== num(0)).map((part) => `${num(part.amount)} ${part.coin}`);
+  return parts.length === 0 ? null : parts.join(' + ');
 }
 
 export function MoveCashWallets({
@@ -48,7 +51,7 @@ export function MoveCashWallets({
   custom: boolean;
   sent: Pool[];
   arrives: Pool[];
-  cashMoved: (pool: Pool) => number | null;
+  cashMoved: (pool: Pool, side: 'from' | 'to') => MovedCoin[];
   hasBorrow: boolean;
   pools: Pool[];
   from: Pool;
@@ -71,7 +74,7 @@ export function MoveCashWallets({
   const toLabel = t('accounts.moveCash.to');
   const stacked = sent.length > 1 || arrives.length > 1;
   const amountText = (pool: Pool, side: 'from' | 'to') => {
-    const amount = amountOf(cashMoved(pool), pool);
+    const amount = amountOf(cashMoved(pool, side));
     if (amount === null) return null;
     const text = t(side === 'from' ? 'accounts.moveCash.leaves' : 'accounts.moveCash.lands', { amount });
     return <span className="num text-sm font-semibold text-ink-50">{text}</span>;

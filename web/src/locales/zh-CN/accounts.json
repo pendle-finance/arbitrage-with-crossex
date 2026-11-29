@@ -396,6 +396,7 @@
     "notWorthItYet": "暂不值得",
     "daysLine": "{{days}}可收回所省利息 · {{max}} 天内回本即值得",
     "customMax": "此钱包最多 {{max}} {{coin}}。",
+    "customMin": "至少转移 {{min}} {{coin}}。Gate 的兑换和划转最低金额不接受更小的转移。",
     "marginTitle": "保证金不足，无法重新开仓。",
     "marginBody": "请向 {{wallet}} 补充 USDT，然后重试。",
     "bookTitle": "订单簿太薄，无法定价。",

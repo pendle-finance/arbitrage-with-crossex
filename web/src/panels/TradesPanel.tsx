@@ -67,10 +67,11 @@ export function TradesPanel() {
   useEffect(() => {
     if (page > shownPage) setPage(shownPage);
   }, [page, shownPage]);
-  const toFirst = () => {
+  const toPage = (p: number) => {
     view.current += 1;
-    setPage(0);
+    setPage(p);
   };
+  const toFirst = () => toPage(0);
   const pick = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
     toFirst();
@@ -153,7 +154,7 @@ export function TradesPanel() {
         total={rows.length}
         more={query.hasNextPage}
         loading={query.isFetchingNextPage}
-        onPage={setPage}
+        onPage={toPage}
         onMore={more}
       />
     </div>

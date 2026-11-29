@@ -327,6 +327,8 @@ const RULES: readonly Rule[] = [
   [/^The margin ratio is under 103%, so the app will not Convert\. Add margin, then Resume\.$/, 'haltRatioLow'],
   [/^Free margin ran short again after 5 Converts in this run\. Both legs are hedged\. Add margin, then Resume\.$/, 'haltFallbackCap'],
   [/^Too few Convert quotes are left today for (\S+) slice 1\. No \S+ was closed\. Press Resume later\.$/, 'haltQuotesLow', ['base']],
+  [/^Convert quotes left today: (\d+)\. The next (\S+) slice needs (\d+), (\d+) of them in case Gate wants more margin at the reopen\. It was not closed\. Press Resume later\.$/, 'haltQuotesShortRetry', ['left', 'base', 'need', 'retries']],
+  [/^Convert quotes left today: (\d+)\. The next (\S+) slice needs (\d+)\. It was not closed\. Press Resume later\.$/, 'haltQuotesShort', ['left', 'base', 'need']],
   [/^Free margin and cash are too low to close (\S+) slice 1 and reopen it\. No \S+ was closed\. Add margin, then Resume\.$/, 'haltGapNoFit', ['base']],
   [/^(\S+) slice 1 must close (\S+) \S+, not the planned (\S+) \S+, to fund its Convert\. No \S+ was closed\. Press Resume to close \S+ \S+\.$/, 'haltGapGrew', ['base', 'now', 'planned']],
   [/^Not enough free margin to reopen\. Add margin, then Resume\.$/, 'haltMarginShort'],

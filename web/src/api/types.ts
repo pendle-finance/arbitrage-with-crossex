@@ -525,6 +525,7 @@ export interface EvenPlan {
   recommended: RouteName | null;
   realize?: RealizePlan | null;
   customMaxUsd?: number | null;
+  customMinUsd?: number;
 }
 
 export interface RebalanceStep {
