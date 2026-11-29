@@ -541,7 +541,7 @@ describe('ClosePopover: TWAP', () => {
   async function turnOnTwap() {
     fireEvent.click(await screen.findByRole('switch', { name: 'TWAP' }));
     fireEvent.change(await screen.findByLabelText('Duration'), { target: { value: '15m' } });
-    fireEvent.change(await screen.findByLabelText('Interval'), { target: { value: '3m' } });
+    fireEvent.change(await screen.findByLabelText('Slices'), { target: { value: '5' } });
   }
 
   it('twap off keeps reduce-only ioc', async () => {

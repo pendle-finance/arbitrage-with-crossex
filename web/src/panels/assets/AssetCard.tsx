@@ -1708,10 +1708,9 @@ function RollCostCard({ batches, age }: { batches: RollBatch[]; age: ReactNode }
           <div key={b.key} className="flex flex-col gap-1.5">
             <SlippageLine
               label={b.slipLabel}
-              est={b.sim?.slippageApr != null ? `${fmtPct(b.sim.slippageApr)} APR${cost.estSlipUsd !== null ? ` (${fmtUsd(cost.estSlipUsd)})` : ''}` : null}
+              est={b.sim?.slippageApr != null ? fmtPct(b.sim.slippageApr) : null}
               cost={cost.estSlipUsd === null ? null : fmtUsd(cost.estSlipUsd, Math.abs(cost.estSlipUsd) < 100 ? 2 : 0)}
               max={fmtPct(b.slip.apr * Math.max(1, b.legs.length))}
-              unit={`APR${cost.maxSlipUsd !== null ? ` (${fmtUsd(cost.maxSlipUsd)})` : ''}`}
               open={b.slip.open}
               onToggle={b.slip.onToggle}
               value={b.slip.str}

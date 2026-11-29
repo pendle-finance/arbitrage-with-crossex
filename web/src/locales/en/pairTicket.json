@@ -22,6 +22,9 @@
     "hedgeAtMarketNote": "— first leg limit at mid ± slippage; hedge leg at market"
   },
   "bits": {
+    "canFund": "Can it fund?",
+    "canFundYes": "Enough margin",
+    "canFundNo": "Not enough margin",
     "bookUnavailable": "≈ est. (book unavailable)",
     "bookUnavailableHint": "Order book unavailable. The price is a cross-venue mid estimate — verify before executing.",
     "estimate": "Estimate",
@@ -29,6 +32,7 @@
     "ago": "{{age}} ago",
     "slippage": "Slippage",
     "est": "Est.",
+    "slipHead": "{{name}} (Est {{est}}, Max {{max}})",
     "max": "Max",
     "thisTradeOnly": "This trade only.",
     "changeTolerance": "Change max slippage",

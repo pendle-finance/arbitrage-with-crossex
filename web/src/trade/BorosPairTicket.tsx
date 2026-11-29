@@ -1373,9 +1373,8 @@ export function BorosPairTicket({
             <div className="flex flex-col gap-1.5">
               <SlippageCostHead
                 name={t('pairTicket.bits.slippage')}
-                est={estSlippageApr === null ? null : `${fmtPct(estSlippageApr)} APR${slip ? ` (${amountText(simulation, slip.est)})` : ''}`}
+                est={estSlippageApr === null ? null : fmtPct(estSlippageApr)}
                 max={fmtPct(loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB)}
-                unit={`APR${slip?.max != null ? ` (${amountText(simulation, slip.max)})` : ''}`}
                 cost={amountText(simulation, slip?.est ?? null)}
                 title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
                 onToggle={() => setSlipOpen((v) => !v)}

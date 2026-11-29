@@ -15,7 +15,7 @@ import { bpsOf, fmtAge, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped
 import { useNow } from '../lib/useNow';
 import { estFeeOf, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
 import { fmtTradeCost } from './TicketEstimateBits';
-import { RotateCw } from 'lucide-react';
+import { Check, RotateCw, X } from 'lucide-react';
 
 export type ExecMode = 'market' | 'maker';
 
@@ -133,6 +133,21 @@ export function SummaryCard({
   );
 }
 
+export function CanFundCard({ ok, children }: { ok: boolean | null; children: ReactNode }) {
+  const { t } = useTranslation();
+  const title = t('pairTicket.bits.canFund');
+  return (
+    <section aria-label={title} className="card flex flex-col gap-2 px-3.5 py-3">
+      <span className="flex items-center gap-1.5">
+        <span className="text-[14px] font-semibold text-ink-50">{title}</span>
+        {ok === true && <Check aria-label={t('pairTicket.bits.canFundYes')} className="size-4 text-grass" />}
+        {ok === false && <X aria-label={t('pairTicket.bits.canFundNo')} className="size-4 text-amber-300" />}
+      </span>
+      {children}
+    </section>
+  );
+}
+
 /** The estimate card's frame: an "ESTIMATE" caption, the preview's age, and
  * whatever the caller puts in the top-right (the pair's Book toggle). */
 export function EstimateCard({
@@ -236,9 +251,8 @@ export function LegCard({
 }
 
 /**
- * The estimate card's slippage line: "Est. X / Max: Y" with the bound as a
- * button that reveals the tolerance editor (quick picks + a box). The same
- * shape on every close and ticket, whether the unit is % of price or APR.
+ * The estimate card's slippage line: "Name (Est X, Max Y)" on the left and the
+ * dollar cost as a button that reveals the tolerance editor.
  */
 export function SlippageCostHead({
   name,
@@ -261,12 +275,7 @@ export function SlippageCostHead({
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-[12px] text-ink-200">
-        <HoverCard label={name} widthPx={240}>
-          <span className="num flex flex-col gap-0.5">
-            <span>{t('pairTicket.bits.est')} {est ?? '—'}</span>
-            <span>{t('pairTicket.bits.max')} {max}{unit ? ` ${unit}` : ''}</span>
-          </span>
-        </HoverCard>
+        {t('pairTicket.bits.slipHead', { name, est: est ?? '—', max: `${max}${unit ? ` ${unit}` : ''}` })}
       </span>
       <button
         type="button"

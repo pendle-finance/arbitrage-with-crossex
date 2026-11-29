@@ -1735,11 +1735,11 @@ describe('RebalanceModal Realize uPnL tab', () => {
     expect(marked.realize.clearDebt!.legs[0]!.realizedUsd).toBeGreaterThan(5_900_000);
     await waitFor(() => expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'true'));
     expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('10h');
-    expect(screen.getByRole('textbox', { name: 'Interval' })).toHaveValue('5m');
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('120');
     await waitFor(() => expect(asked.some((q) => q.get('twapDurationSec') === '36000' && q.get('twapSlices') === '120')).toBe(true));
     await userEvent.click(orders()[1]!);
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('2h'));
-    expect(screen.getByRole('textbox', { name: 'Interval' })).toHaveValue('1m');
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('120');
   });
 
   it('a trader who turns the suggested TWAP off keeps it off', async () => {

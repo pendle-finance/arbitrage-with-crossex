@@ -449,8 +449,8 @@ describe('SingleTicket with TWAP', () => {
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
     await userEvent.clear(screen.getByLabelText('Duration'));
     await userEvent.type(screen.getByLabelText('Duration'), '30m');
-    await userEvent.clear(screen.getByLabelText('Interval'));
-    await userEvent.type(screen.getByLabelText('Interval'), '2m 30s');
+    await userEvent.clear(screen.getByLabelText('Slices'));
+    await userEvent.type(screen.getByLabelText('Slices'), '12');
 
     expect(await screen.findByText('Taker 2m · re-peg 0.05%')).toBeInTheDocument();
     expect(screen.getByText('Maker settings')).toBeInTheDocument();
@@ -543,10 +543,11 @@ describe('SingleTicket TWAP under the venue minimum', () => {
     expect(screen.queryByText(/rounds down to zero/)).toBeNull();
   });
 
-  it('keeps Start TWAP off with a reason on screen when the slice size is empty', async () => {
+  it('keeps Start TWAP off with a reason on screen when the slice size rounds to zero', async () => {
     await open();
     await screen.findByText('Binance takes at least 0.001 BTC ($3) a slice.');
-    expect(screen.getByLabelText('Slice size')).toHaveValue('');
+    expect(screen.queryByLabelText('Slice size')).toBeNull();
+    expect(screen.queryByText(/a slice$/, { selector: 'span.num' })).toBeNull();
     expect(screen.getByRole('button', { name: /Start TWAP/ })).toBeDisabled();
   });
 

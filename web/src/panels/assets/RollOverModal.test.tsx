@@ -731,11 +731,11 @@ describe('RollOverModal — the atomic roll', () => {
     const dialog = await screen.findByRole('dialog');
     const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
-    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Close|Open) /.test(li.textContent ?? ''));
+    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Exit|Roll into) /.test(li.textContent ?? ''));
     for (const step of steps) expect(step.textContent).toMatch(/LONG100 ETH.*SHORT100 ETH|SHORT100 ETH.*LONG100 ETH/);
     expect(steps).toHaveLength(2);
     for (const step of steps) {
-      const title = within(step).getByText(/^(Close|Open) /);
+      const title = within(step).getByText(/^(Exit|Roll into) /);
       expect(title).toHaveClass('min-w-[8.5rem]');
       expect(title.parentElement).toHaveClass('items-center');
     }
@@ -957,7 +957,6 @@ describe('RollOverModal — the review page', () => {
   });
 
   it('one panel: the picker stays above the two numbered steps, and the cost shows the slippage of each step in dollars', async () => {
-    const user = userEvent.setup();
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} picker={<div>Pair picker</div>} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
@@ -965,18 +964,13 @@ describe('RollOverModal — the review page', () => {
     expect(within(dialog).getByRole('heading', { name: 'Roll over Boros position' })).toBeInTheDocument();
     expect(within(dialog).getByText('Pair picker')).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
-    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Close|Open) /.test(li.textContent ?? ''));
-    expect(steps.map((li) => li.textContent?.match(/^\d(Close|Open)/)?.[0])).toEqual(['1Close', '2Open']);
+    const steps = within(dialog).getAllByRole('listitem').filter((li) => /^\d(Exit|Roll into) /.test(li.textContent ?? ''));
+    expect(steps.map((li) => li.textContent?.match(/^\d(Exit|Roll into)/)?.[0])).toEqual(['1Exit', '2Roll into']);
     const cost = within(dialog).getByRole('region', { name: 'Cost' });
-    for (const label of ['Close slippage', 'Open slippage']) {
-      const line = within(cost).getByText(label).closest('.justify-between') as HTMLElement;
+    for (const label of ['Exit slippage', 'Roll into slippage']) {
+      const line = within(cost).getByText(new RegExp(`^${label} \\(Est \\d[\\d.,]*%, Max \\d[\\d.,]*%\\)$`)).closest('.justify-between') as HTMLElement;
       expect(within(line).getByTitle('Change max slippage').textContent).toMatch(/^\$[\d,.]+$/);
-      expect(line.textContent).not.toMatch(/Est\.|Max/);
     }
-    await user.hover(within(cost).getByText('Close slippage'));
-    const card = await screen.findByRole('tooltip');
-    expect(card.textContent).toMatch(/Est\.\s*\d[\d.,]*% APR \(\$[\d,.]+\)/);
-    expect(card.textContent).toMatch(/Max\s*\d[\d.,]*% APR \(\$[\d,.]+\)/);
     expect(within(cost).getByText('Total cost')).toBeInTheDocument();
   });
 

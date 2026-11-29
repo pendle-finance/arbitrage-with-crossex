@@ -37,8 +37,8 @@ const BTC_LIGHTER: OpenPair = { ...BTC, key: 'BTC:GATE:LIGHTER:1797379200:spread
 
 function twapReply(close: number, input: NonNullable<DeleverRequest['twap']>): NonNullable<DeleverPlan['twap']> {
   const durationSec = input.durationSec ?? 0;
-  const intervalSec = input.intervalSec ?? 0;
-  const slices = Math.floor(durationSec / intervalSec);
+  const slices = input.slices ?? 1;
+  const intervalSec = Math.round(durationSec / slices);
   const sliceQty = String(close / slices);
   const plan = { slices, sliceQty, lastQty: sliceQty, intervalSec, durationSec, takerAfterSec: Math.floor(intervalSec * 0.8) };
   return { plan, refusal: null, price: 100_000 };
@@ -470,7 +470,7 @@ describe('DeleverTab plan', () => {
   it('orders toggle reads per slice once TWAP is on', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
+    await turnTwapOn('4h', '48');
     const orders = await screen.findByRole('radiogroup', { name: 'Orders' });
     await waitFor(() => expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(/per slice$/));
   });
@@ -486,7 +486,7 @@ describe('DeleverTab plan', () => {
       }),
     );
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
+    await turnTwapOn('4h', '48');
     const orders = await screen.findByRole('radiogroup', { name: 'Orders' });
     const [limit, market] = within(orders).getAllByRole('radio');
     await waitFor(() => expect(limit).toHaveTextContent(`${fmtApprox(300)} per slice`));
@@ -566,15 +566,15 @@ describe('DeleverTab plan', () => {
   });
 });
 
-async function turnTwapOn(duration: string, interval: string) {
+async function turnTwapOn(duration: string, slices: string) {
   const user = userEvent.setup();
   await user.click(await screen.findByRole('switch', { name: 'TWAP' }));
   const durationBox = screen.getByRole('textbox', { name: 'Duration' });
   await user.clear(durationBox);
   await user.type(durationBox, duration);
-  const intervalBox = screen.getByRole('textbox', { name: 'Interval' });
-  await user.clear(intervalBox);
-  await user.type(intervalBox, interval);
+  const slicesBox = screen.getByRole('textbox', { name: 'Slices' });
+  await user.clear(slicesBox);
+  await user.type(slicesBox, slices);
 }
 
 describe('DeleverTab TWAP', () => {
@@ -586,11 +586,11 @@ describe('DeleverTab TWAP', () => {
     expect(screen.queryByText('Boros close per slice')).not.toBeInTheDocument();
   });
 
-  it('twap area shows the slices and no Boros per slice row', async () => {
+  it('twap area shows the interval and slice size and no Boros per slice row', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
-    expect(await screen.findByText(/^Slices 48/)).toBeInTheDocument();
+    await turnTwapOn('4h', '48');
+    expect(await screen.findByText(/^Every 5m/)).toBeInTheDocument();
     expect(screen.queryByText('Boros close per slice')).toBeNull();
     expect(screen.queryByText(/^Slice size \$/)).not.toBeInTheDocument();
   });
@@ -598,15 +598,15 @@ describe('DeleverTab TWAP', () => {
   it('twap hold label', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
+    await turnTwapOn('4h', '48');
     expect(await screen.findByRole('button', { name: 'Hold to delever 180 BTC · TWAP 4h' })).toBeInTheDocument();
   });
 
   it('cost box kept with twap', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
-    await screen.findByText(/^Slices 48/);
+    await turnTwapOn('4h', '48');
+    await screen.findByText(/^Every 5m/);
     expect(screen.getByText('Trading fee · perps')).toBeInTheDocument();
     expect(screen.getByText('Total cost')).toBeInTheDocument();
   });
@@ -621,13 +621,13 @@ describe('DeleverTab TWAP', () => {
     );
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
+    await turnTwapOn('4h', '48');
     const hold = await screen.findByRole('button', { name: 'Hold to delever 180 BTC · TWAP 4h' });
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);
     await waitFor(() => expect(starts).toHaveLength(1));
-    expect(starts[0]!.delever.twap).toMatchObject({ durationSec: 14_400, intervalSec: 300, repegBehindBp: 5 });
-    expect(starts[0]!.delever.twap).not.toHaveProperty('slices');
+    expect(starts[0]!.delever.twap).toMatchObject({ durationSec: 14_400, slices: 48, repegBehindBp: 5 });
+    expect(starts[0]!.delever.twap).not.toHaveProperty('intervalSec');
     expect(starts[0]!.delever).not.toHaveProperty('sliceUsd');
   });
 
@@ -641,8 +641,8 @@ describe('DeleverTab TWAP', () => {
     );
     const sent = servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
-    await screen.findByText(/^Slices 48/);
+    await turnTwapOn('4h', '48');
+    await screen.findByText(/^Every 5m/);
     const priced = sent[sent.length - 1]!.twap;
     const hold = await screen.findByRole('button', { name: 'Hold to delever 180 BTC · TWAP 4h' });
     await waitFor(() => expect(hold).toBeEnabled());
@@ -655,7 +655,7 @@ describe('DeleverTab TWAP', () => {
     const plan = { ...deleverPlans.twentyPct, borosCloses: 48, borosGasUsd: 12 } as DeleverPlan;
     servePlan(plan);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
+    await turnTwapOn('4h', '48');
     await screen.findByText('Boros gas · 48 closes');
     const est = plan.estimates.maker;
     const card = screen.getByText('Total cost').closest('.card') as HTMLElement;
@@ -671,8 +671,8 @@ describe('DeleverTab TWAP', () => {
   it('maker settings fold sends the taker wait and re-peg on the twap plan request', async () => {
     const sent = servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
-    await screen.findByText(/^Slices 48/);
+    await turnTwapOn('4h', '48');
+    await screen.findByText(/^Every 5m/);
     expect(screen.getByRole('button', { name: /Maker settings/ })).toBeInTheDocument();
     await waitFor(() => expect(sent[sent.length - 1]!.twap).toMatchObject({ repegBehindBp: 5 }));
     expect(sent[sent.length - 1]!.twap).toHaveProperty('takerAfterSec');
@@ -681,8 +681,8 @@ describe('DeleverTab TWAP', () => {
   it('taker after Never sends a null taker wait, not the default', async () => {
     const sent = servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
-    await screen.findByText(/^Slices 48/);
+    await turnTwapOn('4h', '48');
+    await screen.findByText(/^Every 5m/);
     fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Never' }));
     await waitFor(() => expect(sent[sent.length - 1]!.twap).toMatchObject({ takerAfterSec: null }));
@@ -717,7 +717,7 @@ describe('DeleverTab TWAP', () => {
     servePlan({ ...deleverPlans.twentyPct, borosCloses: 48, borosGasUsd: 0.24 } as DeleverPlan);
     show(openPairs.btc900);
     expect(screen.queryByText(/^Boros gas/)).toBeNull();
-    await turnTwapOn('4h', '5m');
+    await turnTwapOn('4h', '48');
     expect(await screen.findByText('Boros gas · 48 closes')).toBeInTheDocument();
     expect(screen.getByText('$0.24')).toBeInTheDocument();
   });
@@ -740,10 +740,10 @@ describe('DeleverTab TWAP', () => {
   it('the plan request carries the twap input and no slice size', async () => {
     const sent = servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await turnTwapOn('4h', '5m');
-    await screen.findByText(/^Slices 48/);
+    await turnTwapOn('4h', '48');
+    await screen.findByText(/^Every 5m/);
     const last = sent[sent.length - 1]!;
-    expect(last.twap).toMatchObject({ durationSec: 14_400, intervalSec: 300 });
+    expect(last.twap).toMatchObject({ durationSec: 14_400, slices: 48 });
     expect(last).not.toHaveProperty('sliceUsd');
   });
 

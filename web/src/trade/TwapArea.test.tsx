@@ -22,17 +22,17 @@ const ETH_PLAN: TwapPlanView = {
   takerAfterSec: 240,
 };
 
-const ETH_SIZE_PLAN: TwapPlanView = {
-  slices: 14,
-  sliceQty: '50',
-  lastQty: '43.64',
-  intervalSec: 257,
+const ETH_SEVEN_PLAN: TwapPlanView = {
+  slices: 7,
+  sliceQty: '99.1',
+  lastQty: '99.2',
+  intervalSec: 514,
   durationSec: 3_600,
-  takerAfterSec: 205,
+  takerAfterSec: 411,
 };
 
 const ethPreview = (input: TwapInput): TwapPlanPreview => ({
-  plan: input.sliceQty === '50' && input.durationSec === 3_600 ? ETH_SIZE_PLAN : ETH_PLAN,
+  plan: input.slices === 7 && input.durationSec === 3_600 ? ETH_SEVEN_PLAN : ETH_PLAN,
   refusal: null,
 });
 
@@ -45,12 +45,22 @@ const BTC_REFUSED: TwapPlanPreview = {
   },
 };
 
+const SLICES_LOW: TwapPlanPreview = {
+  plan: null,
+  refusal: { field: 'interval', text: 'Interval at most 30m.', fix: { label: 'Use 20m interval', patch: { durationSec: 3_600, intervalSec: 1_200 } } },
+};
+
+const INTERVAL_LOW: TwapPlanPreview = {
+  plan: null,
+  refusal: { field: 'interval', text: 'Interval at least 1m.', fix: { label: 'Use 1m interval', patch: { durationSec: 3_600, intervalSec: 60 } } },
+};
+
 const BTC_FIXED: TwapPlanPreview = {
   plan: { slices: 3, sliceQty: '0.001', lastQty: '0.001', intervalSec: 1_200, durationSec: 3_600, takerAfterSec: 960 },
   refusal: null,
 };
 
-const btcPreview = (input: TwapInput): TwapPlanPreview => (input.intervalSec === 1_200 ? BTC_FIXED : BTC_REFUSED);
+const btcPreview = (input: TwapInput): TwapPlanPreview => (input.slices === 3 ? BTC_FIXED : BTC_REFUSED);
 
 function Ticket({
   previewOf,
@@ -119,7 +129,7 @@ describe('TwapArea', () => {
     });
     renderWithClient(<Ticket previewOf={whale} coin="ETH" />);
     await turnOn();
-    expect(await screen.findByText('Slices 12 · Last slice 2,000.011 ETH')).toBeInTheDocument();
+    expect(await screen.findByText('Every 5m · 2,000 ETH a slice · Last slice 2,000.011 ETH')).toBeInTheDocument();
   });
 
   it('the impact pair shows one order against the slices with no total label', async () => {
@@ -134,13 +144,15 @@ describe('TwapArea', () => {
     expect(twapSwitch().closest('div.flex')).toHaveTextContent(/Price impact.*Book too thin to price.*\$240/);
   });
 
-  it('area opens with three equal boxes', async () => {
+  it('area opens with two equal boxes', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
     expect(screen.queryByRole('textbox', { name: 'Duration' })).not.toBeInTheDocument();
     await turnOn();
-    const labels = ['Duration', 'Interval', 'Slice size'].map((name) => box(name).closest('label') as HTMLElement);
+    expect(screen.queryByRole('textbox', { name: 'Interval' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Slice size' })).not.toBeInTheDocument();
+    const labels = ['Duration', 'Slices'].map((name) => box(name).closest('label') as HTMLElement);
     expect(new Set(labels.map((label) => label.className)).size).toBe(1);
-    expect(labels[0].parentElement).toHaveClass('grid-cols-3');
+    expect(labels[0].parentElement).toHaveClass('grid-cols-2');
     expect(labels.every((label) => label.parentElement === labels[0].parentElement)).toBe(true);
   });
 
@@ -148,18 +160,14 @@ describe('TwapArea', () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
     await turnOn();
     expect(box('Duration')).toHaveValue('1h');
-    expect(box('Interval')).toHaveValue('5m');
-    expect(box('Slice size')).toHaveValue('57.803');
-    expect(box('Slice size')).toHaveAttribute('data-source', 'app');
-    expect(box('Duration')).toHaveAttribute('data-source', 'typed');
-    expect(box('Interval')).toHaveAttribute('data-source', 'typed');
-    expect(screen.getByText('Slices 12 · Last slice 57.807 ETH')).toBeInTheDocument();
+    expect(box('Slices')).toHaveValue('12');
+    expect(screen.getByText('Every 5m · 57.803 ETH a slice · Last slice 57.807 ETH')).toBeInTheDocument();
   });
 
-  it('shows only the slice count when the last slice equals the slice size', async () => {
+  it('shows no last slice when it equals the slice size', async () => {
     renderWithClient(<Ticket previewOf={() => ({ plan: { ...ETH_PLAN, lastQty: ETH_PLAN.sliceQty }, refusal: null })} coin="ETH" />);
     await turnOn();
-    expect(screen.getByText('Slices 12')).toBeInTheDocument();
+    expect(screen.getByText('Every 5m · 57.803 ETH a slice')).toBeInTheDocument();
     expect(screen.queryByText(/Last slice/)).not.toBeInTheDocument();
   });
 
@@ -174,36 +182,29 @@ describe('TwapArea', () => {
     await turnOn();
     expect(box('Duration')).toBeInTheDocument();
     await userEvent.click(twapSwitch());
-    for (const name of ['Duration', 'Interval', 'Slice size']) {
+    for (const name of ['Duration', 'Slices']) {
       expect(screen.queryByRole('textbox', { name })).not.toBeInTheDocument();
     }
   });
 
-  it('the untyped box turns grey', async () => {
+  it('typing the slice count sets interval and slice size from the plan', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
     await turnOn();
-    await userEvent.clear(box('Duration'));
-    await userEvent.type(box('Duration'), '1h');
-    await userEvent.clear(box('Slice size'));
-    await userEvent.type(box('Slice size'), '50');
-    await userEvent.tab();
-    expect(box('Interval')).toHaveAttribute('data-source', 'app');
-    expect(box('Interval')).toHaveClass('text-ink-400');
-    expect(box('Interval')).toHaveValue('4m 17s');
-    expect(box('Duration')).toHaveAttribute('data-source', 'typed');
-    expect(box('Slice size')).toHaveAttribute('data-source', 'typed');
-    expect(box('Slice size')).toHaveValue('50');
+    await userEvent.clear(box('Slices'));
+    await userEvent.type(box('Slices'), '7');
+    expect(box('Duration')).toHaveValue('1h');
+    expect(screen.getByText('Every 8m 34s · 99.1 ETH a slice · Last slice 99.2 ETH')).toBeInTheDocument();
   });
 
-  it('typing the grey box makes it typed and greys the oldest', async () => {
+  it('a slice count that is not a whole number turns red and reverts on blur to the last whole number typed', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
     await turnOn();
-    await userEvent.clear(box('Interval'));
-    await userEvent.type(box('Interval'), '5m');
-    await userEvent.clear(box('Slice size'));
-    await userEvent.type(box('Slice size'), '50');
-    expect(box('Duration')).toHaveAttribute('data-source', 'app');
-    expect(box('Interval')).toHaveAttribute('data-source', 'typed');
+    await userEvent.clear(box('Slices'));
+    await userEvent.type(box('Slices'), '2.5');
+    expect(box('Slices')).toHaveAttribute('aria-invalid', 'true');
+    await userEvent.tab();
+    expect(box('Slices')).toHaveValue('2');
+    expect(box('Slices')).not.toHaveAttribute('aria-invalid');
   });
 
   it('a time box that does not parse turns red and reverts on blur', async () => {
@@ -217,14 +218,28 @@ describe('TwapArea', () => {
     expect(box('Duration')).not.toHaveAttribute('aria-invalid');
   });
 
-  it('slice under minimum turns the box red', async () => {
+  it('slice under minimum turns the slices box red', async () => {
     renderWithClient(<Ticket previewOf={btcPreview} coin="BTC" />);
     await turnOn();
-    expect(box('Slice size')).toHaveAttribute('aria-invalid', 'true');
-    expect(box('Slice size')).toHaveClass('!border-rose-500/60');
-    expect(box('Interval')).not.toHaveAttribute('aria-invalid');
+    expect(box('Slices')).toHaveAttribute('aria-invalid', 'true');
+    expect(box('Slices')).toHaveClass('!border-rose-500/60');
+    expect(box('Duration')).not.toHaveAttribute('aria-invalid');
     expect(screen.getByText(/Binance takes at least 0\.001 BTC \(\$90\) a slice\./)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Use 20m interval' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use 3 slices' })).toBeInTheDocument();
+  });
+
+  it('too few slices says so in slices', async () => {
+    renderWithClient(<Ticket previewOf={() => SLICES_LOW} coin="ETH" />);
+    await turnOn();
+    expect(screen.getByText('At least 2 slices.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use 3 slices' })).toBeInTheDocument();
+  });
+
+  it('an interval under 1m caps the slices at the duration over 1m', async () => {
+    renderWithClient(<Ticket previewOf={() => INTERVAL_LOW} coin="ETH" />);
+    await turnOn();
+    expect(screen.getByText('At most 60 slices: interval at least 1m.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use 60 slices' })).toBeInTheDocument();
   });
 
   it('refused plan blocks the hold', async () => {
@@ -243,20 +258,20 @@ describe('TwapArea', () => {
     const onStart = vi.fn();
     renderWithClient(<Ticket previewOf={btcPreview} coin="BTC" onStart={onStart} />);
     await turnOn();
-    await userEvent.click(screen.getByRole('button', { name: 'Use 20m interval' }));
-    expect(box('Interval')).toHaveValue('20m');
+    await userEvent.click(screen.getByRole('button', { name: 'Use 3 slices' }));
+    expect(box('Slices')).toHaveValue('3');
     expect(screen.queryByText(/Binance takes at least/)).not.toBeInTheDocument();
-    expect(box('Slice size')).not.toHaveAttribute('aria-invalid');
+    expect(box('Slices')).not.toHaveAttribute('aria-invalid');
     expect(screen.getByRole('button', { name: /Start TWAP/ })).toBeEnabled();
   });
 
-  it('a cleared interval box disarms Start and drops the old value', async () => {
+  it('a cleared slices box disarms Start and drops the old value', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
     await turnOn();
     expect(screen.getByRole('button', { name: /Start TWAP/ })).toBeEnabled();
-    await userEvent.clear(box('Interval'));
+    await userEvent.clear(box('Slices'));
     expect(screen.getByRole('button', { name: /Start TWAP/ })).toBeDisabled();
-    expect(screen.getByText('Set two of duration, interval and slice size.')).toBeInTheDocument();
+    expect(screen.getByText('Set duration and slices.')).toBeInTheDocument();
   });
 
   it('a refusal hides the stale Slices line and rounds the fix size to the lot', async () => {
@@ -270,7 +285,7 @@ describe('TwapArea', () => {
     };
     renderWithClient(<Ticket previewOf={() => thin} coin="BTC" lot="0.001" />);
     await turnOn();
-    expect(screen.queryByText(/Slices 12/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Every 5m/)).not.toBeInTheDocument();
     expect(screen.getByText(/Book too thin for 439\.972 BTC a slice\./)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Use 439.972 BTC' })).toBeInTheDocument();
   });
@@ -357,10 +372,10 @@ describe('useTwapDefault', () => {
         <button type="button" onClick={() => twap.setOn(!twap.on)}>
           {twap.on ? 'on' : 'off'}
         </button>
-        <button type="button" onClick={() => twap.setInput({ durationSec: 900, intervalSec: 300 })}>
+        <button type="button" onClick={() => twap.setInput({ durationSec: 900, slices: 3 })}>
           type
         </button>
-        <span data-testid="span">{`${twap.input.durationSec}/${twap.input.intervalSec}`}</span>
+        <span data-testid="span">{`${twap.input.durationSec}/${twap.input.slices}`}</span>
       </div>
     );
   }
@@ -368,9 +383,9 @@ describe('useTwapDefault', () => {
   it('the server suggestion sets the switch and the span for the order type', () => {
     const { rerender } = render(<Probe value={ON} exec="maker" />);
     expect(screen.getByRole('button', { name: 'on' })).toBeInTheDocument();
-    expect(screen.getByTestId('span')).toHaveTextContent('3000/300');
+    expect(screen.getByTestId('span')).toHaveTextContent('3000/10');
     rerender(<Probe value={ON} exec="market" />);
-    expect(screen.getByTestId('span')).toHaveTextContent('600/60');
+    expect(screen.getByTestId('span')).toHaveTextContent('600/10');
     rerender(<Probe value={TWAP_OFF} exec="market" />);
     expect(screen.getByRole('button', { name: 'off' })).toBeInTheDocument();
   });
@@ -381,7 +396,7 @@ describe('useTwapDefault', () => {
     await userEvent.click(screen.getByRole('button', { name: 'type' }));
     rerender(<Probe value={{ ...ON, maker: { durationSec: 6_000, intervalSec: 300 } }} exec="maker" />);
     expect(screen.getByRole('button', { name: 'off' })).toBeInTheDocument();
-    expect(screen.getByTestId('span')).toHaveTextContent('900/300');
+    expect(screen.getByTestId('span')).toHaveTextContent('900/3');
   });
 
   it('typing a span keeps a suggested TWAP on when the suggestion later turns off', async () => {
@@ -389,7 +404,7 @@ describe('useTwapDefault', () => {
     await userEvent.click(screen.getByRole('button', { name: 'type' }));
     rerender(<Probe value={TWAP_OFF} exec="maker" />);
     expect(screen.getByRole('button', { name: 'on' })).toBeInTheDocument();
-    expect(screen.getByTestId('span')).toHaveTextContent('900/300');
+    expect(screen.getByTestId('span')).toHaveTextContent('900/3');
   });
 
   it('a preview with no price impact clears an old suggestion; one still loading keeps it', () => {

@@ -37,11 +37,12 @@ const TOUCH = { bestBid: 2499, bestAsk: 2501, mid: 2500 };
  * POC) leg with maker-only fees + the venue touch (restEstimate).
  */
 function planFor(input: TwapInput): TwapPlanPreview {
-  const intervalSec = input.intervalSec ?? 300;
   const durationSec = input.durationSec ?? 3_600;
+  const slices = input.slices ?? 12;
+  const intervalSec = Math.round(durationSec / slices);
   return {
     plan: {
-      slices: Math.round(durationSec / intervalSec),
+      slices,
       sliceQty: '0.033',
       lastQty: '0.037',
       intervalSec,
@@ -1036,14 +1037,14 @@ describe('PairTicket layout C', () => {
     expect(screen.getByLabelText('Taker after, custom time')).toHaveValue('4m');
   });
 
-  it('12m interval enables 5m only', async () => {
+  it('5 slices in an hour (12m interval) enables 5m only', async () => {
     const twapCalls: TwapInput[] = [];
     await ready({ twapCalls });
     await twapOn();
-    const interval = screen.getByRole('textbox', { name: 'Interval' });
-    await userEvent.clear(interval);
-    await userEvent.type(interval, '12m');
-    await waitFor(() => expect(twapCalls.at(-1)).toMatchObject({ intervalSec: 720 }), { timeout: 4000 });
+    const slices = screen.getByRole('textbox', { name: 'Slices' });
+    await userEvent.clear(slices);
+    await userEvent.type(slices, '5');
+    await waitFor(() => expect(twapCalls.at(-1)).toMatchObject({ durationSec: 3_600, slices: 5 }), { timeout: 4000 });
     await openFold();
     await waitFor(() => expect(within(takerGroup()).getByRole('radio', { name: '10m' })).toBeDisabled(), { timeout: 4000 });
     expect(within(takerGroup()).getByRole('radio', { name: '5m' })).toBeEnabled();

@@ -474,11 +474,6 @@ export function CloseBorosForm({
   const inUsd = px != null && px > 0;
   const money = (n: number) =>
     inUsd ? <SignedNumber value={n * (px as number)} format={(v) => fmtUsd(v)} /> : <SignedNumber value={n} format={(v) => fmtTokenQty(v, unit0)} />;
-  const usdNote = (n: number | null): string => {
-    if (n === null || !inUsd) return '';
-    const usd = n * (px as number);
-    return ` (${fmtUsd(usd, Math.abs(usd) < 100 ? 2 : 0)})`;
-  };
   const nowSec = Date.now() / 1000;
   const yearsOf = (l: CloseLeg): number | null =>
     l.maturity
@@ -512,7 +507,6 @@ export function CloseBorosForm({
     return sum;
   };
   const estSlipCost = simulation ? slipCost((f) => f.q?.estSlippageApr ?? null) : null;
-  const maxSlipCost = slipInvalid ? null : slipCost(() => slipPct / 100);
   const atMax = closesAll;
   const legShared = (l: CloseLeg): boolean => {
     const open = Math.abs(rowOf(l.marketId)?.currentSize ?? 0);
@@ -694,10 +688,9 @@ export function CloseBorosForm({
           </table>
         )}
         <SlippageLine
-          est={estSlippageApr !== null ? `${fmtPct(estSlippageApr)} APR${usdNote(estSlipCost)}` : null}
+          est={estSlippageApr !== null ? fmtPct(estSlippageApr) : null}
           cost={estSlipCost === null ? null : inUsd ? fmtUsd(estSlipCost * (px as number), Math.abs(estSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(estSlipCost, unit0)}
           max={`${slipStr}%`}
-          unit={`APR${usdNote(maxSlipCost)}`}
           open={slipOpen}
           onToggle={() => setSlipOpen((v) => !v)}
           value={slipStr}
