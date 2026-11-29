@@ -155,9 +155,14 @@ async function waitForFirstPreview() {
 }
 
 const foldRow = () => screen.getByRole('button', { name: /Maker settings/ });
-const openFold = () => userEvent.click(foldRow());
+const openFold = async () => {
+  if (foldRow().getAttribute('aria-expanded') !== 'true') await userEvent.click(foldRow());
+};
 const twapSwitch = () => screen.getByRole('switch', { name: 'TWAP' });
-const limitPrice = () => screen.getByLabelText('Limit price');
+const limitPrice = () => {
+  if (foldRow().getAttribute('aria-expanded') !== 'true') fireEvent.click(foldRow());
+  return screen.getByLabelText('Limit price');
+};
 const takerGroup = () => screen.getByRole('radiogroup', { name: 'Taker after' });
 const OVER_4M = 'Must be 80% of the interval or less (4m)';
 
@@ -357,7 +362,8 @@ describe('PairTicket execution modes', () => {
 
     await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
 
-    const priceInput = await screen.findByLabelText('Limit price');
+    await waitFor(() => expect(limitPrice()).toBeInTheDocument(), { timeout: 4000 });
+    const priceInput = limitPrice();
     await waitFor(() => expect(priceInput).toHaveValue('2,499.00'), { timeout: 4000 });
 
     await waitFor(
@@ -487,7 +493,8 @@ describe('PairTicket execution modes', () => {
     await waitForFirstPreview();
 
     await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
-    const priceInput = await screen.findByLabelText('Limit price');
+    await waitFor(() => expect(limitPrice()).toBeInTheDocument(), { timeout: 4000 });
+    const priceInput = limitPrice();
     await waitFor(() => expect(priceInput).toHaveValue('2,499.00'), { timeout: 4000 });
     expect(screen.queryByRole('button', { name: 'Use the book price again' })).toBeNull();
 
@@ -921,6 +928,14 @@ describe('PairTicket layout C', () => {
     expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
   });
 
+  it('Orders group runs TWAP, then Maker settings with the limit price inside', async () => {
+    await ready();
+    const before = (a: HTMLElement, b: HTMLElement) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    await waitFor(() => expect(limitPrice()).toBeInTheDocument(), { timeout: 4000 });
+    expect(before(twapSwitch(), foldRow())).toBe(true);
+    expect(before(foldRow(), limitPrice())).toBe(true);
+  });
+
   it('estimate card reads total only with twap on', async () => {
     await ready();
     expect(screen.queryByText('total')).toBeNull();
@@ -1076,7 +1091,7 @@ describe('PairTicket layout C', () => {
     await waitFor(() => expect(limitPrice()).toHaveValue('2,499.00'), { timeout: 4000 });
     await userEvent.clear(limitPrice());
     await userEvent.type(limitPrice(), '2450');
-    expect(foldRow()).toHaveTextContent('re-peg off');
+    expect(within(screen.getByRole('radiogroup', { name: 'Re-peg if behind' })).getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true');
     await holdExecute('Execute pair', 1, dealCalls);
     expect(dealCalls[0]).toMatchObject({ pricePolicy: 'fixed', price: '2450', repegBehindBp: null });
   });

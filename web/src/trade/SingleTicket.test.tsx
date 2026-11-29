@@ -432,15 +432,43 @@ describe('SingleTicket with TWAP', () => {
     expect(screen.queryByText('Maker settings')).toBeNull();
   });
 
-  it('twap on keeps the type row with Market off, and hides the price', async () => {
+  it('twap on hides the price and leaves Market pickable', async () => {
     setup();
     await pickBinanceBtc();
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
 
     expect(screen.getByRole('radio', { name: 'Limit' })).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByRole('radio', { name: 'Market' })).toBeDisabled();
-    expect(screen.getByRole('radio', { name: 'Market' })).toHaveAttribute('title', 'TWAP trades as limit orders');
+    expect(screen.getByRole('radio', { name: 'Market' })).toBeEnabled();
     expect(screen.queryByLabelText('Limit price')).toBeNull();
+  });
+
+  it('picking Market with TWAP on sends a market order and no TWAP', async () => {
+    const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
+    setup(bodies);
+    await pickBinanceBtc();
+    await userEvent.type(screen.getByLabelText('Size'), '100');
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    await waitFor(() => expect(bodies.some((b) => b.twap !== undefined)).toBe(true));
+
+    await marketMode();
+    expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
+    await waitFor(() => {
+      const last = bodies[bodies.length - 1];
+      expect(last.actions[0]?.kind).toBe('open-market');
+      expect(last.twap).toBeUndefined();
+    });
+    expect(await screen.findByRole('button', { name: /Execute now/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Start TWAP/ })).toBeNull();
+  });
+
+  it('Order type sits above Reduce-only and Size', async () => {
+    setup();
+    await pickBinanceBtc();
+    const type = screen.getByRole('radio', { name: 'Limit' });
+    const reduce = screen.getByRole('checkbox', { name: 'Reduce-only' });
+    const size = screen.getByLabelText('Size');
+    expect(type.compareDocumentPosition(reduce) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(type.compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('single fold row', async () => {

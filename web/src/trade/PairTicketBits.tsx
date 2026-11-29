@@ -141,8 +141,8 @@ export function CanFundCard({ ok, children }: { ok: boolean | null; children: Re
     <section aria-label={title} className="card flex flex-col gap-2 px-3.5 py-3">
       <span className="flex items-center gap-1.5">
         <span className="text-[14px] font-semibold text-ink-50">{title}</span>
-        {ok === true && <Check aria-label={t('pairTicket.bits.canFundYes')} className="size-4 text-grass" />}
-        {ok === false && <X aria-label={t('pairTicket.bits.canFundNo')} className="size-4 text-amber-300" />}
+        {ok === true && <Check role="img" aria-label={t('pairTicket.bits.canFundYes')} className="size-4 text-grass" />}
+        {ok === false && <X role="img" aria-label={t('pairTicket.bits.canFundNo')} className="size-4 text-amber-300" />}
       </span>
       {children}
     </section>
@@ -162,24 +162,34 @@ export function PerpCanFundCard({
   ok,
   available,
   required,
+  gateRequired,
   requiredLabel,
   requiredTitle,
 }: {
   ok: boolean | null;
   available: number | null;
   required: number | null;
+  gateRequired: number | null;
   requiredLabel: string;
   requiredTitle?: string;
 }) {
   const { t } = useTranslation();
-  const after = available !== null && required !== null ? available - required : null;
+  const known = required !== null && gateRequired !== null;
+  const after = available !== null && known ? available - gateRequired : null;
   return (
     <CanFundCard ok={ok}>
       <EstimateRow
         label={requiredLabel}
         title={requiredTitle}
-        value={required !== null ? `≈ ${fmtUsd(required)}` : '—'}
+        value={known ? `≈ ${fmtUsd(required)}` : '—'}
       />
+      {known && (
+        <EstimateRow
+          label={t('pairTicket.bits.marginReserve')}
+          title={t('pairTicket.bits.marginReserveHint')}
+          value={`≈ ${fmtUsd(gateRequired - required)}`}
+        />
+      )}
       <EstimateRow
         label={t('pairTicket.borosBits.availableMargin')}
         value={

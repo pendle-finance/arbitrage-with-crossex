@@ -724,7 +724,7 @@ export function CloseBorosForm({
         </div>
         <FoldRow
           label={t('trade.closeBoros.showSteps')}
-          summary=""
+          summary={null}
           open={stepsOpen}
           onToggle={() => setStepsOpen((v) => !v)}
         >

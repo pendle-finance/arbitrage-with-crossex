@@ -56,6 +56,14 @@ describe('MakerSettings', () => {
     expect(screen.getByText(reads)).toBeInTheDocument();
   });
 
+  it('puts the Maker leg label above its toggle', () => {
+    render(<MakerSettings {...base} />);
+    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    const label = screen.getByText('Maker leg', { selector: 'span' });
+    const toggle = screen.getByRole('radiogroup', { name: 'Maker leg' });
+    expect(label.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('adds nothing beside a custom taker-after already written in full', () => {
     render(<MakerSettings {...base} takerAfter={{ kind: 'custom', sec: null }} />);
     fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));

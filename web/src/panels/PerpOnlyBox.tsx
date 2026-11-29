@@ -9,13 +9,13 @@ import { useTranslation } from 'react-i18next';
 import { useSymbolDetail } from '../api/queries';
 import type { ActionInput, CrossexPosition, PreviewResult } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
-import { fieldValue, prettyVenue, sig } from '../lib/fmt';
+import { fieldValue, fmtPct, prettyVenue, sig } from '../lib/fmt';
 import { uuid } from '../lib/uuid';
 import type { DealOpts } from '../trade/deal';
 import { ExecuteControl } from '../trade/ExecuteControl';
 import { MakerSettings, REPEG_DEFAULT_BP } from '../trade/MakerSettings';
 import { type ExecMode, fillSlippageUsd, SlippageLine, storedExecMode } from '../trade/PairTicketBits';
-import { pairModeFees, ViolationList } from '../trade/previewBits';
+import { legNotional, pairModeFees, ViolationList } from '../trade/previewBits';
 import { type CloseCostRow, ClosePairAfter, ClosePairCost, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
 import {
   buildCloseActions,
@@ -41,6 +41,19 @@ import { useTradeFlowOptional } from '../trade/TradeFlow';
  */
 
 type RepegBp = DealOpts['repegBehindBp'];
+
+function pairSlippagePct(previews: readonly PreviewResult[] | undefined): string | null {
+  if (!previews || previews.length === 0) return null;
+  let cost = 0;
+  let notional = 0;
+  for (const p of previews) {
+    const own = legNotional(p);
+    if (!p.fillEstimate || own === null) return null;
+    cost += Math.max(0, p.fillEstimate.slippagePct) * own;
+    notional += own;
+  }
+  return notional > 0 ? `+${fmtPct(cost / notional / 100, 3)}` : null;
+}
 
 /**
  * The pair close as a FORM: what is being closed, at what price, for what fee.
@@ -181,7 +194,9 @@ export function ClosePairForm({
     ? { makerLeg, repegBehindBp: repeg, timeoutSec: takerSec, clipBandPct: slip }
     : undefined;
 
-  const { tradeCost, makerSaving } = closeCosts(previews, maker, makerIdx, twapOn);
+  const { makerSaving } = closeCosts(previews, maker, makerIdx, twapOn);
+  const modeCost = pairModeFees(previews, makerIdx, twapOn ? (preview.data?.priceImpact?.slicedLegs ?? null) : null);
+  const tradeCost = modeCost[mode];
   const costRows: CloseCostRow[] = legs.map((l, i) => {
     const p = previews?.find((x) => x.symbol === l.symbol) ?? previews?.[i];
     const rests = maker && i === makerIdx;
@@ -201,7 +216,6 @@ export function ClosePairForm({
     side: sideOf(p.symbol),
     pnl: realized[i] ?? null,
   }));
-  const bandLeg = previews?.[0]?.fillEstimate;
   const planQty = plan ? Number(plan.sliceQty) * (plan.slices - 1) + Number(plan.lastQty) : null;
   const legPrices = (previews ?? []).map((p) => p.refPrice?.value ?? p.closing?.mark ?? 0);
   const twapNotional =
@@ -236,7 +250,7 @@ export function ClosePairForm({
       <OrdersGroup
         value={mode}
         onChange={setMode}
-        cost={pairModeFees(previews, makerIdx, twapOn ? (preview.data?.priceImpact?.slicedLegs ?? null) : null)}
+        cost={modeCost}
         seconds={{ maker: twapOn ? (plan ? plan.durationSec / Math.max(1, plan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
@@ -285,9 +299,9 @@ export function ClosePairForm({
         slippage={
           maker ? null : (
             <SlippageLine
-              est={bandLeg ? `${bandLeg.slippagePct >= 0 ? '+' : ''}${bandLeg.slippagePct.toFixed(3)}%` : null}
+              est={pairSlippagePct(previews)}
               cost={fillSlippageUsd(previews)}
-              max={`${slipStr}%`}
+              max={slipStr.trim() === '' ? '—' : `${slipStr}%`}
               open={slipOpen || slipInvalid}
               onToggle={() => setSlipOpen((v) => !v)}
               value={slipStr}

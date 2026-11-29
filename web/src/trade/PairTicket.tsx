@@ -478,29 +478,6 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
           />
         )}
-        {mode === 'maker' && !twapOn && makerSym && (
-          <div className="flex flex-col gap-1.5 rounded-md border border-ink-700 px-3 py-2.5">
-            <LimitPriceBox
-              bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
-              value={pinned ? makerPriceStr : null}
-              onChange={(price) => {
-                if (price === null) {
-                  setPricePinned(false);
-                  return;
-                }
-                setMakerPriceStr(price);
-                setPricePinned(true);
-              }}
-              tick={makerTick ?? ''}
-              unit={(makerSym && parseSymbol(makerSym).quote) || 'USDT'}
-            />
-            {!pinned && touchPx !== undefined && !rest && (
-              <span className="text-[11px] text-amber-400/90" title={t('pairTicket.bits.bookUnavailableHint')}>
-                {t('pairTicket.bits.bookUnavailable')}
-              </span>
-            )}
-          </div>
-        )}
         {mode === 'maker' && (
           <MakerSettings
             legs={legs}
@@ -515,6 +492,31 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             repegBehindBp={repegBp}
             repegLocked={pinned}
             onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
+            price={
+              !twapOn && makerSym ? (
+                <div className="flex flex-col gap-1.5">
+                  <LimitPriceBox
+                    bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
+                    value={pinned ? makerPriceStr : null}
+                    onChange={(price) => {
+                      if (price === null) {
+                        setPricePinned(false);
+                        return;
+                      }
+                      setMakerPriceStr(price);
+                      setPricePinned(true);
+                    }}
+                    tick={makerTick ?? ''}
+                    unit={(makerSym && parseSymbol(makerSym).quote) || 'USDT'}
+                  />
+                  {!pinned && touchPx !== undefined && !rest && (
+                    <span className="text-[11px] text-amber-400/90" title={t('pairTicket.bits.bookUnavailableHint')}>
+                      {t('pairTicket.bits.bookUnavailable')}
+                    </span>
+                  )}
+                </div>
+              ) : null
+            }
           />
         )}
       </OrdersGroup>
@@ -533,7 +535,8 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             <PerpCanFundCard
               ok={canFundOk}
               available={Number.isFinite(availableMargin) ? availableMargin : null}
-              required={margin && quoteSettled ? margin.required : null}
+              required={margin && margin.confident && quoteSettled ? margin.required : null}
+              gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
               requiredLabel={t('pairTicket.bits.marginRequired')}
               requiredTitle={t('pairTicket.bits.marginRequiredHint')}
             />

@@ -136,6 +136,21 @@ describe('TwapArea', () => {
     expect(screen.getByText('Price impact (0.013% → 0.003%)')).toBeInTheDocument();
   });
 
+  it('a percent that rounds to zero reads <0.001% at a $6M size, and a true zero stays 0.000%', async () => {
+    renderWithClient(
+      <Ticket previewOf={ethPreview} coin="ETH" notionalUsd={6_000_000} impact={{ whole: 0.5, sliced: 0, slicedLegs: [0] }} />,
+    );
+    await turnOn();
+    expect(screen.getByText('Price impact (<0.001% → 0.000%)')).toBeInTheDocument();
+  });
+
+  it('too many slices reads as a count and a max', async () => {
+    const tooMany: TwapPlanPreview = { plan: null, refusal: { field: 'interval', text: '500 slices. Max 200 at the one-minute interval.', fix: null } };
+    renderWithClient(<Ticket previewOf={() => tooMany} coin="ETH" />);
+    await turnOn();
+    expect(screen.getByText('500 slices. Max 200.')).toBeInTheDocument();
+  });
+
   it('dollars keep 2 decimals under $100 so a drop never rounds flat', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />);
     await turnOn();

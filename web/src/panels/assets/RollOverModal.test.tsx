@@ -10,7 +10,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, http } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetBorosOpen, AssetGroup, AssetPerpOpen, BorosRollGate, PreviewResult } from '../../api/types';
 import { previewFor } from '../../test/fixtures';
 import { server } from '../../test/server';
@@ -329,6 +329,10 @@ beforeEach(() => {
   spreadCloseOnly = false;
   otherCollateral = false;
   hlNewCloseOnly = false;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('RollOverModal — the pick page', () => {
@@ -972,7 +976,7 @@ describe('RollOverModal — the review page', () => {
 
   it('a short roll shows the amber cross and the top-up row in Can it fund?', async () => {
     install({
-      gate: () => rollGate({ margin: { need: 5, availableBefore: 4, availableAfter: 3, shortfall: 2, suggestedTopUp: 2.5 } as BorosRollGate['margin'] }),
+      gate: () => rollGate({ margin: { need: 5, availableBefore: 4, availableAfter: -2, shortfall: 2, suggestedTopUp: 2.5 } as BorosRollGate['margin'] }),
     });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
@@ -982,6 +986,33 @@ describe('RollOverModal — the review page', () => {
     expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
     expect(within(fund).getByText('Suggested top-up amount')).toBeInTheDocument();
     expect(within(fund).getByText(/^\+2\.5 ETH/)).toBeInTheDocument();
+  });
+
+  it('a margin refusal with no figure for the account still shows the cross', async () => {
+    install({
+      gate: () =>
+        rollGate({
+          blockers: [{ code: 'venue-refused', message: 'The venue refuses this roll — Not enough margin. Add margin or roll a smaller size.' }],
+          margin: { need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, shortfall: 0, marginRefused: true },
+        }),
+    });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
+    await within(fund).findByLabelText('Not enough margin', undefined, { timeout: 4_000 });
+    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
+  });
+
+  it('a quote that has aged out shows neither the check nor the cross', async () => {
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const fund = await within(dialog).findByRole('region', { name: 'Can it fund?' });
+    await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 60_000);
+    await waitFor(() => expect(within(fund).queryByLabelText('Enough margin')).toBeNull(), { timeout: 3_000 });
+    expect(within(fund).queryByLabelText('Not enough margin')).toBeNull();
   });
 
   it('a pending quote shows neither the check nor the cross', async () => {

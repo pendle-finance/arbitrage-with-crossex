@@ -133,6 +133,10 @@ export function useTwapDefault(twap: TwapInputState, value: TwapDefault | null |
   return landed && value === undefined && !twap.decided;
 }
 
+function impactPct(ratio: number): string {
+  return ratio !== 0 && fmtPct(ratio, 3) === fmtPct(0, 3) ? '<0.001%' : fmtPct(ratio, 3);
+}
+
 function impactUsd(value: number): string {
   return fmtUsd(value, Math.abs(value) < 100 ? 2 : 0);
 }
@@ -146,12 +150,12 @@ export function ImpactRow({
 }) {
   const { t } = useTranslation();
   const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
-  const slicedPct = hasPct ? fmtPct(impact.sliced / notionalUsd, 3) : '';
+  const slicedPct = hasPct ? impactPct(impact.sliced / notionalUsd) : '';
   const label = !hasPct
     ? t('trade.twap.area.priceImpact')
     : impact.whole === null
       ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
-      : t('trade.twap.area.priceImpactPct', { from: fmtPct(impact.whole / notionalUsd, 3), to: slicedPct });
+      : t('trade.twap.area.priceImpactPct', { from: impactPct(impact.whole / notionalUsd), to: slicedPct });
   return (
     <div className="flex items-center justify-between gap-2 text-[11px] text-ink-400">
       <HoverCard label={label} widthPx={260}>

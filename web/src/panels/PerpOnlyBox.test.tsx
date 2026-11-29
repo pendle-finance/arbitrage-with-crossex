@@ -391,6 +391,61 @@ describe('ClosePairForm, close perps with TWAP', () => {
     expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
   });
 
+  function fillHandler(slips: Array<number | null>) {
+    return http.post('/api/preview', async ({ request }) => {
+      const body = (await request.json()) as { actions: ActionInput[] };
+      return HttpResponse.json(
+        env<PreviewResponse>({
+          makerLeg: { auto: 'a', why: 'fees' },
+          priceImpact: null,
+          twapDefault: TWAP_OFF,
+          twap: { plan: PLAN, refusal: null },
+          previews: body.actions.map((a, i) => {
+            const slip = slips[i];
+            return previewFor(a, {
+              side: 'SELL',
+              qty: '50',
+              price: '1730',
+              estNotional: 100_000,
+              closing: { positionQty: '50', upnl: '0', mark: 2000 },
+              ...(slip === null || slip === undefined
+                ? {}
+                : { fillEstimate: { qty: '50', avgPrice: 2000, worstPrice: 2000, midPrice: 2000, slippagePct: slip, source: 'venue-orderbook', confidence: 'high', venue: 'GATE' } }),
+            });
+          }),
+        }),
+      );
+    });
+  }
+
+  it('market slippage percent covers both legs, weighted by notional, beside the summed dollars', async () => {
+    server.use(...baseHandlers(), fillHandler([0.1, 0.3]));
+    renderPlain();
+    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    expect(await within(cost).findByText(/Est \+0\.200%/)).toBeInTheDocument();
+    expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent('$400');
+  });
+
+  it('market slippage shows no percent and no dollars when one leg has no fill estimate', async () => {
+    server.use(...baseHandlers(), fillHandler([0.1, null]));
+    renderPlain();
+    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    expect(await within(cost).findByText(/Est —/)).toBeInTheDocument();
+    expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent('—');
+  });
+
+  it('a cleared slippage box reads Max —', async () => {
+    server.use(...baseHandlers(), fillHandler([0.1, 0.3]));
+    renderPlain();
+    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    await userEvent.click(within(cost).getByTitle('Change max slippage'));
+    await userEvent.clear(within(cost).getByRole('textbox', { name: 'Market slippage' }));
+    expect(within(cost).getByText(/Max —/)).toBeInTheDocument();
+  });
+
   it('market slippage goes as clipBandPct', async () => {
     const starts: TwapStartBody[] = [];
     server.use(

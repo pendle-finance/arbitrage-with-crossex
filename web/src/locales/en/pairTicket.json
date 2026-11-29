@@ -60,7 +60,9 @@
     "netSpreadSub": "Long − Short, bps of reference price",
     "leverage": "Leverage",
     "marginRequired": "Margin required",
-    "marginRequiredHint": "Initial margin the two legs post together — each leg's notional over its leverage"
+    "marginRequiredHint": "Initial margin the two legs post together — each leg's notional over its leverage",
+    "marginReserve": "Buffer and fee reserve",
+    "marginReserveHint": "Safety buffer (5% of the margin) plus 0.1% of the size for fees. The app checks for it before it sends."
   },
   "closeBoros": {
     "legsReasonAll": "These positions are sized in different collateral ({{list}}), so one size cannot apply to all of them. Close them one at a time from the positions table.",

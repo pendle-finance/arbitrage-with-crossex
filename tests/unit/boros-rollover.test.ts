@@ -131,7 +131,7 @@ describe('evaluateRollGate', () => {
     const g = evaluateRollGate({ ...rollInput(), venue: venueOk() });
     expect(g.blockers).toEqual([]);
     expect(g.warnings).toEqual([]);
-    expect(g.margin).toEqual({ need: 700, availableBefore: 5_000, availableAfter: 4_100, availableAfterExit: 5_300, shortfall: 0, suggestedTopUp: 0 });
+    expect(g.margin).toEqual({ need: 700, availableBefore: 5_000, availableAfter: 4_100, availableAfterExit: 5_300, shortfall: 0, suggestedTopUp: 0, marginRefused: false });
   });
 
   it('keeps every exit blocker, drops the entry margin blockers, and prefixes both', () => {
@@ -154,7 +154,7 @@ describe('evaluateRollGate', () => {
   it('blocks when the venue could not preview the batch — nothing else can vouch for it', () => {
     const g = evaluateRollGate({ ...rollInput(), venue: null });
     expect(g.blockers.map((b) => b.code)).toEqual(['roll-unpriced']);
-    expect(g.margin).toEqual({ need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, shortfall: 0, suggestedTopUp: null });
+    expect(g.margin).toEqual({ need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, shortfall: 0, suggestedTopUp: null, marginRefused: false });
   });
 
   it('a new market whose book has no price on the open side: its own blocker says why, not "waiting for a quote"', () => {
@@ -444,6 +444,27 @@ describe('evaluateRollGate', () => {
     expect(evaluateRollGate({ ...rollInput(), venue: liquidity }).margin.shortfall).toBe(0);
     const older = venueOk({ status: 'Refused', reason: { code: 'MM_INSUFFICIENT_IM', message: 'Not enough margin' }, availableAfter: null, availableAfterExit: null });
     expect(evaluateRollGate({ ...rollInput(), venue: older }).margin.shortfall).toBe(0);
+  });
+
+  it('flags a margin refusal even with no exit figure or beside another cause, and not a liquidity refusal', () => {
+    const base = venueOk();
+    const mixed = venueOk({
+      status: 'Refused',
+      reason: { code: 'MM_INSUFFICIENT_IM', message: 'Not enough margin' },
+      orders: base.orders.map((o) =>
+        o.marketId === 156 ? { ...o, error: 'Not enough margin' } : o.marketId === 102 ? { ...o, error: 'MMMarketLimitExceeded()' } : o,
+      ),
+      availableAfter: null,
+      availableAfterExit: 700,
+      marginRequired: 1_000,
+    });
+    expect(evaluateRollGate({ ...rollInput(), venue: mixed }).margin.marginRefused).toBe(true);
+    const marginNoExit = venueOk({ status: 'Refused', reason: { code: 'MM_INSUFFICIENT_IM', message: 'Not enough margin' }, availableAfter: null, availableAfterExit: null });
+    const g = evaluateRollGate({ ...rollInput(), venue: marginNoExit });
+    expect(g.margin).toMatchObject({ availableAfter: null, availableAfterExit: null, marginRefused: true });
+    const liquidity = venueOk({ status: 'Refused', reason: { code: 'MARKET_ORDER_FOK_NOT_FILLED', message: 'Insufficient liquidity' }, availableAfter: null, availableAfterExit: 700 });
+    expect(evaluateRollGate({ ...rollInput(), venue: liquidity }).margin.marginRefused).toBe(false);
+    expect(evaluateRollGate({ ...rollInput(), venue: venueOk() }).margin.marginRefused).toBe(false);
   });
 
   it('refuses a roll into the same or an earlier maturity', () => {

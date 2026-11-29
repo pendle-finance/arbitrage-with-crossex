@@ -60,7 +60,9 @@
     "netSpreadSub": "多头 − 空头，相对参考价的基点",
     "leverage": "杠杆",
     "marginRequired": "所需保证金",
-    "marginRequiredHint": "两腿合计的初始保证金：每条腿的名义规模除以其杠杆"
+    "marginRequiredHint": "两腿合计的初始保证金：每条腿的名义规模除以其杠杆",
+    "marginReserve": "缓冲与手续费预留",
+    "marginReserveHint": "安全缓冲（保证金的 5%）加规模 0.1% 的手续费预留。下单前应用会检查是否够用。"
   },
   "closeBoros": {
     "legsReasonAll": "这些仓位的抵押品不同（{{list}}），无法对所有仓位使用同一规模。请在仓位列表中逐个平仓。",

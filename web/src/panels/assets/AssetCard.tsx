@@ -1557,6 +1557,51 @@ const sumUsd = (parts: Array<number | null>): number | null =>
 
 const usdOrDash = (usd: number | null): string => (usd === null ? '—' : fmtUsd(usd));
 
+const slipUsd = (usd: number): string => fmtUsd(usd, Math.abs(usd) < 100 ? 2 : 0);
+
+function MarginNeedRows({
+  need,
+  fees,
+  coin,
+  usdNote,
+  blank,
+}: {
+  need: number | null;
+  fees: number | null;
+  coin: string;
+  usdNote: (tokens: number) => ReactNode;
+  blank: ReactNode;
+}) {
+  return (
+    <>
+      <EstimateRow
+        label={t('assetCard.review.requiredMargin')}
+        value={
+          need !== null ? (
+            <>
+              {fmtTokenQty(need, coin)}
+              {usdNote(need)}
+            </>
+          ) : (
+            blank
+          )
+        }
+      />
+      {fees !== null && fees > 0 && (
+        <EstimateRow
+          label={t('assetCard.review.openFees')}
+          value={
+            <>
+              {fmtTokenQty(fees, coin)}
+              {usdNote(fees)}
+            </>
+          }
+        />
+      )}
+    </>
+  );
+}
+
 const ROLL_SHARES = ['25', '50', '75', '100'] as const;
 const ROLL_OPTION_GRID = 'grid grid-cols-[minmax(0,1fr)_6rem_7rem_5.5rem] items-center gap-x-3';
 type RollShare = (typeof ROLL_SHARES)[number];
@@ -1722,8 +1767,8 @@ function RollCostCard({
               label={b.slipLabel}
               est={b.sim?.slippageApr != null ? `${fmtPct(b.sim.slippageApr)} APR` : null}
               cost={slipCostText(
-                cost.estSlipUsd === null ? null : fmtUsd(cost.estSlipUsd, Math.abs(cost.estSlipUsd) < 100 ? 2 : 0),
-                cost.maxSlipUsd === null ? null : fmtUsd(cost.maxSlipUsd),
+                cost.estSlipUsd === null ? null : slipUsd(cost.estSlipUsd),
+                cost.maxSlipUsd === null ? null : slipUsd(cost.maxSlipUsd),
               )}
               max={`${fmtPct(b.slip.apr * Math.max(1, b.legs.length))} APR`}
               open={b.slip.open}
@@ -2557,10 +2602,11 @@ function RollReview({
   const afterAvail = availableAfter ?? availableAfterExit;
   const blank = <span className="text-ink-500">{pending ? '…' : '—'}</span>;
   const reasons = [...new Set([...(exitSim?.reasons ?? []), ...(entrySim?.reasons ?? [])])];
-  const fundWaiting = pending || roll.isPlaceholderData || settling || roll.isError;
+  const fundWaiting = pending || roll.isPlaceholderData || settling || roll.isError || stale;
   const fundShort =
     (availableAfter !== null && availableAfter < 0) ||
     marginShort > 0 ||
+    margin?.marginRefused === true ||
     (roll.data?.gate.blockers ?? []).some((b) => b.code === 'cross-short-margin' || b.code === 'isolated-short-margin');
   const canFund: boolean | null = fundWaiting ? null : fundShort ? false : availableAfter === null || margin === null ? null : true;
   const batches: RollBatch[] = [
@@ -2629,30 +2675,7 @@ function RollReview({
 
       <CanFundCard ok={canFund}>
         <div className="flex flex-col gap-1.5">
-          <EstimateRow
-            label={t('assetCard.review.requiredMargin')}
-            value={
-              marginNeed !== null ? (
-                <>
-                  {fmtTokenQty(marginNeed, collateral)}
-                  {usdNote(marginNeed)}
-                </>
-              ) : (
-                blank
-              )
-            }
-          />
-          {openFees !== null && openFees > 0 && (
-            <EstimateRow
-              label={t('assetCard.review.openFees')}
-              value={
-                <>
-                  {fmtTokenQty(openFees, collateral)}
-                  {usdNote(openFees)}
-                </>
-              }
-            />
-          )}
+          <MarginNeedRows need={marginNeed} fees={openFees} coin={collateral} usdNote={usdNote} blank={blank} />
           {availableAfter === null && availableAfterExit !== null && availableBefore !== null && (
             <EstimateRow
               label={t('assetCard.review.availNow')}
@@ -2978,7 +3001,7 @@ function OpenOnlyReview({
   };
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
   const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
-  const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || settling;
+  const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || settling || stale;
   const fundBlockers = sim.data?.gate.blockers ?? [];
   const fundShort =
     (openFunding ?? []).some((f) => f.availableAfter !== null && f.availableAfter < 0) ||
@@ -3019,30 +3042,7 @@ function OpenOnlyReview({
       </SummaryCard>
 
       <CanFundCard ok={canFund}>
-        <EstimateRow
-          label={t('assetCard.review.requiredMargin')}
-          value={
-            simulation && simulation.marginRequiredTotal !== null ? (
-              <>
-                {fmtTokenQty(simulation.marginRequiredTotal, collateral)}
-                {openUsdNote(simulation.marginRequiredTotal)}
-              </>
-            ) : (
-              blank
-            )
-          }
-        />
-        {openFees !== null && openFees > 0 && (
-          <EstimateRow
-            label={t('assetCard.review.openFees')}
-            value={
-              <>
-                {fmtTokenQty(openFees, collateral)}
-                {openUsdNote(openFees)}
-              </>
-            }
-          />
-        )}
+        <MarginNeedRows need={simulation?.marginRequiredTotal ?? null} fees={openFees} coin={collateral} usdNote={openUsdNote} blank={blank} />
         {simulation && sim.data?.gate.funding && (
           <>
             <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />

@@ -174,7 +174,7 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const twapBlocked = twap.blockedBy(activeTwap);
   const wholeOption = options.find((o) => o.whole) ?? null;
   const twapNotional =
-    twap.on && !pricing && active && activeTwap && active.legs[0] && activeTwap.price > 0 ? active.legs[0].qty * activeTwap.price : null;
+    twap.on && !pricing && active && activeTwap && activeTwap.notionalUsd > 0 ? activeTwap.notionalUsd * (exec === 'market' ? 2 : 1) : null;
   const wholeSlice = active ? sliceOf(options, shownSliceUsd, active.legs[0], true) : null;
   const impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null =
     twap.on && !twapBlocked && !pricing && active && active === pricedPlan && wholeOption && activeTwap?.estimates
@@ -214,7 +214,7 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const landed = converts.reduce((total, c) => total + c.amount - c.feeUsd, 0);
   const targetKey = poolKey(CONVERT_TO[tab.pool]);
   const target = landed > 0 ? view.buckets.find((b) => keyOf(b) === targetKey && b.borrow > 0) : undefined;
-  const settled = !pricing && !(twap.on && twapBlocked);
+  const settled = !pricing && !customQuery.isError && !(twap.on && twapBlocked);
   const cashAfter = active && !refusal && settled ? cents(cashNow + net - landed) : null;
   const canFundOk: boolean | null =
     !active || !settled
@@ -307,25 +307,17 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
       </div>
 
       {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
-        <>
-          <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderSec} whole={perMode(() => oneOrder)}>
-              <TwapArea on={twap.on} onToggle={twap.setOn} input={twap.input} onInput={twap.setInput} preview={activeTwap} impact={impact} notionalUsd={twapNotional} coin={twapCoin} />
-              {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={active?.legs.map((l) => l.symbol)} />}
-              {legSlices.length > 1 && (
-                <div className="flex flex-col gap-1.5 px-3">
-                  {legSlices.map((row) => (
-                    <EstimateRow key={row.key} label={row.label} value={<span className="num">{row.value}</span>} />
-                  ))}
-                </div>
-              )}
-          </OrdersGroup>
-
-          {!refusal && <BigFirstSlice legs={active.legs} twap={activeTwap} never={never} />}
-
-          {rows.length > 0 && <TotalCost rows={rows} />}
-
-          <RebalanceBeforeAfter rows={after} mode="after" />
-        </>
+        <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderSec} whole={perMode(() => oneOrder)}>
+          <TwapArea on={twap.on} onToggle={twap.setOn} input={twap.input} onInput={twap.setInput} preview={activeTwap} impact={impact} notionalUsd={twapNotional} coin={twapCoin} />
+          {legSlices.length > 1 && (
+            <div className="flex flex-col gap-1.5 px-3">
+              {legSlices.map((row) => (
+                <EstimateRow key={row.key} label={row.label} value={<span className="num">{row.value}</span>} />
+              ))}
+            </div>
+          )}
+          {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={active?.legs.map((l) => l.symbol)} />}
+        </OrdersGroup>
       )}
 
       {active && active.legs.length > 0 && (
@@ -333,6 +325,16 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
           label={t('accounts.realizeTab.closeReopen')}
           rows={realizeStepRows(active.legs, legCosts, never)}
         />
+      )}
+
+      {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
+        <>
+          {!refusal && <BigFirstSlice legs={active.legs} twap={activeTwap} never={never} />}
+
+          {rows.length > 0 && <TotalCost rows={rows} />}
+
+          <RebalanceBeforeAfter rows={after} mode="after" />
+        </>
       )}
 
       {active && active.legs.length > 0 && (

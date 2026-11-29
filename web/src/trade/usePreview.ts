@@ -38,9 +38,8 @@ export function usePreviewDebounced(
 ) {
   const active = useTabActive();
   const json = actions && actions.length > 0 ? JSON.stringify(actions) : '';
-  const debounced = useDebounced(json, opts.debounceMs ?? 400);
   const twapJson = opts.twap ? JSON.stringify(opts.twap) : '';
-  const debouncedTwap = useDebounced(twapJson, opts.debounceMs ?? 400);
+  const [debounced, debouncedTwap] = useDebounced(`${json}\n${twapJson}`, opts.debounceMs ?? 400).split('\n');
 
   const query = useQuery({
     queryKey: debouncedTwap ? ['preview', scope, debounced, debouncedTwap] : ['preview', scope, debounced],

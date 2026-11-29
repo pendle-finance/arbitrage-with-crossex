@@ -95,6 +95,16 @@ describe('ClosePopover', () => {
     expect(screen.getByRole('button', { name: 'Close now' })).toBeEnabled();
   });
 
+  it('a cleared slippage box reads Max — in the slippage row', async () => {
+    server.use(...baseHandlers(), closePreviewHandler());
+    renderWithClient(<ClosePopover position={ethPosition} onDismiss={() => {}} />);
+    await screen.findByText(/limit price/i);
+    await userEvent.click(screen.getByText(/Max 0\.5%/).closest('div')!.querySelector('button')!);
+    await userEvent.clear(screen.getByLabelText('Max slippage %'));
+    expect(await screen.findByText(/Max —/)).toBeInTheDocument();
+    expect(screen.queryByText(/Max %/)).toBeNull();
+  });
+
   it('a size above the position shows an inline error and disables Close', async () => {
     server.use(...baseHandlers(), closePreviewHandler());
     renderWithClient(<ClosePopover position={ethPosition} onDismiss={() => {}} />);

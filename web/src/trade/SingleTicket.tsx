@@ -228,6 +228,17 @@ export function SingleTicket() {
         loading={base !== null && venues.isPending}
       />
 
+      <SegmentedToggle<'MARKET' | 'LIMIT'>
+        ariaLabel={t('trade.single.orderType')}
+        fill
+        value={type}
+        onChange={setType}
+        options={[
+          { value: 'LIMIT', label: t('trade.single.limit') },
+          { value: 'MARKET', label: t('trade.single.market') },
+        ]}
+      />
+
       <label className="flex items-center gap-2 text-[11.5px] text-ink-200">
         <input
           type="checkbox"
@@ -293,17 +304,6 @@ export function SingleTicket() {
           </p>
         )}
       </div>
-
-      <SegmentedToggle<'MARKET' | 'LIMIT'>
-        ariaLabel={t('trade.single.orderType')}
-        fill
-        value={type}
-        onChange={setType}
-        options={[
-          { value: 'LIMIT', label: t('trade.single.limit') },
-          { value: 'MARKET', label: t('trade.single.market'), disabled: twapOn, title: twapOn ? t('trade.single.marketOffTwap') : undefined },
-        ]}
-      />
 
       {type === 'LIMIT' && (
         <TwapArea
@@ -395,7 +395,8 @@ export function SingleTicket() {
             <PerpCanFundCard
               ok={canFundOk}
               available={Number.isFinite(available) ? available : null}
-              required={margin && quoteSettled ? margin.required : null}
+              required={margin && margin.confident && quoteSettled ? margin.required : null}
+              gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
               requiredLabel={t('common.margin')}
               requiredTitle={t('trade.single.marginTitle')}
             />

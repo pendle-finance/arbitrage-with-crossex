@@ -508,7 +508,7 @@ export function ClosePopover({
                         : null
                     }
                     cost={fillSlippageUsd(preview.previews)}
-                    max={`${slipStr}%`}
+                    max={slipStr.trim() === '' ? '—' : `${slipStr}%`}
                     open={slipOpen}
                     onToggle={() => setSlipOpen((v) => !v)}
                     value={slipStr}
@@ -539,7 +539,7 @@ export function ClosePopover({
           <SlippageLine
             est={null}
             cost={null}
-            max={`${slipStr}%`}
+            max={slipStr.trim() === '' ? '—' : `${slipStr}%`}
             open
             onToggle={() => setSlipOpen((v) => !v)}
             value={slipStr}
