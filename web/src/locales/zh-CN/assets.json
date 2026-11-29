@@ -35,6 +35,7 @@
     "interestPaid": "借款利息",
     "beforeCosts": "扣除成本前",
     "afterCosts": "已扣 {{amount}} 成本",
+    "withNetGain": "含 {{amount}} 兑换净收益",
     "convertLossCount_other": "兑换损耗（{{count}} 次兑换）",
     "convertGainCount_other": "兑换收益（{{count}} 次兑换）",
     "aprTitle": "至今盈亏 ÷（本金 × 时间），年化。为估算值：本金按当前所需计算。",

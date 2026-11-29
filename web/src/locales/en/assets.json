@@ -35,6 +35,7 @@
     "interestPaid": "Borrow interest",
     "beforeCosts": "Before costs",
     "afterCosts": "after {{amount}} costs",
+    "withNetGain": "with {{amount}} net Convert gain",
     "convertLossCount_one": "Convert loss ({{count}} Convert)",
     "convertLossCount_other": "Convert loss ({{count}} Converts)",
     "convertGainCount_one": "Convert gain ({{count}} Convert)",

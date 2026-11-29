@@ -352,7 +352,9 @@ export function AssetsHome() {
                   `${t('assets.home.totalPnl')}\t${fmtUsd(totalPnl)}`,
                 ].join('\n')}
               >
-                {t('assets.home.afterCosts', { amount: fmtUsd(costsUsd) })}
+                {costsUsd <= -0.005
+                  ? t('assets.home.withNetGain', { amount: fmtUsd(-costsUsd) })
+                  : t('assets.home.afterCosts', { amount: fmtUsd(costsUsd) })}
               </span>
             )}
           </div>

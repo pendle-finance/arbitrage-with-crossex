@@ -137,7 +137,7 @@ describe('Convert loss line edge cases', () => {
     expect(await totalShown(gain)).toBeCloseTo(base + 0.5, 2);
     serve(gain);
     renderWithClient(<AssetsHome />);
-    const line = await screen.findByText('after -$0.50 costs');
+    const line = await screen.findByText('with $0.50 net Convert gain');
     expect(line.getAttribute('title')).toMatch(/\nConvert gain \(1 Convert\)\t\$0\.50\n/);
   });
 
