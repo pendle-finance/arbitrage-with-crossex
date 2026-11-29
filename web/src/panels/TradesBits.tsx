@@ -139,17 +139,17 @@ export function SubCell({ value, sub }: { value: ReactNode; sub: ReactNode }) {
   );
 }
 
-export function Amount({ value, coin, dp = 4 }: { value: number; coin: string; dp?: number }) {
+export function Amount({ value, coin, dp }: { value: number; coin: string; dp?: number }) {
   return (
     <span className="num">
-      {num(value, dp)}
+      {num(value, dp ?? (isUsdCollateral(coin) ? 2 : 4))}
       <span className="ml-1 text-xs text-ink-500">{coin}</span>
     </span>
   );
 }
 
-export function CostValue({ c, dp = 2 }: { c: ConvertFill; dp?: number }) {
-  return <SignedNumber value={-c.costUsd} format={(n) => fmtUsd(Math.abs(n), dp)} plus />;
+export function CostValue({ c }: { c: ConvertFill }) {
+  return <SignedNumber value={-c.costUsd} format={(n) => fmtUsd(Math.abs(n), feeDp(n))} plus />;
 }
 
 export function CostBps({ c, label = (b) => b }: { c: ConvertFill; label?: (bps: string) => string }) {
@@ -186,7 +186,7 @@ function MarketCell({ row }: { row: TradeRow }) {
   );
 }
 
-const feeDp = (usd: number): number => (Math.abs(usd) < 1 ? 4 : 2);
+export const feeDp = (usd: number): number => (Math.abs(usd) < 1 ? 4 : 2);
 
 function FeeCell({ row }: { row: TradeRow }) {
   const { t } = useTranslation();
@@ -194,7 +194,7 @@ function FeeCell({ row }: { row: TradeRow }) {
     if (!row.convert) return dash;
     return (
       <SubCell
-        value={<CostValue c={row.convert} dp={feeDp(row.convert.costUsd)} />}
+        value={<CostValue c={row.convert} />}
         sub={<CostBps c={row.convert} label={(b) => t('opportunities.trades.costInRate', { bps: b })} />}
       />
     );
@@ -222,7 +222,7 @@ export const COL = {
     key: 'size',
     header: <Trans i18nKey="opportunities.trades.qty" />,
     align: 'right',
-    render: (r) => (r.convert ? <Amount value={r.convert.sent} coin={r.convert.from} dp={2} /> : <Amount value={r.qty} coin={r.base} />),
+    render: (r) => (r.convert ? <Amount value={r.convert.sent} coin={r.convert.from} /> : <Amount value={r.qty} coin={r.base} />),
   },
   avg: { key: 'avg', header: <Trans i18nKey="opportunities.trades.avgPrice" />, align: 'right', render: priceCell },
   price: { key: 'price', header: <Trans i18nKey="opportunities.trades.price" />, align: 'right', render: priceCell },

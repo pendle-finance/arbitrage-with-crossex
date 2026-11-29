@@ -149,7 +149,7 @@ describe('TradesPanel type filter', () => {
     mockTrades(mixed);
     renderWithClient(<TradesPanel />);
 
-    const bad = (await screen.findAllByText(/^10\.0000/))[0].closest('tr');
+    const bad = (await screen.findAllByText(/^10\.00(?!\d)/))[0].closest('tr');
     expect(bad).not.toBeNull();
     expect(within(bad as HTMLElement).getAllByText('—')).toHaveLength(2);
     expect(screen.queryByText('$9.98')).not.toBeInTheDocument();

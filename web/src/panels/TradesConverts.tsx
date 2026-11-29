@@ -11,13 +11,13 @@ const COLUMNS: Column<TradeRow>[] = [
   COL.time,
   { key: 'venue', header: <Trans i18nKey="common.venue" />, render: (r) => <VenueChip exchange={parseSymbol(r.symbol).exchange} /> },
   { key: 'convert', header: <Trans i18nKey="opportunities.trades.convert" />, render: withConvert((c) => <ConvertFlow c={c} />) },
-  { key: 'sent', header: <Trans i18nKey="opportunities.trades.sent" />, align: 'right', render: withConvert((c) => <Amount value={c.sent} coin={c.from} dp={2} />) },
+  { key: 'sent', header: <Trans i18nKey="opportunities.trades.sent" />, align: 'right', render: withConvert((c) => <Amount value={c.sent} coin={c.from} />) },
   { key: 'rate', header: <Trans i18nKey="opportunities.trades.rate" />, align: 'right', render: withConvert((c) => <span className="num">{convertRate(c)}</span>) },
   {
     key: 'received',
     header: <Trans i18nKey="opportunities.trades.received" />,
     align: 'right',
-    render: withConvert((c) => <Amount value={c.received} coin={c.to} dp={2} />),
+    render: withConvert((c) => <Amount value={c.received} coin={c.to} />),
   },
   {
     key: 'cost',
