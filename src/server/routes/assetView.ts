@@ -55,6 +55,7 @@ import { isQuoteTwin, parseSymbol } from '../../core/numbers';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { currentRebateClient, loggedInRoot } from '../borosRebate';
+import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
 import { LedgerStore } from '../ledgerStore';
 import { earliestSupportedOpenMs, TrackingStartFile } from '../trackingStart';
@@ -310,6 +311,12 @@ export interface AssetViewOut {
     /** False when the venue call failed — the total is then missing it. */
     available: boolean;
   };
+  convertLoss: {
+    lossUsd: number;
+    count: number;
+    coversFromSec: number;
+    available: boolean;
+  };
   warnings: string[];
 }
 
@@ -362,6 +369,64 @@ async function fetchInterestPaid(
     if (STABLE_COIN_RE.test(coin)) paidUsd += amt;
   }
   return { paidUsd, byCoin, coversFromSec: capped && Number.isFinite(oldest) ? oldest : 0 };
+}
+
+interface TradeLike {
+  symbol?: string;
+  side?: string;
+  qty?: string;
+  price?: string;
+  createTime?: string;
+}
+
+const CONVERT_SYMBOLS = POOLS.filter((p) => p !== 'CROSSEX').flatMap((venue) => [
+  `${venue}_CONVERT_USDT_USDC`,
+  `${venue}_CONVERT_USDC_USDT`,
+]);
+
+async function fetchConvertLoss(
+  deps: AppDeps,
+  sinceSec: number,
+): Promise<{ lossUsd: number; count: number; coversFromSec: number; skipped: string[] }> {
+  const from = Math.max(sinceSec * 1000, GATE_HISTORY_FLOOR_MS);
+  const to = Date.now();
+  let lossUsd = 0;
+  let count = 0;
+  let coversFromSec = 0;
+  const skipped = new Set<string>();
+  for (const symbol of CONVERT_SYMBOLS) {
+    let capped = false;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const { body } = await deps.getClients().crossEx.listCrossexHistoryTrades({
+        symbol,
+        from,
+        to,
+        page,
+        limit: PAGE_LIMIT,
+      });
+      const batch = body as TradeLike[];
+      for (const r of batch) {
+        const t = fin(r.createTime);
+        const sec = t > 0 ? epochToSec(t) : 0;
+        if (sec > 0) oldest = Math.min(oldest, sec);
+        if (sec < sinceSec || String(r.symbol ?? '').toUpperCase() !== symbol) continue;
+        const qty = fin(r.qty);
+        const price = fin(r.price);
+        const side = String(r.side ?? '').toUpperCase();
+        if (!(qty > 0) || !(price > 0) || (side !== 'SELL' && side !== 'BUY')) {
+          skipped.add(symbol);
+          continue;
+        }
+        lossUsd += side === 'BUY' ? qty * price - qty : qty * (1 - price);
+        count += 1;
+      }
+      if (batch.length < PAGE_LIMIT) break;
+      if (page === MAX_PAGES) capped = true;
+    }
+    if (capped && Number.isFinite(oldest)) coversFromSec = Math.max(coversFromSec, oldest);
+  }
+  return { lossUsd, count, coversFromSec, skipped: [...skipped] };
 }
 
 /** Structural subset of the SDK's CrossexHistoricalPosition. */
@@ -1298,6 +1363,31 @@ export function createAssetViewBuilder(deps: AppDeps) {
       }
     }
 
+    let convertLoss: AssetViewOut['convertLoss'] = { lossUsd: 0, count: 0, coversFromSec: 0, available: false };
+    try {
+      const { value } = await deps.cache.get(
+        `crossex:convert-loss:${Math.floor(sinceSec / 3600)}`,
+        TTL.trades,
+        () => fetchConvertLoss(deps, sinceSec),
+        { fresh },
+      );
+      const { skipped, ...loss } = value;
+      convertLoss = { ...loss, available: true };
+      if (skipped.length > 0) {
+        warnings.push(`Convert fills on ${skipped.join(', ')} could not be read — left out of the total.`);
+      }
+      if (loss.coversFromSec > sinceSec) {
+        warnings.push(
+          'The Convert history read hit its page cap before covering the whole window — Convert loss may be missing early Converts.',
+        );
+      }
+    } catch (err) {
+      const c = classifyGateError(err);
+      if (c.category !== 'not-configured') {
+        warnings.push(`Convert loss unavailable — the total PnL omits it (${c.category}).`);
+      }
+    }
+
     if (ledger.coversFromSec !== 0 && ledger.coversFromSec > sinceSec) startSync(address, sinceSec);
 
     const out: AssetViewOut = {
@@ -1308,6 +1398,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
       borosMargin,
       supportedCoins: [...SUPPORTED_COINS],
       interest,
+      convertLoss,
       earliestSec,
       coverage: {
         settlementsFromSec: settlements.coversFromSec,
