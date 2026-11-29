@@ -7,13 +7,16 @@ import { EmptyState } from '../components/EmptyState';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { TableSkeleton } from '../components/Skeleton';
-import { Spinner } from '../components/Spinner';
+import { Pager } from '../components/Pager';
+import { CountBadge } from '../components/CountBadge';
 import { fmtTime, toDate } from '../lib/fmt';
-import { ArrowLeftRight } from 'lucide-react';
+import { ArrowLeftRight, Search } from 'lucide-react';
 import { COL, fillRows, groupByOrder, type TradeRow } from './TradesBits';
 import { TradesConverts } from './TradesConverts';
 
 type Mode = 'grouped' | 'flat';
+
+const PAGE_SIZE = 50;
 type KindFilter = Exclude<MarketKind, 'other'> | 'all';
 
 const KIND_FILTERS = [
@@ -32,6 +35,7 @@ export function TradesPanel() {
   const [mode, setMode] = useState<Mode>('grouped');
   const [kind, setKind] = useState<KindFilter>('all');
   const [filter, setFilter] = useState('');
+  const [page, setPage] = useState(0);
   const query = useTrades();
 
   const trades = useMemo(() => query.data?.pages?.flatMap((p) => p.trades) ?? [], [query.data]);
@@ -57,6 +61,13 @@ export function TradesPanel() {
     return mode === 'grouped' && kind !== 'convert' ? groupByOrder(shown) : fillRows(shown);
   }, [bySymbol, kind, mode, i18n.language]);
 
+  const shownPage = Math.min(page, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1));
+  const pageRows = rows.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE);
+  const pick = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setPage(0);
+  };
+
   if (query.isPending) return <TableSkeleton rows={8} cols={8} />;
   if (query.isError && !query.data) {
     return <QueryError title={t('opportunities.trades.loadError')} error={query.error} />;
@@ -68,31 +79,38 @@ export function TradesPanel() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 [&_.seg-btn]:h-7 [&_.seg-btn]:py-0">
         <SegmentedToggle<KindFilter>
           ariaLabel={t('opportunities.trades.kindAria')}
           value={kind}
-          onChange={setKind}
-          options={KIND_FILTERS.map((k) => ({ value: k.value, label: t(k.label), sub: <span className="num">{counts[k.value]}</span> }))}
+          onChange={pick(setKind)}
+          options={KIND_FILTERS.map((k) => ({ value: k.value, label: t(k.label), sub: <CountBadge n={counts[k.value]} active={kind === k.value} /> }))}
         />
         {kind !== 'convert' && (
           <SegmentedToggle<Mode>
             ariaLabel={t('opportunities.trades.groupingAria')}
             value={mode}
-            onChange={setMode}
+            onChange={pick(setMode)}
             options={[
               { value: 'grouped', label: t('opportunities.trades.groupByOrder') },
               { value: 'flat', label: t('opportunities.trades.flatFills') },
             ]}
           />
         )}
-        <input
-          className="input w-52"
-          placeholder={t('opportunities.trades.filterPlaceholder')}
-          aria-label={t('opportunities.trades.filterAria')}
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
+        <label className="relative">
+          <Search size={13} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-500" />
+          <input
+            type="search"
+            className="input h-7 w-52 !py-0 pl-8"
+            placeholder={t('opportunities.trades.searchPlaceholder')}
+            aria-label={t('opportunities.trades.searchAria')}
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              setPage(0);
+            }}
+          />
+        </label>
         <span className="num ml-auto text-xs text-ink-500">
           {oldest
             ? t('opportunities.trades.loadedSince', { count: trades.length, time: fmtTime(oldest) })
@@ -101,30 +119,28 @@ export function TradesPanel() {
       </div>
 
       {kind === 'convert' ? (
-        <TradesConverts rows={rows} empty={empty} />
+        <TradesConverts rows={rows} shown={pageRows} empty={empty} />
       ) : mode === 'grouped' ? (
         <DataTable
           columns={GROUP_COLUMNS}
-          rows={rows}
+          rows={pageRows}
           rowKey={(g) => g.key}
           emptyState={empty}
           renderExpanded={(g) => <DataTable columns={FILL_COLUMNS} rows={fillRows(g.fills)} rowKey={(r) => r.key} maxHeightClass="max-h-64" />}
         />
       ) : (
-        <DataTable columns={FLAT_COLUMNS} rows={rows} rowKey={(r) => r.key} emptyState={empty} />
+        <DataTable columns={FLAT_COLUMNS} rows={pageRows} rowKey={(r) => r.key} emptyState={empty} />
       )}
 
-      {query.hasNextPage && (
-        <button
-          type="button"
-          className="btn self-center"
-          onClick={() => void query.fetchNextPage()}
-          disabled={query.isFetchingNextPage}
-        >
-          {query.isFetchingNextPage && <Spinner />}
-          {t('opportunities.trades.loadMore')}
-        </button>
-      )}
+      <Pager
+        page={shownPage}
+        pageSize={PAGE_SIZE}
+        total={rows.length}
+        more={query.hasNextPage}
+        loading={query.isFetchingNextPage}
+        onPage={setPage}
+        onMore={() => void query.fetchNextPage().then(() => setPage(shownPage + 1))}
+      />
     </div>
   );
 }

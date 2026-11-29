@@ -225,6 +225,37 @@ describe('TradesPanel type filter', () => {
     expect(screen.getByText('$6,123,456,780.00')).toBeInTheDocument();
     expect(screen.getByText('$6,113,046,903.47')).toBeInTheDocument();
     expect(screen.getByText('$10,409,876.53')).toBeInTheDocument();
-    expect(screen.getAllByText('17.0 bps')).toHaveLength(1001);
+    expect(screen.getAllByText('17.0 bps')).toHaveLength(51);
+    expect(screen.getByText('1–50 of 1000')).toBeInTheDocument();
+  });
+
+  it('shows 50 rows a page, and the next arrow on the last page loads the next 100 fills from Gate', async () => {
+    const fills = Array.from({ length: 120 }, (_, i) =>
+      convertFill(`p-${i}`, 1_751_000_000 + i, { from: 'USDC', to: 'USDT', sent: 10, received: 9.99, rate: 0.999, costUsd: 0.01 }),
+    );
+    let calls = 0;
+    server.use(
+      http.get('/api/trades', ({ request }) => {
+        calls += 1;
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        const slice = page === 1 ? fills.slice(0, 100) : fills.slice(100);
+        return HttpResponse.json(env<TradesResponse>({ trades: slice, page, limit: 100, hasMore: page === 1 }));
+      }),
+    );
+    renderWithClient(<TradesPanel />);
+    await userEvent.click(await screen.findByRole('radio', { name: /^Converts/ }));
+
+    expect(await screen.findByText('1–50 of 100+')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '2' }));
+    expect(screen.getByText('51–100 of 100+')).toBeInTheDocument();
+    expect(calls).toBe(1);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('101–120 of 120')).toBeInTheDocument();
+    expect(calls).toBe(2);
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search symbol' }), 'usdc');
+    expect(screen.getByText('1–50 of 120')).toBeInTheDocument();
   });
 });

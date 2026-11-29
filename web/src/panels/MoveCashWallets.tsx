@@ -1,7 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Pool } from '../api/types';
+import type { PlannedStep, Pool } from '../api/types';
 import { AmountBox } from '../components/AmountBox';
 import { TokenIcon } from '../components/AssetIcon';
 import { ListPicker } from '../components/ListPicker';
@@ -26,10 +26,20 @@ function WalletLine({ label, wallet, children }: { label?: string; wallet?: Reac
   );
 }
 
+function amountOf(steps: PlannedStep[], pool: Pool, side: 'from' | 'to'): string | null {
+  const own = steps.filter((step) => step[side] === pool);
+  const total = own.reduce((sum, step) => {
+    if (side === 'to') return sum + step.arrives;
+    return sum + (step.kind === 'round' && pool === 'CROSSEX' ? step.buy : step.move);
+  }, 0);
+  return num(total) === num(0) ? null : `${num(total)} ${poolCoin(pool)}`;
+}
+
 export function MoveCashWallets({
   custom,
   sent,
   arrives,
+  steps,
   hasBorrow,
   pools,
   from,
@@ -43,6 +53,7 @@ export function MoveCashWallets({
   custom: boolean;
   sent: Pool[];
   arrives: Pool[];
+  steps: PlannedStep[];
   hasBorrow: boolean;
   pools: Pool[];
   from: Pool;
@@ -64,12 +75,19 @@ export function MoveCashWallets({
   const fromLabel = t('accounts.moveCash.from');
   const toLabel = t('accounts.moveCash.to');
   const stacked = sent.length > 1 || arrives.length > 1;
-  const walletRows = (label: string, pools: Pool[]) => (
+  const amountText = (pool: Pool, side: 'from' | 'to') => {
+    const amount = amountOf(steps, pool, side);
+    if (amount === null) return null;
+    const text = t(side === 'from' ? 'accounts.moveCash.leaves' : 'accounts.moveCash.lands', { amount });
+    return <span className="num text-sm font-semibold text-ink-50">{text}</span>;
+  };
+  const walletRows = (label: string, pools: Pool[], side: 'from' | 'to') => (
     <>
       <span className={microLabelClass}>{label}</span>
       {pools.map((pool) => (
         <div key={pool} className="flex min-w-0 items-center justify-between gap-3">
           {walletName(pool)}
+          {amountText(pool, side)}
         </div>
       ))}
     </>
@@ -94,9 +112,13 @@ export function MoveCashWallets({
       <AmountBox className="w-full" inputLabel={t('accounts.rebalanceModal.amount')} value={text} onChange={onText} suffix={poolCoin(from)} />
     </>
   ) : stacked ? (
-    walletRows(fromLabel, sent)
+    walletRows(fromLabel, sent, 'from')
   ) : (
-    sent.map((pool, i) => <WalletLine key={pool} label={i === 0 ? fromLabel : undefined} wallet={walletName(pool)} />)
+    sent.map((pool, i) => (
+      <WalletLine key={pool} label={i === 0 ? fromLabel : undefined} wallet={walletName(pool)}>
+        {amountText(pool, 'from')}
+      </WalletLine>
+    ))
   );
   return (
     <div className="flex flex-col gap-2">
@@ -113,12 +135,13 @@ export function MoveCashWallets({
             </>
           ) : stacked ? (
             <>
-              {walletRows(toLabel, arrives)}
+              {walletRows(toLabel, arrives, 'to')}
               {hasBorrow && <span className="text-ink-400">{t('accounts.moveCash.repays')}</span>}
             </>
           ) : (
             arrives.map((pool, i) => (
               <WalletLine key={pool} label={i === 0 ? toLabel : undefined} wallet={walletName(pool)}>
+                {amountText(pool, 'to')}
                 {hasBorrow && <span className="ml-auto text-ink-400">{t('accounts.moveCash.repays')}</span>}
               </WalletLine>
             ))

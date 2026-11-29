@@ -1,4 +1,10 @@
 {
+  "pager": {
+    "aria": "Pages",
+    "range": "{{from}}–{{to}} of {{total}}",
+    "prev": "Previous page",
+    "next": "Next page"
+  },
   "long": "Long",
   "short": "Short",
   "longUpper": "LONG",

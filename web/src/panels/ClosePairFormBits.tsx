@@ -181,48 +181,50 @@ export function ClosePairCost({
   );
 }
 
-export type ClosePairLegPnl = { venue: string; side: 'LONG' | 'SHORT'; pnl: number | null };
+export type ClosePairLegPnl = { venue: string; side: 'LONG' | 'SHORT'; pnl: number | null; earlier: number | null };
 
 export function ClosePairPnl({
   twapOn,
-  totalPnl,
   legPnl,
-  bookedBefore,
+  booked,
 }: {
   twapOn: boolean;
-  totalPnl: number | null;
   legPnl: ClosePairLegPnl[];
-  bookedBefore: { usd: number; sinceSec: number; shared?: boolean } | null;
+  booked: { sinceSec: number; shared: boolean } | 'pending' | null;
 }) {
   const { t } = useTranslation();
-  const before = bookedBefore !== null && Math.abs(bookedBefore.usd) >= 0.005 ? bookedBefore : null;
-  const total = totalPnl !== null ? totalPnl + (before?.usd ?? 0) : null;
+  const priced = legPnl.filter((l) => l.pnl !== null);
+  const total =
+    booked !== 'pending' && priced.length > 0 ? priced.reduce((s, l) => s + (l.pnl ?? 0) + (l.earlier ?? 0), 0) : null;
+  const earlierLabel = t(booked !== null && booked !== 'pending' && booked.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore');
   return (
     <PnlRow
       label={
         <HoverCard label={t('accounts.closePair.priceBooked')} widthPx={300}>
           <span className="flex flex-col gap-1">
             <span>
-              {bookedBefore !== null
-                ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(bookedBefore.sinceSec) })
+              {booked !== null && booked !== 'pending'
+                ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(booked.sinceSec) })
                 : t('accounts.closePair.priceBookedHover')}
             </span>
             {legPnl.map((l) => (
-              <span key={`${l.venue}-${l.side}`} className="flex justify-between gap-4">
-                <span>{`${prettyVenue(l.venue)} ${t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}`}</span>
-                <span className="num">
-                  {l.pnl !== null ? <SignedNumber value={l.pnl} format={(n) => fmtUsd(n)} /> : '—'}
+              <span key={`${l.venue}-${l.side}`} className="flex flex-col gap-1">
+                <span className="flex justify-between gap-4">
+                  <span>{`${prettyVenue(l.venue)} ${t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}`}</span>
+                  <span className="num">
+                    {l.pnl !== null ? <SignedNumber value={l.pnl} format={(n) => fmtUsd(n)} /> : '—'}
+                  </span>
                 </span>
+                {l.earlier !== null && Math.abs(l.earlier) >= 0.005 && (
+                  <span className="flex justify-between gap-4 pl-3 text-ink-400">
+                    <span>{earlierLabel}</span>
+                    <span className="num">
+                      <SignedNumber value={l.earlier} format={(n) => fmtUsd(n)} />
+                    </span>
+                  </span>
+                )}
               </span>
             ))}
-            {before !== null && (
-              <span className="flex justify-between gap-4">
-                <span>{t(before.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore')}</span>
-                <span className="num">
-                  <SignedNumber value={before.usd} format={(n) => fmtUsd(n)} />
-                </span>
-              </span>
-            )}
           </span>
         </HoverCard>
       }

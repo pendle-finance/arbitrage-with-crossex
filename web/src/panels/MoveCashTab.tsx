@@ -261,6 +261,7 @@ export function MoveCashTab({
         custom={goal === 'custom'}
         sent={fromPools}
         arrives={toPools}
+        steps={route.steps}
         hasBorrow={flow.hasBorrow}
         pools={walletPools}
         from={customFrom}

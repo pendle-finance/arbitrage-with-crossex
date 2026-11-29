@@ -106,25 +106,36 @@ export function pairPerpCloseLegs(pair: Pick<PairEstimate, 'legs'>): PerpCloseLe
     .map((l) => ({ symbol: l.symbol as string, qty: l.sizeToken, venue: l.venue, partial: !sameSize(l.share, 1) }));
 }
 
-export function pairPerpBookedUsd(
-  pair: Pick<PairEstimate, 'legs' | 'borosOpenedSec'>,
-  group: Pick<AssetGroup, 'perpClosed'>,
-): { usd: number; sinceSec: number; shared: boolean } | null {
-  const since = pair.borosOpenedSec;
-  if (since === null) return null;
-  let usd = 0;
-  let shared = false;
-  for (const leg of pair.legs) {
-    if (leg.kind !== 'perp' || leg.symbol === undefined) continue;
-    if (!sameSize(leg.share, 1)) shared = true;
-    for (const closed of group.perpClosed) {
-      if (closed.symbol !== leg.symbol) continue;
-      for (const row of closed.rows) {
-        if (row.closedAt !== null && row.closedAt >= since) usd += row.priceUsd;
-      }
+export interface PerpBookedBefore {
+  sinceSec: number;
+  shared: boolean;
+  bySymbol: Record<string, number>;
+}
+
+export function perpLegsOpenedSec(
+  legs: readonly Pick<PerpCloseLeg, 'symbol'>[],
+  group: Pick<AssetGroup, 'perpOpen'>,
+  borosOpenedSec: number | null = null,
+): number | null {
+  let since = borosOpenedSec ?? Number.POSITIVE_INFINITY;
+  for (const open of group.perpOpen) {
+    if (open.openedAt !== null && open.openedAt > 0 && legs.some((l) => l.symbol === open.symbol)) {
+      since = Math.min(since, open.openedAt);
     }
   }
-  return { usd, sinceSec: since, shared };
+  return Number.isFinite(since) ? since : null;
+}
+
+export function perpBookedSince(
+  legs: readonly PerpCloseLeg[],
+  sinceSec: number,
+  group: Pick<AssetGroup, 'perpClosed'>,
+): PerpBookedBefore {
+  const bySymbol: Record<string, number> = {};
+  for (const leg of legs) {
+    bySymbol[leg.symbol] = group.perpClosed.reduce((s, c) => (c.symbol === leg.symbol ? s + c.closedPnlUsd : s), 0);
+  }
+  return { sinceSec, shared: legs.some((l) => l.partial), bySymbol };
 }
 
 /** The Boros legs of a pair as the close form's StrategyLeg rows: the

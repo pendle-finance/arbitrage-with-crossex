@@ -16,7 +16,8 @@ import {
   keptSlice,
   pairBorosCloseLegs,
   pairLockedSpread,
-  pairPerpBookedUsd,
+  perpBookedSince,
+  perpLegsOpenedSec,
   pairPerpCloseLegs,
   pairRollDue,
   perpKey,
@@ -740,25 +741,36 @@ describe('closing from a pair row', () => {
     ]);
   });
 
-  it('booked perp price PnL counts every close on the pair perps since the Boros open, and flags a perp two pairs share', () => {
-    const d = deriveAsset(hype, {}, 0, NOW);
-    const row = (closedAt: number | null, priceUsd: number) => ({ closedAt, qty: 1, openPx: 1, closePx: 1, priceUsd, fundingUsd: 0, feesUsd: 0, complete: true, dedupedIntoOpen: false });
-    const closed = (symbol: string, venue: string, rows: ReturnType<typeof row>[]) => ({ symbol, venue, closedPnlUsd: 0, fundingUsd: 0, feesUsd: 0, count: rows.length, lastClosedAt: null, rows });
-    const group = {
-      perpClosed: [
-        closed('HL_HYPE', 'HYPERLIQUID', [row(900, 7), row(1_000, 29_500), row(null, 3)]),
-        closed('GATE_HYPE', 'GATE', [row(2_000, -100)]),
-        closed('BYBIT_HYPE', 'BYBIT', [row(2_000, 50)]),
+  it('the pair opens at its earliest perp, or its Boros open when that is earlier', () => {
+    const legs = [{ symbol: 'GATE_HYPE' }, { symbol: 'HL_HYPE' }];
+    const open = {
+      perpOpen: [
+        perp({ symbol: 'GATE_HYPE', openedAt: 5_000 }),
+        perp({ symbol: 'HL_HYPE', openedAt: 9_000 }),
+        perp({ symbol: 'BYBIT_HYPE', openedAt: 100 }),
       ],
     };
-    const pair = { ...d.pairs[0], borosOpenedSec: 1_000 };
-    expect(pairPerpBookedUsd(pair, group)).toEqual({ usd: 29_400, sinceSec: 1_000, shared: false });
-    const half = { ...pair, legs: pair.legs.map((l) => (l.kind === 'perp' ? { ...l, share: 0.5 } : l)) };
-    expect(pairPerpBookedUsd(half, group)).toEqual({ usd: 29_400, sinceSec: 1_000, shared: true });
-    const big = (n: number) => ({ perpClosed: [closed('HL_HYPE', 'HYPERLIQUID', [row(1_000, n)]), closed('GATE_HYPE', 'GATE', [row(2_000, -n / 3)])] });
-    expect(pairPerpBookedUsd(pair, big(50))?.usd).toBeCloseTo(50 - 50 / 3, 9);
-    expect(pairPerpBookedUsd(pair, big(6_000_000))?.usd).toBeCloseTo(6_000_000 - 2_000_000, 6);
-    expect(pairPerpBookedUsd({ ...pair, borosOpenedSec: null }, group)).toBeNull();
+    expect(perpLegsOpenedSec(legs, open)).toBe(5_000);
+    expect(perpLegsOpenedSec(legs, open, 1_000)).toBe(1_000);
+    expect(perpLegsOpenedSec(legs, open, 7_000)).toBe(5_000);
+    expect(perpLegsOpenedSec(legs, { perpOpen: [perp({ symbol: 'GATE_HYPE', openedAt: null })] })).toBeNull();
+    expect(perpLegsOpenedSec(legs, { perpOpen: [perp({ symbol: 'GATE_HYPE', openedAt: null })] }, 2_000)).toBe(2_000);
+  });
+
+  it('booked earlier sums every close on each leg symbol, not only the rows the card lists, and flags a shared perp', () => {
+    const d = deriveAsset(hype, {}, 0, NOW);
+    const closed = (symbol: string, closedPnlUsd: number, count: number) => ({ symbol, venue: 'X', closedPnlUsd, fundingUsd: 0, feesUsd: 0, count, lastClosedAt: null, rows: [] });
+    const group = { perpClosed: [closed('HL_HYPE', 29_447.48, 25), closed('GATE_HYPE', -100, 1), closed('BYBIT_HYPE', 50, 1)] };
+    const legs = pairPerpCloseLegs(d.pairs[0]);
+    expect(perpBookedSince(legs, 1_000, group)).toEqual({ sinceSec: 1_000, shared: false, bySymbol: { GATE_HYPE: -100, HL_HYPE: 29_447.48 } });
+    const halfLegs = legs.map((l) => ({ ...l, qty: l.qty / 2, partial: true }));
+    expect(perpBookedSince(halfLegs, 1_000, group).shared).toBe(true);
+    expect(perpBookedSince(legs, 1_000, { perpClosed: [] }).bySymbol).toEqual({ GATE_HYPE: 0, HL_HYPE: 0 });
+    for (const n of [50, 6_000_000]) {
+      const b = perpBookedSince(legs, 1_000, { perpClosed: [closed('HL_HYPE', n, 30), closed('GATE_HYPE', -n / 3, 2)] });
+      expect(b.bySymbol.HL_HYPE).toBe(n);
+      expect(b.bySymbol.GATE_HYPE).toBeCloseTo(-n / 3, 9);
+    }
   });
 
   it('Boros close legs carry the collateral-token size and the same slice in dollars', () => {

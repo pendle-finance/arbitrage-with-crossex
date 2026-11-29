@@ -5,19 +5,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetBorosOpen, AssetGroup, AssetPerpClosed, AssetPerpOpen } from '../../api/types';
 import { fmtDateLocal } from '../../lib/fmt';
 import { renderWithClient } from '../../test/utils';
-import { ClosePairModal, RollPairModal } from './ClosePairModal';
-import { pairEntriesOf, type PairEntry } from './pairs';
+import { deriveAsset } from './assetModel';
+import { ClosePairModal, ClosePerpOnlyModal, RollPairModal } from './ClosePairModal';
+import { pairEntriesOf, perpOnlyKey, type PairEntry, type PerpOnlyEntry } from './pairs';
 
 const DAY = 86_400;
 const NOW = Math.floor(Date.now() / 1000);
 
-const openState = vi.hoisted(() => ({ entries: [] as PairEntry[] }));
+const openState = vi.hoisted(() => ({ entries: [] as PairEntry[], perpOnly: [] as PerpOnlyEntry[] }));
 const mounts = vi.hoisted(() => ({ n: 0 }));
 const sends = vi.hoisted(() => [] as string[][]);
 
 vi.mock('./pairs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./pairs')>()),
-  useOpenPairs: () => ({ pairs: openState.entries.map((e) => e.open), entries: openState.entries, loading: false, failed: false, retry: () => {} }),
+  useOpenPairs: () => ({ pairs: openState.entries.map((e) => e.open), entries: openState.entries, perpOnly: openState.perpOnly, loading: false, failed: false, retry: () => {} }),
 }));
 
 function useMount() {
@@ -41,7 +42,7 @@ vi.mock('../trackedAddress', async (importOriginal) => ({
 }));
 
 vi.mock('../PerpOnlyBox', () => ({
-  ClosePairForm: ({ legs, borosUnhedged, allowTwap, bookedBefore, closed, onSent }: { legs: { symbol: string; qty: number; partial?: boolean }[]; allowTwap?: boolean; borosUnhedged?: { qty: number; coin: string } | null; bookedBefore?: { usd: number; shared?: boolean } | null; closed?: boolean; onSent?: () => void }) => {
+  ClosePairForm: ({ legs, borosUnhedged, allowTwap, bookedBefore, closed, onSent }: { legs: { symbol: string; qty: number; partial?: boolean }[]; allowTwap?: boolean; borosUnhedged?: { qty: number; coin: string } | null; bookedBefore?: { shared: boolean; bySymbol: Record<string, number> } | 'pending' | null; closed?: boolean; onSent?: () => void }) => {
     const id = useMount();
     const max = String(Math.min(...legs.map((l) => l.qty)));
     const [size, setSize] = useState(max);
@@ -50,7 +51,13 @@ vi.mock('../PerpOnlyBox', () => ({
         <span>{legs.map((l) => l.symbol).join(' ')}</span>
         <span>{allowTwap ? 'twap allowed' : 'no twap'}</span>
         <span>{borosUnhedged ? `unhedged ${borosUnhedged.qty} ${borosUnhedged.coin}` : 'hedged'}</span>
-        <span>{bookedBefore ? `booked ${bookedBefore.usd}${bookedBefore.shared ? ' on this perp' : ''}` : 'booked none'}</span>
+        <span>
+          {bookedBefore === 'pending'
+            ? 'booked pending'
+            : bookedBefore
+              ? `booked ${Object.values(bookedBefore.bySymbol).reduce((a, b) => a + b, 0)}${bookedBefore.shared ? ' on this perp' : ''}`
+              : 'booked none'}
+        </span>
         <input aria-label="Close size" value={size} onChange={(e) => setSize(e.target.value)} />
         <button
           type="button"
@@ -350,34 +357,49 @@ describe('ClosePairModal', () => {
   });
 
   describe('Realized earlier', () => {
-    const openedSec = NOW - 5 * DAY;
-    const closes = (rows: [number, number][]): AssetPerpClosed => ({
+    const perpOpenedSec = NOW - 10 * DAY;
+    const closes = (closedPnlUsd: number): AssetPerpClosed => ({
       symbol: 'GATE_FUTURE_ETH_USDT',
       venue: 'GATE',
-      closedPnlUsd: 0,
+      closedPnlUsd,
       fundingUsd: 0,
       feesUsd: 0,
-      count: rows.length,
+      count: 25,
       lastClosedAt: null,
-      rows: rows.map(([closedAt, priceUsd]) => ({ closedAt, qty: 1, openPx: 1, closePx: 1, priceUsd, fundingUsd: 0, feesUsd: 0, complete: true, dedupedIntoOpen: false })),
+      rows: [],
     });
 
     beforeEach(() => {
       viewState.since.length = 0;
-      openState.entries = entriesOf(ETH, BTC).map((e) => (e.group.base === 'ETH' ? { ...e, pair: { ...e.pair, borosOpenedSec: openedSec } } : e));
+      openState.entries = entriesOf(ETH, BTC).map((e) => (e.group.base === 'ETH' ? { ...e, pair: { ...e.pair, borosOpenedSec: NOW - 5 * DAY } } : e));
     });
 
-    it('reads the closes from the Boros open date, not the view window', () => {
-      viewState.perpClosed = [closes([[NOW - 4 * DAY, 500], [NOW - 6 * DAY, 999]])];
+    it('reads every close since the earliest perp open when the perps predate the Boros legs', () => {
+      viewState.perpClosed = [closes(500)];
       closeModal('perps');
-      expect(viewState.since).toContain(openedSec);
+      expect(viewState.since).toContain(perpOpenedSec);
       expect(screen.getByTestId('perp-form')).toHaveTextContent('booked 500');
       expect(screen.getByTestId('perp-form')).not.toHaveTextContent('on this perp');
     });
 
+    it('reads from the Boros open when the Boros legs came first', () => {
+      openState.entries = openState.entries.map((e) => (e.group.base === 'ETH' ? { ...e, pair: { ...e.pair, borosOpenedSec: NOW - 20 * DAY } } : e));
+      viewState.perpClosed = [closes(500)];
+      closeModal('perps');
+      expect(viewState.since).toContain(NOW - 20 * DAY);
+    });
+
+    it('still reads them when the Boros open time is unknown', () => {
+      openState.entries = openState.entries.map((e) => (e.group.base === 'ETH' ? { ...e, pair: { ...e.pair, borosOpenedSec: null } } : e));
+      viewState.perpClosed = [closes(29_447.48)];
+      closeModal('perps');
+      expect(viewState.since).toContain(perpOpenedSec);
+      expect(screen.getByTestId('perp-form')).toHaveTextContent('booked 29447.48');
+    });
+
     it('says on this perp when two pairs share it, at $50 and at $6,000,000', () => {
       const shared = (usd: number) => {
-        viewState.perpClosed = [closes([[NOW - 4 * DAY, usd]])];
+        viewState.perpClosed = [closes(usd)];
         openState.entries = openState.entries.map((e) =>
           e.group.base === 'ETH' ? { ...e, pair: { ...e.pair, legs: e.pair.legs.map((l) => (l.kind === 'perp' ? { ...l, share: 0.5 } : l)) } } : e,
         );
@@ -388,6 +410,56 @@ describe('ClosePairModal', () => {
       small.unmount();
       shared(6_000_000);
       expect(screen.getByTestId('perp-form')).toHaveTextContent('booked 6000000 on this perp');
+    });
+  });
+
+  describe('Close perps with no Boros legs', () => {
+    const perpsOnly = (base: string, qty: number, px: number): AssetGroup => ({ ...group(base, qty, px, 8, [0, 0]), borosOpen: [] });
+    const ETH_PERPS = perpsOnly('ETH', 66, 2_013);
+    const BTC_PERPS = perpsOnly('BTC', 2, 90_000);
+    const perpOnlyOf = (...groups: AssetGroup[]): PerpOnlyEntry[] =>
+      groups.flatMap((g) => deriveAsset(g, {}, 0, NOW).perpOnly.map((pair) => ({ key: perpOnlyKey(g.base, pair), pair, group: g })));
+    const [ethPerps] = perpOnlyOf(ETH_PERPS);
+    const open = () =>
+      renderWithClient(<ClosePerpOnlyModal pair={ethPerps.pair} group={ETH_PERPS} livePositions={new Map()} onClose={() => {}} />);
+
+    beforeEach(() => {
+      viewState.since.length = 0;
+      viewState.perpClosed = [];
+      openState.perpOnly = perpOnlyOf(ETH_PERPS, BTC_PERPS);
+    });
+
+    it('the title is only Close perps and the pair sits in the picker', async () => {
+      const user = userEvent.setup();
+      open();
+      expect(screen.getByText('Close perps').textContent).toBe('Close perps');
+      expect(screen.queryByText(/no Boros positions/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(/ETH/);
+      expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent('No Boros positions');
+      const texts = await optionTexts(user);
+      expect(texts).toHaveLength(2);
+      expect(texts.some((t) => /BTC/.test(t))).toBe(true);
+    });
+
+    it('picking another pair closes that pair', async () => {
+      const user = userEvent.setup();
+      open();
+      await pick(user, /BTC/);
+      expect(screen.getByTestId('perp-form')).toHaveTextContent('GATE_FUTURE_BTC_USDT HYPERLIQUID_FUTURE_BTC_USDT');
+    });
+
+    it('counts the earlier closes since the earliest perp open', () => {
+      viewState.perpClosed = [{ symbol: 'HYPERLIQUID_FUTURE_ETH_USDT', venue: 'HYPERLIQUID', closedPnlUsd: 29_447.48, fundingUsd: 0, feesUsd: 0, count: 25, lastClosedAt: null, rows: [] }];
+      open();
+      expect(viewState.since).toContain(NOW - 10 * DAY);
+      expect(screen.getByTestId('perp-form')).toHaveTextContent('booked 29447.48');
+    });
+
+    it('the picker locks once an order is sent', async () => {
+      const user = userEvent.setup();
+      open();
+      await user.click(screen.getByRole('button', { name: 'Close both' }));
+      expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
     });
   });
 

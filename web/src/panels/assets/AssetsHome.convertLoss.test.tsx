@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AssetBorosOpen, AssetGroup, AssetPerpOpen, AssetViewResponse, VenueFees } from '../../api/types';
@@ -96,73 +96,63 @@ async function totalShown(body: AssetViewResponse): Promise<number> {
 
 afterEach(() => localStorage.clear());
 
+async function breakdownOf(body: AssetViewResponse): Promise<string[]> {
+  serve(body);
+  renderWithClient(<AssetsHome />);
+  fireEvent.click(await screen.findByRole('button', { name: 'PnL breakdown' }));
+  const card = document.querySelector('[data-pnl-breakdown]')!;
+  return [...card.children].map((c) => c.textContent ?? '').filter((s) => s !== '');
+}
+
+const coins = (rows: string[]) => rows.slice(0, 4);
+
 describe.each([
   [50, 0.1],
   [6_000_000, 13_800],
 ])('Total account PnL with a Convert loss at $%d', (size, lossUsd) => {
-  it('subtracts the Convert loss and splits it out in the costs hover', async () => {
+  it('subtracts the Convert loss, and the breakdown rows add up to the total', async () => {
     const base = await totalShown(view(size));
-    const after = await totalShown(view(size, { lossUsd, count: 3, coversFromSec: 0, available: true }));
+    const body = view(size, { lossUsd, count: 3, coversFromSec: 0, available: true });
+    const after = await totalShown(body);
     expect(after).toBeCloseTo(base - lossUsd, 2);
 
-    serve(view(size, { lossUsd, count: 3, coversFromSec: 0, available: true }));
-    renderWithClient(<AssetsHome />);
-    const line = await screen.findByText(`after ${fmtUsd(lossUsd)} costs`);
-    expect(line.getAttribute('title')).toBe(
-      [
-        `Before costs\t${fmtUsd(after + lossUsd)}`,
-        `Convert loss (3 Converts)\t${fmtUsd(-lossUsd)}`,
-        '---',
-        `Total account PnL\t${fmtUsd(after)}`,
-      ].join('\n'),
-    );
+    const rows = await breakdownOf(body);
+    expect(coins(rows).filter((_, i) => i % 2 === 0)).toEqual([expect.stringMatching(/ETH$/), expect.stringMatching(/SOL$/)]);
+    expect(rows.slice(4)).toEqual(['Convert loss (3 Converts)', fmtUsd(-lossUsd), 'Total', fmtUsd(after)]);
+    const coinSum = coins(rows)
+      .filter((_, i) => i % 2 === 1)
+      .reduce((sum, v) => sum + Number(v.replace(/[^0-9.-]/g, '')), 0);
+    expect(coinSum - lossUsd).toBeCloseTo(after, 1);
   });
 
-  it('shows no line and subtracts nothing when the loss is 0 or unavailable', async () => {
+  it('subtracts nothing and lists no cost row when the loss is 0 or unavailable', async () => {
     const base = await totalShown(view(size));
     expect(await totalShown(view(size, { lossUsd: 0, count: 0, coversFromSec: 0, available: true }))).toBe(base);
     expect(await totalShown(view(size, { lossUsd, count: 3, coversFromSec: 0, available: false }))).toBe(base);
 
-    serve(view(size, { lossUsd, count: 3, coversFromSec: 0, available: false }));
-    renderWithClient(<AssetsHome />);
-    await screen.findByText('SOL');
-    expect(screen.queryByText(/costs$/)).toBeNull();
+    const rows = await breakdownOf(view(size, { lossUsd, count: 3, coversFromSec: 0, available: false }));
+    expect(rows.slice(4)).toEqual(['Total', fmtUsd(base)]);
   });
 });
 
-describe('Convert loss line edge cases', () => {
-  it('words a net Convert gain as a gain and adds it to the total', async () => {
+describe('PnL breakdown edge cases', () => {
+  it('lists a net Convert gain as a gain and adds it to the total', async () => {
     const base = await totalShown(view(50));
     const gain = view(50, { lossUsd: -0.5, count: 1, coversFromSec: 0, available: true });
     expect(await totalShown(gain)).toBeCloseTo(base + 0.5, 2);
-    serve(gain);
-    renderWithClient(<AssetsHome />);
-    const line = await screen.findByText('with $0.50 net Convert gain');
-    expect(line.getAttribute('title')).toMatch(/\nConvert gain \(1 Convert\)\t\$0\.50\n/);
+    expect((await breakdownOf(gain)).slice(4, 6)).toEqual(['Convert gain (1 Convert)', '$0.50']);
   });
 
-  it('hides a dust loss that rounds to $0.00', async () => {
-    serve(view(50, { lossUsd: 0.002, count: 1, coversFromSec: 0, available: true }));
-    renderWithClient(<AssetsHome />);
-    await screen.findByText('SOL');
-    expect(screen.queryByText(/costs$/)).toBeNull();
+  it('lists no row for a dust loss that rounds to $0.00', async () => {
+    const rows = await breakdownOf(view(50, { lossUsd: 0.002, count: 1, coversFromSec: 0, available: true }));
+    expect(rows.slice(4, 5)).toEqual(['Total']);
   });
 
-  it('puts borrow interest and the Convert loss in one costs line', async () => {
+  it('lists borrow interest and the Convert loss under the coins, with no text line beside the total', async () => {
     const body = { ...view(50, { lossUsd: 32.47, count: 14, coversFromSec: 0, available: true }), interest: { paidUsd: 38.29, byCoin: { USDT: 38.29 }, coversFromSec: 0, available: true } };
     const total = await totalShown(body);
-    serve(body);
-    renderWithClient(<AssetsHome />);
-    const line = await screen.findByText('after $70.76 costs');
-    expect(line.getAttribute('title')).toBe(
-      [
-        `Before costs\t${fmtUsd(total + 70.76)}`,
-        'Borrow interest\t-$38.29',
-        'Convert loss (14 Converts)\t-$32.47',
-        '---',
-        `Total account PnL\t${fmtUsd(total)}`,
-      ].join('\n'),
-    );
-    expect(screen.queryByText(/borrow interest$/)).toBeNull();
+    const rows = await breakdownOf(body);
+    expect(rows.slice(4)).toEqual(['Borrow interest', '-$38.29', 'Convert loss (14 Converts)', '-$32.47', 'Total', fmtUsd(total)]);
+    expect(screen.queryByText(/after .* (borrow interest|costs|Convert loss)/)).toBeNull();
   });
 });

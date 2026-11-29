@@ -299,7 +299,8 @@
     "lotMissing": "Lot size not loaded",
     "priceBooked": "Realized price PnL",
     "priceBookedHover": "The price gain or loss on each leg, realized when it closes. Before fees.",
-    "priceBookedSince": "Price gain or loss on both perps since the pair opened on {{date}}: what this close realizes on each leg, plus what earlier closes realized. Before fees.",
+    "priceBookedSince": "Price gain or loss on both perps since the pair opened on {{date}}: what this close realizes on each leg, plus its share of what earlier closes realized. Before fees.",
+    "noBorosLegs": "No Boros positions",
     "bookedBefore": "Realized earlier",
     "bookedBeforePerp": "Realized earlier on this perp",
     "after": {
@@ -466,6 +467,8 @@
     "from": "From",
     "to": "To",
     "repays": "repays the borrow",
+    "leaves": "−{{amount}}",
+    "lands": "+{{amount}}",
     "convertFee": "Convert fee",
     "priceImpact": "Price impact",
     "totalCost": "Total cost",

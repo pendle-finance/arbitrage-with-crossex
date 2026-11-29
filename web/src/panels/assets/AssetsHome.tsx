@@ -40,6 +40,8 @@ import { clearLegacyPrefs, dropLegacyKeys, legacyExclusionsFor, legSinceParam, r
 import { AssetCard, PortfolioBorosLegs } from './AssetCard';
 import { sizesForWholeExclusions } from './excludeLeg';
 import { Wallet } from 'lucide-react';
+import { PnlBreakdown, type PnlRow } from '../../components/PnlBreakdown';
+import { TokenIcon } from '../../components/AssetIcon';
 
 const NO_PREFS: AssetViewPrefs = { sinceByAsset: {}, exclusions: {}, legSince: {} };
 
@@ -191,13 +193,26 @@ export function AssetsHome() {
   const interestUsd = interestAvailable ? data!.interest!.paidUsd : 0;
   const convertAvailable = data?.convertLoss?.available === true;
   const convertLossUsd = convertAvailable ? data!.convertLoss!.lossUsd : 0;
-  const costsUsd = interestUsd + convertLossUsd;
-  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - costsUsd;
-  const costRows = [
-    ...(interestUsd > 0 ? [`${t('assets.home.interestPaid')}\t${fmtUsd(-interestUsd)}`] : []),
+  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd - convertLossUsd;
+  const coinRows: PnlRow[] = derived.map(({ group, derived: d }) => ({
+    key: group.base,
+    name: (
+      <span className="inline-flex items-center gap-1.5">
+        <TokenIcon symbol={group.base} size={14} />
+        {group.base}
+      </span>
+    ),
+    usd: d.totals.pnlUsd,
+  }));
+  const costRows: PnlRow[] = [
+    ...(interestUsd > 0 ? [{ key: 'interest', name: t('assets.home.interestPaid'), usd: -interestUsd }] : []),
     ...(Math.abs(convertLossUsd) >= 0.005
       ? [
-          `${t(convertLossUsd > 0 ? 'assets.home.convertLossCount' : 'assets.home.convertGainCount', { count: data!.convertLoss!.count })}\t${fmtUsd(-convertLossUsd)}`,
+          {
+            key: 'convert',
+            name: t(convertLossUsd > 0 ? 'assets.home.convertLossCount' : 'assets.home.convertGainCount', { count: data!.convertLoss!.count }),
+            usd: -convertLossUsd,
+          },
         ]
       : []),
   ];
@@ -338,25 +353,15 @@ export function AssetsHome() {
           >
             {t('assets.home.totalPnl')}
           </div>
-          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span className="num text-[34px] font-bold leading-none tracking-[-0.01em]">
               <SignedNumber value={totalPnl} format={fmtUsd} />
             </span>
-            {costRows.length > 0 && (
-              <span
-                className="tip-label num text-[14px] text-ink-300"
-                title={[
-                  `${t('assets.home.beforeCosts')}\t${fmtUsd(totalPnl + costsUsd)}`,
-                  ...costRows,
-                  '---',
-                  `${t('assets.home.totalPnl')}\t${fmtUsd(totalPnl)}`,
-                ].join('\n')}
-              >
-                {costsUsd <= -0.005
-                  ? t('assets.home.withNetGain', { amount: fmtUsd(-costsUsd) })
-                  : t('assets.home.afterCosts', { amount: fmtUsd(costsUsd) })}
-              </span>
-            )}
+            <PnlBreakdown
+              label={t('assets.home.breakdown')}
+              groups={[coinRows, costRows]}
+              total={{ key: 'total', name: t('assets.home.total'), usd: totalPnl }}
+            />
           </div>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-x-9 gap-y-4 self-stretch border-ink-700 pl-0 sm:border-l sm:pl-9">

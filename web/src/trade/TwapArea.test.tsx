@@ -100,6 +100,7 @@ function Ticket({
 }
 
 const twapSwitch = () => screen.getByRole('switch', { name: 'TWAP' });
+const toggleRow = () => twapSwitch().closest('div') as HTMLElement;
 const box = (name: string) => screen.getByRole('textbox', { name });
 
 async function turnOn() {
@@ -117,36 +118,61 @@ describe('TwapArea', () => {
     expect(twapSwitch()).toHaveAttribute('aria-checked', 'false');
   });
 
-  it('price impact pair from preview, under the inputs, in dollars', async () => {
+  it('price impact sits on the TWAP row, off and on, once, in dollars', async () => {
     const impact: PriceImpactPreview = { whole: 1_320, sliced: 240, slicedLegs: [240] };
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-    const offRow = screen.getByText('Price impact if TWAP is on').closest('div.flex') as HTMLElement;
-    expect(offRow).toHaveTextContent(/Price impact if TWAP is on.*\$1,320.*\$240/);
+    expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact if TWAP is on.*\$1,320.*\$240/);
     await turnOn();
     expect(screen.queryByText(/if TWAP is on/)).not.toBeInTheDocument();
-    const row = screen.getByText(/Price impact/).closest('div.flex') as HTMLElement;
-    expect(row).toHaveTextContent(/Price impact.*\$1,320.*\$240/);
-    expect(twapSwitch().closest('div.flex')).not.toHaveTextContent(/Price impact/);
+    expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact.*\$1,320.*\$240/);
+    expect(screen.getAllByText(/^Price impact/)).toHaveLength(1);
+    expect(screen.getAllByText('$240')).toHaveLength(1);
     expect(screen.getByText('$240')).toHaveClass('text-grass');
+    expect(screen.getByText(/^Price impact/).closest('div')).toHaveClass('whitespace-nowrap');
   });
 
-  it('with TWAP off, the impact row shows only when slicing saves money', async () => {
-    const cases: { impact: PriceImpactPreview; shown: boolean }[] = [
-      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, shown: false },
-      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, shown: false },
-      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, shown: false },
-      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, shown: true },
-      { impact: { whole: 61_200, sliced: 18_400, slicedLegs: [18_400] }, shown: true },
-      { impact: { whole: null, sliced: 240, slicedLegs: [240] }, shown: true },
+  it('with TWAP off, the TWAP row shows the impact even when slicing saves nothing', async () => {
+    const cases: { impact: PriceImpactPreview; numbers: RegExp }[] = [
+      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, numbers: /\$2\.00.*\$2\.00/ },
+      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, numbers: /\$2\.00.*\$2\.60/ },
+      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, numbers: /\$2\.00.*\$2\.00/ },
+      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, numbers: /\$0\.50.*\$0\.20/ },
+      { impact: { whole: 61_200, sliced: 18_400, slicedLegs: [18_400] }, numbers: /\$61,200.*\$18,400/ },
+      { impact: { whole: null, sliced: 240, slicedLegs: [240] }, numbers: /Book too thin to price.*\$240/ },
     ];
-    for (const { impact, shown } of cases) {
+    for (const { impact, numbers } of cases) {
       const view = renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-      expect(screen.queryByText(/if TWAP is on/) !== null).toBe(shown);
+      expect(toggleRow()).toHaveTextContent(/Price impact if TWAP is on/);
+      expect(toggleRow()).toHaveTextContent(numbers);
       view.unmount();
     }
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 2, sliced: 2, slicedLegs: [2] }} />);
     await turnOn();
-    expect(screen.getByText(/Price impact/).closest('div.flex')).toHaveTextContent(/Price impact.*\$2\.00.*\$2\.00/);
+    expect(toggleRow()).toHaveTextContent(/Price impact.*\$2\.00.*\$2\.00/);
+  });
+
+  it('with no impact read, no price impact shows off or on', async () => {
+    renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
+    expect(toggleRow()).not.toHaveTextContent(/Price impact/);
+    await turnOn();
+    expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
+  });
+
+  it('while the book loads, the TWAP row reads the book instead of an impact', () => {
+    renderWithClient(
+      <TwapArea
+        on={false}
+        onToggle={vi.fn()}
+        input={{ durationSec: 3_600, slices: 12 }}
+        onInput={vi.fn()}
+        preview={null}
+        impact={{ whole: 1_320, sliced: 240 }}
+        coin="ETH"
+        waiting
+      />,
+    );
+    expect(toggleRow()).toHaveTextContent('Reading the order book…');
+    expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
   });
 
   it('the label carries the percent of the order notional', async () => {
