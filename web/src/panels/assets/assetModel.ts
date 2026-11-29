@@ -106,36 +106,32 @@ export function pairPerpCloseLegs(pair: Pick<PairEstimate, 'legs'>): PerpCloseLe
     .map((l) => ({ symbol: l.symbol as string, qty: l.sizeToken, venue: l.venue, partial: !sameSize(l.share, 1) }));
 }
 
+export function closedRowSeveralCloses(row: { qty: number; openPx: number; closePx: number; priceUsd: number }): boolean {
+  const rebuilt = Math.abs(row.openPx - row.closePx) * row.qty;
+  const tolerance = Math.abs(row.priceUsd) * 0.01 + 0.01 + row.qty * Math.max(row.openPx, row.closePx) * 1e-4;
+  return Math.abs(rebuilt - Math.abs(row.priceUsd)) > tolerance;
+}
+
 export interface PerpBookedBefore {
   sinceSec: number;
   shared: boolean;
   bySymbol: Record<string, number>;
 }
 
-export function perpLegsOpenedSec(
-  legs: readonly Pick<PerpCloseLeg, 'symbol'>[],
-  group: Pick<AssetGroup, 'perpOpen'>,
-  borosOpenedSec: number | null = null,
-): number | null {
-  let since = borosOpenedSec ?? Number.POSITIVE_INFINITY;
-  for (const open of group.perpOpen) {
-    if (open.openedAt !== null && open.openedAt > 0 && legs.some((l) => l.symbol === open.symbol)) {
-      since = Math.min(since, open.openedAt);
-    }
-  }
-  return Number.isFinite(since) ? since : null;
-}
-
 export function perpBookedSince(
   legs: readonly PerpCloseLeg[],
-  sinceSec: number,
-  group: Pick<AssetGroup, 'perpClosed'>,
-): PerpBookedBefore {
+  group: Pick<AssetGroup, 'perpOpen'>,
+  borosOpenedSec: number | null = null,
+): PerpBookedBefore | null {
   const bySymbol: Record<string, number> = {};
+  let sinceSec = borosOpenedSec ?? Number.POSITIVE_INFINITY;
   for (const leg of legs) {
-    bySymbol[leg.symbol] = group.perpClosed.reduce((s, c) => (c.symbol === leg.symbol ? s + c.closedPnlUsd : s), 0);
+    const held = group.perpOpen.find((o) => o.symbol === leg.symbol)?.held;
+    if (!held) continue;
+    bySymbol[leg.symbol] = held.bookedUsd;
+    sinceSec = Math.min(sinceSec, held.sinceSec);
   }
-  return { sinceSec, shared: legs.some((l) => l.partial), bySymbol };
+  return Object.keys(bySymbol).length > 0 ? { sinceSec, shared: legs.some((l) => l.partial), bySymbol } : null;
 }
 
 /** The Boros legs of a pair as the close form's StrategyLeg rows: the

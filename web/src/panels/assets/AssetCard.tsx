@@ -96,6 +96,7 @@ import {
 } from '../../lib/fmt';
 import { lineDetail, lineLabel, unknownLabel, type LiquidationLine } from '../../lib/liquidation';
 import {
+  closedRowSeveralCloses,
   type AssetDerived,
   type ExclusionEntry,
   type Exclusions,
@@ -4725,9 +4726,8 @@ function InactiveBorosRow({
 }
 
 /** A closed perp position at this venue, in the live row's columns. */
-function ClosedPerpRow({ row, base }: { row: AssetPerpClosedRow & { symbol: string; venue: string }; base: string }) {
-  const rebuilt = Math.abs(row.openPx - row.closePx) * row.qty;
-  const severalCloses = Math.abs(rebuilt - Math.abs(row.priceUsd)) > Math.abs(row.priceUsd) * 0.01 + 0.01;
+function ClosedPerpRow({ row, base }: { row: AssetPerpClosedRow & { symbol: string; venue: string; older?: number }; base: string }) {
+  const severalCloses = row.older === undefined && closedRowSeveralCloses(row);
   return (
     <tr className="text-ink-300">
       <td className="whitespace-nowrap">
@@ -4738,10 +4738,16 @@ function ClosedPerpRow({ row, base }: { row: AssetPerpClosedRow & { symbol: stri
             </Chip>
           }
           name={t('assetCard.history.perpName', { venue: prettyVenue(row.venue) })}
-          sub={`CrossEx · ${row.closedAt !== null ? fmtDateLocal(row.closedAt) : '—'}`}
+          sub={
+            row.older !== undefined
+              ? t('assetCard.history.olderCloses', { count: row.older })
+              : `CrossEx · ${row.closedAt !== null ? fmtDateLocal(row.closedAt) : '—'}`
+          }
         />
       </td>
-      {severalCloses ? (
+      {row.older !== undefined ? (
+        <td colSpan={2} />
+      ) : severalCloses ? (
         <td colSpan={2} className="text-right text-ink-500">
           <span className="tip-label" title={t('assetCard.history.severalClosesTitle')}>
             {t('assetCard.history.severalCloses')}
@@ -4774,7 +4780,7 @@ interface Bundle {
   boros: AssetBorosOpen[];
   spreadHedges: AssetBorosOpen[];
   inactiveBoros: AssetBorosHistory[];
-  closedPerps: (AssetPerpClosedRow & { symbol: string; venue: string })[];
+  closedPerps: (AssetPerpClosedRow & { symbol: string; venue: string; older?: number })[];
   gapsHere: HedgeGapRow[];
   hedge: VenueHedge | undefined;
   /** Live: any open perp or active YU. Otherwise the bundle is closed. */
@@ -5434,9 +5440,28 @@ export function AssetCard({
   }, [rollKeys, rollJson, group.base, publishRoll]);
   // Every close at the venue, whole or partial: a partial close's realised
   // price PnL is PnL the bundle must show, or its trade PnL reads short.
-  const closedPerpRows = group.perpClosed.flatMap((r) =>
-    r.rows.map((row) => ({ ...row, symbol: r.symbol, venue: r.venue })),
-  );
+  const closedPerpRows = group.perpClosed.flatMap((r) => {
+    const rows: (AssetPerpClosedRow & { symbol: string; venue: string; older?: number })[] = r.rows.map((row) => ({ ...row, symbol: r.symbol, venue: r.venue }));
+    if (r.count <= r.rows.length) return rows;
+    const sum = (f: (row: AssetPerpClosedRow) => number) => r.rows.reduce((s, row) => s + f(row), 0);
+    return [
+      ...rows,
+      {
+        symbol: r.symbol,
+        venue: r.venue,
+        older: r.count - r.rows.length,
+        closedAt: null,
+        qty: 0,
+        openPx: 0,
+        closePx: 0,
+        priceUsd: r.closedPnlUsd - sum((row) => row.priceUsd),
+        fundingUsd: r.fundingUsd - sum((row) => row.fundingUsd),
+        feesUsd: Math.max(0, r.feesUsd - sum((row) => row.feesUsd)),
+        complete: true,
+        dedupedIntoOpen: false,
+      },
+    ];
+  });
   // The kept fraction of a market's history under its exclusion — the same
   // scaling the model applies, so the bundles foot to the totals.
   const histKeep = (h: AssetBorosHistory) => borosHistoryKeep(exclusions, group, h);

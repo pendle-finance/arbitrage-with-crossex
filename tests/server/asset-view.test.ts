@@ -858,3 +858,92 @@ describe('what the asset view costs Boros in computing units', () => {
     expect(BOROS_LIVE_TTL_MS).toBe(60_000);
   });
 });
+
+describe('open perp held window', () => {
+  const pos = (symbol: string, side: 'LONG' | 'SHORT', openedAt: number, id: string) => ({
+    symbol,
+    position_id: id,
+    position_side: side,
+    position_qty: side === 'SHORT' ? '-66' : '66',
+    position_value: '150000',
+    entry_price: '2270',
+    mark_price: '2270',
+    leverage: '10',
+    upnl: '0',
+    funding_fee: '0',
+    fee: '0',
+    initial_margin: '15000',
+    create_time: String(openedAt * 1000),
+  });
+  const closed = (symbol: string, side: 'LONG' | 'SHORT', openedAt: number, closedAt: number | null, pnl: number, id: string) => ({
+    symbol,
+    position_id: id,
+    position_side: side,
+    closed_type: 'COMPLETE_CLOSED',
+    closed_pnl: String(pnl),
+    funding_fee: '0',
+    fee: '0',
+    liq_fee: '0',
+    create_time: String(openedAt * 1000),
+    ...(closedAt === null ? {} : { update_time: String(closedAt * 1000) }),
+  });
+  const GATE = 'GATE_FUTURE_ETH_USDT';
+  const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';
+  const view = async (positions: unknown[], history: unknown[], since = 0) => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: positions });
+    mockGateGet('/history_positions', { body: history });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
+    const { data } = (await get(`/api/asset-view/${ADDR}?since=${since}`)).json();
+    const eth = data.assets.find((a: { base: string }) => a.base === 'ETH');
+    return { eth, held: (symbol: string) => eth.perpOpen.find((p: { symbol: string }) => p.symbol === symbol).held };
+  };
+
+  it('leaves out an older close on the symbol that ended before this leg opened', async () => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 30 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 15 * DAY, 'h2')],
+      [closed(HL, 'SHORT', NOW - 40 * DAY, NOW - 20 * DAY, 40_000, 'h1')],
+    );
+    expect(held(HL)).toEqual({ sinceSec: NOW - 15 * DAY, bookedUsd: 0 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 0 });
+  });
+
+  it.each([29_447.48, 0.49])('follows Realize close-and-reopen steps back, at %s', async (realized) => {
+    const reopen = NOW - 10 * DAY;
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', reopen, 'h3')],
+      [
+        { ...closed(HL, 'SHORT', reopen, NOW - 2 * DAY, 100, 'h3'), closed_type: 'PARTIAL_CLOSED' },
+        closed(HL, 'LONG', NOW - 8 * DAY, NOW - 5 * DAY, 777, 'x1'),
+        closed(HL, 'SHORT', NOW - 40 * DAY, reopen - 300, realized, 'h2'),
+        closed(HL, 'SHORT', NOW - 60 * DAY, NOW - 40 * DAY - 120, 1_000, 'h1'),
+        closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'),
+      ],
+    );
+    expect(held(HL).sinceSec).toBe(NOW - 60 * DAY);
+    expect(held(HL).bookedUsd).toBeCloseTo(100 + realized + 1_000, 6);
+  });
+
+  it('a perp-only pair whose two legs were both realized counts both closes', async () => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 3 * DAY, 'g2'), pos(HL, 'SHORT', NOW - 3 * DAY + 60, 'h2')],
+      [
+        closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 3 * DAY - 30, -52_240.98, 'g1'),
+        closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY, 29_447.48, 'h1'),
+      ],
+    );
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 });
+  });
+
+  it('skips a close with no close time, in the window and in the held sum', async () => {
+    const { eth, held } = await view(
+      [pos(GATE, 'LONG', NOW - 30 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 30 * DAY, 'h1')],
+      [closed(GATE, 'LONG', NOW - 90 * DAY, null, 999, 'g0'), closed(GATE, 'LONG', NOW - 29 * DAY, NOW - 20 * DAY, 10, 'g9')],
+      NOW - 25 * DAY,
+    );
+    expect(eth.perpClosed.find((c: { symbol: string }) => c.symbol === GATE)).toMatchObject({ closedPnlUsd: 10, count: 1 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 10 });
+  });
+});

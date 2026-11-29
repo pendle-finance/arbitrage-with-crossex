@@ -1,7 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PlannedStep, Pool } from '../api/types';
+import type { Pool } from '../api/types';
 import { AmountBox } from '../components/AmountBox';
 import { TokenIcon } from '../components/AssetIcon';
 import { ListPicker } from '../components/ListPicker';
@@ -26,20 +26,15 @@ function WalletLine({ label, wallet, children }: { label?: string; wallet?: Reac
   );
 }
 
-function amountOf(steps: PlannedStep[], pool: Pool, side: 'from' | 'to'): string | null {
-  const own = steps.filter((step) => step[side] === pool);
-  const total = own.reduce((sum, step) => {
-    if (side === 'to') return sum + step.arrives;
-    return sum + (step.kind === 'round' && pool === 'CROSSEX' ? step.buy : step.move);
-  }, 0);
-  return num(total) === num(0) ? null : `${num(total)} ${poolCoin(pool)}`;
+function amountOf(moved: number | null, pool: Pool): string | null {
+  return moved === null || num(moved) === num(0) ? null : `${num(moved)} ${poolCoin(pool)}`;
 }
 
 export function MoveCashWallets({
   custom,
   sent,
   arrives,
-  steps,
+  cashMoved,
   hasBorrow,
   pools,
   from,
@@ -53,7 +48,7 @@ export function MoveCashWallets({
   custom: boolean;
   sent: Pool[];
   arrives: Pool[];
-  steps: PlannedStep[];
+  cashMoved: (pool: Pool) => number | null;
   hasBorrow: boolean;
   pools: Pool[];
   from: Pool;
@@ -76,7 +71,7 @@ export function MoveCashWallets({
   const toLabel = t('accounts.moveCash.to');
   const stacked = sent.length > 1 || arrives.length > 1;
   const amountText = (pool: Pool, side: 'from' | 'to') => {
-    const amount = amountOf(steps, pool, side);
+    const amount = amountOf(cashMoved(pool), pool);
     if (amount === null) return null;
     const text = t(side === 'from' ? 'accounts.moveCash.leaves' : 'accounts.moveCash.lands', { amount });
     return <span className="num text-sm font-semibold text-ink-50">{text}</span>;

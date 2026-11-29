@@ -381,6 +381,7 @@
     "perpName": "{{venue}} 永续",
     "heldToMaturity": "{{date}} · 持有至到期",
     "severalCloses": "多次平仓",
+    "olderCloses_other": "另有 {{count}} 次更早的平仓",
     "severalClosesTitle": "该仓位多次平仓并重新开仓。Gate 给出的均价无法还原其盈亏。"
   },
   "estimate": {

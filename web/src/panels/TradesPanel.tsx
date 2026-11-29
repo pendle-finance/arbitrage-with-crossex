@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTrades } from '../api/queries';
 import type { MarketKind } from '../api/types';
@@ -63,9 +63,24 @@ export function TradesPanel() {
 
   const shownPage = Math.min(page, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1));
   const pageRows = rows.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE);
+  const view = useRef(0);
+  useEffect(() => {
+    if (page > shownPage) setPage(shownPage);
+  }, [page, shownPage]);
+  const toFirst = () => {
+    view.current += 1;
+    setPage(0);
+  };
   const pick = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
-    setPage(0);
+    toFirst();
+  };
+  const more = () => {
+    const at = view.current;
+    const next = pageRows.length === PAGE_SIZE ? shownPage + 1 : shownPage;
+    void query.fetchNextPage().then((res) => {
+      if (view.current === at && !res.isError) setPage(next);
+    });
   };
 
   if (query.isPending) return <TableSkeleton rows={8} cols={8} />;
@@ -107,7 +122,7 @@ export function TradesPanel() {
             value={filter}
             onChange={(e) => {
               setFilter(e.target.value);
-              setPage(0);
+              toFirst();
             }}
           />
         </label>
@@ -139,7 +154,7 @@ export function TradesPanel() {
         more={query.hasNextPage}
         loading={query.isFetchingNextPage}
         onPage={setPage}
-        onMore={() => void query.fetchNextPage().then(() => setPage(shownPage + 1))}
+        onMore={more}
       />
     </div>
   );

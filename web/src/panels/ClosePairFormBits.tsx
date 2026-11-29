@@ -190,20 +190,19 @@ export function ClosePairPnl({
 }: {
   twapOn: boolean;
   legPnl: ClosePairLegPnl[];
-  booked: { sinceSec: number; shared: boolean } | 'pending' | null;
+  booked: { sinceSec: number; shared: boolean } | null;
 }) {
   const { t } = useTranslation();
   const priced = legPnl.filter((l) => l.pnl !== null);
-  const total =
-    booked !== 'pending' && priced.length > 0 ? priced.reduce((s, l) => s + (l.pnl ?? 0) + (l.earlier ?? 0), 0) : null;
-  const earlierLabel = t(booked !== null && booked !== 'pending' && booked.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore');
+  const total = priced.length > 0 ? priced.reduce((s, l) => s + (l.pnl ?? 0) + (l.earlier ?? 0), 0) : null;
+  const earlierLabel = t(booked?.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore');
   return (
     <PnlRow
       label={
         <HoverCard label={t('accounts.closePair.priceBooked')} widthPx={300}>
           <span className="flex flex-col gap-1">
             <span>
-              {booked !== null && booked !== 'pending'
+              {booked !== null
                 ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(booked.sinceSec) })
                 : t('accounts.closePair.priceBookedHover')}
             </span>

@@ -114,6 +114,12 @@ export interface AssetPerpOpenOut {
    * an hour old. */
   fundingApr7d: number | null;
   quoteTwin: boolean;
+  held: AssetPerpHeldOut | null;
+}
+
+export interface AssetPerpHeldOut {
+  sinceSec: number;
+  bookedUsd: number;
 }
 
 /** Closed positions since `since`, aggregated per symbol. Whole-lifetime
@@ -433,6 +439,7 @@ interface HistoryPositionLike {
   symbol?: string;
   positionId?: string;
   closedType?: string;
+  positionSide?: string;
   closedPnl?: string;
   fundingFee?: string;
   fee?: string;
@@ -453,6 +460,30 @@ const oldestSec = (rows: HistoryPositionLike[]): number => {
   }
   return oldest;
 };
+
+const REOPEN_GAP_SEC = 600;
+
+function heldOf(
+  rows: readonly HistoryPositionLike[],
+  symbol: string,
+  side: 'LONG' | 'SHORT',
+  openedAt: number | null,
+): AssetPerpHeldOut | null {
+  if (openedAt === null) return null;
+  const mine = rows.flatMap((r) => {
+    const rowSide = (r.positionSide ?? '').toUpperCase();
+    const closedAt = fin(r.updateTime) > 0 ? epochToSec(fin(r.updateTime)) : null;
+    if (r.symbol !== symbol || closedAt === null || ((rowSide === 'LONG' || rowSide === 'SHORT') && rowSide !== side)) return [];
+    return [{ closedAt, openedAt: fin(r.createTime) > 0 ? epochToSec(fin(r.createTime)) : null, pnl: fin(r.closedPnl) }];
+  });
+  let sinceSec = openedAt;
+  for (;;) {
+    const before = mine.flatMap((r) => (r.openedAt !== null && r.openedAt < sinceSec && r.closedAt >= sinceSec - REOPEN_GAP_SEC ? [r.openedAt] : []));
+    if (before.length === 0) break;
+    sinceSec = Math.min(...before);
+  }
+  return { sinceSec, bookedUsd: mine.reduce((s, r) => (r.closedAt >= sinceSec ? s + r.pnl : s), 0) };
+}
 
 async function fetchClosedPositions(
   deps: AppDeps,
@@ -1036,10 +1067,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
           ? (feesWindow.get(pos.symbol) ?? 0)
           : Math.abs(fin(pos.fee));
       if (pos.symbol) openFeesBySymbol.set(pos.symbol, (openFeesBySymbol.get(pos.symbol) ?? 0) + feesUsd);
+      const side = (pos.positionSide ?? '').toUpperCase() === 'SHORT' || qty < 0 ? 'SHORT' : 'LONG';
       g.perpOpen.push({
         symbol: pos.symbol ?? '',
         venue: normalizeVenue(exchange),
-        side: (pos.positionSide ?? '').toUpperCase() === 'SHORT' || qty < 0 ? 'SHORT' : 'LONG',
+        side,
         qty: absQty,
         notionalUsd,
         entryPrice: fin(pos.entryPrice),
@@ -1053,6 +1085,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         fundingApr7d: fundingApr7dOf(pid, notionalUsd, openedAt),
         quoteTwin: isQuoteTwin(exchange, quote),
+        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt) : null,
       });
     }
 
@@ -1072,7 +1105,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     for (const r of closedRows) {
       const closedAtRaw = fin(r.updateTime);
       const closedAt = closedAtRaw > 0 ? epochToSec(closedAtRaw) : null;
-      if (sinceSec > 0 && closedAt !== null && closedAt < sinceSec) continue;
+      if (sinceSec > 0 && (closedAt === null || closedAt < sinceSec)) continue;
       const { exchange, base } = parseSymbol(r.symbol ?? '');
       if (!base) continue;
       seen(groupFor(base), closedAt);

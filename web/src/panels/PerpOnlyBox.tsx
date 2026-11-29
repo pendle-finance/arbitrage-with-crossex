@@ -82,7 +82,7 @@ export function ClosePairForm({
   livePositions?: Map<string, CrossexPosition>;
   allowTwap?: boolean;
   borosUnhedged?: { qty: number; coin: string } | null;
-  bookedBefore?: PerpBookedBefore | 'pending' | null;
+  bookedBefore?: PerpBookedBefore | null;
   closed?: boolean;
   onSent?: () => void;
 }) {
@@ -170,7 +170,7 @@ export function ClosePairForm({
     const held = Math.abs(Number(live.positionQty));
     const closing = Number(p.qty);
     const frac = held > 0 && Number.isFinite(closing) ? Math.min(1, closing / held) : 1;
-    const earlier = bookedBefore !== null && bookedBefore !== 'pending' ? (bookedBefore.bySymbol[symbol] ?? 0) * frac : null;
+    const earlier = bookedBefore !== null ? (bookedBefore.bySymbol[symbol] ?? 0) * frac : null;
     return { pnl: Number(live.upnl) * frac, earlier };
   };
   const previews = preview.previews;

@@ -258,4 +258,49 @@ describe('TradesPanel type filter', () => {
     await userEvent.type(screen.getByRole('searchbox', { name: 'Search symbol' }), 'usdc');
     expect(screen.getByText('1–50 of 120')).toBeInTheDocument();
   });
+
+  it('the next arrow on a part-full last page fills that page, so no row is skipped', async () => {
+    const fills = Array.from({ length: 130 }, (_, i) =>
+      convertFill(`q-${i}`, 1_751_000_000 + i, { from: 'USDC', to: 'USDT', sent: 10, received: 9.99, rate: 0.999, costUsd: 0.01 }),
+    );
+    server.use(
+      http.get('/api/trades', ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        const slice = page === 1 ? fills.slice(0, 65) : fills.slice(65);
+        return HttpResponse.json(env<TradesResponse>({ trades: slice, page, limit: 100, hasMore: page === 1 }));
+      }),
+    );
+    renderWithClient(<TradesPanel />);
+    await userEvent.click(await screen.findByRole('radio', { name: /^Converts/ }));
+    await userEvent.click(await screen.findByRole('button', { name: '2' }));
+    expect(screen.getByText('51–65 of 65+')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('51–100 of 130')).toBeInTheDocument();
+  });
+
+  it('a search typed while the next fills load keeps the first page', async () => {
+    const fills = Array.from({ length: 150 }, (_, i) =>
+      convertFill(`r-${i}`, 1_751_000_000 + i, { from: 'USDC', to: 'USDT', sent: 10, received: 9.99, rate: 0.999, costUsd: 0.01 }),
+    );
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('/api/trades', async ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        if (page !== 1) await held;
+        const slice = page === 1 ? fills.slice(0, 100) : fills.slice(100);
+        return HttpResponse.json(env<TradesResponse>({ trades: slice, page, limit: 100, hasMore: page === 1 }));
+      }),
+    );
+    renderWithClient(<TradesPanel />);
+    await userEvent.click(await screen.findByRole('radio', { name: /^Converts/ }));
+    await userEvent.click(await screen.findByRole('button', { name: '2' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search symbol' }), 'usdc');
+    release();
+    expect(await screen.findByText('1–50 of 150')).toBeInTheDocument();
+  });
 });

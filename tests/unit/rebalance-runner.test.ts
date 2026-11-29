@@ -54,6 +54,7 @@ import {
 } from '../../src/server/rebalanceJob';
 import {
   BALANCE_LAG_MS,
+  CHECK_QUOTE_TRIES,
   CONVERT_GAP_MS,
   HL_TRANSFER_TIMEOUT_MS,
   LOOKUP_RETRY_MS,
@@ -2407,7 +2408,7 @@ describe('runJob Lighter and moves between venue wallets', () => {
     expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['40']);
   });
 
-  it('a Convert under 1.01 between Hyperliquid and Lighter still sends its second half when USDT cash is above 0', async () => {
+  it('a Convert under 1.01 between Hyperliquid and Lighter finishes its second half with 0 when USDT cash is above 0, since 0.89 USDT is under the minimum', async () => {
     const h = harness(fakeClock(), { route: 'convert', steps: [between('HYPERLIQUID', 'LIGHTER', convert(0.9))] }, {
       getCrossexAccount: seq(account({ usdt: 100, hyperliquid: 100 }), account({ usdt: 100.89, hyperliquid: 99.1 })),
       createCrossexConvertQuote: seq(quote('q1', '0.8982'), quote('q2', '0.8882')),
@@ -2417,20 +2418,24 @@ describe('runJob Lighter and moves between venue wallets', () => {
     await h.run();
 
     expect(h.jobs.read()!).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
-    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['0.9', '0.89']);
+    expect(h.jobs.read()!.steps.map(({ name, qty }) => [name, qty])).toEqual([
+      ['Convert to USDT', 0.8982],
+      ['Convert to USDC', 0],
+    ]);
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['0.9']);
   });
 
-  it('the Convert to USDC half sends what USDT cash holds when that cash is under 1 but above 0', async () => {
-    const h = harness(fakeClock(), { route: 'convert', steps: [between('HYPERLIQUID', 'LIGHTER', convert(1.2))] }, {
-      getCrossexAccount: seq(account({ usdt: -0.5, hyperliquid: 100 }), account({ usdt: 0.69, hyperliquid: 98.8 })),
-      createCrossexConvertQuote: seq(quote('q1', '1.1976'), quote('q2', '0.6886')),
+  it('the Convert to USDC half sends what USDT cash holds when that cash is under the half but above the USDT minimum', async () => {
+    const h = harness(fakeClock(), { route: 'convert', steps: [between('HYPERLIQUID', 'LIGHTER', convert(20))] }, {
+      getCrossexAccount: seq(account({ usdt: -0.5, hyperliquid: 100 }), account({ usdt: 12.69, hyperliquid: 80 })),
+      createCrossexConvertQuote: seq(quote('q1', '19.96'), quote('q2', '12.66')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }, { body: { orderId: 'c2', text: 'q2' } }),
     });
 
     await h.run();
 
     expect(h.jobs.read()!).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
-    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['1.2', '0.69']);
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['20', '12.69']);
   });
 
   it('the Convert to USDC half of a 0.01 Convert finishes with 0 and never quotes 0', async () => {
@@ -2449,6 +2454,25 @@ describe('runJob Lighter and moves between venue wallets', () => {
       ['Convert to USDC', 0],
     ]);
     expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['0.01']);
+  });
+
+  it('the Convert to USDC half of 10.98 USDT, under the 11.04 USDT minimum, finishes with 0, sends no quote and leaves the USDT in CrossEx', async () => {
+    const h = harness(fakeClock(), { route: 'convert', steps: [between('HYPERLIQUID', 'LIGHTER', convert(11))] }, {
+      getCrossexAccount: seq(account({ usdt: 100, hyperliquid: 50 }), account({ usdt: 110.98, hyperliquid: 39 })),
+      createCrossexConvertQuote: seq(quote('q1', '10.98')),
+      createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
+    expect(job.steps.map(({ name, qty }) => [name, qty])).toEqual([
+      ['Convert to USDT', 10.98],
+      ['Convert to USDC', 0],
+    ]);
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['11']);
+    expect(h.count('createCrossexConvertOrder')).toBe(1);
   });
 
   it('a mix job that drops the rounds of its second move still runs the Convert it adds', async () => {
@@ -6764,6 +6788,103 @@ describe('realize slices: guards before a close', () => {
     expect(h.jobs.read()).toMatchObject({ status: 'halted', haltKind: 'other', haltReason: HALT_TEXT.quotesUsed, notHedgedQty: 0 });
   });
 
+  it.each(CONVERTS)('a $%d Realize whose check quote never answers tries it %d-free 3 times, then halts before any close', async (usd, amount) => {
+    const venue = sliceVenue(filled, account({ hyperliquid: amount, availableMargin: 1e9 }));
+    venue.handlers.createCrossexConvertQuote = networkError;
+    const { h } = realizeAt(usd, venue, withConvert(amount));
+    const engine = childEngine(h);
+    await h.run();
+    expect(engine.requests).toHaveLength(0);
+    expect(h.count('createCrossexConvertQuote')).toBe(CHECK_QUOTE_TRIES);
+    expect(h.jobs.quotesSince(0)).toBe(CHECK_QUOTE_TRIES);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: HALT_TEXT.convertUnreachable, notHedgedQty: 0, quotesChecked: false });
+  });
+
+  it.each(CONVERTS)('a $%d Realize resumed after its check quote passed asks for no second check (Convert %d)', async (usd, amount) => {
+    const venue = sliceVenue(filled, account({ hyperliquid: amount, availableMargin: 1e9 }));
+    const { h } = realizeAt(usd, venue, withConvert(amount));
+    childEngine(h, (_req, index) => (index === 0 ? { refuse: new CoreError('Gate refused the order', 'venue-rejected') } : {}));
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', quotesChecked: true });
+    const checks = h.count('createCrossexConvertQuote');
+    expect(checks).toBe(1);
+    const job = h.jobs.read()!;
+    job.status = 'running';
+    job.haltReason = null;
+    h.jobs.write(job);
+    const seen: number[] = [];
+    childEngine(h, (_req, index) => {
+      if (index === 0) seen.push(h.count('createCrossexConvertQuote'));
+      return {};
+    });
+    await h.run();
+    expect(seen).toEqual([checks]);
+  });
+
+  it.each(CONVERTS)('a $%d Realize whose quotes left cover its Convert %d chunks but not the check quote too halts before the check and any close', async (usd, amount) => {
+    const venue = sliceVenue(filled, account({ hyperliquid: amount, availableMargin: 1e9 }));
+    const { h } = realizeAt(usd, venue, withConvert(amount));
+    const chunks = h.jobs.read()!.steps.filter((step) => step.name.startsWith('Convert')).length;
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - chunks; n += 1) h.jobs.noteQuote(h.clock.now());
+    const engine = childEngine(h);
+    await h.run();
+    expect(engine.requests).toHaveLength(0);
+    expect(h.count('createCrossexConvertQuote')).toBe(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: HALT_TEXT.quotesUsed, notHedgedQty: 0 });
+  });
+
+  it.each(CONVERTS)('a $%d Realize with one quote more than its Convert %d chunks and its retry reserve checks once and closes', async (usd, amount) => {
+    const venue = sliceVenue(filled, account({ hyperliquid: amount, availableMargin: 1e9 }));
+    const { h } = realizeAt(usd, venue, withConvert(amount));
+    const chunks = h.jobs.read()!.steps.filter((step) => step.name.startsWith('Convert')).length;
+    const retryChunks = chunkCount(amount);
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - chunks - 1 - RETRY_CONVERT_CAP * retryChunks; n += 1) h.jobs.noteQuote(h.clock.now());
+    const seen: number[] = [];
+    childEngine(h, (_req, index) => {
+      if (index === 0) seen.push(h.count('createCrossexConvertQuote'));
+      return {};
+    });
+    await h.run();
+    expect(seen).toEqual([1]);
+  });
+
+  it.each(CONVERTS)('a $%d Realize paused during the check quote wait stops before any close (Convert %d)', async (usd, amount) => {
+    const venue = sliceVenue(filled, account({ hyperliquid: amount, availableMargin: 1e9 }));
+    const ref: { live?: () => Job } = {};
+    const limited = gateError(429, 'TOO_MANY_REQUESTS', 'Too Many Requests');
+    venue.handlers.createCrossexConvertQuote = seq(() => {
+      ref.live!().pauseRequested = true;
+      return limited();
+    }, { body: { toAmount: String(amount) } });
+    const { h } = realizeAt(usd, venue, withConvert(amount));
+    ref.live = liveJobOf(h);
+    const engine = childEngine(h);
+    await h.run();
+    expect(h.count('createCrossexConvertQuote')).toBe(2);
+    expect(engine.requests).toHaveLength(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', paused: true, quotesChecked: true, notHedgedQty: 0 });
+  });
+
+  it.each([
+    [50, 11.01, 0],
+    [50, 11.04, 1],
+    [6_000_000, 11.01, 0],
+    [6_000_000, 11.04, 1],
+  ])('a $%d Realize whose USDT Convert has %d USDT sends %d check quotes, never one under the USDT minimum', async (usd, cash, quotes) => {
+    const venue = sliceVenue(filled, account({ usdt: cash, availableMargin: 1e9 }));
+    const { h } = realizeAt(usd, venue, withConvert(cash));
+    const job = h.jobs.read()!;
+    job.steps = job.steps.map((step) => (step.name.startsWith('Convert') ? { ...step, name: 'Convert', from: 'CROSSEX', to: 'HYPERLIQUID', planned: cash } : step));
+    h.jobs.write(job);
+    const seen: number[] = [];
+    childEngine(h, (_req, index) => {
+      if (index === 0) seen.push(h.count('createCrossexConvertQuote'));
+      return {};
+    });
+    await h.run();
+    expect(seen).toEqual([quotes]);
+  });
+
   it.each(CONVERTS)('a $%d Realize with the cash for its %d Convert not yet in the wallet closes without a check quote', async (usd, amount) => {
     const venue = sliceVenue(filled, account({ hyperliquid: 10 }));
     const { h } = realizeAt(usd, venue, withConvert(amount));
@@ -6791,6 +6912,39 @@ describe('realize slices: guards before a close', () => {
     expect(h.clock.now() - start).toBeGreaterThanOrEqual(QUOTE_RECHECK_MS);
     expect(h.jobs.quotesBlockedUntil()).toBeGreaterThan(h.clock.now());
     expect(h.jobs.read()).toMatchObject({ status: 'halted', haltKind: 'other', haltReason: HALT_TEXT.quotesUsed, notHedgedQty: 0 });
+  });
+
+  it.each([
+    [50, 1_000, 1],
+    [6_000_000, 1_000, 1],
+    [6_000_000, 800_000, 2],
+    [6_000_000, 1_200_000, 3],
+  ])('a $%d Realize with %d USDC to Convert back closes no slice when the quotes left cannot cover 3 margin retry Converts of %d chunks', async (usd, cash, retryChunks) => {
+    const need = RETRY_CONVERT_CAP * retryChunks;
+    const given = () => account({ hyperliquid: cash, availableMargin: 1e9 });
+    const short = realizeAt(usd, sliceVenue(filled, given()));
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - need + 1; n += 1) short.h.jobs.noteQuote(short.h.clock.now());
+    const none = childEngine(short.h);
+    await short.h.run();
+    expect(none.requests).toHaveLength(0);
+    expect(short.h.count('createCrossexConvertQuote')).toBe(0);
+    expect(short.h.jobs.read()).toMatchObject({ status: 'halted', haltReason: HALT_TEXT.quotesUsed, notHedgedQty: 0 });
+    const enough = realizeAt(usd, sliceVenue(filled, given()));
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - need; n += 1) enough.h.jobs.noteQuote(enough.h.clock.now());
+    const some = childEngine(enough.h);
+    await enough.h.run();
+    expect(some.requests.length).toBeGreaterThan(0);
+  });
+
+  it.each([50, 6_000_000])('a $%d Realize with no USDT debt to Convert against reserves no retry quotes and closes with none left', async (usd) => {
+    const given = account({ hyperliquid: 1_000_000, availableMargin: 1e9 });
+    given.body.assets[0] = { ...given.body.assets[0], liability: '0', borrowingInitialMargin: '0' } as (typeof given.body.assets)[number];
+    const { h } = realizeAt(usd, sliceVenue(filled, given));
+    h.jobs.blockQuotesUntil(h.clock.now() + DAY_MS);
+    const engine = childEngine(h);
+    await h.run();
+    expect(engine.requests.length).toBeGreaterThan(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'done', notHedgedQty: 0 });
   });
 
   it.each(RUNGS)('a $%d Realize with no Convert asks Gate for no quote', async (usd) => {
@@ -7656,7 +7810,7 @@ describe('realize margin Convert at slice 1', () => {
     const h = sliceRun(venue, {
       exec: o.exec ?? 'market',
       sliceUsd: o.usd / (o.slices ?? 10),
-      leg: { qty, positionQty: position, convert: o.first === 'before' ? { amount: o.convertAmount ?? before, count: 1, feeUsd: 1 } : null, ...(margin ? { margin } : {}) },
+      leg: { qty, positionQty: position, convert: o.first === 'before' || o.convertAmount !== undefined ? { amount: o.convertAmount ?? before, count: 1, feeUsd: 1 } : null, ...(margin ? { margin } : {}) },
       book: () => bookAt(2999.9 * gate.price, 3000.1 * gate.price),
       ...(o.hedgeLot ? { edit: (job: Job) => void (job.before = { buckets: [], perps: [{ symbol: GATE_ETH, exchange: 'GATE', side: 'LONG', qty: gate.hedge }] }) } : {}),
       ...(o.maker ? { edit: (job: Job) => void (job.maker = o.maker) } : {}),
@@ -8037,11 +8191,23 @@ describe('realize margin Convert at slice 1', () => {
     expect(run.events.slice(0, 3)).toEqual([`close ${run.q1}`, 'quote refused', `reopen ${run.q1}`]);
     expect(run.h.jobs.read()).toMatchObject({ status: 'halted', notHedgedQty: run.q1, follow: { side: 'SELL', qty: run.q1 } });
     expect(run.h.jobs.read()?.haltReason).toContain('100 Convert quotes');
+    run.h.jobs.blockQuotesUntil(0);
     await run.h.resume();
     expect(run.events.slice(3, 4)).toEqual([`reopen ${run.q1}`]);
     expect(run.events[4]).toMatch(/^quote \d/);
     expect(run.events.slice(5).find((event) => !event.startsWith('quote '))).toBe(`reopen ${run.q1}`);
     expect(run.h.jobs.read()).toMatchObject({ status: 'done', notHedgedQty: 0 });
+  });
+
+  it('a quote failure inside slice 1 at $6000000 resumed the same day reopens slice 1, then closes no slice 2 while the quotes stay blocked', async () => {
+    const run = gateRun({ usd: 6_000_000, first: 'gap', free: shortFree, cash: roomy(6_000_000) });
+    run.failQuotes(1);
+    await run.h.run();
+    await run.h.resume();
+    const trades = run.events.filter((event) => !event.startsWith('quote'));
+    expect(trades.at(-1)).toBe(`reopen ${run.q1}`);
+    expect(trades.filter((event) => event.startsWith('close '))).toEqual([`close ${run.q1}`]);
+    expect(run.h.jobs.read()).toMatchObject({ status: 'halted', haltReason: HALT_TEXT.quotesUsed, notHedgedQty: 0 });
   });
 
   it('at $6000000 a planned gap whose hedged slice 1 already fits on free margin runs slice 1 hedged, with no gap and no Convert', async () => {
@@ -8195,10 +8361,45 @@ describe('realize margin Convert at slice 1', () => {
     const { h, events } = gateRun({ usd, first: 'gap', free: shortFree, cash: roomy(usd) });
     for (let n = 0; n < CONVERT_QUOTES_PER_DAY - (1 + GAP_QUOTE_RETRIES + RETRY_CONVERT_CAP) + 1; n += 1) h.jobs.noteQuote(h.clock.now());
     await h.run();
-    expect(gapQuotesNeeded(1)).toBe(1 + GAP_QUOTE_RETRIES + RETRY_CONVERT_CAP);
-    expect(gapQuotesNeeded(2)).toBe(2 * (1 + RETRY_CONVERT_CAP) + GAP_QUOTE_RETRIES);
+    expect(gapQuotesNeeded(1, 1)).toBe(1 + GAP_QUOTE_RETRIES + RETRY_CONVERT_CAP);
+    expect(gapQuotesNeeded(2, 6)).toBe(2 + 6 * RETRY_CONVERT_CAP + GAP_QUOTE_RETRIES);
     expect(events).toEqual([]);
     expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: REOPEN_HALT.quotesLow(h.jobs.read()!.realize!.legs[0]), notHedgedQty: 0 });
+  });
+
+  it.each([
+    [50, 1],
+    [6_000_000, 2],
+  ])('at $%d slice 1 with a planned Convert counts the check quote and the Convert on top of the gap quotes (%d chunks a retry)', async (usd, retryChunks) => {
+    const short = gateRun({ usd, first: 'gap', free: shortFree, cash: roomy(usd), convertAmount: roomy(usd) });
+    expect(chunkCount(Math.min(retryWhole(short.q1, short.qty), roomy(usd) + short.q1 * 400))).toBe(retryChunks);
+    const need = 1 + retryChunks * RETRY_CONVERT_CAP + GAP_QUOTE_RETRIES + short.h.jobs.read()!.steps.filter((step) => step.name.startsWith('Convert')).length;
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - need; n += 1) short.h.jobs.noteQuote(short.h.clock.now());
+    await short.h.run();
+    expect(short.events).toEqual([]);
+    expect(short.h.jobs.read()).toMatchObject({ status: 'halted', haltReason: REOPEN_HALT.quotesLow(short.h.jobs.read()!.realize!.legs[0]), notHedgedQty: 0 });
+    const enough = gateRun({ usd, first: 'gap', free: shortFree, cash: roomy(usd), convertAmount: roomy(usd) });
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - need - 1; n += 1) enough.h.jobs.noteQuote(enough.h.clock.now());
+    await enough.h.run();
+    expect(enough.events[0]).toMatch(/^quote /);
+    expect(enough.events.some((event) => event.startsWith('close '))).toBe(true);
+  });
+
+  it.each([
+    [50, 1, shortFree, roomy(50)],
+    [6_000_000, 2, (q1: number) => -60 * q1, 300_000],
+  ])('at $%d slice 1 budgets the %d chunks of each whole-need retry Convert, not the gap Convert chunks', async (usd, retryChunks, free, cash) => {
+    const need = 1 + retryChunks * RETRY_CONVERT_CAP + GAP_QUOTE_RETRIES;
+    const short = gateRun({ usd, first: 'gap', free, cash });
+    expect(chunkCount(Math.min(retryWhole(short.q1, short.qty), cash + short.q1 * 400))).toBe(retryChunks);
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - need + 1; n += 1) short.h.jobs.noteQuote(short.h.clock.now());
+    await short.h.run();
+    expect(short.events).toEqual([]);
+    expect(short.h.jobs.read()).toMatchObject({ status: 'halted', haltReason: REOPEN_HALT.quotesLow(short.h.jobs.read()!.realize!.legs[0]), notHedgedQty: 0 });
+    const enough = gateRun({ usd, first: 'gap', free, cash });
+    for (let n = 0; n < CONVERT_QUOTES_PER_DAY - need; n += 1) enough.h.jobs.noteQuote(enough.h.clock.now());
+    await enough.h.run();
+    expect(enough.events[0]).toBe(`close ${enough.q1}`);
   });
 
   it.each([50, 6_000_000])('at $%d two poor quotes in slice 1 get two more tries, and the third quote Converts before the reopen', async (usd) => {
@@ -8441,6 +8642,7 @@ describe('realize margin Convert at slice 1', () => {
     run.gate.hedge = Number((run.gate.hedge - (run.q1 - 0.00007)).toFixed(5));
     run.gate.reads = 0;
     run.gate.free = 1e12;
+    run.h.jobs.blockQuotesUntil(0);
     await run.h.resume();
     expect(run.gate.reads).toBeLessThan(400);
     expect(run.h.jobs.read()).toMatchObject({ notHedgedQty: 0 });

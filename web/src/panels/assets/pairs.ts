@@ -110,13 +110,16 @@ export function pairPickerRowOf(pair: OpenPair, nowSec: number): PairPickerRow {
   };
 }
 
-export function perpOnlyPickerRowOf(e: PerpOnlyEntry): PairPickerRow {
+export function perpOnlyPickerRowOf(e: PerpOnlyEntry, nowSec: number): PairPickerRow {
+  const yu = e.pair.longYu ?? e.pair.shortYu;
   return {
     key: e.key,
     longVenue: e.pair.longVenue,
     shortVenue: e.pair.shortVenue,
     base: e.group.base,
-    maturityText: t('accounts.closePair.noBorosLegs'),
+    maturityText: yu
+      ? t('assetCard.maturesDot', { date: fmtDateLocal(yu.maturity), left: daysLeftText(yu.maturity, nowSec) })
+      : t('accounts.closePair.noBorosLegs'),
     sizeText: pairSizeText(e.pair.unit, e.pair.size, e.group.base),
     imText: fmtUsdCompact(e.pair.imUsd),
   };

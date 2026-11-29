@@ -384,6 +384,8 @@
     "perpName": "{{venue}} perp",
     "heldToMaturity": "{{date}} · held to maturity",
     "severalCloses": "Several closes",
+    "olderCloses_one": "{{count}} older close",
+    "olderCloses_other": "{{count}} older closes",
     "severalClosesTitle": "Closed and reopened more than once. Gate's averages for this position cannot rebuild its PnL."
   },
   "estimate": {

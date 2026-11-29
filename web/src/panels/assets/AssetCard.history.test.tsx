@@ -195,4 +195,30 @@ describe('Funding Bundles History', () => {
     expect(matching).toHaveTextContent('$2,000.00 → $1,900.00');
     expect(matching).toHaveTextContent('$1,000.00');
   });
+  for (const usd of [50, 6_000_000]) {
+    it(`at $${usd}: closes past the listed rows add one "older closes" row, so the list adds up to "incl."`, () => {
+      const shown = Array.from({ length: 20 }, (_, i) => closedRow({ closedAt: NOW - (i + 1) * DAY, qty: 1, openPx: PX, closePx: PX, priceUsd: usd / 100, fundingUsd: usd / 1_000 }));
+      const total = closedAgg('HYPERLIQUID', shown);
+      renderCard({
+        base: 'ETH',
+        supported: true,
+        priceUsd: PX,
+        earliestSec: NOW - 60 * DAY,
+        perpOpen: [perp('HYPERLIQUID', 'SHORT', 10, 0, 0)],
+        perpClosed: [{ ...total, closedPnlUsd: total.closedPnlUsd + usd / 2, fundingUsd: total.fundingUsd + usd / 20, count: 25 }],
+        borosOpen: [],
+        borosHistory: [],
+      });
+      expect(screen.getByText(`incl. ${fmtUsd(usd / 5 + usd / 2)} in History`)).toBeInTheDocument();
+      const card = historyCard();
+      fireEvent.click(within(card).getByRole('button', { name: 'Show' }));
+      const rows = within(card).getAllByRole('row');
+      expect(rows).toHaveLength(21);
+      const older = rows[20];
+      expect(older).toHaveTextContent('5 older closes');
+      expect(older).not.toHaveTextContent('Several closes');
+      expect(older.querySelectorAll('td')[2].textContent ?? '').toContain(fmtUsd(usd / 20));
+      expect(older.querySelectorAll('td')[3].textContent ?? '').toContain(fmtUsd(usd / 2));
+    });
+  }
 });

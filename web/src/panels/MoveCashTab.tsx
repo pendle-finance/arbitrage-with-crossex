@@ -117,6 +117,11 @@ export function MoveCashTab({
   const fromPools = goal === 'custom' ? [customFrom] : unique(moves.map((move) => move.from));
   const toPools = goal === 'custom' ? [customTo] : unique(moves.map((move) => move.to));
   const flow = flowOf(buckets, route, toPools);
+  const cashMoved = (pool: Pool): number | null => {
+    const bucket = bucketOf(buckets, pool);
+    const wallet = route.after.find((w) => keyOf(w) === poolKey(pool));
+    return bucket && wallet ? Math.abs(wallet.cash - bucket.cash) : null;
+  };
   const aboveMost = goal === 'custom' && plan.goal.kind === 'custom' && plan.customMaxUsd != null && plan.goal.amount > plan.customMaxUsd;
   const pricing = goal === 'custom' && !customPending && (acceptNext || !quotes(plan, typedMove));
   const stale = !pricing && isStale(accepted, plan, chosen);
@@ -261,7 +266,7 @@ export function MoveCashTab({
         custom={goal === 'custom'}
         sent={fromPools}
         arrives={toPools}
-        steps={route.steps}
+        cashMoved={cashMoved}
         hasBorrow={flow.hasBorrow}
         pools={walletPools}
         from={customFrom}

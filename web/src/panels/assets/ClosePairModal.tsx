@@ -1,6 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useAssetView } from '../../api/queries';
 import type { AssetGroup, CrossexPosition } from '../../api/types';
 import { Modal } from '../../components/Modal';
 import { PairPicker, type PairPickerRow } from '../../components/PairPicker';
@@ -9,18 +8,14 @@ import { useNow } from '../../lib/useNow';
 import { CloseBorosForm } from '../../trade/CloseBorosForm';
 import { FieldLabel } from '../../trade/SymbolCombobox';
 import { ClosePairForm } from '../PerpOnlyBox';
-import { useTrackedAddressOptional } from '../trackedAddress';
 import { RollOverModal } from './AssetCard';
 import {
   pairBorosCloseLegs,
   pairCanRoll,
   pairPerpCloseLegs,
   perpBookedSince,
-  perpLegsOpenedSec,
   perpOnlyCloseLegs,
   type PairEstimate,
-  type PerpBookedBefore,
-  type PerpCloseLeg,
   type PerpOnlyPair,
 } from './assetModel';
 import {
@@ -106,15 +101,6 @@ function usePairChoice(
   );
 }
 
-function useBookedBefore(legs: PerpCloseLeg[], group: AssetGroup, borosOpenedSec: number | null): PerpBookedBefore | 'pending' | null {
-  const sinceSec = perpLegsOpenedSec(legs, group, borosOpenedSec);
-  const address = useTrackedAddressOptional()?.address ?? null;
-  const view = useAssetView(sinceSec !== null ? address : null, sinceSec ?? undefined);
-  if (sinceSec === null || address === null) return null;
-  if (view.data) return perpBookedSince(legs, sinceSec, view.data.assets.find((g) => g.base === group.base) ?? { perpClosed: [] });
-  return view.isError ? null : 'pending';
-}
-
 export function ClosePairModal({
   kind,
   pair,
@@ -141,7 +127,7 @@ export function ClosePairModal({
   );
   const onSent = () => setSent(true);
   const perpLegs = kind === 'perps' ? pairPerpCloseLegs(picked.pair) : [];
-  const bookedBefore = useBookedBefore(perpLegs, picked.group, kind === 'perps' ? picked.pair.borosOpenedSec : null);
+  const bookedBefore = perpBookedSince(perpLegs, picked.group, kind === 'perps' ? picked.pair.borosOpenedSec : null);
   const borosLegs = kind === 'boros' ? borosLegsOf(picked) : [];
   const title =
     kind === 'perps'
@@ -207,7 +193,9 @@ export function ClosePerpOnlyModal({
     { follow: true, locked: sent },
   );
   const legs = perpOnlyCloseLegs(picked.pair);
-  const bookedBefore = useBookedBefore(legs, picked.group, null);
+  const yu = picked.pair.longYu ?? picked.pair.shortYu;
+  const borosOpenedSec = yu ? (picked.group.borosHistory.find((h) => h.marketId === yu.marketId)?.firstEventSec ?? null) : null;
+  const bookedBefore = perpBookedSince(legs, picked.group, borosOpenedSec);
   return (
     <Modal title={t('assetCard.actions.closePerps')} onClose={onClose} widthClass="w-[620px]">
       <div className="flex flex-col gap-4">
@@ -219,6 +207,7 @@ export function ClosePerpOnlyModal({
           legs={legs}
           livePositions={livePositions}
           allowTwap
+          borosUnhedged={yu ? { qty: yu.sizeBase, coin: picked.group.base } : null}
           bookedBefore={bookedBefore}
           closed={gone}
           onSent={() => setSent(true)}

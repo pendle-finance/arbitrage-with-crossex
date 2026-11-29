@@ -294,6 +294,7 @@ export interface Job {
   estimate: RealizeEstimate | null;
   pauseRequested: boolean;
   paused: boolean;
+  quotesChecked?: boolean;
   delever: JobDelever | null;
   imUsedNow: ImUsedRow[] | null;
   imUsedEnd: ImUsedRow[] | null;

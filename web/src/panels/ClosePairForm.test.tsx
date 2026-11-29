@@ -477,15 +477,6 @@ describe('ClosePairForm: no After card, price PnL in the Cost card', () => {
     expect(card).toHaveTextContent(/Hyperliquid SHORT\s*\+?\$24,700\.00\s*Realized earlier\s*\+?\$5,000\.00/);
   });
 
-  it('shows no figure while the earlier closes load, so a one-leg loss never flashes', async () => {
-    server.use(...baseHandlers(), previewSpy([]));
-    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={liveOf(1.89, -29_700, 226)} bookedBefore="pending" />);
-    const { row } = await pnlRow();
-    await new Promise((r) => setTimeout(r, 300));
-    expect(row).toHaveTextContent(/—$/);
-    expect(row).not.toHaveTextContent('29,474');
-  });
-
   it('a price loss sits above Total cost with a minus sign in red, not summed into the cost', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     const live = new Map([
