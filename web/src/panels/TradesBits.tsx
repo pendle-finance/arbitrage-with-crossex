@@ -148,8 +148,8 @@ export function Amount({ value, coin, dp = 4 }: { value: number; coin: string; d
   );
 }
 
-export function CostValue({ c }: { c: ConvertFill }) {
-  return <SignedNumber value={-c.costUsd} format={(n) => fmtUsd(Math.abs(n))} plus />;
+export function CostValue({ c, dp = 2 }: { c: ConvertFill; dp?: number }) {
+  return <SignedNumber value={-c.costUsd} format={(n) => fmtUsd(Math.abs(n), dp)} plus />;
 }
 
 export function CostBps({ c, label = (b) => b }: { c: ConvertFill; label?: (bps: string) => string }) {
@@ -186,15 +186,20 @@ function MarketCell({ row }: { row: TradeRow }) {
   );
 }
 
+const feeDp = (usd: number): number => (Math.abs(usd) < 1 ? 4 : 2);
+
 function FeeCell({ row }: { row: TradeRow }) {
   const { t } = useTranslation();
   if (row.kind === 'convert') {
     if (!row.convert) return dash;
     return (
-      <SubCell value={<CostValue c={row.convert} />} sub={<CostBps c={row.convert} label={(b) => t('opportunities.trades.costInRate', { bps: b })} />} />
+      <SubCell
+        value={<CostValue c={row.convert} dp={feeDp(row.convert.costUsd)} />}
+        sub={<CostBps c={row.convert} label={(b) => t('opportunities.trades.costInRate', { bps: b })} />}
+      />
     );
   }
-  return <SubCell value={money(row.fee, row.feeCoin, 4)} sub={bps(row.feeRate)} />;
+  return <SubCell value={money(row.fee, row.feeCoin, feeDp(row.fee))} sub={bps(row.feeRate)} />;
 }
 
 const dash = <span className="text-ink-500">—</span>;
@@ -217,7 +222,7 @@ export const COL = {
     key: 'size',
     header: <Trans i18nKey="opportunities.trades.qty" />,
     align: 'right',
-    render: (r) => (r.convert ? <Amount value={r.convert.sent} coin={r.convert.from} /> : <Amount value={r.qty} coin={r.base} />),
+    render: (r) => (r.convert ? <Amount value={r.convert.sent} coin={r.convert.from} dp={2} /> : <Amount value={r.qty} coin={r.base} />),
   },
   avg: { key: 'avg', header: <Trans i18nKey="opportunities.trades.avgPrice" />, align: 'right', render: priceCell },
   price: { key: 'price', header: <Trans i18nKey="opportunities.trades.price" />, align: 'right', render: priceCell },

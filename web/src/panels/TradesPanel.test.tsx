@@ -165,10 +165,10 @@ describe('TradesPanel type filter', () => {
     renderWithClient(<TradesPanel />);
 
     expect(await screen.findByText('+$3,000.00')).toHaveClass('text-emerald-400');
+    expect(screen.getByText('+$0.5000')).toHaveClass('text-emerald-400');
     expect(screen.getByText('1.00050')).toBeInTheDocument();
     expect(screen.getByText('1.01000')).toBeInTheDocument();
     expect(screen.getByText('5.0 bps in rate')).toHaveClass('text-emerald-400');
-    expect(screen.getByText('+$0.50')).toHaveClass('text-emerald-400');
     expect(screen.getByText('100.0 bps in rate')).toHaveClass('text-emerald-400');
     expect(screen.queryByText(/-\$|-\d.* bps/)).not.toBeInTheDocument();
 
@@ -203,7 +203,7 @@ describe('TradesPanel type filter', () => {
     await userEvent.click(screen.getAllByLabelText('toggle details')[0]);
     expect(screen.getByText('quote-a')).toBeInTheDocument();
     expect(screen.getByText('o-a')).toBeInTheDocument();
-    expect(screen.getByText('$0.0000')).toBeInTheDocument();
+    expect(screen.getByText('$0.00')).toBeInTheDocument();
     expect(screen.getByText(/Gate charges no fee on a Convert/)).toBeInTheDocument();
   });
 

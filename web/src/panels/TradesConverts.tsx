@@ -37,7 +37,7 @@ function ConvertDetail({ row, c }: { row: TradeRow; c: ConvertFill }) {
         items={[
           { key: 'quote', label: t('opportunities.trades.quoteId'), value: fill.text || '—' },
           { key: 'order', label: t('opportunities.trades.orderId'), value: fill.orderId || '—' },
-          { key: 'fee', label: t('opportunities.trades.gateFee'), value: fmtUsd(Number(fill.fee) || 0, 4) },
+          { key: 'fee', label: t('opportunities.trades.gateFee'), value: fmtUsd(Number(fill.fee) || 0) },
           {
             key: 'cost',
             label: t('opportunities.trades.costInRateLabel'),
