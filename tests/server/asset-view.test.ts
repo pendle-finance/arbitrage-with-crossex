@@ -892,11 +892,24 @@ describe('open perp held window', () => {
   const GATE = 'GATE_FUTURE_ETH_USDT';
   const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';
   const leg = (contract: string, side: 'BUY' | 'SELL', reduceOnly: boolean) => ({ contract, side, lot: '0.001', minSize: '0.001', minNotional: '1', tick: '0.01', reduceOnly });
-  const realizeDeal = (contract: string, atSec: number, side: 'BUY' | 'SELL' = 'BUY'): PairRow => ({
-    id: `job${atSec}-s1-1`,
-    mode: 'DONE',
+  type Fill = ['A' | 'B', number, number | null, string?];
+  interface Deal {
+    id: string;
+    a: ReturnType<typeof leg>;
+    b: ReturnType<typeof leg> | null;
+    fills: Fill[];
+  }
+  const realizeDeal = (contract: string, closeSec: number, side: 'BUY' | 'SELL' = 'BUY', restSec = 2): Deal => ({
+    id: `job${closeSec}-s1-1`,
     a: leg(contract, side, true),
     b: leg(contract, side === 'BUY' ? 'SELL' : 'BUY', false),
+    fills: [['A', closeSec - restSec, closeSec], ['B', closeSec + 1, closeSec + 2]],
+  });
+  const pairOf = (deal: Deal): PairRow => ({
+    id: deal.id,
+    mode: 'DONE',
+    a: deal.a,
+    b: deal.b,
     targetQty: '66',
     limitPrice: null,
     pricePolicy: 'touch',
@@ -913,11 +926,18 @@ describe('open perp held window', () => {
     haltKind: null,
     haltReason: null,
     reportJson: null,
-    createdAt: atSec * 1000,
+    createdAt: Math.min(...deal.fills.map(([, from]) => from)) * 1000,
   });
-  const view = async (positions: unknown[], history: unknown[], since = 0, deals: PairRow[] = []) => {
+  const view = async (positions: unknown[], history: unknown[], since = 0, deals: Deal[] = []) => {
     const store = new Store(':memory:');
-    for (const deal of deals) store.createPair(deal);
+    for (const deal of deals) {
+      store.createPair(pairOf(deal));
+      for (const [name, from, to, filled = '66'] of deal.fills) {
+        const spec = name === 'A' ? deal.a : deal.b;
+        const order = store.insertPendingOrder({ pairId: deal.id, leg: name, kind: 'taker', side: spec?.side ?? 'BUY', qty: '66', price: null, tif: 'ioc', now: from * 1000 });
+        store.updateOrder(deal.id, name, order.seq, { state: filled === '0' ? 'OPEN' : 'CLOSED', cumQty: filled, resolvedAt: to === null ? null : to * 1000 });
+      }
+    }
     app = makeTestApp({ borosFetch: borosStub(borosBodies()), engine: { store, venue: {} as VenuePort, clock: { now: () => Date.now() } } });
     mockGateGet('/positions', { body: positions });
     mockGateGet('/history_positions', { body: history });
@@ -949,7 +969,7 @@ describe('open perp held window', () => {
         closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'),
       ],
       0,
-      [realizeDeal(HL, reopen - 310), realizeDeal(HL, NOW - 40 * DAY - 125)],
+      [realizeDeal(HL, reopen - 300), realizeDeal(HL, NOW - 40 * DAY - 120)],
     );
     expect(held(HL).sinceSec).toBe(NOW - 60 * DAY);
     expect(held(HL).bookedUsd).toBeCloseTo(100 + realized + 1_000, 6);
@@ -963,7 +983,7 @@ describe('open perp held window', () => {
         closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY, 29_447.48, 'h1'),
       ],
       0,
-      [realizeDeal(GATE, NOW - 3 * DAY - 35, 'SELL'), realizeDeal(HL, NOW - 3 * DAY - 2)],
+      [realizeDeal(GATE, NOW - 3 * DAY - 30, 'SELL'), realizeDeal(HL, NOW - 3 * DAY)],
     );
     expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98 });
     expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 });
@@ -981,14 +1001,41 @@ describe('open perp held window', () => {
     expect(held(HL)).toEqual({ sinceSec: NOW - 115, bookedUsd: 0 });
   });
 
-  it('a Realize deal more than 10 min before the close does not join the windows', async () => {
-    const { held } = await view(
-      [pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 3 * DAY, 'h2')],
-      [closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY - 60, 29_447.48, 'h1')],
-      0,
-      [realizeDeal(HL, NOW - 3 * DAY - 60 - 601), realizeDeal(GATE, NOW - 3 * DAY - 30)],
-    );
-    expect(held(HL)).toEqual({ sinceSec: NOW - 3 * DAY, bookedUsd: 0 });
+  const C = NOW - 3 * DAY;
+  const hlChain = (deals: Deal[]) =>
+    view([pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', C + 30, 'h2')], [closed(HL, 'SHORT', NOW - 20 * DAY, C, 29_447.48, 'h1')], 0, deals);
+  const joined = { sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 };
+  const fresh = { sinceSec: C + 30, bookedUsd: 0 };
+
+  it('a plain close 8 min after a Realize does not join the windows', async () => {
+    const { held } = await hlChain([realizeDeal(HL, C - 480), { id: 'plain-close', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 1, C], ['B', C, C + 1]] }]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a Realize close that rested 15 min as a Limit order joins at its fill', async () => {
+    const { held } = await hlChain([realizeDeal(HL, C, 'BUY', 900)]);
+    expect(held(HL)).toEqual(joined);
+  });
+
+  it('a gap-first Realize: a close-only slice, then a reopen in its own deal, joins', async () => {
+    const { held } = await hlChain([
+      { id: 'jgap-s1-1', a: leg(HL, 'BUY', true), b: null, fills: [['A', C - 5, C]] },
+      { id: 'jgap-g1', a: leg(HL, 'SELL', false), b: null, fills: [['A', C + 20, C + 25]] },
+    ]);
+    expect(held(HL)).toEqual(joined);
+  });
+
+  it('a TWAP close, then a new pair from the ticket, starts fresh', async () => {
+    const { held } = await hlChain([
+      { id: 'jtwap-s2-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 5, C], ['B', C, C + 1]] },
+      { id: 'new-pair', a: leg(GATE, 'BUY', false), b: leg(HL, 'SELL', false), fills: [['A', C + 25, C + 26], ['B', C + 26, C + 30]] },
+    ]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a Realize close order that has not filled joins nothing', async () => {
+    const { held } = await hlChain([{ ...realizeDeal(HL, C), fills: [['A', C - 30, null, '0'], ['B', C + 1, C + 2]] }]);
+    expect(held(HL)).toEqual(fresh);
   });
 
   it('skips a close with no close time, in the window and in the held sum', async () => {
