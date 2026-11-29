@@ -16,6 +16,7 @@ import {
   fmtUsdCompact,
   groupedExact,
   num,
+  orderTypeLabel,
   parseDateLocal,
   parseSymbol,
   prettyVenue,
@@ -322,5 +323,19 @@ describe('qtyGrouped: one rule for every quantity, never shown above the real am
 
   it('keeps a non-number as it came', () => {
     expect(qtyGrouped('abc')).toBe('abc');
+  });
+});
+
+describe('orderTypeLabel', () => {
+  it.each([
+    ['LIMIT', 'GTC', 'LMT GTC'],
+    ['limit', 'ioc', 'LMT IOC'],
+    ['LIMIT', 'POC', 'Post-only'],
+    ['MARKET', 'IOC', 'MKT'],
+    ['LIMIT', '', 'LMT'],
+    ['STOP', 'GTC', 'STOP GTC'],
+    ['', '', '—'],
+  ])('%s %s -> %s', (type, tif, expected) => {
+    expect(orderTypeLabel(type, tif)).toBe(expected);
   });
 });

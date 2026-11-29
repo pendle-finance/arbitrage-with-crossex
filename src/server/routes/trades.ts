@@ -1,5 +1,6 @@
 import type { CrossexOrder, CrossexTrade } from 'gate-api';
 import type { FastifyInstance } from 'fastify';
+import { convertFill, marketKind } from '../../core/convert';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { pageParams } from './orders';
@@ -31,9 +32,7 @@ export function tradesRoutes(deps: AppDeps) {
         { fresh },
       );
 
-      // join=1: the UI renders "LMT IOC · taker" per fill group, so attach the
-      // originating order's type/tif from a recent-orders page (best effort).
-      let out: Array<CrossexTrade & { orderType?: string; orderTif?: string }> = trades;
+      let byId: Map<string, CrossexOrder> | null = null;
       if (q.join === '1') {
         const { value: orders } = await deps.cache.get(
           'historyOrders:p1',
@@ -42,12 +41,19 @@ export function tradesRoutes(deps: AppDeps) {
             (await deps.getClients().crossEx.listCrossexHistoryOrders({ page: 1, limit: 100 })).body,
           { fresh },
         );
-        const byId = new Map<string, CrossexOrder>(orders.map((o) => [String(o.orderId), o]));
-        out = trades.map((t) => {
-          const o = byId.get(String(t.orderId));
-          return { ...t, orderType: o?.type, orderTif: o?.timeInForce };
-        });
+        byId = new Map<string, CrossexOrder>(orders.map((o) => [String(o.orderId), o]));
       }
+      const out = trades.map((t: CrossexTrade) => {
+        const symbol = t.symbol ?? '';
+        const convert = convertFill(symbol, t.side, t.qty, t.price);
+        const o = byId?.get(String(t.orderId));
+        return {
+          ...t,
+          kind: marketKind(symbol),
+          ...(convert ? { convert } : {}),
+          ...(byId ? { orderType: o?.type, orderTif: o?.timeInForce } : {}),
+        };
+      });
 
       return reply.ok({ trades: out, page, limit, hasMore: trades.length === limit }, { stale });
     });
