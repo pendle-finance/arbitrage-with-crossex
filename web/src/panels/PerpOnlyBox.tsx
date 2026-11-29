@@ -14,7 +14,7 @@ import { uuid } from '../lib/uuid';
 import type { DealOpts } from '../trade/deal';
 import { ExecuteControl } from '../trade/ExecuteControl';
 import { MakerSettings, REPEG_DEFAULT_BP } from '../trade/MakerSettings';
-import { type ExecMode, SlippageLine, storedExecMode } from '../trade/PairTicketBits';
+import { type ExecMode, fillSlippageUsd, SlippageLine, storedExecMode } from '../trade/PairTicketBits';
 import { pairModeFees, ViolationList } from '../trade/previewBits';
 import { type CloseCostRow, ClosePairAfter, ClosePairCost, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
 import {
@@ -193,7 +193,7 @@ export function ClosePairForm({
       side: sideOf(l.symbol),
       p: p ? shownLegOf(p, rests) : undefined,
       rests,
-      size: closing === null ? null : { before: sig(l.qty), after: l.qty - closing > eps ? sig(l.qty - closing) : '0' },
+      size: closing === null ? null : { before: l.qty, after: l.qty - closing > eps ? l.qty - closing : 0 },
     };
   });
   const legPnl = (previews ?? []).map((p, i) => ({
@@ -202,6 +202,12 @@ export function ClosePairForm({
     pnl: realized[i] ?? null,
   }));
   const bandLeg = previews?.[0]?.fillEstimate;
+  const planQty = plan ? Number(plan.sliceQty) * (plan.slices - 1) + Number(plan.lastQty) : null;
+  const legPrices = (previews ?? []).map((p) => p.refPrice?.value ?? p.closing?.mark ?? 0);
+  const twapNotional =
+    planQty !== null && !preview.estimating && !preview.isPlaceholderData && legPrices.length === legs.length && legPrices.every((px) => px > 0)
+      ? legPrices.reduce((sum, px) => sum + planQty * px, 0)
+      : null;
   const decorate = (acts: ActionInput[]) => decorateClose(acts, previews, makerIdx, maker);
 
   return (
@@ -242,7 +248,7 @@ export function ClosePairForm({
             onInput={twap.setInput}
             preview={actions ? (preview.data?.twap ?? null) : null}
             impact={preview.data?.priceImpact ?? null}
-            notionalUsd={plan ? (Number(plan.sliceQty) * (plan.slices - 1) + Number(plan.lastQty)) * (previews?.[0]?.refPrice?.value ?? previews?.[0]?.closing?.mark ?? 0) : null}
+            notionalUsd={twapNotional}
             waiting={twapWait}
             coin={base}
           />
@@ -280,6 +286,7 @@ export function ClosePairForm({
           maker ? null : (
             <SlippageLine
               est={bandLeg ? `${bandLeg.slippagePct >= 0 ? '+' : ''}${bandLeg.slippagePct.toFixed(3)}%` : null}
+              cost={fillSlippageUsd(previews)}
               max={`${slipStr}%`}
               open={slipOpen || slipInvalid}
               onToggle={() => setSlipOpen((v) => !v)}

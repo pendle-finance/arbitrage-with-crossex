@@ -92,7 +92,7 @@ function heldPreviewHandler(held: Record<string, string>, bodies: Array<{ action
 }
 
 async function afterCard(): Promise<HTMLElement> {
-  return screen.findByRole('region', { name: 'After' });
+  return screen.findByRole('region', { name: 'Cost' });
 }
 
 async function afterRow(qty: string): Promise<string> {
@@ -264,7 +264,7 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
     expect(await screen.findByText('Realized price PnL')).toBeInTheDocument();
     await waitFor(() => expect(bodies.at(-1)?.actions.every((a) => !('qty' in a))).toBe(true), { timeout: 4000 });
-    await waitFor(() => expect(within(screen.getByRole('region', { name: 'After' })).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0), { timeout: 4000 });
+    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Cost' })).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0), { timeout: 4000 });
   });
 
   it('with twap off, 25% of a 0.07 ETH pair floors both legs to the coarser lot, never one leg alone', async () => {
@@ -385,7 +385,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
     renderPlain();
     await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
     const cost = await screen.findByRole('region', { name: 'Cost' });
-    await userEvent.click(within(cost).getByRole('button', { name: '0.5%' }));
+    await userEvent.click(within(cost).getByTitle('Change max slippage'));
     expect(within(cost).getByRole('textbox', { name: 'Market slippage' })).toHaveValue('0.5');
     expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
@@ -432,7 +432,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
     expect(within(cost).getByText('Rests')).toBeInTheDocument();
     expect(within(cost).getByText('41.52')).toBeInTheDocument();
     expect(within(cost).getByText('51.9')).toBeInTheDocument();
-    expect(within(await afterCard()).getByText('Realized price PnL')).toBeInTheDocument();
+    expect(within(await screen.findByRole('region', { name: 'After' })).getByText('Realized price PnL')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
     expect(screen.queryByText('Limit price')).toBeNull();
     expect(screen.queryByText('SELL')).toBeNull();

@@ -220,7 +220,7 @@ describe('PairTicket size unit', () => {
     const after = () => screen.getByRole('region', { name: 'After' });
 
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '0.4');
-    await waitFor(() => expect(after()).toHaveTextContent('Margin required'), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Can it fund?' })).toHaveTextContent('Margin required'), { timeout: 4000 });
     expect(within(after()).queryByText('Size per leg')).not.toBeInTheDocument();
 
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '004');

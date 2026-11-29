@@ -182,6 +182,23 @@ export function MakerSettings({
     <FoldRow label={t('pairTicket.makerSettings.title')} summary={summary} open={open} onToggle={() => setOpen((v) => !v)}>
       {legs && (
         <div className="flex flex-col gap-1.5">
+          <SegmentedToggle<LegPick | ''>
+            ariaLabel={t('pairTicket.makerSettings.makerLeg')}
+            fill
+            value={picked ?? ''}
+            onChange={(v) => {
+              if (v) onMakerLeg(v);
+            }}
+            options={legs.slice(0, 2).map((leg, i) => ({
+              value: i === 0 ? 'a' : 'b',
+              label: (
+                <>
+                  {leg.name}{' '}
+                  <span className={leg.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}>{t(sideKey(leg.side, false))}</span>
+                </>
+              ),
+            }))}
+          />
           <div className="flex items-center gap-2">
             <SettingLabel label={t('pairTicket.makerSettings.makerLeg')}>
               {legs.map((leg, i) => {
@@ -203,23 +220,6 @@ export function MakerSettings({
               {makerLeg === 'auto' && autoWhy && <span className="text-ink-400">{autoWhy}</span>}
             </SettingLabel>
           </div>
-          <SegmentedToggle<LegPick | ''>
-            ariaLabel={t('pairTicket.makerSettings.makerLeg')}
-            fill
-            value={picked ?? ''}
-            onChange={(v) => {
-              if (v) onMakerLeg(v);
-            }}
-            options={legs.slice(0, 2).map((leg, i) => ({
-              value: i === 0 ? 'a' : 'b',
-              label: (
-                <>
-                  {leg.name}{' '}
-                  <span className={leg.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}>{t(sideKey(leg.side, false))}</span>
-                </>
-              ),
-            }))}
-          />
           <div className="flex items-center gap-2">
             {makerLeg === 'auto' ? (
               <Chip sm tone="info" title={autoWhy}>

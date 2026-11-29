@@ -117,7 +117,7 @@ export function MoveCashTab({
   const moves = movesOf(planSteps(plan));
   const fromPools = goal === 'custom' ? [customFrom] : unique(moves.map((move) => move.from));
   const toPools = goal === 'custom' ? [customTo] : unique(moves.map((move) => move.to));
-  const flow = flowOf(buckets, route, fromPools, toPools);
+  const flow = flowOf(buckets, route, toPools);
   const aboveMost = goal === 'custom' && plan.goal.kind === 'custom' && plan.customMaxUsd != null && plan.goal.amount > plan.customMaxUsd;
   const pricing = goal === 'custom' && !customPending && (acceptNext || !quotes(plan, typedMove));
   const stale = !pricing && isStale(accepted, plan, chosen);

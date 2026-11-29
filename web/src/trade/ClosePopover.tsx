@@ -26,7 +26,7 @@ import type { DealOpts } from './deal';
 import { EstimateHeadline } from './EstimateHeadline';
 import { ExecuteControl } from './ExecuteControl';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
-import { AffixedInput, EstimateCard, EstimateRow, LegCard, SlippageLine } from './PairTicketBits';
+import { AffixedInput, EstimateCard, EstimateRow, fillSlippageUsd, LegCard, SlippageLine } from './PairTicketBits';
 import { feeAmount, feeKind, PreviewFallback, ViolationList } from './previewBits';
 import { BookToggle, fmtTradeCost, OneLegBook, PlanLine } from './TicketEstimateBits';
 import { FieldLabel } from './SymbolCombobox';
@@ -422,7 +422,7 @@ export function ClosePopover({
           onInput={twapState.setInput}
           preview={twapOn && action ? twapPreview : null}
           impact={preview.data?.priceImpact ?? null}
-          notionalUsd={markOk && qtyNum > 0 ? qtyNum * mark : null}
+          notionalUsd={markOk && qtyNum > 0 && !estimating && !preview.isPlaceholderData ? qtyNum * mark : null}
           waiting={twapWait}
           coin={base}
           lot={detail.data?.lotSize}
@@ -507,6 +507,7 @@ export function ClosePopover({
                         ? `${p.fillEstimate.slippagePct >= 0 ? '+' : ''}${p.fillEstimate.slippagePct.toFixed(3)}%`
                         : null
                     }
+                    cost={fillSlippageUsd(preview.previews)}
                     max={`${slipStr}%`}
                     open={slipOpen}
                     onToggle={() => setSlipOpen((v) => !v)}
@@ -537,6 +538,7 @@ export function ClosePopover({
         {!action && slipInvalid && (
           <SlippageLine
             est={null}
+            cost={null}
             max={`${slipStr}%`}
             open
             onToggle={() => setSlipOpen((v) => !v)}

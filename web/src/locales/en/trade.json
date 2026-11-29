@@ -41,6 +41,7 @@
     "sell": "Sell",
     "orderType": "Order type",
     "market": "Market",
+    "marketOffTwap": "TWAP trades as limit orders",
     "limit": "Limit",
     "maxTitle": "The largest order your available margin carries at max leverage.",
     "sizeMode": "Size mode",
@@ -265,7 +266,8 @@
       "resultLast": "Every {{interval}} · {{qty}} {{coin}} a slice · Last slice {{last}} {{coin}}",
       "useSlices": "Use {{n}} slices",
       "slicesMin": "At least 2 slices.",
-      "slicesMax": "At most {{n}} slices: interval at least 1m."
+      "slicesMax": "At most {{n}} slices: interval at least 1m.",
+      "slicesTooMany": "{{count}} slices is too many for this duration. Max {{max}}."
     },
     "server": {
       "sliceMin": "{{venue}} takes at least {{min}} {{coin}} ({{usd}}) a slice.",

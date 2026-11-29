@@ -68,8 +68,8 @@ import { legNotional } from '../../trade/previewBits';
 import { usePreviewDebounced } from '../../trade/usePreview';
 import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
-import { aprCost, AvailableMarginLines, BlockerList, LegFillLine, legLetter, LiquidationLines, liqWarnOf, MarginUsageRow, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
-import { CanFundCard, EstimateAge, EstimateRow, SlippageLine, SummaryCard } from '../../trade/PairTicketBits';
+import { aprCost, AvailableMarginLines, BlockerList, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
+import { CanFundCard, EstimateAge, EstimateRow, slipCostText, SlippageLine, SummaryCard } from '../../trade/PairTicketBits';
 import { StepList } from '../RebalanceBits';
 import { StopBox } from '../RebalanceJobBits';
 import { ResultBox } from '../../components/ResultBox';
@@ -1720,9 +1720,12 @@ function RollCostCard({
           <div key={b.key} className="flex flex-col gap-1.5">
             <SlippageLine
               label={b.slipLabel}
-              est={b.sim?.slippageApr != null ? fmtPct(b.sim.slippageApr) : null}
-              cost={cost.estSlipUsd === null ? null : fmtUsd(cost.estSlipUsd, Math.abs(cost.estSlipUsd) < 100 ? 2 : 0)}
-              max={fmtPct(b.slip.apr * Math.max(1, b.legs.length))}
+              est={b.sim?.slippageApr != null ? `${fmtPct(b.sim.slippageApr)} APR` : null}
+              cost={slipCostText(
+                cost.estSlipUsd === null ? null : fmtUsd(cost.estSlipUsd, Math.abs(cost.estSlipUsd) < 100 ? 2 : 0),
+                cost.maxSlipUsd === null ? null : fmtUsd(cost.maxSlipUsd),
+              )}
+              max={`${fmtPct(b.slip.apr * Math.max(1, b.legs.length))} APR`}
               open={b.slip.open}
               onToggle={b.slip.onToggle}
               value={b.slip.str}
@@ -2554,8 +2557,12 @@ function RollReview({
   const afterAvail = availableAfter ?? availableAfterExit;
   const blank = <span className="text-ink-500">{pending ? '…' : '—'}</span>;
   const reasons = [...new Set([...(exitSim?.reasons ?? []), ...(entrySim?.reasons ?? [])])];
-  const fundShort = (afterAvail !== null && afterAvail < 0) || marginShort > 0 || (suggestedTopUp !== null && suggestedTopUp > 0);
-  const canFund: boolean | null = fundShort ? false : afterAvail === null ? null : true;
+  const fundWaiting = pending || roll.isPlaceholderData || settling || roll.isError;
+  const fundShort =
+    (availableAfter !== null && availableAfter < 0) ||
+    marginShort > 0 ||
+    (roll.data?.gate.blockers ?? []).some((b) => b.code === 'cross-short-margin' || b.code === 'isolated-short-margin');
+  const canFund: boolean | null = fundWaiting ? null : fundShort ? false : availableAfter === null || margin === null ? null : true;
   const batches: RollBatch[] = [
     {
       key: 'exit',
@@ -2611,6 +2618,13 @@ function RollReview({
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={entrySim} legs={entryRows} liqWarn={() => suggestedTopUp === null || suggestedTopUp > 0} />
         </div>
+        {reasons.length > 0 && (
+          <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
+            {reasons.map((r) => (
+              <li key={r}>· {localizeServerText(r)}</li>
+            ))}
+          </ul>
+        )}
       </SummaryCard>
 
       <CanFundCard ok={canFund}>
@@ -2697,13 +2711,6 @@ function RollReview({
             />
           )}
         </div>
-        {reasons.length > 0 && (
-          <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
-            {reasons.map((r) => (
-              <li key={r}>· {localizeServerText(r)}</li>
-            ))}
-          </ul>
-        )}
       </CanFundCard>
 
       {(roll.data?.gate.warnings ?? []).map((w) => (
@@ -2962,7 +2969,7 @@ function OpenOnlyReview({
   const openRows = rollLegsOf(openLegs, markets, openSide, () => '');
   const batch: RollBatch = {
     key: 'entry',
-    title: t('assetCard.roll.stepOpen', { date: fmtDateLocal(target.maturity) }),
+    title: t('assetCard.openOnly.stepOpen', { date: fmtDateLocal(target.maturity) }),
     legs: openRows,
     sim: simulation,
     slip,
@@ -2971,12 +2978,22 @@ function OpenOnlyReview({
   };
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
   const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
-  const canFund: boolean | null =
-    openFunding === null || openFunding.length === 0
-      ? null
-      : openFunding.some((f) => (f.suggestedTopUp !== null && f.suggestedTopUp > 0) || (f.availableAfter !== null && f.availableAfter < 0))
-        ? false
-        : true;
+  const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || settling;
+  const fundBlockers = sim.data?.gate.blockers ?? [];
+  const fundShort =
+    (openFunding ?? []).some((f) => f.availableAfter !== null && f.availableAfter < 0) ||
+    fundBlockers.some((x) => x.code.endsWith('short-margin'));
+  const fundUnknown =
+    openFunding === null ||
+    openFunding.length === 0 ||
+    openFunding.some((f) => f.availableAfter === null) ||
+    fundBlockers.some((x) => x.code === 'margin-unknown');
+  const canFund: boolean | null = fundWaiting ? null : fundShort ? false : fundUnknown ? null : true;
+  const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
+  const openUsdNote = (tokens: number) => {
+    const price = simulation?.collateralPriceUsd ?? null;
+    return price !== null && price > 0 ? <span className="text-[11px] text-ink-400"> ≈ {fmtUsd(tokens * price)}</span> : null;
+  };
   return (
     <div className="flex flex-col gap-3">
       {sim.isError && <QueryError title={t('assetCard.openOnly.cantPrice')} error={sim.error} onRetry={() => sim.refetch()} />}
@@ -2992,22 +3009,45 @@ function OpenOnlyReview({
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={simulation} legs={openRows} liqWarn={liqWarnOf(sim.data?.gate.funding)} />
         </div>
-      </SummaryCard>
-
-      <CanFundCard ok={canFund}>
-        {simulation ? <MarginUsageRow sim={simulation} /> : <EstimateRow label={t('pairTicket.borosBits.marginUsage')} value={blank} strong />}
-        {simulation && sim.data?.gate.funding && (
-          <>
-            <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
-            <AvailableMarginLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
-          </>
-        )}
         {simulation && simulation.reasons.length > 0 && (
           <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
             {simulation.reasons.map((r) => (
               <li key={r}>· {localizeServerText(r)}</li>
             ))}
           </ul>
+        )}
+      </SummaryCard>
+
+      <CanFundCard ok={canFund}>
+        <EstimateRow
+          label={t('assetCard.review.requiredMargin')}
+          value={
+            simulation && simulation.marginRequiredTotal !== null ? (
+              <>
+                {fmtTokenQty(simulation.marginRequiredTotal, collateral)}
+                {openUsdNote(simulation.marginRequiredTotal)}
+              </>
+            ) : (
+              blank
+            )
+          }
+        />
+        {openFees !== null && openFees > 0 && (
+          <EstimateRow
+            label={t('assetCard.review.openFees')}
+            value={
+              <>
+                {fmtTokenQty(openFees, collateral)}
+                {openUsdNote(openFees)}
+              </>
+            }
+          />
+        )}
+        {simulation && sim.data?.gate.funding && (
+          <>
+            <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
+            <AvailableMarginLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
+          </>
         )}
       </CanFundCard>
 

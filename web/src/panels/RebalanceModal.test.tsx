@@ -1614,7 +1614,8 @@ describe('RebalanceModal Move cash tab', () => {
     showOn(owner, 'move');
     const from = boxOf('From');
     expect(from.textContent).toContain('USDC · Hyperliquid');
-    expect(from.textContent).toContain('55.98');
+    expect(from.textContent).not.toContain('55.98');
+    expect(boxOf('After').textContent).toContain('55.98');
   });
 
   it('to row', () => {
@@ -1625,7 +1626,9 @@ describe('RebalanceModal Move cash tab', () => {
     const route = owner.plans.repay.routes.convert;
     const usdtAfter = route.after.find((row) => row.venue === 'CROSSEX')!.equity;
     const usdtBefore = owner.buckets.find((bucket) => bucket.venue === 'CROSSEX')!.equity;
-    expect(to.textContent).toContain(num(usdtAfter - usdtBefore));
+    expect(to.textContent).not.toContain(num(usdtAfter - usdtBefore));
+    expect(boxOf('After').textContent).toContain(num(usdtBefore));
+    expect(boxOf('After').textContent).toContain(num(usdtAfter));
   });
 
   it('cost rows per fee', () => {

@@ -40,6 +40,7 @@
     "sell": "卖出",
     "orderType": "订单类型",
     "market": "市价",
+    "marketOffTwap": "TWAP 以限价单执行",
     "limit": "限价",
     "maxTitle": "以最大杠杆计，可用保证金能支撑的最大订单。",
     "sizeMode": "规模单位",
@@ -264,7 +265,8 @@
       "resultLast": "每 {{interval}} 一片 · 每片 {{qty}} {{coin}} · 最后一片 {{last}} {{coin}}",
       "useSlices": "改用 {{n}} 片",
       "slicesMin": "至少 2 片。",
-      "slicesMax": "最多 {{n}} 片：间隔至少 1 分钟。"
+      "slicesMax": "最多 {{n}} 片：间隔至少 1 分钟。",
+      "slicesTooMany": "该时长内 {{count}} 片太多，上限 {{max}} 片。"
     },
     "server": {
       "sliceMin": "{{venue}} 每片至少 {{min}} {{coin}}（{{usd}}）。",

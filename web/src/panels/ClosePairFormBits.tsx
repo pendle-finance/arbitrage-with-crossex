@@ -109,7 +109,7 @@ export type CloseCostRow = {
   side: 'LONG' | 'SHORT';
   p: PreviewResult | undefined;
   rests: boolean;
-  size: { before: string; after: string } | null;
+  size: { before: number; after: number } | null;
 };
 
 export function ClosePairCost({

@@ -556,6 +556,7 @@ describe('CloseBorosForm — two legs close as one batch', () => {
     renderWithClient(<CloseBorosForm legs={pairLegs()} />);
     await holdBoth();
     await screen.findByText(/0\.004/, {}, { timeout: 3_000 });
+    await openSteps();
     const dotOf = (name: string) =>
       (within(screen.getByRole('list')).getByText(name).closest('li') as HTMLElement).querySelector('[data-step-dot]')?.getAttribute('data-step-dot');
     await waitFor(() => expect(dotOf('Hyperliquid')).toBe('done'));
@@ -635,11 +636,30 @@ describe('CloseBorosForm — a leg nothing can quote', () => {
   });
 });
 
+async function openSteps(): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: /Show steps/ }));
+}
+
+describe('CloseBorosForm — steps fold', () => {
+  it('Show steps is closed by default and opening it lists the step', async () => {
+    server.use(...ready());
+    renderWithClient(<CloseBorosForm legs={[leg()]} />);
+    const toggle = await screen.findByRole('button', { name: /Show steps/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('Mark')).toBeInTheDocument();
+    expect(screen.queryByRole('listitem')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('listitem')).toHaveTextContent(/^1Close/);
+  });
+});
+
 describe('CloseBorosForm — size presets', () => {
   it('50% halves the size and 100% restores the exact whole size', async () => {
     server.use(...ready());
     renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 0.01234567 }]} />);
     const input = (await screen.findByLabelText(/Close size, applied to all positions/)) as HTMLInputElement;
+    await openSteps();
     fireEvent.click(screen.getByRole('radio', { name: '50%' }));
     expect(input.value).toBe('0.006172835');
     expect(screen.getByText('ETH · 50%')).toBeInTheDocument();
@@ -1021,6 +1041,7 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
     renderWithClient(
       <CloseBorosForm legs={[{ ...book(0.3, 0.255)[2], spreadVenues: ['HYPERLIQUID', 'GATE'] }]} />,
     );
+    await openSteps();
     expect(await screen.findByText('ETH Spread HL-GATE')).toBeInTheDocument();
     expect(screen.queryByText('Hyperliquid')).toBeNull();
     expect(screen.queryByText('Bundles')).toBeNull();
@@ -1032,6 +1053,7 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
     server.use(...ready());
     const leg = { ...book(0.3, 0.255)[2], spreadVenues: ['HYPERLIQUID', 'GATE'] as ['HYPERLIQUID', 'GATE'] };
     const full = renderWithClient(<CloseBorosForm legs={[leg]} />);
+    await openSteps();
     await screen.findByText('ETH Spread HL-GATE');
     const fullRow = screen.getByText('ETH Spread HL-GATE').closest('li') as HTMLElement;
     expect(fullRow.closest('ol')).not.toBeNull();
@@ -1041,6 +1063,7 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
     const fullText = fullRow.textContent ?? '';
     full.unmount();
     renderWithClient(<CloseBorosForm legs={[leg]} underPicker />);
+    await openSteps();
     await screen.findByText('ETH Spread HL-GATE');
     const row = screen.getByText('ETH Spread HL-GATE').closest('li') as HTMLElement;
     expect((row.textContent ?? '').length).toBeLessThan(fullText.length);

@@ -1212,7 +1212,7 @@ function flooredRealize(buckets: Bucket[], account: AccountLike, paying: Paying,
   const extra = Math.min(wholeDebt ? debt : ceilCents(short / lift), debt, floorCents(Math.max(0, payer.cash)));
   const amount = (last.convert?.amount ?? 0) + extra;
   if (!(amount >= convertMinOf(paying.from)) || !(extra > 0)) return realize;
-  const convert = { amount, count: Math.ceil(amount / CONVERT_MAX), feeUsd: amount * CONVERT_RATE };
+  const convert = { amount, count: Math.ceil(amount / CONVERT_MAX), feeUsd: amount * MARGIN_CONVERT_FEE };
   return realizePlanOf(realize.legs.map((leg) => (leg === last ? { ...leg, convert } : leg)), realize.refused);
 }
 

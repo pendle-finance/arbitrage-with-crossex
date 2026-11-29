@@ -56,7 +56,7 @@
     "capitalTitle": "今天永续和 Boros 仓位的初始保证金合计。",
     "estFixedApr": "预估固定 APR",
     "estFixedAprTitle": "扣除计入的手续费后的锁定利率，按组合本金计算。灰色：同一笔锁定按名义规模折算的利差。",
-    "profitAtMaturity": "预估到期净利润",
+    "profitAtMaturity": "预估到期盈亏",
     "profitTitle": "按锁定利率计算整个对冲期的息差收益，减去计入的手续费。"
   },
   "positionViews": "仓位视图",
@@ -66,7 +66,7 @@
     "carryTitleSplit": "整个对冲期的固定收益\n已赚取\t≈ {{earned}}\n剩余\t≈ {{remaining}}\n---\n合计\t{{total}}",
     "carryTitle": "按锁定利率，从对冲日到到期日的息差收益。",
     "modalTitle": "手续费 — {{long}} / {{short}}",
-    "intro": "本组合固定收益需扣除的费用。开关会改变该行的预估固定 APR 和到期净利润。",
+    "intro": "本组合固定收益需扣除的费用。开关会改变该行的预估固定 APR 和到期盈亏。",
     "charge": "计入",
     "perpEntry": "永续开仓手续费",
     "perpEntrySwitchTitle": "本组合已支付的永续手续费。取消勾选即不计入。",
@@ -79,7 +79,7 @@
     "perpEntryTileTitle": "本组合已支付的永续交易手续费。",
     "perpExitTileTitle": "两条永续在到期时按您的吃单费率平仓。Boros 仓位到期无平仓成本。",
     "profitTitle": "整个对冲期的息差收益，减去上面计入的手续费。",
-    "profitAtMaturity": "预估到期净利润"
+    "profitAtMaturity": "预估到期盈亏"
   },
   "roll": {
     "oppTitle": "展期机会",
@@ -120,7 +120,7 @@
     "title": "展期 Boros 仓位",
     "stepOpen": "展期至 {{date}}",
     "slipClose": "退出滑点",
-    "slipOpen": "展期至滑点",
+    "slipOpen": "展期滑点",
     "openOrders": "挂单 · {{date}}",
     "cancelled": "已取消",
     "cancelledPart": "已取消，保留部分的挂单也会取消"
@@ -177,7 +177,7 @@
     "notSent": "展期未发送",
     "retryTitle": "长按以再次发送相同的展期。",
     "days": "{{days}} 天",
-    "exitPnl": "平仓盈亏",
+    "exitPnl": "退出盈亏",
     "requiredMargin": "所需保证金",
     "openFees": "开仓费用",
     "availableMargin": "可用保证金",
@@ -192,6 +192,7 @@
   "replayed": "这是之前发送的结果，没有重复发送。",
   "estEarnings": "预估到期净利润",
   "openOnly": {
+    "stepOpen": "开仓 {{date}}",
     "newLegs": "新仓位",
     "opened": "已在 {{date}} 到期的市场开仓 {{qty}}",
     "openedNote": "您的永续现在对冲新仓位。{{old}} 的旧仓位继续持有、没有永续对冲，直到 {{old}} 到期。",

@@ -80,7 +80,7 @@ function patchOf(input: TwapInput, patch: TwapInput): TwapInput {
   const durationSec = patch.durationSec ?? input.durationSec;
   const slices =
     patch.slices ??
-    (patch.durationSec !== undefined && patch.intervalSec !== undefined ? slicesAt(patch.durationSec, patch.intervalSec) : input.slices);
+    (patch.intervalSec !== undefined && durationSec !== undefined ? slicesAt(durationSec, patch.intervalSec) : input.slices);
   return { durationSec, slices };
 }
 
@@ -183,8 +183,10 @@ function RefusalLine({
   const fix = refusal.fix;
   const slicesFix = fix && refusal.field !== 'duration' && fix.patch.intervalSec !== undefined && fix.patch.durationSec !== undefined;
   let text = atLot(localizeServerText(refusal.text), coin, lot);
+  const tooMany = /^([\d,]+) slices\. Max (\d+)/.exec(refusal.text);
   if (refusal.field === 'interval') {
     if (/^Interval at most /.test(refusal.text)) text = t('trade.twap.area.slicesMin');
+    else if (tooMany) text = t('trade.twap.area.slicesTooMany', { count: tooMany[1], max: tooMany[2] });
     else if (/^Interval at least /.test(refusal.text)) {
       text = t('trade.twap.area.slicesMax', { n: slicesAt(durationSec ?? 0, MIN_INTERVAL_SEC) });
     }

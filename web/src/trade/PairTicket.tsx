@@ -16,7 +16,7 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, pairModeFees } from './previewBits';
-import { AffixedInput, PairEstimate, PairVenues, type ExecMode, storedExecMode } from './PairTicketBits';
+import { AffixedInput, PairEstimate, PairVenues, PerpCanFundCard, perpFundVerdict, type ExecMode, storedExecMode } from './PairTicketBits';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
@@ -321,9 +321,13 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   // Total initial margin the pair posts — Σ notional/leverage over the open legs, from
   // the same estimator (and the same live positions/mode) the execute gate uses, or an
   // unwind reads as $197 of IM on a ticket that opens nothing.
-  const marginRequired = preview.previews
-    ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode).required
+  const margin = preview.previews
+    ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode)
     : null;
+  const availableMargin = Number(account.data?.availableMargin ?? NaN);
+  const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
+  const canFundOk = perpFundVerdict(margin, availableMargin, quoteSettled);
+  const twapNotional = quoteSettled && notionalOk && legLong && legShort ? legLong.estNotional + legShort.estNotional : null;
 
   // The coin's live price beside the "Coin" caption: the preview's reference
   // once a size is typed, else the long (or short) venue's own mid.
@@ -457,45 +461,8 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
         seconds={{ maker: twapOn ? (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
-        {mode === 'maker' && (
-          <MakerSettings
-            legs={legs}
-            symbols={longSym && shortSym ? [longSym, shortSym] : undefined}
-            makerLeg={makerLeg}
-            autoPick={autoPick ?? null}
-            saving={makerSaving}
-            onMakerLeg={setMakerLeg}
-            takerAfter={taker.takerAfter}
-            onTakerAfter={taker.pick}
-            takerCapSec={twapOn ? (twapPreview?.plan?.takerAfterSec ?? null) : null}
-            repegBehindBp={repegBp}
-            repegLocked={pinned}
-            onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
-          />
-        )}
-        {mode === 'maker' && allowTwap && (
-          <TwapArea
-            on={twap.on}
-            onToggle={(on) => {
-              twap.setOn(on);
-              setPricePinned(false);
-            }}
-            input={twap.input}
-            onInput={twap.setInput}
-            preview={twapPreview}
-            impact={previewData?.priceImpact ?? null}
-            notionalUsd={sizeUnit === 'usd' && notionalOk ? notionalNum : (legLong?.estNotional ?? legShort?.estNotional ?? null)}
-            waiting={twapWait}
-            coin={base ?? ''}
-            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
-          />
-        )}
-      </OrdersGroup>
-
-      {mode === 'maker' && (
-        <>
-          {!twapOn && makerSym && (
-            <>
+        {mode === 'maker' && !twapOn && makerSym && (
+          <>
             <LimitPriceBox
               bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
               value={pinned ? makerPriceStr : null}
@@ -515,10 +482,42 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
                 {t('pairTicket.bits.bookUnavailable')}
               </span>
             )}
-            </>
-          )}
-        </>
-      )}
+          </>
+        )}
+        {mode === 'maker' && allowTwap && (
+          <TwapArea
+            on={twap.on}
+            onToggle={(on) => {
+              twap.setOn(on);
+              setPricePinned(false);
+            }}
+            input={twap.input}
+            onInput={twap.setInput}
+            preview={twapPreview}
+            impact={previewData?.priceImpact ?? null}
+            notionalUsd={twapNotional}
+            waiting={twapWait}
+            coin={base ?? ''}
+            lot={longDetail.data?.lotSize ?? shortDetail.data?.lotSize}
+          />
+        )}
+        {mode === 'maker' && (
+          <MakerSettings
+            legs={legs}
+            symbols={longSym && shortSym ? [longSym, shortSym] : undefined}
+            makerLeg={makerLeg}
+            autoPick={autoPick ?? null}
+            saving={makerSaving}
+            onMakerLeg={setMakerLeg}
+            takerAfter={taker.takerAfter}
+            onTakerAfter={taker.pick}
+            takerCapSec={twapOn ? (twapPreview?.plan?.takerAfterSec ?? null) : null}
+            repegBehindBp={repegBp}
+            repegLocked={pinned}
+            onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
+          />
+        )}
+      </OrdersGroup>
 
       {actions && (
         <PairEstimate
@@ -530,7 +529,15 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           legLong={legLong}
           legShort={legShort}
           leverage={leverageText}
-          marginRequired={marginRequired}
+          canFund={
+            <PerpCanFundCard
+              ok={canFundOk}
+              available={Number.isFinite(availableMargin) ? availableMargin : null}
+              required={margin && quoteSettled ? margin.required : null}
+              requiredLabel={t('pairTicket.bits.marginRequired')}
+              requiredTitle={t('pairTicket.bits.marginRequiredHint')}
+            />
+          }
           twapOn={twapOn}
           typedQty={sizeUnit === 'base' ? notionalStr : null}
         />

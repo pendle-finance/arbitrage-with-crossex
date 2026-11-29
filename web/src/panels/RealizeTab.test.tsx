@@ -73,7 +73,7 @@ describe('RealizeTab TWAP', () => {
     await waitFor(() => expect(asked.some((q) => q.get('twapDurationSec') === '3600' && q.get('twapSlices') === '12')).toBe(true));
     const hold = await screen.findByRole('button', { name: 'Hold to realize · TWAP 1h' });
     await waitFor(() => expect(hold).toBeEnabled());
-    expect(screen.getByText('Slices 12')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('12');
     fireEvent.pointerDown(hold);
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.kind).toBe('realize');
@@ -115,7 +115,7 @@ describe('RealizeTab TWAP', () => {
   });
 
   describe('price impact line', () => {
-    const impactRow = (): Element | null => document.querySelector('span.ml-auto.text-ink-400');
+    const impactRow = (): Element | null => screen.queryByText(/^Price impact \(/)?.closest('div.flex') ?? null;
     const impactView = (pastBook: boolean): RebalanceView => {
       const owner = rebalanceViews.ownerAccount;
       const lead: RealizeLeg = { ...owner.realize!.clearDebt!.legs[0]!, closeImpactUsd: 15, reopenImpactUsd: 25 };
@@ -155,7 +155,7 @@ describe('RealizeTab TWAP', () => {
     expect(screen.getByText(`ETH · ${eth.exchange === 'GATE' ? 'Gate' : 'Hyperliquid'}`)).toBeInTheDocument();
     expect(screen.getByText('Slices 8')).toBeInTheDocument();
     expect(screen.getByText('Slices 4')).toBeInTheDocument();
-    expect(screen.getByText('Slices 12')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('12');
   });
 
   it('shows the size of the TWAP plan, not the plan without TWAP', async () => {
@@ -189,7 +189,7 @@ describe('RealizeTab TWAP', () => {
     const refused = (): RealizeTwap => ({ ...twapOf([lead], [12], 41.5), plan: null, estimates: null, refusal: { field: 'interval', text: 'Interval at least 1m.', fix: null } });
     render(owner, refused);
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
-    expect(await screen.findByText('Interval at least 1m.')).toBeInTheDocument();
+    expect(await screen.findByText(/^At most \d+ slices: interval at least 1m\.$/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hold to realize' })).toBeDisabled();
   });
 

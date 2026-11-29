@@ -293,7 +293,7 @@ describe('no Review card on a single order', () => {
 describe('SingleTicket: the Estimate card', () => {
   const fees = { makerRate: 0.0002, takerRate: 0.0005, specialOverride: false, quote: 'USDT', est: { maker: 13.84, taker: 34.6 } };
 
-  it('limit: Cost holds the leg row as maker and the maker trade cost; After holds size, leverage and margin', async () => {
+  it('limit: Cost holds the leg row as maker and the maker trade cost; After holds size and leverage; Can it fund? holds margin', async () => {
     server.use(...baseHandlers(), ...btcSymbolHandlers(), bookHandler(), echoPreviewHandler({ overrides: { fees, qty: '1.5' } }));
     renderWithClient(<SingleTicket />);
     await pickBinanceBtc();
@@ -308,7 +308,8 @@ describe('SingleTicket: the Estimate card', () => {
     const after = screen.getByRole('region', { name: 'After' });
     expect(within(after).getByText('1.5 BTC')).toBeInTheDocument();
     expect(within(after).getByText('Leverage')).toBeInTheDocument();
-    expect(within(after).getByText('Margin')).toBeInTheDocument();
+    expect(within(after).queryByText('Margin')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Can it fund?' })).getByText('Margin')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
     expect(document.querySelector('[data-price-graph]')).toBeNull();
   });
@@ -431,13 +432,14 @@ describe('SingleTicket with TWAP', () => {
     expect(screen.queryByText('Maker settings')).toBeNull();
   });
 
-  it('twap on hides type and price', async () => {
+  it('twap on keeps the type row with Market off, and hides the price', async () => {
     setup();
     await pickBinanceBtc();
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
 
-    expect(screen.queryByRole('radio', { name: 'Limit' })).toBeNull();
-    expect(screen.queryByRole('radio', { name: 'Market' })).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Limit' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: 'Market' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: 'Market' })).toHaveAttribute('title', 'TWAP trades as limit orders');
     expect(screen.queryByLabelText('Limit price')).toBeNull();
   });
 

@@ -46,7 +46,7 @@ import type {
 import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { legLetter, OpposingAcknowledgement, type SoloLeg } from './BorosPairBits';
-import { AffixedInput, CanFundCard, EstimateAge, LegHeader, ShareSlider, SlippageCostHead, SummaryCard } from './PairTicketBits';
+import { AffixedInput, CanFundCard, EstimateAge, LegHeader, ShareSlider, slipCostText, SlippageCostHead, SummaryCard } from './PairTicketBits';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SpreadIcon } from '../components/AssetIcon';
@@ -952,13 +952,14 @@ export function BorosPairTicket({
   const quoteAgeMs = receivedAtMs > 0 ? Math.max(0, now - receivedAtMs) : Number.POSITIVE_INFINITY;
   const quoteStale = simulation !== null && quoteAgeMs > SIMULATION_MAX_AGE_MS;
 
+  const fundBlockers = gate?.blockers ?? [];
+  const fundFacts = gate?.funding ?? [];
+  const fundShort =
+    fundBlockers.some((b) => b.code.endsWith('short-margin')) || fundFacts.some((f) => f.availableAfter !== null && f.availableAfter < 0);
+  const fundUnknown =
+    fundFacts.length === 0 || fundFacts.some((f) => f.availableAfter === null) || fundBlockers.some((b) => b.code === 'margin-unknown');
   const canFundOk: boolean | null =
-    !simulation || sim.isPlaceholderData
-      ? null
-      : (gate?.blockers ?? []).some((b) => b.code.endsWith('short-margin')) ||
-          (gate?.funding ?? []).some((f) => f.suggestedTopUp !== null && f.suggestedTopUp > 0)
-        ? false
-        : true;
+    !simulation || sim.isPlaceholderData || sim.isError || quoteStale ? null : fundShort ? false : fundUnknown ? null : true;
 
   const blockers = [
     ...(gate?.blockers ?? []),
@@ -1261,10 +1262,6 @@ export function BorosPairTicket({
         </div>
       )}
 
-      {/* --- Size + intent (§4) -------------------------------------------
-          The size box, with what the bucket can fund beside its caption (a
-          click sizes to it) and the collateral unit inside the box. What the
-          position becomes sits right under it, as the Boros app puts it. */}
       {/* The wizard has no intent control: it always opens the size typed. */}
       {!guided && (
         <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-200">
@@ -1369,9 +1366,9 @@ export function BorosPairTicket({
             <div className="flex flex-col gap-1.5">
               <SlippageCostHead
                 name={t('pairTicket.bits.slippage')}
-                est={estSlippageApr === null ? null : fmtPct(estSlippageApr)}
-                max={fmtPct(loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB)}
-                cost={amountText(simulation, slip?.est ?? null)}
+                est={estSlippageApr === null ? null : `${fmtPct(estSlippageApr)} APR`}
+                max={`${fmtPct(loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB)} APR`}
+                cost={slipCostText(amountText(simulation, slip?.est ?? null), slip?.max != null ? amountText(simulation, slip.max) : null)}
                 title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
                 onToggle={() => setSlipOpen((v) => !v)}
               />

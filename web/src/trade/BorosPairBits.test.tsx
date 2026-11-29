@@ -98,7 +98,7 @@ describe('AvailableMarginLines / SuggestedTopUpLines', () => {
     expect(screen.getByText('Suggested top-up amount').parentElement!.textContent).toMatch(/\+3\.25 ETH/);
   });
 
-  it('a short open shows only the margin available now', () => {
+  it('a short open shows the margin available now and the negative after', () => {
     render(
       <AvailableMarginLines
         sim={sim}
@@ -109,8 +109,8 @@ describe('AvailableMarginLines / SuggestedTopUpLines', () => {
       />,
     );
     const row = screen.getByText('Available margin').closest('.justify-between')!.textContent!;
-    expect(row).toMatch(/0\.205284 ETH$/);
-    expect(row).not.toMatch(/→|-0\.07/);
+    expect(row).toMatch(/0\.205284\s*→\s*-0\.075725 ETH$/);
+    expect(screen.getByText('-0.075725')).toHaveClass('text-rose-300');
   });
 
   it('before a quote shows the free margin alone', () => {
