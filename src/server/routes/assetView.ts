@@ -474,17 +474,21 @@ export function closeAndReopenWindows(
   legs: readonly { dealId: string; contract: string; reduceOnly: boolean; createdAt: number; resolvedAt: number | null }[],
   nowSec: number,
 ): Map<string, CloseWindow[]> {
-  const reopened = new Set<string>();
+  const opens = new Map<string, number[]>();
   for (const leg of legs) {
     const job = jobIdOf(leg.dealId);
-    if (job !== null && !leg.reduceOnly) reopened.add(`${job} ${leg.contract}`);
+    if (job === null || leg.reduceOnly) continue;
+    const key = `${job} ${leg.contract}`;
+    opens.set(key, [...(opens.get(key) ?? []), epochToSec(leg.createdAt)]);
   }
   const out = new Map<string, CloseWindow[]>();
   for (const leg of legs) {
     const job = jobIdOf(leg.dealId);
-    if (job === null || !leg.reduceOnly || !reopened.has(`${job} ${leg.contract}`)) continue;
+    if (job === null || !leg.reduceOnly) continue;
+    const toSec = leg.resolvedAt === null ? nowSec : epochToSec(leg.resolvedAt);
+    if (!(opens.get(`${job} ${leg.contract}`) ?? []).some((t) => t >= toSec - CLOCK_SKEW_SEC && t <= toSec + REOPEN_GAP_SEC)) continue;
     const windows = out.get(leg.contract) ?? [];
-    windows.push({ fromSec: epochToSec(leg.createdAt), toSec: leg.resolvedAt === null ? nowSec : epochToSec(leg.resolvedAt) });
+    windows.push({ fromSec: epochToSec(leg.createdAt), toSec });
     out.set(leg.contract, windows);
   }
   return out;

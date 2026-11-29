@@ -1033,6 +1033,16 @@ describe('open perp held window', () => {
     expect(held(HL)).toEqual(fresh);
   });
 
+  it('a TWAP close unwound once, whose last slice flattens the perp before a new pair, starts fresh', async () => {
+    const { held } = await hlChain([
+      { id: 'jtw-s2-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 905, C - 900]] },
+      { id: 'jtw-f2', a: leg(HL, 'SELL', false), b: null, fills: [['A', C - 880, C - 878]] },
+      { id: 'jtw-s4-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 5, C], ['B', C, C + 1]] },
+      { id: 'new-pair', a: leg(GATE, 'BUY', false), b: leg(HL, 'SELL', false), fills: [['A', C + 25, C + 26], ['B', C + 26, C + 30]] },
+    ]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
   it('a Realize close order that has not filled joins nothing', async () => {
     const { held } = await hlChain([{ ...realizeDeal(HL, C), fills: [['A', C - 30, null, '0'], ['B', C + 1, C + 2]] }]);
     expect(held(HL)).toEqual(fresh);
