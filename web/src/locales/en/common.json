@@ -61,5 +61,8 @@
   "error": "Error",
   "viewOnly": "View-only",
   "payRate": "pay {{rate}}",
-  "receiveRate": "receive {{rate}}"
+  "receiveRate": "receive {{rate}}",
+  "showSteps": "Show steps",
+  "hideSteps": "Hide steps",
+  "topUp": "Top up"
 }

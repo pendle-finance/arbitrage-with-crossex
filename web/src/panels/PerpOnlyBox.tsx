@@ -9,14 +9,14 @@ import { useTranslation } from 'react-i18next';
 import { useSymbolDetail } from '../api/queries';
 import type { ActionInput, CrossexPosition, PreviewResult } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
-import { fieldValue, fmtPct, prettyVenue, sig } from '../lib/fmt';
+import { fieldValue, prettyVenue, sig } from '../lib/fmt';
 import { uuid } from '../lib/uuid';
 import type { DealOpts } from '../trade/deal';
 import { ExecuteControl } from '../trade/ExecuteControl';
 import { MakerSettings, REPEG_DEFAULT_BP } from '../trade/MakerSettings';
 import { type ExecMode, fillSlippageUsd, SlippageLine, storedExecMode } from '../trade/PairTicketBits';
 import { legNotional, pairModeFees, ViolationList } from '../trade/previewBits';
-import { type CloseCostRow, ClosePairAfter, ClosePairCost, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
+import { type CloseCostRow, ClosePairCost, ClosePairPnl, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
 import {
   buildCloseActions,
   closeCosts,
@@ -42,7 +42,7 @@ import { useTradeFlowOptional } from '../trade/TradeFlow';
 
 type RepegBp = DealOpts['repegBehindBp'];
 
-function pairSlippagePct(previews: readonly PreviewResult[] | undefined): string | null {
+function pairSlippagePct(previews: readonly PreviewResult[] | undefined): number | null {
   if (!previews || previews.length === 0) return null;
   let cost = 0;
   let notional = 0;
@@ -52,7 +52,7 @@ function pairSlippagePct(previews: readonly PreviewResult[] | undefined): string
     cost += Math.max(0, p.fillEstimate.slippagePct) * own;
     notional += own;
   }
-  return notional > 0 ? `+${fmtPct(cost / notional / 100, 3)}` : null;
+  return notional > 0 ? cost / notional / 100 : null;
 }
 
 /**
@@ -296,12 +296,14 @@ export function ClosePairForm({
         rows={costRows}
         coin={base}
         tradeCost={tradeCost}
+        pnl={<ClosePairPnl twapOn={twapOn} totalPnl={totalPnl} legPnl={legPnl} bookedBefore={bookedBefore} />}
+        borosUnhedged={borosLeft}
         slippage={
           maker ? null : (
             <SlippageLine
               est={pairSlippagePct(previews)}
               cost={fillSlippageUsd(previews)}
-              max={slipStr.trim() === '' ? '—' : `${slipStr}%`}
+              max={slipStr.trim() === '' ? null : Number(slipStr) / 100}
               open={slipOpen || slipInvalid}
               onToggle={() => setSlipOpen((v) => !v)}
               value={slipStr}
@@ -314,14 +316,6 @@ export function ClosePairForm({
             />
           )
         }
-      />
-
-      <ClosePairAfter
-        twapOn={twapOn}
-        totalPnl={totalPnl}
-        legPnl={legPnl}
-        borosUnhedged={borosLeft}
-        bookedBefore={bookedBefore}
       />
 
       <div className="sticky bottom-0 z-10 flex flex-col gap-1.5 bg-ink-950 pb-1 pt-2">

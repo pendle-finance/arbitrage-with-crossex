@@ -502,13 +502,9 @@ export function ClosePopover({
                 </div>
                 <div className="border-t border-ink-800/80 pt-2">
                   <SlippageLine
-                    est={
-                      p.fillEstimate
-                        ? `${p.fillEstimate.slippagePct >= 0 ? '+' : ''}${p.fillEstimate.slippagePct.toFixed(3)}%`
-                        : null
-                    }
+                    est={p.fillEstimate ? p.fillEstimate.slippagePct / 100 : null}
                     cost={fillSlippageUsd(preview.previews)}
-                    max={slipStr.trim() === '' ? '—' : `${slipStr}%`}
+                    max={slipStr.trim() === '' ? null : Number(slipStr) / 100}
                     open={slipOpen}
                     onToggle={() => setSlipOpen((v) => !v)}
                     value={slipStr}
@@ -539,7 +535,7 @@ export function ClosePopover({
           <SlippageLine
             est={null}
             cost={null}
-            max={slipStr.trim() === '' ? '—' : `${slipStr}%`}
+            max={slipStr.trim() === '' ? null : Number(slipStr) / 100}
             open
             onToggle={() => setSlipOpen((v) => !v)}
             value={slipStr}

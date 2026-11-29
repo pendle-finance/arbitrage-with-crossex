@@ -234,7 +234,8 @@ describe('RebalanceJobView, sliced runs', () => {
   it('delever done receipt', () => {
     const { job } = show(rebalanceViews.deleverDone);
     expect(screen.getByText(/^900(\.0+)? → 720(\.0+)? BTC each$/)).toBeInTheDocument();
-    expect(screen.getByText(/^900(\.0+)? → 720(\.0+)? YU$/)).toBeInTheDocument();
+    expect(screen.getByText('Hedged pair')).toBeInTheDocument();
+    expect(screen.queryByText(/ YU$/)).toBeNull();
     expect(screen.getByText('IM used · CrossEx')).toBeInTheDocument();
     expect(screen.getByText('91.2% → 74.2%')).toBeInTheDocument();
     expect(screen.getByText('Delevered 20.0%')).toBeInTheDocument();

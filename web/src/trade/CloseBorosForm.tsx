@@ -22,7 +22,6 @@ import { Check, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { sigFigsDirectional } from '../lib/ticks';
 import type { BorosLegFill, BorosPairRequest, BorosSimulatedLeg, StrategyLeg } from '../api/types';
-import { SpreadIcon, VenueIcon } from '../components/AssetIcon';
 import { SignedNumber } from '../components/SignedNumber';
 import { QueryError } from '../components/QueryError';
 import { ResultBox } from '../components/ResultBox';
@@ -30,7 +29,7 @@ import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
-import { EstimateAge, EstimateRow, slipCostText, SlippageLine, SummaryCard } from './PairTicketBits';
+import { EstimateAge, EstimateRow, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from './PairTicketBits';
 import { TotalCostRow, TradeFeeRow } from './BorosPairBits';
 import { CloseSizePresets } from '../panels/ClosePairFormBits';
 import {
@@ -44,10 +43,10 @@ import { useTranslation } from 'react-i18next';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { uuid } from '../lib/uuid';
 import { useActiveWallet } from '../panels/trackedAddress';
-import { StepList, type StepRow } from '../panels/RebalanceBits';
+import type { StepRow } from '../panels/RebalanceBits';
+import { StepsFold } from '../panels/RebalancePlanBits';
 import { BorosLogInButton } from './BorosAgentSetup';
 import { localizeServerText } from '../i18n/serverMessages';
-import { FoldRow } from './FoldRow';
 
 const newOrderIds = (count: number): string[] => Array.from({ length: count }, (_, i) => `${i}-${uuid()}`);
 
@@ -170,7 +169,6 @@ export function CloseBorosForm({
   const [slipEdited, setSlipEdited] = useState<string | null>(null);
   /** The tolerance popover — closed until asked for. */
   const [slipOpen, setSlipOpen] = useState(false);
-  const [stepsOpen, setStepsOpen] = useState(false);
   const slipStr = slipEdited ?? String(seededSlipPct);
 
   const [sizeEdited, setSizeEdited] = useState<string | null>(null);
@@ -530,15 +528,7 @@ export function CloseBorosForm({
       date: closable.length > 1 || maturity === undefined ? venueLabel(l) : fmtDateLocal(maturity),
     });
   };
-  const legName = (l: CloseLeg) => {
-    const venues = spreadOf(l);
-    return (
-      <span className="flex min-w-0 items-center gap-1.5">
-        {venues ? <SpreadIcon venues={venues} size={14} /> : <VenueIcon venue={l.venue} size={14} />}
-        <span className="truncate">{venueLabel(l)}</span>
-      </span>
-    );
-  };
+  const venueRowOf = (l: CloseLeg) => ({ key: String(l.marketId), venue: l.venue, name: venueLabel(l), spreadVenues: spreadOf(l) });
 
   const stepRows: StepRow[] = closable.map((l) => {
     const venues = spreadOf(l);
@@ -552,10 +542,9 @@ export function CloseBorosForm({
       coin: l.base,
       text: (
         <span className="inline-flex max-w-full items-center gap-1.5">
-          <span className="font-semibold text-ink-50">{t('common.close')}</span>
+          <span className="font-semibold text-ink-50">{t('common.closePosition')}</span>
           <span className="num shrink-0 text-ink-50">{anySizeInvalid ? '—' : `${sigGrouped(sizeOf(l))} ${l.collateral ?? ''}`}</span>
-          {venues ? <SpreadIcon venues={venues} size={14} /> : <VenueIcon venue={l.venue} size={14} />}
-          <span className="truncate">{venueLabel(l)}</span>
+          <VenueName venue={l.venue} spreadVenues={venues} name={venueLabel(l)} />
           <Chip sm tone={l.side === 'LONG' ? 'green' : 'red'} className="font-semibold">
             {t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
           </Chip>
@@ -564,7 +553,13 @@ export function CloseBorosForm({
       ),
       sub: null,
       right: mark,
-      state: done.some((d) => d.marketId === l.marketId) ? 'done' : busy && pending.includes(l) ? 'running' : 'pending',
+      state: done.some((d) => d.marketId === l.marketId)
+        ? 'done'
+        : failed.some((x) => x.marketId === l.marketId)
+          ? 'stopped'
+          : busy && pending.includes(l)
+            ? 'running'
+            : 'pending',
       progress: null,
     };
   });
@@ -635,6 +630,8 @@ export function CloseBorosForm({
         )}
       </CloseSizePresets>
 
+      <StepsFold rows={stepRows} head={null} />
+
       <SummaryCard
         title={t('accounts.moveCash.cost')}
         aside={
@@ -667,11 +664,12 @@ export function CloseBorosForm({
               {legFacts.map((f) => {
                 const id = f.l.marketId as number;
                 const finished = done.find((d) => d.marketId === id);
+                const venues = spreadOf(f.l);
                 return (
                   <tr key={id} className="border-t border-ink-800/80">
                     <td className="py-1.5 text-[12px] text-ink-50">
                       <span className="flex items-center gap-1.5">
-                        {legName(f.l)}
+                        <VenueName venue={f.l.venue} spreadVenues={venues} name={venueLabel(f.l)} />
                         <Chip sm tone={f.l.side === 'LONG' ? 'green' : 'red'} className="font-semibold">
                           {t(f.l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
                         </Chip>
@@ -695,12 +693,13 @@ export function CloseBorosForm({
           </table>
         )}
         <SlippageLine
-          est={estSlippageApr !== null ? `${fmtPct(estSlippageApr)} APR` : null}
+          unit="apr"
+          est={estSlippageApr}
           cost={slipCostText(
             estSlipCost === null ? null : inUsd ? fmtUsd(estSlipCost * (px as number), Math.abs(estSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(estSlipCost, unit0),
             slipInvalid || maxSlipCost === null ? null : inUsd ? fmtUsd(maxSlipCost * (px as number), Math.abs(maxSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(maxSlipCost, unit0),
           )}
-          max={slipInvalid ? '—' : `${slipStr}% APR`}
+          max={slipInvalid ? null : slipPct / 100}
           open={slipOpen}
           onToggle={() => setSlipOpen((v) => !v)}
           value={slipStr}
@@ -722,41 +721,33 @@ export function CloseBorosForm({
             <EstimateRow strong label={t('pairTicket.borosBits.totalCost')} value="—" />
           )}
         </div>
-        <FoldRow
-          label={t('trade.closeBoros.showSteps')}
-          summary={null}
-          open={stepsOpen}
-          onToggle={() => setStepsOpen((v) => !v)}
-        >
-          <StepList rows={stepRows} />
-        </FoldRow>
       </SummaryCard>
 
       <SummaryCard title={t('accounts.moveCash.after')}>
-        <EstimateRow
+        <VenueRows
           strong
           label={t('pairTicket.closeBoros.estPnl')}
           sub={t('pairTicket.closeBoros.beforeFee')}
           value={totalPnl !== null ? money(totalPnl) : <span className="text-ink-500">—</span>}
+          rows={
+            closable.length > 1
+              ? legFacts.map((f) => ({ ...venueRowOf(f.l), value: f.estPnl !== null ? money(f.estPnl) : '—' }))
+              : []
+          }
         />
-        {closable.length > 1 &&
-          legFacts.map((f) => (
-            <div key={f.l.marketId} className="flex items-baseline justify-between gap-3 pl-3 text-[11.5px] text-ink-400">
-              {legName(f.l)}
-              <span className="num text-[12px]">{f.estPnl !== null ? money(f.estPnl) : '—'}</span>
-            </div>
-          ))}
-        <EstimateRow
+        <VenueRows
           label={t('pairTicket.borosBits.positionAfter')}
           value={positionAfter ?? ''}
+          rows={
+            positionAfter === null
+              ? pendingFacts.map((f) => ({
+                  ...venueRowOf(f.l),
+                  tone: 'text-ink-300',
+                  value: `${sigGrouped(heldOf(f.l))} ${f.l.collateral ?? ''} → ${sigGrouped(leftOf(f.l))} ${f.l.collateral ?? ''}`,
+                }))
+              : []
+          }
         />
-        {positionAfter === null &&
-          pendingFacts.map((f) => (
-            <div key={f.l.marketId} className="flex items-baseline justify-between gap-3 pl-3 text-[11.5px] text-ink-400">
-              {legName(f.l)}
-              <span className="num text-[12px] text-ink-300">{`${sigGrouped(heldOf(f.l))} ${f.l.collateral ?? ''} → ${sigGrouped(leftOf(f.l))} ${f.l.collateral ?? ''}`}</span>
-            </div>
-          ))}
         {cancelFacts.map((f) => (
           <EstimateRow
             key={`orders-${f.l.marketId}`}

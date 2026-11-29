@@ -120,12 +120,33 @@ describe('TwapArea', () => {
   it('price impact pair from preview, under the inputs, in dollars', async () => {
     const impact: PriceImpactPreview = { whole: 1_320, sliced: 240, slicedLegs: [240] };
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-    expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
+    const offRow = screen.getByText('Price impact if TWAP is on').closest('div.flex') as HTMLElement;
+    expect(offRow).toHaveTextContent(/Price impact if TWAP is on.*\$1,320.*\$240/);
     await turnOn();
+    expect(screen.queryByText(/if TWAP is on/)).not.toBeInTheDocument();
     const row = screen.getByText(/Price impact/).closest('div.flex') as HTMLElement;
     expect(row).toHaveTextContent(/Price impact.*\$1,320.*\$240/);
     expect(twapSwitch().closest('div.flex')).not.toHaveTextContent(/Price impact/);
     expect(screen.getByText('$240')).toHaveClass('text-grass');
+  });
+
+  it('with TWAP off, the impact row shows only when slicing saves money', async () => {
+    const cases: { impact: PriceImpactPreview; shown: boolean }[] = [
+      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, shown: false },
+      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, shown: false },
+      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, shown: false },
+      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, shown: true },
+      { impact: { whole: 61_200, sliced: 18_400, slicedLegs: [18_400] }, shown: true },
+      { impact: { whole: null, sliced: 240, slicedLegs: [240] }, shown: true },
+    ];
+    for (const { impact, shown } of cases) {
+      const view = renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
+      expect(screen.queryByText(/if TWAP is on/) !== null).toBe(shown);
+      view.unmount();
+    }
+    renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 2, sliced: 2, slicedLegs: [2] }} />);
+    await turnOn();
+    expect(screen.getByText(/Price impact/).closest('div.flex')).toHaveTextContent(/Price impact.*\$2\.00.*\$2\.00/);
   });
 
   it('the label carries the percent of the order notional', async () => {

@@ -18,6 +18,7 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { AffixedInput, EstimateAge, EstimateRow, LegTable, LeverageValue, PerpCanFundCard, perpFundVerdict, SummaryCard, VenueSelect } from './PairTicketBits';
+import { WALLET_LABEL } from '../panels/rebalanceCopy';
 import {
   estimateMargin,
   PREFLIGHT_MARGIN_BUFFER,
@@ -399,6 +400,7 @@ export function SingleTicket() {
               gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
               requiredLabel={t('common.margin')}
               requiredTitle={t('trade.single.marginTitle')}
+              account={WALLET_LABEL['USDT/CROSSEX']}
             />
           )}
           {sliceMin && <p className="text-[11px] text-rose-400">{sliceMin}</p>}

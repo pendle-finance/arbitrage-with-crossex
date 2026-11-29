@@ -20,7 +20,7 @@ import { VerdictAlert } from './RebalanceBits';
 import { keyOf, SLICE_HOVER } from './RebalanceHovers';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
 import { PlanSteps, realizeText, refusalOf, TotalCost, type CostRow } from './RebalancePlanBits';
-import { CONVERT_TO, hoverCash, poolCoin, poolKey, WALLET_LABEL } from './rebalanceCopy';
+import { CONVERT_TO, poolCoin, poolKey, WALLET_LABEL } from './rebalanceCopy';
 import { BigFirstSlice, realizeStepRows } from './realizeSteps';
 import { CUSTOM_DEBOUNCE_MS, parsedAmount } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
@@ -28,7 +28,7 @@ import { costOf, hasPlan, legCostsOf, netOf, sliceOf, twapQueryOf, type Cost, ty
 import { CloseMakerSettings, useCloseMaker, withMakerWait } from './closeMaker';
 import { useTwapTakerAfter } from '../trade/useTwapTakerAfter';
 import { TwapArea, useTwapDefault, useTwapInput } from '../trade/TwapArea';
-import { CanFundCard, EstimateRow } from '../trade/PairTicketBits';
+import { CanFundCard, EstimateRow, type FundShort } from '../trade/PairTicketBits';
 
 type AmountPick = 'clear' | 'all' | 'custom';
 
@@ -63,8 +63,6 @@ export function RealizeTab(props: TabProps) {
     </>
   );
 }
-
-const cents = (value: number): number => Math.round(value * 100) / 100;
 
 function RealizeWallet({ view, pools, pool, onPick }: { view: RebalanceView; pools: Pool[]; pool: Pool; onPick: (pool: Pool) => void }) {
   const { t } = useTranslation();
@@ -173,12 +171,13 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const net = active && cost ? netOf(active, cost) : 0;
   const twapBlocked = twap.blockedBy(activeTwap);
   const wholeOption = options.find((o) => o.whole) ?? null;
+  const impactTwap = twap.on ? activeTwap : (customQuery.data?.realizeImpact?.[TWAP_TARGET[amount]] ?? null);
   const twapNotional =
-    twap.on && !pricing && active && activeTwap && activeTwap.notionalUsd > 0 ? activeTwap.notionalUsd * (exec === 'market' ? 2 : 1) : null;
+    !pricing && active && impactTwap && impactTwap.notionalUsd > 0 ? impactTwap.notionalUsd * (exec === 'market' ? 2 : 1) : null;
   const wholeSlice = active ? sliceOf(options, shownSliceUsd, active.legs[0], true) : null;
   const impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null =
-    twap.on && !twapBlocked && !pricing && active && active === pricedPlan && wholeOption && activeTwap?.estimates
-      ? { whole: wholeOption.pastBook ? null : costOf(active, exec, wholeSlice).impactUsd, sliced: activeTwap.estimates[exec].impactUsd }
+    !twapBlocked && !pricing && active && active === pricedPlan && wholeOption && impactTwap?.estimates
+      ? { whole: wholeOption.pastBook ? null : costOf(active, exec, wholeSlice).impactUsd, sliced: impactTwap.estimates[exec].impactUsd }
       : null;
   const otherRefusal = active?.refused && active.refused.reason !== 'past-book' ? active.refused : null;
   const sliceRefused = !otherRefusal && active?.refused?.reason === 'past-book' && (!twap.on || liveTab !== null);
@@ -190,8 +189,6 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
         ? { title: realizeText('bookTitle'), body: twap.on ? realizeText('bookBody') : t('accounts.deleverTab.bookBody') }
         : null;
   const wallet = WALLET_LABEL[poolKey(tab.pool)] ?? poolKey(tab.pool);
-  const bucket = view.buckets.find((b) => keyOf(b) === poolKey(tab.pool));
-  const cashNow = bucket?.cash ?? 0;
   const clearNet = shownClear ? netOf(shownClear, costFor(shownClear, exec)) : 0;
   const debtNet = clearDebt ? Math.max(0, clearNet) : 0;
   const debtText = String(Math.round(debtNet));
@@ -214,16 +211,10 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const landed = converts.reduce((total, c) => total + c.amount - c.feeUsd, 0);
   const targetKey = poolKey(CONVERT_TO[tab.pool]);
   const target = landed > 0 ? view.buckets.find((b) => keyOf(b) === targetKey && b.borrow > 0) : undefined;
-  const settled = !pricing && !customQuery.isError && !(twap.on && twapBlocked);
-  const cashAfter = active && !refusal && settled ? cents(cashNow + net - landed) : null;
-  const canFundOk: boolean | null =
-    !active || !settled
-      ? null
-      : refusal
-        ? active.refused?.reason === 'no-margin'
-          ? false
-          : null
-        : true;
+  const marginShort = active && !pricing && !customQuery.isError && active.refused?.reason === 'no-margin' ? (active.refused.margin ?? null) : null;
+  const fundShort: FundShort[] | null = marginShort
+    ? [{ account: WALLET_LABEL['USDT/CROSSEX'], required: marginShort.requiredUsd, available: marginShort.availableUsd, coin: null, usdPerCoin: null }]
+    : null;
   const after: WalletChange[] = active
     ? [
         {
@@ -321,10 +312,7 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
       )}
 
       {active && active.legs.length > 0 && (
-        <PlanSteps
-          label={t('accounts.realizeTab.closeReopen')}
-          rows={realizeStepRows(active.legs, legCosts, never)}
-        />
+        <PlanSteps rows={realizeStepRows(active.legs, legCosts, never)} />
       )}
 
       {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
@@ -337,25 +325,7 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
         </>
       )}
 
-      {active && active.legs.length > 0 && (
-        <CanFundCard ok={canFundOk}>
-          <EstimateRow
-            label={hoverCash()}
-            value={
-              <>
-                {num(cents(cashNow), 2)}
-                {cashAfter !== null && (
-                  <>
-                    <span className="mx-1 text-ink-600">→</span>
-                    <span className={cashAfter < 0 ? 'text-rose-300' : 'font-semibold'}>{num(cashAfter, 2)}</span>
-                  </>
-                )}{' '}
-                {poolCoin(tab.pool)}
-              </>
-            }
-          />
-        </CanFundCard>
-      )}
+      {fundShort && <CanFundCard ok={false} short={fundShort} />}
 
       {refusal ? (
         <VerdictAlert tone="warn" text={refusal.title} sub={refusal.body} />

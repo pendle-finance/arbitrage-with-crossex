@@ -116,7 +116,6 @@
     "fixedAprHint": "按展期占用的资金计算的 APR，已扣除费用并计入平仓 PnL。",
     "estProfit": "预计盈亏",
     "stepClose": "退出 {{date}}",
-    "showSteps": "显示步骤",
     "title": "展期 Boros 仓位",
     "stepOpen": "展期至 {{date}}",
     "slipClose": "退出滑点",
@@ -159,9 +158,6 @@
     "slipTooHigh": "{{venues}} 滑点过高"
   },
   "andSep": " 和 ",
-  "exitPnl": {
-    "title": "锁定利率减成交利率，乘以规模和剩余期限。按仓位计算，未扣手续费。"
-  },
   "review": {
     "slipOutOfRange": "最大滑点必须大于 0 且不超过 {{max}}% APR。",
     "quoteFailed": "无法为此展期报价。",
@@ -177,20 +173,13 @@
     "notSent": "展期未发送",
     "retryTitle": "长按以再次发送相同的展期。",
     "days": "{{days}} 天",
-    "exitPnl": "退出盈亏",
     "requiredMargin": "所需保证金",
     "openFees": "开仓费用",
-    "availableMargin": "可用保证金",
-    "availTitleAfter": "展期前后的可用保证金。旧仓位先平仓，其释放的保证金计入。",
-    "availTitleExit": "旧仓位平仓后、新仓位开仓前的可用保证金。新仓位所需多于此数，因此交易所拒绝此次展期。",
-    "availNow": "当前可用",
-    "availAfterClose": "平仓后可用保证金",
     "holdTitle": "长按以平掉 Boros 仓位并在新到期日重新开仓，全部成交或全部取消。",
     "rolling": "展期中…",
     "quoteFailedLegs": "无法为这些仓位报价。"
   },
   "replayed": "这是之前发送的结果，没有重复发送。",
-  "estEarnings": "预估到期净利润",
   "openOnly": {
     "stepOpen": "开仓 {{date}}",
     "newLegs": "新仓位",

@@ -60,6 +60,12 @@ function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeT
   return { asked, sent };
 }
 
+const stepList = (): HTMLElement => {
+  const fold = screen.queryByRole('button', { name: 'Show steps' });
+  if (fold) fireEvent.click(fold);
+  return screen.getByRole('button', { name: 'Hide steps' }).closest('div')!.parentElement!.querySelector('ol')!;
+};
+
 const withLegs = (view: RebalanceView, legs: RealizeLeg[]): RebalanceView => ({
   ...view,
   realize: { ...view.realize!, clearDebt: { ...view.realize!.clearDebt!, legs }, all: { ...view.realize!.all!, legs } },
@@ -179,6 +185,27 @@ describe('RealizeTab TWAP', () => {
     expect(screen.queryByText(/%\)$/)).not.toBeInTheDocument();
   });
 
+  it('with TWAP off, shows the price impact TWAP would give from the plain plan read', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const impact = twapOf([owner.realize!.clearDebt!.legs[0]!], [12], 0.05);
+    server.use(
+      transferHandler(transferViews.spotZero),
+      accountHandler(accountBodies.accountA),
+      http.get('/api/positions', () => HttpResponse.json(env({ positions: [], exposure: [] }))),
+      http.get('/api/rebalance', () => HttpResponse.json(env({ ...owner, realizeTwap: null, realizeImpact: { clearDebt: impact, all: impact, custom: null } }))),
+    );
+    renderWithClient(<RealizeTab view={owner} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
+    expect(await screen.findByText(/^Price impact.*%\) if TWAP is on$/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('with TWAP off and no impact read, shows no price impact line', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5));
+    await screen.findByRole('button', { name: 'Hold to realize' });
+    expect(screen.queryByText(/if TWAP is on$/)).toBeNull();
+  });
+
   it('shows the size of the TWAP plan, not the plan without TWAP', async () => {
     const owner = rebalanceViews.ownerAccount;
     const lead = owner.realize!.clearDebt!.legs[0]!;
@@ -198,6 +225,7 @@ describe('RealizeTab TWAP', () => {
       }),
     );
     renderWithClient(<RealizeTab view={owner} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
+    stepList();
     expect(screen.queryByText(/7\.77 of/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
     await waitFor(() => expect(asked.some((q) => q.has('twapSlices'))).toBe(true));
@@ -263,26 +291,62 @@ async function typeCustom(text: string) {
 }
 
 describe('RealizeTab amounts', () => {
-  it('the steps sit right after Orders, before Cost and Can it fund?', async () => {
+  it('the steps fold sits right after Orders and before Cost, and a funded realize shows no Can it fund?', async () => {
     renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd));
     const orders = screen.getByRole('radiogroup', { name: 'Orders' });
-    const steps = await screen.findByText('Close and reopen');
-    const fund = screen.getByRole('region', { name: 'Can it fund?' });
+    const steps = await screen.findByRole('button', { name: 'Show steps' });
     expect(orders.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(steps.compareDocumentPosition(fund) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByText('Total cost')).toBeTruthy();
-    expect(steps.compareDocumentPosition(screen.getByText('Total cost')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(steps.compareDocumentPosition(await screen.findByText('Total cost')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
+    expect(screen.queryByText('Cash')).toBeNull();
   });
 
-  it('Can it fund? gives no verdict while the Custom quote fails', async () => {
-    const { client } = renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd));
+  const refusedFor = (requiredUsd: number, availableUsd: number) => (usd: number): RealizePlan => ({
+    ...realizeCustomPlan(usd),
+    refused: { reason: 'no-margin', bp: null, margin: { requiredUsd, availableUsd } },
+  });
+
+  it.each([
+    ['$50', 62.5, 12.25],
+    ['$6M', 6_000_000, 5_400_000.5],
+  ] as const)('a %s realize short of margin names the margin, what is free and the top-up to USDT · CrossEx', async (_size, required, available) => {
+    renderCustom(rebalanceViews.ownerAccount, refusedFor(required, available));
     await typeCustom('5000');
-    expect(await screen.findByRole('img', { name: 'Enough margin' })).toBeInTheDocument();
+    const card = await screen.findByRole('region', { name: 'Can it fund?' });
+    expect(within(card).getByRole('img', { name: 'Not enough margin' })).toHaveClass('text-guava');
+    const row = (label: string) => within(card).getByText(label).parentElement!.parentElement!;
+    expect(row('Margin required')).toHaveTextContent(fmtUsd(required));
+    expect(row('Available margin')).toHaveTextContent(fmtUsd(available));
+    expect(row('Top up')).toHaveTextContent(`${fmtUsd(required - available)} · USDT · CrossEx`);
+    expect(within(card).queryByText(/→/)).toBeNull();
+  });
+
+  it('a realize short of margin shows the top-up while TWAP is on by default and the refused plan has no TWAP', async () => {
+    const view = rebalanceViews.ownerAccount;
+    const realize = view.realize!;
+    const twapOn = { clearDebt: { ...realize.twapDefault.clearDebt, on: true }, all: { ...realize.twapDefault.all, on: true }, custom: { ...realize.twapDefault.custom, on: true } };
+    renderCustom({ ...view, realize: { ...realize, twapDefault: twapOn } }, refusedFor(1500, 380));
+    await typeCustom('5000');
+    const card = await screen.findByRole('region', { name: 'Can it fund?' });
+    expect(within(card).getByText('Top up').parentElement!.parentElement!).toHaveTextContent(`${fmtUsd(1120)} · USDT · CrossEx`);
+  });
+
+  it('a margin refusal with no shortfall read shows no Can it fund?, and the card hides while the Custom quote fails', async () => {
+    const short = refusedFor(62.5, 12.25);
+    let known = false;
+    const { client } = renderCustom(rebalanceViews.ownerAccount, (usd) => {
+      const plan = short(usd);
+      return known ? plan : { ...plan, refused: { reason: 'no-margin', bp: null } };
+    });
+    await typeCustom('5000');
+    expect(await screen.findByText('Not enough margin to reopen.')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
+    known = true;
+    await act(() => client.refetchQueries());
+    expect(await screen.findByRole('region', { name: 'Can it fund?' })).toBeInTheDocument();
     server.use(http.get('/api/rebalance', ({ request }) => (new URL(request.url).searchParams.has('realizeUsd') ? HttpResponse.json({ ok: false }, { status: 500 }) : HttpResponse.json(env(rebalanceViews.ownerAccount)))));
     await act(() => client.refetchQueries());
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Enough margin' })).not.toBeInTheDocument());
-    expect(screen.getByText('Close and reopen')).toBeInTheDocument();
-    expect(screen.queryByRole('img', { name: 'Not enough margin' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull());
   });
 
   it('a Custom realize sends the amount it was priced at, not the net after cost', async () => {
@@ -375,9 +439,18 @@ describe('RealizeTab steps', () => {
     const lead = owner.realize!.clearDebt!.legs[0]!;
     expect(lead.convert?.feeUsd).toBeGreaterThan(0);
     render(owner, () => twapOf([lead], [12], 41.5));
+    stepList();
     const close = screen.getByText(new RegExp(`^${lead.base} (Long|Short) .* of `));
     const convert = screen.getAllByText(/^Convert [\d,]+ /)[0]!;
     expect(close.compareDocumentPosition(convert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps the steps folded until the trader asks, then folds them again', () => {
+    render(owner, () => twapOf([lead], [12], 41.5));
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    expect(within(stepList()).getAllByRole('listitem').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide steps' }));
+    expect(screen.queryByRole('button', { name: 'Hide steps' })).toBeNull();
   });
 
   const owner = rebalanceViews.ownerAccount;
@@ -386,8 +459,7 @@ describe('RealizeTab steps', () => {
   const withMargin = (margin: RealizeMargin | null, convert = lead.convert): RebalanceView =>
     withLegs(owner, owner.realize!.clearDebt!.legs.map((leg, i) => (i === 0 ? { ...leg, margin, convert } : leg)));
   const leadRows = (): string[] => {
-    const list = screen.getByText('Close and reopen').parentElement!.parentElement!.querySelector('ol')!;
-    return within(list)
+    return within(stepList())
       .getAllByRole('listitem')
       .map((row) => row.textContent ?? '')
       .filter((text) => text.includes(lead.base) || /Convert/.test(text))
@@ -429,7 +501,7 @@ describe('RealizeTab steps', () => {
   });
 
   const allLeadRows = (): string[] =>
-    within(screen.getByText('Close and reopen').parentElement!.parentElement!.querySelector('ol')!)
+    within(stepList())
       .getAllByRole('listitem')
       .map((row) => row.textContent ?? '')
       .filter((text) => text.includes(lead.base) || /Convert/.test(text));

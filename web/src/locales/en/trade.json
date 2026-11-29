@@ -237,7 +237,6 @@
     "adverse": "Adverse"
   },
   "closeBoros": {
-    "showSteps": "Show steps",
     "markCol": "Mark"
   },
   "twap": {
@@ -247,6 +246,7 @@
       "priceImpact": "Price impact",
       "priceImpactOne": "Price impact ({{to}})",
       "priceImpactPct": "Price impact ({{from}} → {{to}})",
+      "priceImpactOff": "{{label}} if TWAP is on",
       "priceImpactTitle": "Impact of the whole size at once, then the sum over all slices",
       "tooThin": "Book too thin to price",
       "readingBook": "Reading the order book… Turn TWAP on or off to go on.",

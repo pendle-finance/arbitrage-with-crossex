@@ -30,7 +30,7 @@ import { fmtDateShort, fmtDateUtc, fmtPct, fmtUsd, sigGrouped } from '../lib/fmt
 import { spreadName, type SpreadVenues } from '../lib/spread';
 import { SpreadName } from '../components/SpreadName';
 import { localizeServerText } from '../i18n/serverMessages';
-import { EstimateRow } from './PairTicketBits';
+import { BeforeAfter, EstimateRow, type FundShort, VenueRows } from './PairTicketBits';
 
 /** Was this leg actually sent to the venue? A not-submitted sentinel is
  * all-zero with no failure (orders.ts `notSubmitted`); a REJECTED leg has
@@ -430,20 +430,27 @@ export function LiquidationLines({
 }) {
   const { t } = useTranslation();
   const lone = loneOf(sim, singleLeg);
-  const legs: Array<[string, BorosSimulatedLeg]> = lone
-    ? [[t('pairTicket.borosBits.liquidationApr'), lone]]
-    : sim.legs.map((leg) => [t('pairTicket.borosBits.venueLiquidationApr', { venue: leg.venue }), leg]);
+  const label = t('pairTicket.borosBits.liquidationApr');
+  if (lone) {
+    return (
+      <EstimateRow
+        label={label}
+        title={t('pairTicket.borosBits.liqTitle')}
+        strong
+        value={<LiqValue leg={lone} tone="text-ink-50" warn={warn(lone)} />}
+      />
+    );
+  }
   return (
-    <>
-      {legs.map(([label, leg], i) => (
-        <div key={`${leg.marketId}-${i}`} className="flex items-baseline justify-between gap-3">
-          <span className="min-w-0 truncate text-[12px] text-ink-200" title={t('pairTicket.borosBits.liqTitle')}>
-            {label}
-          </span>
-          <LiqValue leg={leg} className="num shrink-0 text-[12.5px] font-semibold" tone="text-ink-50" warn={warn(leg)} />
-        </div>
-      ))}
-    </>
+    <VenueRows
+      label={label}
+      title={t('pairTicket.borosBits.liqTitle')}
+      rows={sim.legs.map((leg, i) => ({
+        key: `${leg.marketId}-${i}`,
+        venue: leg.venue,
+        value: <LiqValue leg={leg} className="font-semibold" tone="text-ink-50" warn={warn(leg)} />,
+      }))}
+    />
   );
 }
 
@@ -665,18 +672,36 @@ export function AvailableMarginLines({
             </HoverCard>
           </span>
           <span className="num text-[12px] text-ink-400">
-            {size(l.before)}
-            {l.after !== null && (
-              <>
-                <span className="mx-1 text-ink-600">→</span>
-                <span className={`font-semibold ${l.after < 0 ? 'text-rose-300' : 'text-ink-50'}`}>{size(l.after)}</span>
-              </>
+            {l.after !== null && l.after >= 0 ? (
+              <BeforeAfter before={size(l.before)} after={size(l.after)} tone="font-semibold text-ink-50" />
+            ) : (
+              size(l.before)
             )}{' '}
             {unit}
           </span>
         </div>
       ))}
     </>
+  );
+}
+
+export function borosFundShort(
+  sim: BorosPairSimulation,
+  funding: readonly BorosPairFunding[],
+  nameOf: (marketId: number | null) => string,
+): FundShort[] {
+  return funding.flatMap((f) =>
+    f.availableAfter !== null && f.availableAfter < 0
+      ? [
+          {
+            account: nameOf(f.marketId),
+            required: f.availableBefore - f.availableAfter,
+            available: f.availableBefore,
+            coin: sim.collateral,
+            usdPerCoin: sim.collateralPriceUsd,
+          },
+        ]
+      : [],
   );
 }
 
@@ -697,7 +722,7 @@ export function SuggestedTopUpLines({
   return (
     <>
       {funding
-        .filter((f) => f.suggestedTopUp !== null && f.suggestedTopUp > 0)
+        .filter((f) => f.suggestedTopUp !== null && f.suggestedTopUp > Math.max(0, -(f.availableAfter ?? 0)))
         .map((f) => (
           <div
             key={f.marketId ?? 'cross'}
