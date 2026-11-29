@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { BorosPairBlocker, BorosPairSimulation, BorosSimulatedLeg } from '../api/types';
-import { AvailableMarginLines, BlockerList, blockerButtonReason, LiquidationLines, liqWarnOf, PairCosts, SuggestedTopUpLines, TotalCostRow } from './BorosPairBits';
+import { AvailableMarginLines, BlockerList, borosFundShort, blockerButtonReason, LiquidationLines, liqWarnOf, PairCosts, SuggestedTopUpLines, TotalCostRow } from './BorosPairBits';
 
 const leg = (venue: string, liquidationApr: number | null, resultingSize: number): BorosSimulatedLeg =>
   ({
@@ -24,6 +24,21 @@ describe('LiquidationLines', () => {
       'Position risk is low, so there is no liquidation rate for the time being.',
     );
     expect(screen.getByText('—')).toBeInTheDocument();
+  });
+
+  it('a pair shows one Liquidation APR parent with a child row per venue', () => {
+    const sim = { legs: [leg('Gate', 0.0996, -100), leg('Hyperliquid', 0.2, 100)] } as unknown as BorosPairSimulation;
+    render(<LiquidationLines sim={sim} />);
+    expect(screen.getAllByText('Liquidation APR')).toHaveLength(1);
+    expect(screen.getByText('Gate').closest('.pl-3')!.textContent).toBe('Gate9.96%');
+    expect(screen.getByText('Hyperliquid').closest('.pl-3')!.textContent).toBe('Hyperliquid20.00%');
+  });
+
+  it('a one-leg trade shows a single Liquidation APR row', () => {
+    const sim = { legs: [leg('Gate', 0.0996, -100)] } as unknown as BorosPairSimulation;
+    render(<LiquidationLines sim={sim} />);
+    expect(screen.getByText('Liquidation APR').closest('.justify-between')!.textContent).toBe('Liquidation APR9.96%');
+    expect(document.querySelector('.pl-3')).toBeNull();
   });
 
   it('adds the suggested rate only to a leg that would liquidate closer to the mark', () => {
@@ -98,19 +113,32 @@ describe('AvailableMarginLines / SuggestedTopUpLines', () => {
     expect(screen.getByText('Suggested top-up amount').parentElement!.textContent).toMatch(/\+3\.25 ETH/);
   });
 
-  it('a short open shows the margin available now and the negative after', () => {
+  it('a short open shows the margin available now, no arrow, and no suggested top-up beside the shortfall', () => {
+    const funding = [{ ...cross, availableBefore: 0.205284, availableAfter: -0.075725 }];
     render(
-      <AvailableMarginLines
-        sim={sim}
-        funding={[{ ...cross, availableBefore: 0.205284, availableAfter: -0.075725 }]}
-        nameOf={nameOf}
-        fallback={null}
-        unit="ETH"
-      />,
+      <>
+        <AvailableMarginLines sim={sim} funding={funding} nameOf={nameOf} fallback={null} unit="ETH" />
+        <SuggestedTopUpLines sim={sim} funding={funding} nameOf={nameOf} />
+      </>,
     );
     const row = screen.getByText('Available margin').closest('.justify-between')!.textContent!;
-    expect(row).toMatch(/0\.205284\s*→\s*-0\.075725 ETH$/);
-    expect(screen.getByText('-0.075725')).toHaveClass('text-rose-300');
+    expect(row).toMatch(/0\.205284 ETH$/);
+    expect(row).not.toContain('→');
+    expect(screen.queryByText('Suggested top-up amount')).toBeNull();
+  });
+
+  it.each([
+    [0.205284, -0.075725, 2000],
+    [2400, -310.123456, 3000],
+  ])('borosFundShort names each short account with the margin it needs (%f free)', (before, after, px) => {
+    const priced = { collateral: 'ETH', collateralPriceUsd: px } as unknown as BorosPairSimulation;
+    const funding = [
+      { marketId: null, availableBefore: before, availableAfter: after, suggestedTopUp: 1 },
+      { marketId: 7, availableBefore: 1, availableAfter: 0.5, suggestedTopUp: 0 },
+    ];
+    expect(borosFundShort(priced, funding, nameOf)).toEqual([
+      { account: 'Cross', required: before - after, available: before, coin: 'ETH', usdPerCoin: px },
+    ]);
   });
 
   it('before a quote shows the free margin alone', () => {

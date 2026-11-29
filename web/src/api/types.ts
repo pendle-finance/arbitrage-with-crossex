@@ -270,6 +270,7 @@ export interface RealizeRefusal {
   reason: RealizeRefusalReason;
   bp: number | null;
   capUsd?: number;
+  margin?: { requiredUsd: number; availableUsd: number };
 }
 
 export interface RealizeEstimate {
@@ -656,6 +657,7 @@ export interface RebalanceView {
   plans: RebalancePlans;
   realize?: RealizeTab | null;
   realizeTwap?: RealizeTwapTargets | null;
+  realizeImpact?: RealizeTwapTargets | null;
   fullPlan?: FullPlan | null;
   imUsed?: ImUsedRow[];
   job: RebalanceJob | null;

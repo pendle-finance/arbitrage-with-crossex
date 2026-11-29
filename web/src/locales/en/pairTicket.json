@@ -33,6 +33,7 @@
     "slippage": "Slippage",
     "costWithMax": "{{est}} · max {{max}}",
     "slipHead": "{{name}} (Est {{est}}, Max {{max}})",
+    "slipHeadApr": "{{name}} (Est {{est}}, Max {{max}} APR)",
     "thisTradeOnly": "This trade only.",
     "changeTolerance": "Change max slippage",
     "venueMax": "venue max",
@@ -50,7 +51,7 @@
     "partialDepth": "{{venue}}: thin book — the estimate past the book is a guess",
     "bookHint": "Show or hide the live book and market-impact graph",
     "book": "Book",
-    "tradeCost": "Trade cost",
+    "tradeCost": "Total cost",
     "colLeg": "Leg",
     "colPrice": "Est. price",
     "colSlip": "Slippage",
@@ -103,7 +104,6 @@
     "unquoted": "No quote for this market. The close still goes out, within {{slip}}% of mid."
   },
   "pair": {
-    "leverage": "{{long}}x Long / {{short}}x Short",
     "sizePerLeg": "Size per leg",
     "sizeUnit": "Size unit",
     "sizePerLegAria": "Size per leg ({{unit}})",
@@ -125,7 +125,6 @@
     "estimatedRate": "Estimated rate",
     "estimatedSpread": "Est. spread after settlement fees",
     "liquidationApr": "Liquidation APR",
-    "venueLiquidationApr": "{{venue}} liquidation APR",
     "positionAfter": "Position after",
     "positionAfterHint": "Boros keeps one position per market. This is your whole position there, not just this order.",
     "marginFreed": "Margin freed",

@@ -141,21 +141,28 @@ function impactUsd(value: number): string {
   return fmtUsd(value, Math.abs(value) < 100 ? 2 : 0);
 }
 
+function slicingSaves(impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>): boolean {
+  return impact.whole === null || (impact.sliced < impact.whole && impactUsd(impact.sliced) !== impactUsd(impact.whole));
+}
+
 export function ImpactRow({
   impact,
   notionalUsd,
+  off = false,
 }: {
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>;
   notionalUsd?: number | null;
+  off?: boolean;
 }) {
   const { t } = useTranslation();
   const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
   const slicedPct = hasPct ? impactPct(impact.sliced / notionalUsd) : '';
-  const label = !hasPct
+  const onLabel = !hasPct
     ? t('trade.twap.area.priceImpact')
     : impact.whole === null
       ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
       : t('trade.twap.area.priceImpactPct', { from: impactPct(impact.whole / notionalUsd), to: slicedPct });
+  const label = off ? t('trade.twap.area.priceImpactOff', { label: onLabel }) : onLabel;
   return (
     <div className="flex items-center justify-between gap-2 text-[11px] text-ink-400">
       <HoverCard label={label} widthPx={260}>
@@ -300,6 +307,11 @@ export function TwapArea({
         </HoverCard>
         {waiting && <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>}
       </div>
+      {!on && !waiting && impact && slicingSaves(impact) && (
+        <div className="border-t border-ink-700 px-3 py-2">
+          <ImpactRow impact={impact} notionalUsd={notionalUsd} off />
+        </div>
+      )}
       {on && (
         <div className="flex flex-col gap-2.5 border-t border-ink-700 px-3 py-2.5">
           <div className="grid grid-cols-2 gap-2">

@@ -622,7 +622,7 @@ describe('ClosePopover: TWAP', () => {
     await turnOnTwap();
 
     expect(await screen.findByText('≈ 51.90 USDT')).toBeInTheDocument();
-    expect(screen.getByText('Trade cost')).toBeInTheDocument();
+    expect(screen.getByText('Total cost')).toBeInTheDocument();
     expect(screen.getByText(/Gate · rests as maker/)).toBeInTheDocument();
     expect(screen.getAllByText('150 ETH').length).toBeGreaterThan(1);
     const book = screen.getByRole('button', { name: 'Book' });

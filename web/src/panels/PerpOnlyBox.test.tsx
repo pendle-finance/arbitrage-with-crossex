@@ -423,7 +423,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
     renderPlain();
     await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
     const cost = await screen.findByRole('region', { name: 'Cost' });
-    expect(await within(cost).findByText(/Est \+0\.200%/)).toBeInTheDocument();
+    expect(await within(cost).findByText(/Est 0\.2%, Max 0\.5%/)).toBeInTheDocument();
     expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent('$400');
   });
 
@@ -482,12 +482,13 @@ describe('ClosePairForm, close perps with TWAP', () => {
     renderPlain();
     expect(await screen.findByText('≈ 93.42 USDT')).toBeInTheDocument();
     const cost = screen.getByRole('region', { name: 'Cost' });
-    expect(within(cost).getByText('Trade cost')).toBeInTheDocument();
+    expect(within(cost).getByText('Total cost')).toBeInTheDocument();
     expect(within(cost).getByText('Maker')).toBeInTheDocument();
     expect(within(cost).getByText('Rests')).toBeInTheDocument();
     expect(within(cost).getByText('41.52')).toBeInTheDocument();
     expect(within(cost).getByText('51.9')).toBeInTheDocument();
-    expect(within(await screen.findByRole('region', { name: 'After' })).getByText('Realized price PnL')).toBeInTheDocument();
+    expect(within(cost).getByText('Realized price PnL')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
     expect(screen.queryByText('Limit price')).toBeNull();
     expect(screen.queryByText('SELL')).toBeNull();

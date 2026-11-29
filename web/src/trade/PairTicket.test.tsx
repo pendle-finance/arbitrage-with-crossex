@@ -226,7 +226,7 @@ describe('PairTicket size unit', () => {
 
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '0.4');
     await waitFor(() => expect(screen.getByRole('region', { name: 'Can it fund?' })).toHaveTextContent('Margin required'), { timeout: 4000 });
-    expect(within(after()).queryByText('Size per leg')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'After' })).not.toBeInTheDocument();
 
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '004');
     await waitFor(() => expect(within(after()).getByText('Size per leg')).toBeInTheDocument(), { timeout: 4000 });
@@ -316,11 +316,14 @@ describe('PairTicket execution modes', () => {
     await waitFor(() => expect(calls.at(-1)?.[0]).toMatchObject({ leverage: 10 }), { timeout: 4000 });
     expect(calls.at(-1)?.[1]).toMatchObject({ symbol: 'OKX_FUTURE_ETH_USDT', leverage: 50 });
     // Shown, not editable.
-    expect(await screen.findByText('10x Long / 50x Short', undefined, { timeout: 4000 })).toBeInTheDocument();
+    const legRows = () => within(screen.getByRole('region', { name: 'Cost' })).getAllByRole('row').slice(1);
+    await waitFor(() => expect(legRows()[0]).toHaveTextContent(/LONG.*10x$/), { timeout: 4000 });
+    expect(legRows()[1]).toHaveTextContent(/SHORT.*50x$/);
+    expect(within(screen.getByRole('region', { name: 'Cost' })).getByRole('columnheader', { name: 'Leverage' })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/10x Long \/ 50x Short/);
     expect(screen.queryByPlaceholderText(/venue max/)).not.toBeInTheDocument();
     // Total initial margin the pair posts: 1000/10 + 1000/50 = $120.
-    expect(screen.getByText('Margin required')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText('\u2248 $120.00')).toBeInTheDocument(), { timeout: 4000 });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull(), { timeout: 4000 });
   });
 
   it('holding Execute pair in maker mode POSTs a touch-pegged maker deal (while tracking)', async () => {
@@ -1161,8 +1164,7 @@ describe('PairTicket layout C', () => {
 
   it('leverage is venue max with no control', async () => {
     await ready();
-    await waitFor(() => expect(screen.getByText('Leverage')).toBeInTheDocument(), { timeout: 4000 });
-    expect(document.body).toHaveTextContent(/Leverage\s*\d+x Long \/ \d+x Short\s*· venue max/);
+    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Leverage' })).toBeInTheDocument(), { timeout: 4000 });
     expect(screen.queryByRole('spinbutton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: /leverage/i })).toBeNull();
   });

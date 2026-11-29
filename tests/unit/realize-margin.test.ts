@@ -130,18 +130,29 @@ describe('Realize margin at slice 1, by rung', () => {
 
   it('at $50 and -0.2% free margin the 11 USDC minimum is more than the whole leg frees, so it refuses', () => {
     const { plan } = caseOf({ usd: 50, slices: 1, free: -0.1, entry: 110_000 });
-    expect(plan?.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(plan?.refused).toMatchObject({ reason: 'no-margin', bp: null });
   });
 
   it.each(RUNGS)('a $3,000-a-coin profit at -0.2%% free margin cannot fund any slice 1, so it refuses at the start ($usd)', ({ usd, slices }) => {
     const { plan } = caseOf({ usd, slices, free: -0.002 * usd });
-    expect(plan?.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(plan?.refused).toMatchObject({ reason: 'no-margin', bp: null });
+  });
+
+  it.each(RUNGS)('the refusal carries the slice 1 margin shortfall, and topping it up lets the plan run ($usd)', ({ usd, slices }) => {
+    const c = caseOf({ usd, slices, free: -0.002 * usd });
+    const margin = c.plan?.refused?.margin;
+    expect(margin?.availableUsd).toBeCloseTo(c.free, 6);
+    expect(margin?.requiredUsd ?? 0).toBeGreaterThan(margin?.availableUsd ?? 0);
+    const topUp = (margin?.requiredUsd ?? 0) - (margin?.availableUsd ?? 0) + 0.01;
+    const funded = planRealize({ ...c.input, availableMargin: c.input.availableMargin + topUp, marginBalance: (c.input.marginBalance ?? 0) + topUp, equityUsd: (c.input.equityUsd ?? 0) + topUp });
+    expect(funded?.refused?.reason).not.toBe('no-margin');
+    expect(funded?.legs[0].margin ?? null).toBeNull();
   });
 
   it.each(RUNGS.slice(1))('a losing perp in the paying wallet caps the Convert at that wallet equity and refuses ($usd)', ({ usd, slices }) => {
     const qty = Number((usd / MARK).toFixed(5));
     const { plan } = caseOf({ usd, slices, free: -0.002 * usd, entry: 110_000, equity: 0.01 * qty * 15_000 });
-    expect(plan?.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(plan?.refused).toMatchObject({ reason: 'no-margin', bp: null });
   });
 });
 
@@ -198,7 +209,7 @@ describe('Realize margin: the 103% ratio rule for a Convert, by rung', () => {
 
   it.each(RUNGS)('at an 83%% ratio no slice 1 can bring free margin back, because the debt caps the Convert, so it refuses ($usd)', ({ usd, slices }) => {
     const c = caseOf({ usd, slices, ratio: 0.83, cash: 2 * usd, entry: 110_000 });
-    expect(c.plan?.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(c.plan?.refused).toMatchObject({ reason: 'no-margin', bp: null });
     expect(c.convertOf(c.qty)).toBeGreaterThan((c.qty * c.profit) / 0.998);
   });
 
@@ -372,7 +383,7 @@ describe('Realize margin: a hedged slice 1 must fund slice 2', () => {
 
   it('at $50, a 102% ratio, 5x and 2 TWAP slices, slice 2 would need a Convert Gate refuses under 103%, so it refuses', () => {
     const c = caseOf({ usd: 50, slices: 2, ratio: 1.02, leverage: 5 });
-    expect(c.plan?.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(c.plan?.refused).toMatchObject({ reason: 'no-margin', bp: null });
     expect(c.plan?.legs[0].hedgedFirstQty).toBeUndefined();
     expect(c.convertOf(Number((c.qty / 2).toFixed(5)), false)).toBeGreaterThan(0);
   });

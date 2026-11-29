@@ -584,6 +584,29 @@ describe('BorosPairTicket', () => {
     expect(await screen.findByRole('region', { name: 'Can it fund?' })).toBeInTheDocument();
   });
 
+  it('Can it fund? hides when the trade can fund; the suggested top-up sits in After', async () => {
+    const user = userEvent.setup();
+    server.use(...handlers({ gate: { funding: [{ marketId: null, availableBefore: 5_000, availableAfter: 3_680, suggestedTopUp: 200 }] } }));
+    renderWithClient(<BorosPairTicket />);
+    await fillTicket(user);
+    const after = await screen.findByRole('region', { name: 'After' });
+    await waitFor(() => expect(after).toHaveTextContent(/Suggested top-up amount\s*\+200/));
+    expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
+  });
+
+  it('Can it fund? when short shows a red cross, the available margin now and the top-up with its account', async () => {
+    const user = userEvent.setup();
+    server.use(...handlers({ gate: { funding: [{ marketId: null, availableBefore: 1_000, availableAfter: -320, suggestedTopUp: 500 }] } }));
+    renderWithClient(<BorosPairTicket />);
+    await fillTicket(user);
+    const card = await screen.findByRole('region', { name: 'Can it fund?' });
+    await waitFor(() => expect(card).toHaveTextContent(/Top up\s*320 USDT ≈ \$320 · Cross/));
+    expect(card).toHaveTextContent(/Available margin\s*1,000 USDT/);
+    expect(card).not.toHaveTextContent('→');
+    expect(within(card).getByRole('img', { name: /./ })).toHaveClass('text-guava');
+    expect(screen.getByRole('region', { name: 'After' })).not.toHaveTextContent(/Suggested top-up/);
+  });
+
   it('blocks confirm behind the acknowledgement, and retracts it when the trade changes', async () => {
     const user = userEvent.setup();
     server.use(

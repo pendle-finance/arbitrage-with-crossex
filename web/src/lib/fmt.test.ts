@@ -10,6 +10,7 @@ import {
   fmtDateShort,
   fmtNotionalShort,
   fmtPct,
+  fmtPctTrim,
   fmtSyncAge,
   fmtTokenQty,
   fmtUsd,
@@ -150,6 +151,18 @@ describe('web additions', () => {
 
   it('fmtPct treats input as a ratio', () => {
     expect(fmtPct('0.1234')).toBe('12.34%');
+  });
+
+  it('fmtPctTrim takes a ratio like fmtPct and drops trailing zeros', () => {
+    expect(fmtPctTrim(0.01)).toBe('1%');
+    expect(fmtPctTrim(0.001)).toBe('0.1%');
+    expect(fmtPctTrim(0.0012)).toBe('0.12%');
+    expect(fmtPctTrim('0.00012345', 3)).toBe('0.012%');
+    expect(fmtPctTrim(-0.0012)).toBe('-0.12%');
+    expect(fmtPctTrim(-0.00001)).toBe('>-0.01%');
+    expect(fmtPctTrim(0.00004)).toBe('<0.01%');
+    expect(fmtPctTrim(0)).toBe('0%');
+    expect(fmtPctTrim(NaN)).toBe('—');
   });
 
   it('bps and feePct render fee fractions', () => {

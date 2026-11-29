@@ -79,6 +79,24 @@ describe('SliceJobView, one order', () => {
   });
 });
 
+describe('SliceJobView, a done Delever', () => {
+  it('shows one Hedged pair row when the perps and Boros end at the same size', () => {
+    const job = show(rebalanceViews.deleverDone);
+    const leg = job.delever!.legs[0]!;
+    expect(job.delever!.boros.every((row) => row.before === leg.before && row.before - row.closed === leg.after)).toBe(true);
+    expect(screen.getByText('Hedged pair').parentElement!.parentElement).toHaveTextContent(/^Hedged pair900(\.0+)? → 720(\.0+)? BTC each/);
+    expect(screen.queryByText('Perps')).toBeNull();
+  });
+
+  it('keeps the Perps and Boros rows when Boros closed less than the perps', () => {
+    const job = rebalanceViews.deleverDone.job!;
+    show(rebalanceViews.deleverDone, { delever: { ...job.delever!, boros: job.delever!.boros.map((row) => ({ ...row, closed: row.closed / 2 })) } });
+    expect(screen.getByText('Perps')).toBeInTheDocument();
+    expect(screen.getByText(/ YU$/)).toBeInTheDocument();
+    expect(screen.queryByText('Hedged pair')).toBeNull();
+  });
+});
+
 describe('SliceJobView, a running Realize in its slice 1 gap', () => {
   it('shows the closed part that is not reopened yet as not hedged now', () => {
     show(rebalanceViews.ownerRealizeRunning, { notHedgedQty: 0.5 });

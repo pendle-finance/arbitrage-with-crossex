@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { TriangleAlert } from 'lucide-react';
+import { ChevronDown, Info, TriangleAlert } from 'lucide-react';
 import type { EvenPlan, Pool, RebalanceBucket, RoutePlan } from '../api/types';
 import { Chip } from '../components/Chip';
 import { TokenIcon } from '../components/AssetIcon';
@@ -78,14 +78,18 @@ export function NotHedgedLine({ text }: { text: string }) {
 
 export type PlanStep = { key: string; icon: string | null; text: ReactNode; usd: number | null };
 
-export function PlanSteps({ label, rows }: { label: string; rows: PlanStep[] }) {
+export function PlanSteps({
+  rows,
+  open,
+  onToggle,
+}: {
+  rows: PlanStep[];
+  open?: boolean;
+  onToggle?: () => void;
+}) {
   if (rows.length === 0) return null;
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-3 pr-3">
-        <span className={microLabelClass}>{label}</span>
-        {rows.some((row) => row.usd !== null) && <span className={microLabelClass}>{t('accounts.moveCash.cost')}</span>}
-      </div>
+    <StepsFold open={open} onToggle={onToggle} head={rows.some((row) => row.usd !== null) ? t('accounts.moveCash.cost') : null}>
       <ol className="flex flex-col gap-1">
         {rows.map((row, index) => (
           <li key={row.key} className="flex items-center gap-3 rounded border border-ink-800 px-3 py-1.5 text-xs text-ink-100">
@@ -96,7 +100,7 @@ export function PlanSteps({ label, rows }: { label: string; rows: PlanStep[] }) 
           </li>
         ))}
       </ol>
-    </div>
+    </StepsFold>
   );
 }
 
@@ -107,28 +111,41 @@ export function stepsHoverOf(rounds: number, held: number | null): string | null
   return [HOVER.round, held === null ? HOVER.whyMoreThanOne : HOVER.whyMoreThanOneBorrow(fmtUsd(held))].join(' ');
 }
 
-const STEPS_FOLD_AT = 3;
-
-export function StepsFold({ open, onToggle, hover, rows }: { open: boolean; onToggle: () => void; hover: string | null; rows: StepRow[] }) {
+export function StepsFold({
+  open: openProp,
+  onToggle,
+  hover = null,
+  rows,
+  head,
+  children,
+}: {
+  open?: boolean;
+  onToggle?: () => void;
+  hover?: string | null;
+  rows?: StepRow[];
+  head?: ReactNode;
+  children?: ReactNode;
+}) {
   const { t } = useTranslation();
-  const folds = rows.length >= STEPS_FOLD_AT;
-  const limit = folds && !open ? 0 : null;
-  const shown = shownSteps(rows, limit).length > 0;
-  const label = t('accounts.rebalanceModal.steps');
+  const [own, setOwn] = useState(false);
+  const open = openProp ?? own;
+  const toggle = onToggle ?? (() => setOwn((v) => !v));
+  const limit = open ? null : 0;
+  const shown = rows ? shownSteps(rows, limit).length > 0 : open;
+  const right = rows ? t('accounts.rebalanceModal.time') : head;
   return (
     <div className="flex flex-col gap-1.5">
       <div className={`flex items-center justify-between gap-3 pr-3 ${microLabelClass}`}>
-        <span className="flex items-center gap-3">
-          {hover === null ? <span>{label}</span> : <Term label={label} text={hover} />}
-          {folds && (
-            <button type="button" className="btn-link text-xs" aria-expanded={open} onClick={onToggle}>
-              {open ? t('accounts.rebalanceModal.hideSteps') : t('accounts.rebalanceModal.showSteps')}
-            </button>
-          )}
+        <span className="flex items-center gap-1.5">
+          <button type="button" className="btn-link flex items-center gap-1 text-xs" aria-expanded={open} onClick={toggle}>
+            {open ? t('common.hideSteps') : t('common.showSteps')}
+            <ChevronDown size={14} aria-hidden className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+          </button>
+          {hover !== null && <Term label={<Info size={12} aria-label={hover} />} text={hover} />}
         </span>
-        {shown && <span>{t('accounts.rebalanceModal.time')}</span>}
+        {shown && right && <span>{right}</span>}
       </div>
-      {shown && <StepList rows={rows} limit={limit} />}
+      {shown && (rows ? <StepList rows={rows} limit={limit} /> : children)}
     </div>
   );
 }

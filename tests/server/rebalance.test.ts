@@ -934,6 +934,24 @@ describe('POST /api/rebalance with a close and reopen', () => {
     expect((await h.get('/api/rebalance')).json().data.realizeTwap).toBeNull();
   });
 
+  it('GET /rebalance for the Realize tab with TWAP off prices the default TWAP, so the tab shows the impact it would save', async () => {
+    mockAccount(ownerAccount());
+    const h = boot();
+
+    const res = await h.get('/api/rebalance?realizePool=HYPERLIQUID');
+
+    expect(res.statusCode, res.body).toBe(200);
+    const { realize, realizeTwap, realizeImpact } = res.json().data;
+    expect(realizeTwap).toBeNull();
+    const impact = realizeImpact.clearDebt;
+    expect(impact.plan.slices).toBeGreaterThan(1);
+    for (const exec of ['maker', 'market'] as const) {
+      expect(impact.estimates[exec].impactUsd).toBeLessThanOrEqual(realize.clearDebt.estimates[exec].impactUsd + 1e-9);
+    }
+    expect((await h.get('/api/rebalance')).json().data.realizeImpact).toBeNull();
+    expect((await h.get(TWAP_QUERY)).json().data.realizeImpact).toBeNull();
+  });
+
   it('GET /rebalance splits a two-leg realize TWAP by notional on one interval', async () => {
     mockTwoLegs();
     const h = boot();

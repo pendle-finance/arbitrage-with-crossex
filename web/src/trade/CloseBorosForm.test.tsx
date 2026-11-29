@@ -647,6 +647,10 @@ describe('CloseBorosForm — steps fold', () => {
     const toggle = await screen.findByRole('button', { name: /Show steps/ });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByText('Mark')).toBeInTheDocument();
+    const cost = screen.getByRole('region', { name: 'Cost' });
+    expect(cost).not.toContainElement(toggle);
+    expect(toggle.compareDocumentPosition(cost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(cost).toHaveTextContent(/Slippage \(Est [^,]*, Max \d+(\.\d*[1-9])?% APR\)/);
     expect(screen.queryByRole('listitem')).toBeNull();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');

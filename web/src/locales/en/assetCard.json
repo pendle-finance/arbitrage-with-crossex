@@ -116,11 +116,10 @@
     "fixedAprHint": "APR on the capital the roll ties up, after fees and exit PnL.",
     "estProfit": "Est. PnL",
     "stepClose": "Exit {{date}}",
-    "showSteps": "Show steps",
     "title": "Roll over Boros position",
     "stepOpen": "Roll into {{date}}",
     "slipClose": "Exit slippage",
-    "slipOpen": "Roll into slippage",
+    "slipOpen": "Roll slippage",
     "openOrders": "Open orders · {{date}}",
     "cancelled": "Cancelled",
     "cancelledPart": "Cancelled, also on the part kept"
@@ -159,9 +158,6 @@
     "slipTooHigh": "Slippage too high on {{venues}}"
   },
   "andSep": " and ",
-  "exitPnl": {
-    "title": "Locked rate minus fill rate, times size and time left. Per position, before fees."
-  },
   "review": {
     "slipOutOfRange": "Max slippage must be above 0 and at most {{max}}% APR.",
     "quoteFailed": "Could not price this roll.",
@@ -177,20 +173,13 @@
     "notSent": "Roll not sent",
     "retryTitle": "Press and hold to send the same roll again.",
     "days": "{{days}}d",
-    "exitPnl": "Exit PnL",
     "requiredMargin": "Margin required",
     "openFees": "Open fees",
-    "availableMargin": "Available margin",
-    "availTitleAfter": "Available margin before and after the roll. The old positions close first, so the margin they free counts.",
-    "availTitleExit": "Available margin once the old positions close, before the new ones open. The new positions need more than this, so the venue refuses the roll.",
-    "availNow": "Available now",
-    "availAfterClose": "Available after the close",
     "holdTitle": "Press and hold to close the Boros positions and reopen them at the new maturity. All or nothing.",
     "rolling": "Rolling…",
     "quoteFailedLegs": "Could not price these positions."
   },
   "replayed": "This result is from the earlier send. Nothing was sent twice.",
-  "estEarnings": "Est. profit at maturity",
   "openOnly": {
     "stepOpen": "Open {{date}}",
     "newLegs": "New positions",

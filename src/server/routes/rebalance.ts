@@ -855,10 +855,17 @@ export function rebalanceRoutes(deps: AppDeps) {
       const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
       const twapOf = (plan: RealizePlan | null) => (twapInput ? realizeTwapOf(plan, perps, books, twapInput, false).catch(() => null) : null);
       const realizeTwap = twapInput && realize ? { clearDebt: await twapOf(realize.clearDebt), all: await twapOf(realize.all), custom: await twapOf(realize.custom) } : null;
+      const impactOf = (key: 'clearDebt' | 'all' | 'custom'): Promise<RealizeTwap | null> => {
+        const span = close.exec && realize ? realize.twapDefault[key][close.exec] : undefined;
+        const input = span ? { durationSec: span.durationSec, slices: Math.max(1, Math.floor(span.durationSec / span.intervalSec)) } : TWAP_DEFAULT_INPUT;
+        return realizeTwapOf(realize?.[key] ?? null, perps, books, input, false).catch(() => null);
+      };
+      const realizeImpact =
+        !twapInput && realizePool !== undefined && realize ? { clearDebt: await impactOf('clearDebt'), all: await impactOf('all'), custom: await impactOf('custom') } : null;
       const job = jobs?.read() ?? null;
       const twapView = job && jobs && (job.kind === 'twap' || isSlicedTwap(job)) ? await twapViewFor(jobs, job) : {};
       return reply.ok(
-        { buckets, plans, realize, realizeTwap, fullPlan, imUsed, job: job ? { ...job, inTransit: await loadInTransit(job), ...twapView } : null },
+        { buckets, plans, realize, realizeTwap, realizeImpact, fullPlan, imUsed, job: job ? { ...job, inTransit: await loadInTransit(job), ...twapView } : null },
         { stale },
       );
     });
