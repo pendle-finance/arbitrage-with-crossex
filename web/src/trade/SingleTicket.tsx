@@ -317,9 +317,7 @@ export function SingleTicket() {
           input={twap.input}
           onInput={twap.setInput}
           preview={twapPreview}
-          impact={impact}
-          notionalUsd={!estimating && !preview.isPlaceholderData && p && p.estNotional > 0 ? p.estNotional : null}
-          waiting={twapWait}
+          impact={impact}          waiting={twapWait}
           coin={base ?? ''}
         />
       )}

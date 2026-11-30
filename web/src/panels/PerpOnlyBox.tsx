@@ -212,12 +212,6 @@ export function ClosePairForm({
     pnl: realized[i]?.pnl ?? null,
     earlier: realized[i]?.earlier ?? null,
   }));
-  const planQty = plan ? Number(plan.sliceQty) * (plan.slices - 1) + Number(plan.lastQty) : null;
-  const legPrices = (previews ?? []).map((p) => p.refPrice?.value ?? p.closing?.mark ?? 0);
-  const twapNotional =
-    planQty !== null && !preview.estimating && !preview.isPlaceholderData && legPrices.length === legs.length && legPrices.every((px) => px > 0)
-      ? legPrices.reduce((sum, px) => sum + planQty * px, 0)
-      : null;
   const decorate = (acts: ActionInput[]) => decorateClose(acts, previews, makerIdx, maker);
 
   return (
@@ -257,9 +251,7 @@ export function ClosePairForm({
             input={twap.input}
             onInput={twap.setInput}
             preview={actions ? (preview.data?.twap ?? null) : null}
-            impact={preview.data?.priceImpact ?? null}
-            notionalUsd={twapNotional}
-            waiting={twapWait}
+            impact={preview.data?.priceImpact ?? null}            waiting={twapWait}
             coin={base}
           />
         )}

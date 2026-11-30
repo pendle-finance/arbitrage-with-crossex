@@ -172,8 +172,6 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const twapBlocked = twap.blockedBy(activeTwap);
   const wholeOption = options.find((o) => o.whole) ?? null;
   const impactTwap = twap.on ? activeTwap : (customQuery.data?.realizeImpact?.[TWAP_TARGET[amount]] ?? null);
-  const twapNotional =
-    !pricing && active && impactTwap && impactTwap.notionalUsd > 0 ? impactTwap.notionalUsd * (exec === 'market' ? 2 : 1) : null;
   const wholeSlice = active ? sliceOf(options, shownSliceUsd, active.legs[0], true) : null;
   const impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null =
     !twapBlocked && !pricing && active && active === pricedPlan && wholeOption && impactTwap?.estimates
@@ -299,7 +297,7 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
 
       {active && (!refusal || sliceRefused) && active.legs.length > 0 && (
         <OrdersGroup value={exec} onChange={setExec} cost={orderCost} seconds={orderSec} whole={perMode(() => oneOrder)}>
-          <TwapArea on={twap.on} onToggle={twap.setOn} input={twap.input} onInput={twap.setInput} preview={activeTwap} impact={impact} notionalUsd={twapNotional} coin={twapCoin} />
+          <TwapArea on={twap.on} onToggle={twap.setOn} input={twap.input} onInput={twap.setInput} preview={activeTwap} impact={impact} coin={twapCoin} />
           {legSlices.length > 1 && (
             <div className="flex flex-col gap-1.5 px-3">
               {legSlices.map((row) => (

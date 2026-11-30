@@ -5,7 +5,7 @@ import type { PriceImpactPreview, TwapDefault, TwapPlanPreview, TwapPlanView, Tw
 import { HoverCard } from '../components/HoverCard';
 import { Switch } from '../components/Switch';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtPct, fmtUsd, qtyGrouped } from '../lib/fmt';
+import { fmtUsd, qtyGrouped } from '../lib/fmt';
 import { parseSpan, spanText } from '../lib/span';
 import { sectionHeadClass } from './FoldRow';
 import type { ExecMode } from './PairTicketBits';
@@ -117,31 +117,19 @@ export function useTwapDefault(twap: TwapInputState, value: TwapDefault | null |
   return landed && value === undefined && !twap.decided;
 }
 
-function impactPct(ratio: number): string {
-  return ratio !== 0 && fmtPct(ratio, 3) === fmtPct(0, 3) ? '<0.001%' : fmtPct(ratio, 3);
-}
-
 function impactUsd(value: number): string {
   return fmtUsd(value, Math.abs(value) < 100 ? 2 : 0);
 }
 
 export function ImpactRow({
   impact,
-  notionalUsd,
   off = false,
 }: {
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>;
-  notionalUsd?: number | null;
   off?: boolean;
 }) {
   const { t } = useTranslation();
-  const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
-  const slicedPct = hasPct ? impactPct(impact.sliced / notionalUsd) : '';
-  const label = !hasPct
-    ? t('trade.twap.area.priceImpact')
-    : impact.whole === null
-      ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
-      : t('trade.twap.area.priceImpactPct', { from: impactPct(impact.whole / notionalUsd), to: slicedPct });
+  const label = t('trade.twap.area.priceImpact');
   return (
     <div className={`ml-auto flex min-w-0 items-center gap-2 whitespace-nowrap text-[11px] text-ink-400 ${off ? 'opacity-60' : ''}`}>
       <span className="min-w-0 truncate">
@@ -200,7 +188,6 @@ export function TwapArea({
   onInput,
   preview,
   impact,
-  notionalUsd,
   coin,
   waiting = false,
 }: {
@@ -210,7 +197,6 @@ export function TwapArea({
   onInput: (input: TwapInput) => void;
   preview: TwapPlanPreview | null;
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null;
-  notionalUsd?: number | null;
   coin: string;
   waiting?: boolean;
 }) {
@@ -283,7 +269,7 @@ export function TwapArea({
         {waiting ? (
           <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>
         ) : (
-          impact && <ImpactRow impact={impact} notionalUsd={notionalUsd} off={!on} />
+          impact && <ImpactRow impact={impact} off={!on} />
         )}
       </div>
       {on && (

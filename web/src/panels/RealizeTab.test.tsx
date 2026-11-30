@@ -26,13 +26,12 @@ const planOf = (slices: number, sliceQty: string, lastQty: string): TwapPlanView
   takerAfterSec: 240,
 });
 
-function twapOf(legs: RealizeLeg[], counts: number[], totalUsd: number, notionalUsd = legs.reduce((sum, leg) => sum + leg.qty * 3200, 0)): RealizeTwap {
+function twapOf(legs: RealizeLeg[], counts: number[], totalUsd: number): RealizeTwap {
   const slices = counts.reduce((sum, n) => sum + n, 0);
   return {
     plan: planOf(slices, String(legs[0]!.qty / counts[0]!), String(legs[0]!.qty / counts[0]!)),
     refusal: null,
     price: 3200,
-    notionalUsd,
     legs: legs.map((leg, i) => ({ symbol: leg.symbol, slices: counts[i]!, plan: planOf(counts[i]!, String(leg.qty / counts[i]!), String(leg.qty / counts[i]!)) })),
     estimates: { maker: { feeUsd: totalUsd * 0.8, impactUsd: totalUsd * 0.2, totalUsd }, market: { feeUsd: totalUsd, impactUsd: totalUsd * 0.5, totalUsd: totalUsd * 1.5 } },
   };
@@ -65,6 +64,9 @@ const stepList = (): HTMLElement => {
   if (fold) fireEvent.click(fold);
   return screen.getByRole('button', { name: 'Hide steps' }).closest('div')!.parentElement!.querySelector('ol')!;
 };
+
+const twapImpactRow = (): Element | null =>
+  screen.queryAllByText(/^Price impact$/).map((el) => el.closest('div.ml-auto')).find((row) => row !== null) ?? null;
 
 const withLegs = (view: RebalanceView, legs: RealizeLeg[]): RebalanceView => ({
   ...view,
@@ -122,7 +124,7 @@ describe('RealizeTab TWAP', () => {
   });
 
   describe('price impact line', () => {
-    const impactRow = (): Element | null => screen.queryByText(/^Price impact \(/)?.closest('div.flex') ?? null;
+    const impactRow = twapImpactRow;
     const impactView = (pastBook: boolean): RebalanceView => {
       const owner = rebalanceViews.ownerAccount;
       const lead: RealizeLeg = { ...owner.realize!.clearDebt!.legs[0]!, closeImpactUsd: 15, reopenImpactUsd: 25 };
@@ -165,24 +167,17 @@ describe('RealizeTab TWAP', () => {
     expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('12');
   });
 
-  it('the impact percent divides by the notional of every walk: both legs, and twice that in Market', async () => {
+  it('the impact label is "Price impact" with no percent, for both legs and in Market', async () => {
     const owner = rebalanceViews.ownerAccount;
     const eth = owner.realize!.clearDebt!.legs[0]!;
     const btc: RealizeLeg = { ...eth, symbol: 'GATE_FUTURE_BTC_USDT', exchange: 'GATE', base: 'BTC', qty: 0.4, positionQty: 1.2 };
-    render(withLegs(owner, [eth, btc]), () => twapOf([eth, btc], [8, 4], 50, 50_000));
+    render(withLegs(owner, [eth, btc]), () => twapOf([eth, btc], [8, 4], 50));
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
-    expect(await screen.findByText(/^Price impact \(.*→ 0\.020%\)$/)).toBeInTheDocument();
+    await waitFor(() => expect(twapImpactRow()).not.toBeNull());
+    expect(twapImpactRow()).not.toHaveTextContent(/%/);
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
-    expect(await screen.findByText(/^Price impact \(.*→ 0\.025%\)$/)).toBeInTheDocument();
-  });
-
-  it('the impact label carries no percent when the plan has no notional', async () => {
-    const owner = rebalanceViews.ownerAccount;
-    const lead = owner.realize!.clearDebt!.legs[0]!;
-    render(owner, () => twapOf([lead], [12], 41.5, 0));
-    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
-    await screen.findByRole('button', { name: 'Hold to realize · TWAP 1h' });
-    expect(screen.queryByText(/%\)$/)).not.toBeInTheDocument();
+    await waitFor(() => expect(twapImpactRow()).not.toBeNull());
+    expect(twapImpactRow()).not.toHaveTextContent(/%/);
   });
 
   it('with TWAP off, shows the price impact TWAP would give from the plain plan read', async () => {
@@ -195,7 +190,7 @@ describe('RealizeTab TWAP', () => {
       http.get('/api/rebalance', () => HttpResponse.json(env({ ...owner, realizeTwap: null, realizeImpact: { clearDebt: impact, all: impact, custom: null } }))),
     );
     renderWithClient(<RealizeTab view={owner} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
-    expect((await screen.findByText(/^Price impact.*%\)$/, {}, { timeout: 3000 })).closest('div')).toHaveClass('opacity-60');
+    await waitFor(() => expect(twapImpactRow()).toHaveClass('opacity-60'), { timeout: 3000 });
     expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'false');
   });
 

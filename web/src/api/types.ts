@@ -312,7 +312,6 @@ export interface RealizeTab {
 
 export interface RealizeTwap extends TwapPlanPreview {
   price: number;
-  notionalUsd: number;
   legs: { symbol: string; slices: number; plan: TwapPlanView | null }[];
   estimates: { maker: RealizeEstimate; market: RealizeEstimate } | null;
 }

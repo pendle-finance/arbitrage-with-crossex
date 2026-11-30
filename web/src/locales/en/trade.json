@@ -244,8 +244,6 @@
     "area": {
       "title": "TWAP",
       "priceImpact": "Price impact",
-      "priceImpactOne": "Price impact ({{to}})",
-      "priceImpactPct": "Price impact ({{from}} → {{to}})",
       "priceImpactTitle": "Impact of the whole size at once, then the sum over all slices",
       "tooThin": "Book too thin to price",
       "readingBook": "Reading the order book… Turn TWAP on or off to go on.",
