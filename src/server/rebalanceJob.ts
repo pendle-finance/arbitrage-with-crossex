@@ -99,6 +99,8 @@ export interface Step {
   to: Pool;
   cashBefore?: number;
   feeQty?: number;
+  lossUsd?: number;
+  keptUsd?: number;
   sentAt?: number;
   perp?: StepPerp | null;
   nextTryAt?: number | null;
@@ -1182,6 +1184,8 @@ function parseJob(value: unknown): Job | null {
     if (step.borrowLeft === undefined) step.borrowLeft = null;
     if (step.cashBefore !== undefined && !Number.isFinite(step.cashBefore)) delete step.cashBefore;
     if (step.feeQty !== undefined && !Number.isFinite(step.feeQty)) delete step.feeQty;
+    if (step.lossUsd !== undefined && !Number.isFinite(step.lossUsd)) delete step.lossUsd;
+    if (step.keptUsd !== undefined && !Number.isFinite(step.keptUsd)) delete step.keptUsd;
     if (step.sentAt !== undefined && !Number.isFinite(step.sentAt)) delete step.sentAt;
     if (step.perp === undefined) step.perp = null;
     if (step.nextTryAt === undefined) step.nextTryAt = null;
