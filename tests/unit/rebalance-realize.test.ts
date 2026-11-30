@@ -863,6 +863,19 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     expect(sumNet(tab.custom.legs)).toBeGreaterThanOrEqual(1_900 - 0.01);
     expect(tab.twapDefault.custom.onBy).toEqual({ maker: false, market: false });
   });
+
+  it('with little free margin, the Market pick plans each slice count at the Market interval, as the dialog sends it', () => {
+    const base = realizeBookOf(20_000, 300);
+    const book = { ...base, inputs: { ...base.inputs, availableMargin: 400 } };
+    const tab = tabOf(book);
+    expect(tab?.clearDebt?.refused?.reason).toBe('no-margin');
+    const pick = tab?.twapDefault.clearDebt;
+    if (!pick) throw new Error('no pick');
+    expect(pick.onBy?.market).toBe(true);
+    const slices = slicesOf(pick.market);
+    const shown = realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'market', twapSlices: slices, twapSliceSec: pick.market.durationSec / slices }, null);
+    expect(shown?.clearDebt?.refused).toBeNull();
+  });
 });
 
 describe('realize cost per slice, the same figure as the dialog', () => {
@@ -923,14 +936,15 @@ describe('realize cost per slice, the same figure as the dialog', () => {
   });
 
   it.each(books)('the Borrow card realize cost equals the dialog default on the %s', (_, book) => {
-    const tab = tabOf(book);
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    const tab = realizeTabOf(book.buckets, book.account, inputs, null);
     const full = fullOf(book);
     if (!tab?.clearDebt?.legs.length || !full) throw new Error('no clear debt plan');
     const pick = tab.twapDefault.clearDebt;
     const slices = pick.onBy?.maker ? Math.round(pick.maker.durationSec / pick.maker.intervalSec) : null;
-    const shown = slices === null ? tab : realizeTabOf(book.buckets, book.account, { ...book.inputs, twapSlices: slices }, null);
+    const shown = slices === null ? tab : realizeTabOf(book.buckets, book.account, { ...inputs, twapSlices: slices, twapSliceSec: pick.maker.durationSec / slices }, null);
     if (!shown?.clearDebt) throw new Error('no TWAP plan');
-    const dialog = slices === null ? realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd : realizeCostOf(shown.clearDebt, 'maker', book.inputs, slices).totalUsd;
+    const dialog = slices === null ? realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd : realizeCostOf(shown.clearDebt, 'maker', inputs, slices).totalUsd;
     expect(full.realizeCostUsd).toBeCloseTo(dialog, 2);
   });
 });
