@@ -91,6 +91,21 @@ describe('SliceJobView, the running icon', () => {
   });
 });
 
+describe('SliceJobView, a Realize with TWAP off names the row by its step', () => {
+  it('shows the close and reopen of this step and its place in the run, not a slice count', () => {
+    const job = show(rebalanceViews.ownerRealizeRunning, { slice: { index: 2, count: 2, sizeUsd: 25_000, qty: 26.5 } });
+    const leg = job.realize!.legs[0]!;
+    expect(job.twap ?? null).toBeNull();
+    expect(screen.getByText(new RegExp(`^Close \\+ reopen 26\\.5 of [\\d,.]+ ${leg.base} (Long|Short) · 2 of 2$`))).toBeInTheDocument();
+    expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();
+  });
+
+  it('pauses after this step', () => {
+    show(rebalanceViews.ownerRealizeRunning, { slice: { index: 1, count: 2, sizeUsd: 25_000 } });
+    expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
+  });
+});
+
 describe('SliceJobView, a done Delever', () => {
   it('shows one Hedged pair row when the perps and Boros end at the same size', () => {
     const job = show(rebalanceViews.deleverDone);

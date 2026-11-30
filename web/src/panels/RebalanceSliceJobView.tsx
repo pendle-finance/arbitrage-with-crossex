@@ -23,10 +23,12 @@ const FOLLOW_MISSES_RED = 3;
 
 const sk = (key: string, values?: Record<string, string | number>): string => t(`accounts.sliceRun.${key}` as 'accounts.sliceRun.done', values);
 const dk = (key: string, values?: Record<string, string | number>): string => t(`accounts.deleverTab.${key}` as 'accounts.deleverTab.pair', values);
+const byStep = (job: RebalanceJob): boolean => job.kind === 'realize' && !job.twap;
 function sliceStateLabel(job: RebalanceJob): string {
   const slice = { i: num(job.slice?.index ?? 1, 0), n: num(Math.max(1, job.slice?.count ?? 1), 0) };
-  if (job.status === 'halted' && job.paused === true) return sk('paused', slice);
-  return job.pauseRequested ? sk('pausing', slice) : sk('slice', slice);
+  const step = byStep(job);
+  if (job.status === 'halted' && job.paused === true) return sk(step ? 'pausedStep' : 'paused', slice);
+  return job.pauseRequested ? sk(step ? 'pausingStep' : 'pausing', slice) : sk('slice', slice);
 }
 const pctText = (ratio: number): string => num(ratio * 100, 1);
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
@@ -110,7 +112,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const realCost = job.totalCostUsd ?? null;
   const estCost = job.estimate?.totalUsd ?? job.costUsd ?? 0;
   const cashCoin = poolCoin(legs[0]?.pool ?? 'HYPERLIQUID');
-  const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost ?? job.feeSoFarUsd ?? 0);
+  const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost === null ? (job.feeSoFarUsd ?? 0) : realCost - (job.priceCostUsd ?? 0));
   const [perpA, perpB] = perpSizes;
   const perpsRow = {
     label: sk('perpsRow'),
@@ -238,6 +240,14 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const imAccount = (job.imUsedNow ?? job.imUsedStart)?.[0]?.account;
   const imNow = imOf(job.imUsedNow ?? job.imUsedStart, imAccount);
   const imEnd = imOf(job.imUsedEnd, imAccount);
+  const stepLabel =
+    byStep(job) && leg
+      ? sk('stepRow', {
+          step: t('accounts.rebalanceRealize.closeRow', { part: sizeText(job.slice?.qty ?? leg.qty), total: sizeText(leg.positionQty), base: leg.base, side: t(leg.side === 'LONG' ? 'common.long' : 'common.short') }),
+          i: num(index, 0),
+          n: num(count, 0),
+        })
+      : t('trade.twap.run.slice', { i: num(index, 0), n: num(count, 0) });
   const factRows: RunProps['rows'] = delever
     ? [
         {
@@ -251,7 +261,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         feeRow,
       ]
     : [
-        { label: t('trade.twap.run.slice', { i: num(index, 0), n: num(count, 0) }), value: sk('left', { time: fmtAbout((count - index + 1) * (twap ? twap.intervalSec : (job.exec ?? 'maker') === 'maker' && job.maker?.takerAfterSec ? job.maker.takerAfterSec : SLICE_SECONDS[job.exec ?? 'maker'])) }) },
+        { label: stepLabel, value: sk('left', { time: fmtAbout((count - index + 1) * (twap ? twap.intervalSec : (job.exec ?? 'maker') === 'maker' && job.maker?.takerAfterSec ? job.maker.takerAfterSec : SLICE_SECONDS[job.exec ?? 'maker'])) }) },
         { label: sk('realizedLabel'), value: sk('realizedOf', { x: num(realized, 0), y: num(job.amount, 0), coin: cashCoin }) },
         { label: t('trade.twap.run.notHedged'), value: `${sizeText(open)} ${coin} (${usdOf(open)})` },
         feeRow,
@@ -282,11 +292,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       acts: missed ? (
         fixHolds(false)
       ) : job.pauseRequested ? (
-        <p className="num text-xs text-ink-300">{sk('pausing', { i: num(index, 0), n: num(count, 0) })}</p>
+        <p className="num text-xs text-ink-300">{sk(byStep(job) ? 'pausingStep' : 'pausing', { i: num(index, 0), n: num(count, 0) })}</p>
       ) : count > 1 ? (
         <>
           <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => pause.mutate(job.id)}>
-            {sk('holdPause')}
+            {sk(byStep(job) ? 'holdPauseStep' : 'holdPause')}
           </button>
           {pause.error instanceof Error && <Line tone="text-guava">{localizeServerText(pause.error.message)}</Line>}
         </>

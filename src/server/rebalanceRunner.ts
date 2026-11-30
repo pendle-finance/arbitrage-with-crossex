@@ -723,18 +723,26 @@ function settleGap(job: Job, gap: number, done: number, lot: number): boolean {
   return true;
 }
 
-async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: number): Promise<void> {
+async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: number, midSymbol = pair.a.contract): Promise<void> {
   const engine = engineOf(deps);
   const fees = await engine.readFees([pair.id]).catch(() => ({}) as Record<string, number>);
   const fee = Number.isFinite(fees[pair.id]) ? Math.abs(fees[pair.id]) : 0;
   const filled = filledOf(engine.store, pair);
-  const worse = (leg: 'A' | 'B', side: 'BUY' | 'SELL', qty: number): number => {
-    const avg = positiveOf(engine.store.avgFillPrice(pair.id, leg) ?? '');
-    if (!(avg > 0) || !(mid > 0)) return 0;
-    return qty * Math.max(0, side === 'BUY' ? avg - mid : mid - avg);
+  const refOf = (symbol: string): number => {
+    if (job.kind !== 'realize' || symbol !== midSymbol) return mid;
+    const refs = (job.costMids ??= {});
+    if (!((refs[symbol] ?? 0) > 0) && mid > 0) refs[symbol] = mid;
+    return refs[symbol] ?? mid;
   };
-  const impact = worse('A', pair.a.side, filled.a) + (pair.b ? worse('B', pair.b.side, filled.b) : 0);
+  const moved = (leg: 'A' | 'B', side: 'BUY' | 'SELL', symbol: string, qty: number): number => {
+    const avg = positiveOf(engine.store.avgFillPrice(pair.id, leg) ?? '');
+    const ref = refOf(symbol);
+    if (!(avg > 0) || !(ref > 0)) return 0;
+    return qty * (side === 'BUY' ? avg - ref : ref - avg);
+  };
+  const impact = moved('A', pair.a.side, pair.a.contract, filled.a) + (pair.b ? moved('B', pair.b.side, pair.b.contract, filled.b) : 0);
   job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + fee);
+  job.priceCostUsd = (job.priceCostUsd ?? 0) + impact;
   job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + fee + impact);
 }
 
@@ -750,7 +758,7 @@ export async function creditGapChild(deps: RunnerDeps, job: Job): Promise<void> 
     step.qty = addQty(step.qty ?? 0, done);
     const leg = legFor(job, step);
     if (leg && (ended.a.contract !== step.follow.symbol || ended.a.side !== step.follow.side)) leg.shrunkQty = addQty(leg.shrunkQty ?? 0, done);
-    await chargeChildCost(deps, job, ended, mid);
+    await chargeChildCost(deps, job, ended, mid, step.follow.symbol);
     job.tagCount += 1;
   }
   if (job.status === 'halted' && job.tagCount > credits) markOpenGap(store, job);
