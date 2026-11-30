@@ -79,8 +79,19 @@ describe('RecoveryBanner, a run with TWAP off', () => {
   });
 
   it('a running Delever names the pair close and its place', async () => {
-    renderTwap(rebalanceViews.deleverRunning.job!);
-    expect((await screen.findByRole('alert')).textContent).toMatch(/^Delever · .+/);
+    const job = rebalanceViews.deleverRunning.job!;
+    expect(job.legs).toBeUndefined();
+    renderTwap(job);
+    const base = job.delever!.legs[0].base;
+    expect((await screen.findByRole('alert')).textContent).toMatch(new RegExp(`^Delever · ${base} pair close( · \\d+ of \\d+)?View$`));
+  });
+
+  it('a running Move cash hides its own gap reopen deal', async () => {
+    const job = rebalanceViews.accountARunning.job!;
+    const child = makeDealView();
+    renderTwap(job, [{ ...child, pair: { ...child.pair, id: `${job.id}-g0` } }]);
+    await screen.findByRole('alert');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
   it('a done Move cash shows no strip', async () => {

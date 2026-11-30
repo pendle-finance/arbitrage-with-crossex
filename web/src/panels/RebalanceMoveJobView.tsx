@@ -89,7 +89,7 @@ export function MoveJobView(props: JobViewProps) {
             },
           ]}
         />
-        <ProgressBar ratio={total > 0 ? elapsed / 1000 / total : 0} tone="running" />
+        <ProgressBar ratio={total > 0 ? 1 - left / total : 0} tone="running" />
         <p className="text-xs text-ink-400">{t('accounts.rebalanceModal.waitsLine')}</p>
         {fold}
       </>
