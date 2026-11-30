@@ -93,10 +93,10 @@ describe('RealizeTab TWAP', () => {
     expect(sent[0]!.realizeShown).toEqual(owner.realize!.clearDebt!.legs.map((leg) => ({ symbol: leg.symbol, at: leg.margin?.at ?? null, firstQty: leg.margin?.firstQty ?? null })));
   });
 
-  it('the plan is asked again with the order setting and taker-after, and again when the trader picks Market', async () => {
+  it('the plan is asked again with the order setting and no taker-after until the trader picks one, and again when the trader picks Market', async () => {
     const owner = rebalanceViews.ownerAccount;
     const { asked } = render(owner, () => twapOf([owner.realize!.clearDebt!.legs[0]!], [12], 41.5));
-    await waitFor(() => expect(asked.some((q) => q.get('realizeExec') === 'maker' && Number(q.get('realizeTakerAfterSec')) > 0)).toBe(true));
+    await waitFor(() => expect(asked.some((q) => q.get('realizeExec') === 'maker' && !q.has('realizeTakerAfterSec'))).toBe(true));
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
     await waitFor(() => expect(asked.some((q) => q.get('realizeExec') === 'market' && !q.has('realizeTakerAfterSec'))).toBe(true));
   });
@@ -114,7 +114,7 @@ describe('RealizeTab TWAP', () => {
     const { sent } = render(owner, () => twapOf([lead], [12], 41.5));
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
-    expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('12m');
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('12m'));
     const hold = await screen.findByRole('button', { name: 'Hold to realize · TWAP 1h' });
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);

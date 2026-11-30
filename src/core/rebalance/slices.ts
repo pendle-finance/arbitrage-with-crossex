@@ -155,11 +155,39 @@ export function twapSliceQty(leftQty: number, k: number, slices: number, lot: st
   const stepSize = Number(step);
   const leftLots = lotsOf(Math.max(0, leftQty), stepSize, step);
   const lots = k >= slices ? leftLots : Math.max(1, Math.floor(leftLots / (slices - k + 1)));
-  const asked = Number((lots * stepSize).toFixed(decimalsOf(step)));
-  return sliceQtys(leftQty, Math.min(asked, capQty), minQty, step, capQty)[0] ?? 0;
+  const decimals = decimalsOf(step);
+  const asked = Number((lots * stepSize).toFixed(decimals));
+  if (!Number.isFinite(leftQty)) return sliceQtys(leftQty, Math.min(asked, capQty), minQty, step, capQty)[0] ?? 0;
+  if (leftLots <= 0) return 0;
+  const minLots = minQty > 0 ? Math.round(Number(roundToStep(minQty, step, 'up')) / stepSize) : 0;
+  const capLots = Number.isFinite(capQty) && capQty > 0 ? lotsOf(capQty, stepSize, step) : Infinity;
+  const sliceQty = Math.min(asked, capQty);
+  const askedLots = sliceQty > 0 ? lotsOf(sliceQty, stepSize, step) : leftLots;
+  const sliceLots = Math.min(leftLots, Math.max(1, minLots, askedLots));
+  const full = Math.floor(leftLots / sliceLots);
+  if (full > MAX_ARRAY_LENGTH) return sliceQtys(leftQty, sliceQty, minQty, step, capQty)[0] ?? 0;
+  const rest = leftLots - full * sliceLots;
+  let first = sliceLots;
+  if (full === 1 && rest > 0 && rest < minLots && sliceLots + rest > capLots && sliceLots + rest - minLots >= minLots) first = sliceLots + rest - minLots;
+  else if (full === 1 && rest > 0 && rest < minLots) first = sliceLots + rest;
+  return Number((first * stepSize).toFixed(decimals));
 }
 
+const TWAP_MEMO_SIZE = 2_000;
+const MAX_ARRAY_LENGTH = 2 ** 32 - 1;
+const twapMemo = new Map<string, number[]>();
+
 export function twapQtysFor(totalQty: number, slices: number, lot: string, minQty: number, capQty: number): number[] {
+  const key = `${totalQty}|${slices}|${lot}|${minQty}|${capQty}`;
+  const known = twapMemo.get(key);
+  if (known) return [...known];
+  const qtys = twapQtysOf(totalQty, slices, lot, minQty, capQty);
+  if (twapMemo.size >= TWAP_MEMO_SIZE) twapMemo.delete(twapMemo.keys().next().value as string);
+  twapMemo.set(key, qtys);
+  return [...qtys];
+}
+
+function twapQtysOf(totalQty: number, slices: number, lot: string, minQty: number, capQty: number): number[] {
   const step = Number(lot) > 0 ? lot : DEFAULT_STEP;
   const stepSize = Number(step);
   const decimals = decimalsOf(step);
