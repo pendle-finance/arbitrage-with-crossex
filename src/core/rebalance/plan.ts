@@ -2,7 +2,7 @@ import { type NormalizedBook, parseBinanceBook, touchOf } from '../estimate/book
 import type { VenueFeeRow } from '../estimate/fees';
 import { walkBook } from '../estimate/fill';
 import { floorDecimalString, floorToStep, roundToStep } from '../numbers';
-import { splitSlices } from '../twap';
+import { splitSlices, TWAP_LIMITS } from '../twap';
 import {
   borrowImRateOf,
   convertMinOf,
@@ -27,6 +27,7 @@ import {
   USDT_CONVERT_MIN,
 } from './realize';
 import {
+  impactOf,
   needsTwap,
   oneOrderUsdOf,
   type SliceOption,
@@ -1307,11 +1308,12 @@ export interface ImUsedRow {
   pct: number;
 }
 
-export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: PlanInputs): FullPlan | null {
+export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, search?: TwapSearch): FullPlan | null {
   if (!hasChargedBorrow(buckets)) return null;
   const plain: PlanInputs = { ...oneOrderOf(inputs), realizeExec: 'maker' };
-  const runs = clearsMostOf(debtRunsOf(buckets, account, plain).map(({ slices, moves }) => ({ slices, moves, plan: moves.realize })));
-  const best = bestRunOf(runs, 'maker', plain, interestPerHourOf(buckets), true);
+  const scoring: Scoring = { exec: 'maker', inputs: plain, interestPerHourUsd: interestPerHourOf(buckets), hasTarget: true };
+  const runs = clearsMostOf(debtRunsOf(buckets, account, plain, (moves) => moves.realize, scoring, { search, key: 'full', sig: '' }));
+  const best = bestRunOf(runs, scoring);
   const chosen = runs.find((run) => run === best) ?? runs[0];
   const plan = chosen.moves;
   if (plan.balanced) return null;
@@ -1359,13 +1361,44 @@ export function realizeTwapNeedOf(plan: RealizePlan | null, books: PlanInputs['b
   return { on, slices: legs.reduce((total, orders) => total + Math.max(...orders.map(twapSlicesOf)), 0) };
 }
 
-const REALIZE_SLICE_SIZES_USD = [25_000, 50_000, 100_000, 250_000];
-
 interface TwapRun {
   slices: number | null;
   plan: RealizePlan | null;
   reached: boolean;
 }
+
+export interface TwapSearch {
+  memo: Map<string, TwapWarm>;
+  frozen: boolean;
+}
+
+interface TwapWarm {
+  sig: string;
+  sizeUsd: number;
+  slices: number;
+}
+
+interface Scoring {
+  exec: RealizeExec;
+  inputs: PlanInputs;
+  interestPerHourUsd: number;
+  hasTarget: boolean;
+}
+
+interface SearchAt {
+  search?: TwapSearch;
+  key: string;
+  sig: string;
+}
+
+type SliceKey = readonly [number, number];
+
+const REFUSED_KEY: SliceKey = [Infinity, Infinity];
+const REACH_TOLERANCE_USD = 1;
+const WARM_MOVE = 0.05;
+const COLD_MOVE = 0.25;
+const NO_ROUTE_USD = 1e12;
+const GOLDEN = (Math.sqrt(5) - 1) / 2;
 
 const oneOrderOf = (inputs: PlanInputs): PlanInputs => ({ ...inputs, twapSlices: undefined, twapSliceSec: undefined });
 
@@ -1377,36 +1410,149 @@ const slicedInputsOf = (inputs: PlanInputs, slices: number): PlanInputs => ({
 
 const interestPerHourOf = (buckets: Bucket[]): number => sum(buckets.filter(isPoolBucket).map((bucket) => bucket.interestPerDayUsd)) / 24;
 
-function realizeSliceCountsOf(plan: RealizePlan | null, inputs: PlanInputs): number[] {
-  const legs = (plan?.legs ?? []).flatMap((leg) => {
-    const { mark, maxUsd } = legMarketOf(leg, inputs);
-    const usd = leg.qty * mark;
-    return usd > 0 ? [{ usd, capUsd: maxUsd > 0 ? maxUsd : Infinity }] : [];
+function bookFitOf(book: NormalizedBook | null, side: 'BUY' | 'SELL', mid: number, qty: number): number {
+  if (!book || !(mid > 0) || !(qty > 0)) return 1;
+  const ways: ('BUY' | 'SELL')[] = [side, side === 'BUY' ? 'SELL' : 'BUY'];
+  const fits = (count: number): boolean =>
+    ways.every((way) => {
+      const impact = impactOf(book, way, mid, qty / count);
+      return impact !== null && !impact.pastBook;
+    });
+  if (fits(1)) return 1;
+  let lo = 1;
+  let hi: number = TWAP_LIMITS.maxSlices;
+  if (!fits(hi)) return hi;
+  while (hi - lo > 1) {
+    const half = Math.floor((lo + hi) / 2);
+    if (fits(half)) hi = half;
+    else lo = half;
+  }
+  return hi;
+}
+
+function sliceFloorOf(plan: RealizePlan, inputs: PlanInputs): number {
+  const markets = plan.legs.map((leg) => legMarketOf(leg, inputs));
+  const needs = plan.legs.map((leg, index) => {
+    const { book, side, mid, mark, maxUsd } = markets[index];
+    const capCount = maxUsd > 0 && Number.isFinite(maxUsd) ? Math.ceil((leg.qty * mark) / maxUsd - 1e-9) : 1;
+    return Math.max(capCount, bookFitOf(book, side, mid, leg.qty));
   });
-  if (legs.length === 0) return [];
-  const sizes = [...REALIZE_SLICE_SIZES_USD, ...legs.map((leg) => leg.capUsd).filter(Number.isFinite)];
-  const counts = sizes.map((sizeUsd) =>
-    twapCountOf(Math.max(legs.length, sum(legs.map((leg) => Math.ceil(leg.usd / Math.min(sizeUsd, leg.capUsd) - 1e-9))))),
-  );
-  const need = realizeTwapNeedOf(plan, inputs.books);
-  if (need.on) counts.push(twapCountOf(need.slices));
-  return [...new Set(counts)].sort((a, b) => a - b);
+  for (let slices = Math.max(TWAP_LIMITS.minSlices, ...needs); slices < TWAP_LIMITS.maxSlices; slices += 1) {
+    if (legCountsOf(plan, markets, slices).every((count, index) => count >= needs[index])) return slices;
+  }
+  return TWAP_LIMITS.maxSlices;
+}
+
+const below = (a: SliceKey, b: SliceKey): boolean => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+
+function sliceCountsOf(floor: number, keyAt: (slices: number) => SliceKey, warm: { slices: number; reach: number } | null): { counts: number[]; best: number } {
+  const keys = new Map<number, SliceKey>();
+  const keyOf = (slices: number): SliceKey => {
+    const known = keys.get(slices);
+    if (known) return known;
+    const key = keyAt(slices);
+    keys.set(slices, key);
+    return key;
+  };
+  const visit = (from: number, to: number): void => {
+    for (let slices = Math.max(floor, from); slices <= Math.min(TWAP_LIMITS.maxSlices, to); slices += 1) keyOf(slices);
+  };
+  const bestOf = (): number => [...keys.entries()].reduce((pick, entry) => (below(entry[1], pick[1]) || (!below(pick[1], entry[1]) && entry[0] < pick[0]) ? entry : pick))[0];
+  visit(floor, floor + 2);
+  if (warm !== null) {
+    visit(warm.slices - warm.reach, warm.slices + warm.reach);
+    const best = bestOf();
+    if (best === warm.slices || best <= floor + 1) return { counts: [...keys.keys()], best };
+  }
+  let lo = floor;
+  let hi: number = TWAP_LIMITS.maxSlices;
+  let left = Math.round(hi - GOLDEN * (hi - lo));
+  let right = Math.round(lo + GOLDEN * (hi - lo));
+  while (hi - lo > 3) {
+    if (left >= right) {
+      left = lo + 1;
+      right = hi - 1;
+    }
+    const a = keyOf(left);
+    const b = keyOf(right);
+    if ((a[1] === Infinity && b[1] === Infinity) || below(b, a)) {
+      lo = left;
+      left = right;
+      right = Math.round(lo + GOLDEN * (hi - lo));
+    } else {
+      hi = right;
+      right = left;
+      left = Math.round(hi - GOLDEN * (hi - lo));
+    }
+  }
+  visit(lo, hi);
+  const best = bestOf();
+  visit(best - 2, best + 2);
+  return { counts: [...keys.keys()], best: bestOf() };
+}
+
+function searchRunsOf<T extends { slices: number | null; plan: RealizePlan | null }>(
+  off: T,
+  runAt: (slices: number) => T,
+  shortfallOf: (run: T) => number,
+  scoring: Scoring,
+  at: SearchAt,
+): T[] {
+  const plan = off.plan;
+  if (!plan || plan.legs.length === 0) return [off];
+  const memo = at.search?.memo;
+  const warm = memo?.get(at.key);
+  const floor = sliceFloorOf(plan, scoring.inputs);
+  if (at.search?.frozen && warm) return [off, runAt(Math.max(floor, warm.slices))];
+  const sizeUsd = sum(plan.legs.map((leg) => leg.qty * legMarketOf(leg, scoring.inputs).mark));
+  const moved = warm ? Math.abs(sizeUsd - warm.sizeUsd) : Infinity;
+  const near = warm && moved <= COLD_MOVE * warm.sizeUsd ? { slices: warm.slices, reach: warm.sig === at.sig && moved <= WARM_MOVE * warm.sizeUsd ? 1 : 2 } : null;
+  const runs = new Map<number, T>();
+  const runOf = (slices: number): T => {
+    const known = runs.get(slices);
+    if (known) return known;
+    const run = runAt(slices);
+    runs.set(slices, run);
+    return run;
+  };
+  const keyAt = (slices: number): SliceKey => {
+    const run = runOf(slices);
+    return run.plan && isUsable(run.plan) ? [Math.round(shortfallOf(run) / REACH_TOLERANCE_USD), scoreOf(run.plan, slices, scoring).score] : REFUSED_KEY;
+  };
+  const found = sliceCountsOf(floor, keyAt, near);
+  memo?.set(at.key, { sig: at.sig, sizeUsd, slices: found.best });
+  return [off, ...found.counts.map(runOf)];
 }
 
 const isUsable = (plan: RealizePlan | null): boolean => plan !== null && plan.refused === null && plan.legs.length > 0;
 
+const runnableOf = (moves: EvenPlan): boolean => (moves.routes[moves.recommended ?? 'convert'] ?? moves.routes.convert)?.available === true;
+
 function clearsMostOf<T extends { moves: EvenPlan; plan: RealizePlan | null }>(runs: T[]): (T & { reached: boolean })[] {
-  const runnable = runs.map((run) => (run.moves.routes[run.moves.recommended ?? 'convert'] ?? run.moves.routes.convert)?.available === true);
+  const runnable = runs.map((run) => runnableOf(run.moves));
   const anyRunnable = runs.some((run, index) => runnable[index] && isUsable(run.plan));
   const left = runs.map((run, index) => (runnable[index] || !anyRunnable ? leftoverOf(run.moves) : Infinity));
   const least = Math.min(...runs.flatMap((run, index) => (isUsable(run.plan) ? [left[index]] : [])));
-  return runs.map((run, index) => ({ ...run, reached: left[index] <= least + REPAY_DUST_USDC }));
+  const tolerance = least <= REPAY_DUST_USDC ? REPAY_DUST_USDC : REACH_TOLERANCE_USD;
+  return runs.map((run, index) => ({ ...run, reached: left[index] <= least + tolerance }));
 }
 
-function debtRunsOf(buckets: Bucket[], account: AccountLike, plain: PlanInputs): { slices: number | null; moves: EvenPlan }[] {
-  const off = planMoves(buckets, account, plain, REPAY_GOAL);
-  const sliced = realizeSliceCountsOf(off.realize, plain).map((slices) => ({ slices, moves: planMoves(buckets, account, slicedInputsOf(plain, slices), REPAY_GOAL) }));
-  return [{ slices: null, moves: off }, ...sliced];
+function debtRunsOf(
+  buckets: Bucket[],
+  account: AccountLike,
+  plain: PlanInputs,
+  planOf: (moves: EvenPlan) => RealizePlan | null,
+  scoring: Scoring,
+  at: SearchAt,
+  offMoves: EvenPlan = planMoves(buckets, account, plain, REPAY_GOAL),
+): { slices: number | null; moves: EvenPlan; plan: RealizePlan | null }[] {
+  const runAt = (slices: number): { slices: number | null; moves: EvenPlan; plan: RealizePlan | null } => {
+    const moves = planMoves(buckets, account, slicedInputsOf(plain, slices), REPAY_GOAL);
+    return { slices, moves, plan: planOf(moves) };
+  };
+  const shortfallOf = (run: { moves: EvenPlan }): number => leftoverOf(run.moves) + (runnableOf(run.moves) ? 0 : NO_ROUTE_USD);
+  const off: { slices: number | null; moves: EvenPlan; plan: RealizePlan | null } = { slices: null, moves: offMoves, plan: planOf(offMoves) };
+  return searchRunsOf(off, runAt, shortfallOf, scoring, at);
 }
 
 function legCountsOf(plan: RealizePlan, markets: { mark: number }[], slices: number): number[] {
@@ -1436,15 +1582,28 @@ function runSecOf(plan: RealizePlan, inputs: PlanInputs, slices: number, exec: R
   return joined * Math.floor(twapRunSecOf(count, exec) / count);
 }
 
-function bestRunOf<T extends TwapRun>(runs: T[], exec: RealizeExec, inputs: PlanInputs, interestPerHourUsd: number, hasTarget: boolean): T | null {
+const scores = new WeakMap<RealizePlan, { scoring: Scoring; slices: number | null; netUsd: number; score: number }>();
+
+function scoreOf(plan: RealizePlan, slices: number | null, scoring: Scoring): { netUsd: number; score: number } {
+  const known = scores.get(plan);
+  if (known && known.scoring === scoring && known.slices === slices) return known;
+  const { exec, inputs, interestPerHourUsd, hasTarget } = scoring;
+  const seconds = slices === null ? 0 : runSecOf(plan, inputs, slices, exec);
+  const waitUsd = timeCostUsd(seconds) + (interestPerHourUsd * seconds) / 3600;
+  const costUsd = realizeCostOf(plan, exec, inputs, slices).totalUsd;
+  const netUsd = sum(plan.legs.map((leg) => leg.realizedUsd)) - costUsd;
+  const score = { scoring, slices, netUsd, score: hasTarget ? costUsd + waitUsd : waitUsd - netUsd };
+  scores.set(plan, score);
+  return score;
+}
+
+function bestRunOf<T extends TwapRun>(runs: T[], scoring: Scoring): T | null {
+  const hasTarget = scoring.hasTarget;
   const scored = runs.flatMap((run) => {
     const plan = run.plan;
     if (!plan || !isUsable(plan)) return [];
-    const seconds = run.slices === null ? 0 : runSecOf(plan, inputs, run.slices, exec);
-    const waitUsd = timeCostUsd(seconds) + (interestPerHourUsd * seconds) / 3600;
-    const costUsd = realizeCostOf(plan, exec, inputs, run.slices).totalUsd;
-    const netUsd = sum(plan.legs.map((leg) => leg.realizedUsd)) - costUsd;
-    return [{ run, cents: Math.round(netUsd * 100), score: hasTarget ? costUsd + waitUsd : waitUsd - netUsd }];
+    const { netUsd, score } = scoreOf(plan, run.slices, scoring);
+    return [{ run, cents: Math.round(netUsd * 100), score }];
   });
   const reached = hasTarget ? scored.filter(({ run }) => run.reached) : scored;
   const byNet = hasTarget && reached.length === 0;
@@ -1454,14 +1613,17 @@ function bestRunOf<T extends TwapRun>(runs: T[], exec: RealizeExec, inputs: Plan
   return ranked[0]?.run ?? null;
 }
 
-function realizeTwapPickOf(runsBy: Record<RealizeExec, TwapRun[]>, inputs: PlanInputs, interestPerHourUsd: number, hasTarget: boolean): TwapDefault {
-  const offOf = (exec: RealizeExec): RealizePlan | null => runsBy[exec].find((run) => run.slices === null)?.plan ?? null;
+function realizeTwapPickOf(runsBy: Record<RealizeExec, TwapRun[]>, scoringOf: (exec: RealizeExec) => Scoring): TwapDefault {
   const pick = (exec: RealizeExec) => {
     const runs = runsBy[exec];
-    const off = offOf(exec);
-    const best = bestRunOf(runs, exec, inputs, interestPerHourUsd, hasTarget);
-    const sliced = bestRunOf(runs.filter((run) => run.slices !== null), exec, inputs, interestPerHourUsd, hasTarget);
-    return { on: best ? best.slices !== null : off?.refused?.reason === 'past-book', slices: sliced?.slices ?? realizeTwapNeedOf(off, inputs.books).slices };
+    const scoring = scoringOf(exec);
+    const off = runs.find((run) => run.slices === null)?.plan ?? null;
+    const best = bestRunOf(runs, scoring);
+    const sliced = bestRunOf(
+      runs.filter((run) => run.slices !== null),
+      scoring,
+    );
+    return { on: best ? best.slices !== null : off?.refused?.reason === 'past-book', slices: sliced?.slices ?? realizeTwapNeedOf(off, scoring.inputs.books).slices };
   };
   const maker = pick('maker');
   const market = pick('market');
@@ -1495,13 +1657,14 @@ export function realizeTabOf(
   inputs: PlanInputs,
   customUsd: number | null,
   pickedPool?: Pool,
+  search?: TwapSearch,
 ): RealizeTab | null {
   const plain = oneOrderOf(inputs);
   const twapIn = inputs.twapSlices !== undefined;
   const shownExec = plain.realizeExec;
   const asExec = (exec: RealizeExec): PlanInputs => (exec === shownExec ? plain : { ...plain, realizeExec: exec });
-  const debt = hasChargedBorrow(buckets) ? debtRunsOf(buckets, account, plain) : [];
-  const folded = twapIn ? (debt.length > 0 ? planMoves(buckets, account, inputs, REPAY_GOAL).realize : null) : (debt[0]?.moves.realize ?? null);
+  const debtOff = hasChargedBorrow(buckets) ? planMoves(buckets, account, plain, REPAY_GOAL) : null;
+  const folded = twapIn ? (debtOff ? planMoves(buckets, account, inputs, REPAY_GOAL).realize : null) : (debtOff?.realize ?? null);
   const pools = profitPoolsOf(buckets, inputs.perps ?? [], folded);
   const pool = pickedPool !== undefined && pools.includes(pickedPool) ? pickedPool : pools[0];
   if (pool === undefined) return null;
@@ -1521,22 +1684,37 @@ export function realizeTabOf(
     const legs = (plan?.legs ?? []).filter((leg) => leg.pool === pool);
     return plan && (legs.length > 0 || plan.refused !== null) ? { ...plan, ...realizePlanOf(legs, plan.refused) } : null;
   };
+  const scoringBy = (hasTarget: boolean): Record<RealizeExec, Scoring> => ({
+    maker: { exec: 'maker', inputs: plain, interestPerHourUsd: interest, hasTarget },
+    market: { exec: 'market', inputs: plain, interestPerHourUsd: interest, hasTarget },
+  });
+  const targeted = scoringBy(true);
+  const untargeted = scoringBy(false);
+  type Target = keyof RealizeTab['twapDefault'];
+  const searchAt = (target: Target, exec: RealizeExec): SearchAt => ({
+    search,
+    key: `${target}:${exec}:${pool}`,
+    sig: [plain.realizeTakerAfterSec ?? '', target === 'custom' ? customAmount : ''].join('|'),
+  });
   const byExec = (runsOf: (exec: RealizeExec) => TwapRun[]): Record<RealizeExec, TwapRun[]> => ({ maker: runsOf('maker'), market: runsOf('market') });
   const clearRunsOf = (exec: RealizeExec): TwapRun[] => {
-    const runs = exec === shownExec ? debt : debtRunsOf(buckets, account, asExec(exec));
-    return clearsMostOf(runs.map(({ slices, moves }) => ({ slices, moves, plan: ownOf(moves.realize) })));
+    const at = asExec(exec);
+    const offMoves = exec === shownExec && debtOff ? debtOff : planMoves(buckets, account, at, REPAY_GOAL);
+    return clearsMostOf(debtRunsOf(buckets, account, at, (moves) => ownOf(moves.realize), targeted[exec], searchAt('clearDebt', exec), offMoves));
   };
-  const runsUpTo = (exec: RealizeExec, moveUsd: number, off: RealizePlan | null, reached: (plan: RealizePlan | null) => boolean): TwapRun[] => {
+  const runsUpTo = (target: Target, exec: RealizeExec, moveUsd: number, off: RealizePlan | null, shortfallOf: (plan: RealizePlan | null) => number): TwapRun[] => {
     const at = asExec(exec);
     const offPlan = twapIn || exec !== shownExec ? realizeAt(at, moveUsd) : off;
-    const sliced = realizeSliceCountsOf(offPlan, at).map((slices) => ({ slices, plan: realizeAt(slicedInputsOf(at, slices), moveUsd) }));
-    return [{ slices: null, plan: offPlan }, ...sliced].map((run) => ({ ...run, reached: reached(run.plan) }));
+    const runOf = (slices: number | null, plan: RealizePlan | null): TwapRun => ({ slices, plan, reached: shortfallOf(plan) <= REPAY_DUST_USDC });
+    const runAt = (slices: number): TwapRun => runOf(slices, realizeAt(slicedInputsOf(at, slices), moveUsd));
+    const scoring = target === 'all' ? untargeted : targeted;
+    return searchRunsOf(runOf(null, offPlan), runAt, (run) => shortfallOf(run.plan), scoring[exec], searchAt(target, exec));
   };
   const netOf = (plan: RealizePlan | null): number => sum((plan?.legs ?? []).map(realizedNetUsd));
   const none = { maker: [], market: [] };
   const clearRuns = clearDebt ? byExec(clearRunsOf) : none;
-  const allRuns = all || twapIn ? byExec((exec) => runsUpTo(exec, Infinity, all, () => true)) : none;
-  const customRuns = custom ? byExec((exec) => runsUpTo(exec, cashUsd + customAmount, custom, (plan) => netOf(plan) >= customAmount - REPAY_DUST_USDC)) : none;
+  const allRuns = all || twapIn ? byExec((exec) => runsUpTo('all', exec, Infinity, all, () => 0)) : none;
+  const customRuns = custom ? byExec((exec) => runsUpTo('custom', exec, cashUsd + customAmount, custom, (plan) => Math.max(0, customAmount - netOf(plan)))) : none;
   return {
     pool,
     pools,
@@ -1545,9 +1723,9 @@ export function realizeTabOf(
     custom,
     ...leadSlicesOf(clearDebt?.legs.length ? clearDebt : all, inputs),
     twapDefault: {
-      clearDebt: realizeTwapPickOf(clearRuns, plain, interest, true),
-      all: realizeTwapPickOf(allRuns, plain, interest, false),
-      custom: realizeTwapPickOf(customRuns, plain, interest, true),
+      clearDebt: realizeTwapPickOf(clearRuns, (exec) => targeted[exec]),
+      all: realizeTwapPickOf(allRuns, (exec) => untargeted[exec]),
+      custom: realizeTwapPickOf(customRuns, (exec) => targeted[exec]),
     },
   };
 }
