@@ -278,6 +278,11 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   Realize uPnL close is in it. Every pair, perp-only pairs too, opens with the Pair picker.
 - **Close perps realized PnL starts fresh on a new pair.** A pair closed and opened again within
   10 minutes no longer counts the old pair's PnL; only a Realize uPnL close-and-reopen carries over.
+- **TWAP price impact shows pale while TWAP is off,** without the words "if TWAP is on".
+- **A Realize uPnL job a profit stop ended shows Stopped,** not Done: an amber result box, a
+  Stopped chip and a stopped note, also when the stop came before the first slice.
+- **Tabbed panels have no close X:** the order ticket (CrossEx perps, Boros rates) and Rebalance
+  (Move cash, Realize uPnL, Delever). Escape or a click outside closes them.
 - **Funding Bundles History:** closed and matured legs move to one folded History list; the
   venue rows show only live legs and say how much of their total is in History.
 - **TWAP's price impact sits on the TWAP switch line,** with TWAP on or off.
