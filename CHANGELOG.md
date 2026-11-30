@@ -66,6 +66,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   the book and the market cap allow up to 100, not only the counts of $25k to $250k slices. A
   large close now finds the 2 to 4 slices that clear the debt for less. Polls start from the last
   pick, and a poll during a running job plans only that pick.
+- **The Realize uPnL TWAP default now matches a check of every slice count,** and a poll still
+  takes under 0.1 s. The server checks every count in the background, then serves that pick until
+  a price, margin or balance moves.
 - **Delever picks its size in the same amount box,** with 10%, 20% and 30% presets and the percent
   inside the box. A preset value has its own fill, so it reads apart from a typed one. With TWAP
   off, Delever sends one order in the mode you pick and splits only at a venue's order cap.
