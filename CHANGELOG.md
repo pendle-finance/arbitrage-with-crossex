@@ -339,6 +339,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   transfer lost, beside the estimate the plan held.
 - **Delever with TWAP off names its step:** "Pause after this step" and "Step 2 of 3", not "slice".
 - **Move cash counts a Buy USDC spread once:** it is in Total cost, no longer also in Not moved.
+- **A Delever with TWAP on shows Total cost:** the real cost beside the estimate, as with TWAP off.
 
 ## 1.7.10 — 2026-11-27
 
