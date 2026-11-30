@@ -9,7 +9,7 @@ import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtAbout, fmtClock, fmtDateShort, fmtPct, sigGrouped } from '../lib/fmt';
+import { fmtAbout, fmtClock, fmtDateShort, fmtPct, fmtUsd, sigGrouped } from '../lib/fmt';
 import { ProgressBar, VerdictAlert } from '../panels/RebalanceBits';
 import { spanText } from '../lib/span';
 import { dealSlippage } from './dealSlippage';
@@ -210,6 +210,10 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
     const word = t(slip.word === 'Favorable' ? 'trade.deal.favorable' : 'trade.deal.adverse');
     return [{ label: <SlipLabel label={label} />, value: `${t('trade.twap.run.slippageValue', { amount, pct })} ${word}`, tone: slip.usd >= 0 ? 'gain' : 'loss' }];
   };
+  const costRows = (): RunRow[] =>
+    job.kind === 'delever' && job.totalCostUsd != null
+      ? [{ label: t('accounts.sliceRun.totalCostLabel'), value: t('accounts.sliceRun.totalCost', { real: fmtUsd(job.totalCostUsd), est: fmtUsd(job.estimate?.totalUsd ?? job.costUsd ?? 0) }) }]
+      : [];
   const notHedgedRow = (): RunRow[] =>
     pair
       ? [{ label: t('trade.twap.run.notHedged'), value: gap > 0 ? `${qtyText(gap)} ${coin}${usdOf(gap) ? ` (${usdOf(gap)})` : ''}` : `0 ${coin}` }]
@@ -283,6 +287,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
+      ...costRows(),
       { label: t('trade.twap.run.took'), value: clockSpan((job.updatedAt - (twap?.startedAt ?? job.createdAt)) / 1000) },
     ];
     const firstLine = <ResultBox tone="done" title={doneTitle} rows={toResultRows(doneRows)} />;
@@ -299,6 +304,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
+      ...costRows(),
     ];
     const result = <ResultBox tone="stop" title={t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
     const borosGap = job.kind === 'delever' ? (job.borosGapYu ?? 0) : 0;
