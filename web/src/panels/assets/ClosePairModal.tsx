@@ -35,8 +35,6 @@ const borosLegsOf = (e: PairEntry) =>
     spreadVenues: e.group.borosOpen.find((b) => b.marketId === l.marketId)?.spreadVenues ?? null,
   }));
 
-const borosSizeOf = (e: PairEntry) => ({ qty: e.pair.size, coin: e.group.base });
-
 const perpSizeOf = (e: PairEntry) => {
   const legs = pairPerpCloseLegs(e.pair);
   return legs.length > 0 ? { qty: Math.min(...legs.map((l) => l.qty)), coin: e.group.base } : null;
@@ -148,7 +146,6 @@ export function ClosePairModal({
             legs={perpLegs}
             livePositions={livePositions}
             allowTwap
-            borosUnhedged={borosSizeOf(picked)}
             bookedBefore={bookedBefore}
             closed={gone}
             onSent={onSent}
@@ -207,7 +204,6 @@ export function ClosePerpOnlyModal({
           legs={legs}
           livePositions={livePositions}
           allowTwap
-          borosUnhedged={yu ? { qty: yu.sizeBase, coin: picked.group.base } : null}
           bookedBefore={bookedBefore}
           closed={gone}
           onSent={() => setSent(true)}
