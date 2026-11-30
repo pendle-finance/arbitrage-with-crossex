@@ -13,13 +13,15 @@ import type { RebalanceJob } from '../api/types';
 import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { useRebalanceOpener } from '../panels/rebalanceOpener';
-import { profitStopped } from '../panels/RebalanceSliceJobView';
+import { profitStopped, realizeStepText } from '../panels/RebalanceSliceJobView';
+import { roundCountOf, roundOf, ROUTE_LABEL } from '../panels/RebalanceHovers';
+import { GOAL_LABEL } from '../panels/rebalanceCopy';
 import { useTradeFlow } from './TradeFlow';
 import { useOwnAccountNote } from './RunView';
-import { runShapeOf } from './RunViewBits';
-import { isTwapChildId, liveTwapJob } from './twapJob';
+import { runShapeOf, sideWord } from './RunViewBits';
+import { isTwapChildId, liveRunJob, liveTwapJob } from './twapJob';
 import { localizeServerText } from '../i18n/serverMessages';
-import { prettyVenue } from '../lib/fmt';
+import { num, prettyVenue } from '../lib/fmt';
 
 type StripKey = 'running' | 'pausing' | 'paused' | 'restart' | 'sleep' | 'refused' | 'hedge' | 'error' | 'capped' | 'boros' | 'notHedged' | 'margin';
 type StripTone = 'cyan' | 'amber' | 'rose';
@@ -76,19 +78,47 @@ function runLabelOf(job: RebalanceJob, t: TFunction) {
   return { what, makerVenue: maker?.name ?? '', hedgeVenue: (hedge ?? maker)?.name ?? '' };
 }
 
-function TwapStrip({ job }: { job: RebalanceJob }) {
+function deleverWhatOf(job: RebalanceJob, t: TFunction): string {
+  const legs = job.delever?.legs ?? [];
+  const perp = (job.steps.find((s) => s.name === 'Slices' && s.status !== 'done') ?? job.steps.filter((s) => s.name === 'Slices').at(-1))?.perp;
+  const leg = legs.find((l) => l.symbol === perp?.symbol && l.exchange === perp?.exchange) ?? legs[0];
+  if (!leg) return runLabelOf(job, t).what;
+  return legs.some((l) => l !== leg && l.base === leg.base)
+    ? t('trade.twap.strip.what.pairClose', { coin: leg.base })
+    : t('trade.twap.strip.what.singleClose', { coin: leg.base, side: sideWord(leg.side).toLowerCase(), venue: prettyVenue(leg.exchange) });
+}
+
+function stepWhatOf(job: RebalanceJob, t: TFunction): string {
+  if ((job.kind ?? 'move') === 'move') {
+    const head = t('accounts.sliceRun.moveHeader', { goal: GOAL_LABEL[job.goal] });
+    const route = ROUTE_LABEL[job.route];
+    const round = roundOf(job);
+    return round === null ? t('trade.runStrip.move', { head, route }) : t('trade.runStrip.moveRound', { head, route, round: num(round, 0), rounds: num(roundCountOf(job), 0) });
+  }
+  if (job.kind === 'realize') return t('trade.runStrip.realize', { step: realizeStepText(job) ?? runLabelOf(job, t).what });
+  const what = deleverWhatOf(job, t);
+  const n = Math.max(1, job.slice?.count ?? 1);
+  return n > 1 ? t('trade.runStrip.delever', { what, i: num(job.slice?.index ?? 1, 0), n: num(n, 0) }) : t('trade.runStrip.deleverOne', { what });
+}
+
+function stripTextOf(job: RebalanceJob, key: StripKey, t: TFunction): string {
+  const { what, makerVenue, hedgeVenue } = runLabelOf(job, t);
+  const venue = key === 'hedge' ? hedgeVenue : makerVenue;
+  const twap = job.twap;
+  if (!twap) return t(`trade.runStrip.${key}`, { what: stepWhatOf(job, t), venue });
+  const size = key === 'refused' ? (job.sizeRefusal ?? null) : null;
+  return size
+    ? t(`trade.twap.strip.${size.bound === 'min' ? 'underMin' : 'overMax'}`, { what, i: size.slice, venue: size.venue, limit: size.limit })
+    : t(`trade.twap.strip.${key === 'capped' && !runShapeOf(job).close ? 'cappedOpen' : key}`, { what, i: twap.slice, n: twap.of, venue });
+}
+
+function RunStrip({ job }: { job: RebalanceJob }) {
   const { t } = useTranslation();
   const open = useRebalanceOpener();
-  const twap = job.twap!;
   const key = stripKeyOf(job);
   const tone = STRIP_TONES[stripToneOf(key)];
   const ownAccount = useOwnAccountNote();
-  const { what, makerVenue, hedgeVenue } = runLabelOf(job, t);
-  const venue = key === 'hedge' ? hedgeVenue : makerVenue;
-  const size = key === 'refused' ? (job.sizeRefusal ?? null) : null;
-  const text = size
-    ? t(`trade.twap.strip.${size.bound === 'min' ? 'underMin' : 'overMax'}`, { what, i: size.slice, venue: size.venue, limit: size.limit })
-    : t(`trade.twap.strip.${key === 'capped' && !runShapeOf(job).close ? 'cappedOpen' : key}`, { what, i: twap.slice, n: twap.of, venue });
+  const text = stripTextOf(job, key, t);
   const icon =
     key === 'running' || key === 'pausing' ? (
       <Spinner className="h-3 w-3" />
@@ -104,7 +134,7 @@ function TwapStrip({ job }: { job: RebalanceJob }) {
           {icon}
           <span className="num">{text}</span>
         </span>
-        {ownAccount && <span>{t('trade.twap.ownAccount')}</span>}
+        {ownAccount && job.twap && <span>{t('trade.twap.ownAccount')}</span>}
         <button type="button" className={`btn-ghost-xs ${tone.button}`} onClick={() => open()}>
           {t('trade.recovery.view')}
         </button>
@@ -145,7 +175,7 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
   const alerts = useAlerts();
   const ack = useAckAlert();
   const rebalanceJob = useRebalance().data?.job;
-  const twapJob = liveTwapJob(rebalanceJob);
+  const runJob = liveRunJob(rebalanceJob);
   useTwapEndNote(rebalanceJob);
 
   // A single resting limit order (no hedge leg, no deadline) is a plain order,
@@ -155,9 +185,9 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
   const deals = (active.data ?? []).filter(
     (d) =>
       !(d.pair.b === null && d.pair.limitPrice !== null && d.pair.mode === 'OPENING') &&
-      !(twapJob && isTwapChildId(d.pair.id, twapJob.id)),
+      !(runJob && isTwapChildId(d.pair.id, runJob.id)),
   );
-  const standing = (alerts.data ?? []).filter((alert) => !(twapJob && alert.pairId && isTwapChildId(alert.pairId, twapJob.id)));
+  const standing = (alerts.data ?? []).filter((alert) => !(runJob && alert.pairId && isTwapChildId(alert.pairId, runJob.id)));
 
   let dealBand: ReactNode = null;
   if (!flow.modalOpen && deals.length > 0) {
@@ -237,10 +267,10 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
     </div>
   ) : null;
   const band = dealBand ?? alertBand;
-  if (twapJob)
+  if (runJob)
     return (
       <>
-        <TwapStrip job={twapJob} />
+        <RunStrip job={runJob} />
         {band}
       </>
     );

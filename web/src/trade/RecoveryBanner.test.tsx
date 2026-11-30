@@ -1,8 +1,8 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RebalanceJob } from '../api/types';
-import { makeDealView, makeRebalanceView } from '../test/fixtures';
+import { makeDealView, makeRebalanceView, rebalanceViews } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RecoveryBanner } from './RecoveryBanner';
@@ -59,6 +59,47 @@ function renderTwap(job: RebalanceJob, deals: ReturnType<typeof makeDealView>[] 
   );
   return renderBanner(deals, alerts);
 }
+
+describe('RecoveryBanner, a run with TWAP off', () => {
+  it('a running Move cash shows the strip with its goal, round and route, and opens the modal', async () => {
+    const job = rebalanceViews.accountARunning.job!;
+    expect(job.kind ?? 'move').toBe('move');
+    renderTwap(job);
+    const strip = await screen.findByRole('alert');
+    expect(strip.textContent).toMatch(/^Move cash · .+ · (round \d+ of \d+ · )?(Convert|Spot loop|Mix)View$/);
+    expect(within(strip).getByRole('status')).toBeInTheDocument();
+    fireEvent.click(within(strip).getByRole('button', { name: 'View' }));
+    expect(openRebalanceMock).toHaveBeenCalled();
+  });
+
+  it('a running Realize names the step, not a slice', async () => {
+    const job = { ...rebalanceViews.ownerRealizeRunning.job!, slice: { index: 2, count: 2, sizeUsd: 25_000 } };
+    renderTwap(job);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/^Realize uPnL · Close \+ reopen .+ · 2 of 2View$/);
+  });
+
+  it('a running Delever names the pair close and its place', async () => {
+    const job = rebalanceViews.deleverRunning.job!;
+    expect(job.legs).toBeUndefined();
+    renderTwap(job);
+    const base = job.delever!.legs[0].base;
+    expect((await screen.findByRole('alert')).textContent).toMatch(new RegExp(`^Delever · ${base} pair close( · \\d+ of \\d+)?View$`));
+  });
+
+  it('a running Move cash hides its own gap reopen deal', async () => {
+    const job = rebalanceViews.accountARunning.job!;
+    const child = makeDealView();
+    renderTwap(job, [{ ...child, pair: { ...child.pair, id: `${job.id}-g0` } }]);
+    await screen.findByRole('alert');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it('a done Move cash shows no strip', async () => {
+    renderTwap({ ...rebalanceViews.accountARunning.job!, status: 'done' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
 
 describe('RecoveryBanner', () => {
   it('a realize TWAP shows its own band and hides its child deals', async () => {

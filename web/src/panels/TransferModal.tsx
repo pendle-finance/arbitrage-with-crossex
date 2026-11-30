@@ -6,6 +6,7 @@ import type { GateAccount, TransferCoin, TransferJob, TransferLock, TransferPath
 import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { HoverCard } from '../components/HoverCard';
+import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
 import { Modal } from '../components/Modal';
 import { SegmentedToggle } from '../components/SegmentedToggle';
@@ -211,6 +212,7 @@ export function TransferModal({
   const title = (
     <span className="flex items-center gap-2.5">
       <span>{transferCta()}</span>
+      {moving && <RunningIcon />}
       {moving && <Chip tone="info">{t('accounts.transfer.sending')}</Chip>}
       {failed && <Chip tone="red">{t('accounts.transfer.failedChip')}</Chip>}
       {!moving && !failed && (

@@ -45,9 +45,9 @@ describe('RebalanceJobView, sliced runs', () => {
     }
   });
 
-  it('slice counter', () => {
+  it('step counter', () => {
     show(rebalanceViews.ownerRealizeRunning, { slice: { index: 6, count: 14, sizeUsd: 25_000 } });
-    expect(screen.getByText('Slice 6 of 14')).toBeInTheDocument();
+    expect(screen.getByText(/^Close \+ reopen .+ · 6 of 14$/)).toBeInTheDocument();
     expect(screen.getByText('Est. about 45 min left')).toBeInTheDocument();
   });
 
@@ -59,24 +59,24 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(await screen.findByText('3.9 ETH ($12,480)')).toBeInTheDocument();
   });
 
-  it('pause after this slice is a click', async () => {
+  it('pause after this step is a click', async () => {
     const { job, posts } = show(rebalanceViews.ownerRealizeRunning);
     expect(job.estimate!.totalUsd).not.toBe(job.estimate!.feeUsd);
     expect(screen.getByText('Fee so far')).toBeInTheDocument();
     expect(screen.getByText(`${fmtUsd(job.feeSoFarUsd!)} · est. ${fmtUsd(job.estimate!.totalUsd)}`)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Pause after this slice' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pause after this step' }));
     await waitFor(() => expect(posts.map((p) => p.path)).toEqual(['acct0001/pause']));
   });
 
-  it('pausing shows the slice it stops after', () => {
+  it('pausing shows the step it stops after', () => {
     show(rebalanceViews.realizePausing);
-    expect(screen.getByText('Pausing after slice 1 of 2')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Pause after this slice' })).not.toBeInTheDocument();
+    expect(screen.getByText('Pausing after step 1 of 2')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pause after this step' })).not.toBeInTheDocument();
   });
 
   it('paused realize view', () => {
     show(rebalanceViews.realizePaused, { slice: { index: 6, count: 14, sizeUsd: 25_000 } });
-    expect(screen.getByText('Paused after slice 6 of 14')).toBeInTheDocument();
+    expect(screen.getByText('Paused after step 6 of 14')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Abandon' })).toBeInTheDocument();
   });
@@ -163,6 +163,14 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByText(`Realized ${num(net, 0)} USDC`)).toBeInTheDocument();
     expect(screen.getByText('Total cost')).toBeInTheDocument();
     expect(screen.getByText(`${fmtUsd(job.totalCostUsd!)} (est. ${fmtUsd(job.estimate!.totalUsd)})`)).toBeInTheDocument();
+  });
+
+  it('realize done headline is the cash credited: the price gap is in the cost, not taken from the cash', () => {
+    const job = rebalanceViews.ownerRealizeDone.job!;
+    const gross = job.realize!.legs.reduce((sum, leg) => sum + leg.realizedUsd, 0);
+    show(rebalanceViews.ownerRealizeDone, { totalCostUsd: 38.81, priceCostUsd: 7.14, feeSoFarUsd: 31.67 });
+    expect(screen.getByText(`Realized ${num(gross - 31.67, 0)} USDC`)).toBeInTheDocument();
+    expect(screen.getByText(`${fmtUsd(38.81)} (est. ${fmtUsd(job.estimate!.totalUsd)})`)).toBeInTheDocument();
   });
 
   it('realize done shows no Pair PnL row', () => {

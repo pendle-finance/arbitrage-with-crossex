@@ -6,6 +6,7 @@ import { accountBodies, accountHandler, REBALANCE_NOW, rebalanceViews, transferH
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RebalanceJobView } from './RebalanceJobView';
+import { sizeText } from './rebalanceCopy';
 
 const MARKS = [
   { symbol: 'HYPERLIQUID_FUTURE_BTC_USDC', markPrice: '90000' },
@@ -76,6 +77,33 @@ describe('SliceJobView, one order', () => {
   it('a one-order Realize shows no Pause', () => {
     show(rebalanceViews.ownerRealizeRunning, { slice: { index: 1, count: 1, sizeUsd: 25_000 } });
     expect(screen.queryByRole('button', { name: 'Pause after this slice' })).toBeNull();
+  });
+});
+
+describe('SliceJobView, the running icon', () => {
+  it('spins beside the heading while the job runs', () => {
+    show(rebalanceViews.ownerRealizeRunning);
+    expect(screen.getByRole('status', { name: 'Running' }).getAttribute('class')).toContain('animate-spin');
+  });
+
+  it('is gone once the job is paused', () => {
+    show(rebalanceViews.ownerRealizeRunning, { status: 'halted', paused: true });
+    expect(screen.queryByRole('status', { name: 'Running' })).toBeNull();
+  });
+});
+
+describe('SliceJobView, a Realize with TWAP off names the row by its step', () => {
+  it('shows the close and reopen of this step and its place in the run, not a slice count', () => {
+    const job = show(rebalanceViews.ownerRealizeRunning, { slice: { index: 2, count: 2, sizeUsd: 25_000 } });
+    const leg = job.realize!.legs[0]!;
+    expect(job.twap ?? null).toBeNull();
+    expect(screen.getByText(new RegExp(`^Close \\+ reopen ${sizeText(leg.qty)} of ${sizeText(leg.positionQty)} ${leg.base} (Long|Short) · 2 of 2$`))).toBeInTheDocument();
+    expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();
+  });
+
+  it('pauses after this step', () => {
+    show(rebalanceViews.ownerRealizeRunning, { slice: { index: 1, count: 2, sizeUsd: 25_000 } });
+    expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
   });
 });
 

@@ -1,8 +1,7 @@
-import { ArrowRight, Check, Info, TriangleAlert } from 'lucide-react';
+import { ArrowRight, Check, CircleDot, Info, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { RouteName } from '../api/types';
 import { TokenIcon } from '../components/AssetIcon';
-import { Spinner } from '../components/Spinner';
 import { num, parseSymbol } from '../lib/fmt';
 
 /** Severity of a rebalance verdict — see `VerdictTone` in RebalanceHovers. */
@@ -120,7 +119,7 @@ const STEP_MARK: Record<StepState, string> = {
 export function StepDot({ n, state }: { n: number; state: StepState }) {
   return (
     <span aria-hidden data-step-dot={state} className={`num flex w-2 shrink-0 items-center justify-center ${STEP_MARK[state]}`}>
-      {state === 'running' ? <Spinner className="h-3 w-3" /> : state === 'done' ? <Check size={12} strokeWidth={2.5} /> : num(n, 0)}
+      {state === 'running' ? <CircleDot size={12} /> : state === 'done' ? <Check size={12} strokeWidth={2.5} /> : num(n, 0)}
     </span>
   );
 }

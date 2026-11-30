@@ -6078,6 +6078,23 @@ describe('slices: fixes, cost and IM used', () => {
     expect(job.feeSoFarUsd).toBeCloseTo(fees, 2);
     expect(job.totalCostUsd).toBeCloseTo(fees, 2);
   });
+
+  it.each([
+    ['ETH', '26.5051', '1635.1', '1634.8', 22, 22 + 7.95],
+    ['BTC', '0.162', '58298', '58303', 9.67, 9.67 - 0.81],
+  ])('a %s close and reopen costs the fees plus the signed price gap, not the move from the start mid', async (_coin, qty, close, reopen, fee, cost) => {
+    const venue = sliceVenue();
+    venue.handlers.listCrossexPositions = seq({ body: [{ symbol: HL_ETH, positionQty: `-${Number(qty) * 2}`, entryPrice: '3100' }] });
+    const h = sliceRun(venue, { exec: 'market', sliceUsd: 1e9, leg: { qty: Number(qty), positionQty: Number(qty) * 2 } });
+    const engine = childEngine(h, () => ({ priceA: close, priceB: reopen }));
+    Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, -fee])) });
+    await h.run();
+    const job = h.jobs.read()!;
+    expect(engine.requests).toHaveLength(1);
+    expect(job.status).toBe('done');
+    expect(job.feeSoFarUsd).toBeCloseTo(fee, 2);
+    expect(job.totalCostUsd).toBeCloseTo(cost, 2);
+  });
 });
 
 describe('job file defaults', () => {
@@ -6246,7 +6263,7 @@ describe('slices: a 100% Delever leaves no dust', () => {
   });
 });
 
-type ChildOutcome = { a?: string; b?: string; mode?: PairMode; haltKind?: 'hedge-margin' | null; refuse?: unknown; reason?: string; kind?: 'maker' | 'taker'; after?: string };
+type ChildOutcome = { a?: string; b?: string; mode?: PairMode; haltKind?: 'hedge-margin' | null; refuse?: unknown; reason?: string; kind?: 'maker' | 'taker'; after?: string; priceA?: string; priceB?: string };
 
 function childEngine(h: ReturnType<typeof sliceRun>, script: (req: DealRequest, index: number) => ChildOutcome = () => ({})) {
   const store = new Store(':memory:');
@@ -6256,7 +6273,7 @@ function childEngine(h: ReturnType<typeof sliceRun>, script: (req: DealRequest, 
     const pair = store.getPair(id) as PairRow;
     const a = out.a ?? pair.targetQty;
     const orderA = store.insertPendingOrder({ pairId: id, leg: 'A', kind: out.kind ?? 'taker', side: pair.a.side, qty: pair.targetQty, price: null, tif: 'ioc', now: h.clock.now() });
-    store.updateOrder(id, 'A', orderA.seq, { state: out.reason ? 'DEAD' : 'CLOSED', cumQty: a, avgFillPrice: a === '0' ? '0' : '3000', resolvedAt: h.clock.now(), ...(out.reason ? { closeReason: out.reason } : {}) });
+    store.updateOrder(id, 'A', orderA.seq, { state: out.reason ? 'DEAD' : 'CLOSED', cumQty: a, avgFillPrice: a === '0' ? '0' : (out.priceA ?? '3000'), resolvedAt: h.clock.now(), ...(out.reason ? { closeReason: out.reason } : {}) });
     if (out.after) {
       const rest = store.insertPendingOrder({ pairId: id, leg: 'A', kind: 'taker', side: pair.a.side, qty: out.after, price: null, tif: 'ioc', now: h.clock.now() });
       store.updateOrder(id, 'A', rest.seq, { state: 'CLOSED', cumQty: out.after, avgFillPrice: '3000', resolvedAt: h.clock.now() });
@@ -6264,7 +6281,7 @@ function childEngine(h: ReturnType<typeof sliceRun>, script: (req: DealRequest, 
     if (pair.b) {
       const b = out.b ?? a;
       const orderB = store.insertPendingOrder({ pairId: id, leg: 'B', kind: 'taker', side: pair.b.side, qty: b, price: null, tif: 'ioc', now: h.clock.now() });
-      store.updateOrder(id, 'B', orderB.seq, { state: 'CLOSED', cumQty: b, avgFillPrice: b === '0' ? '0' : '3000', resolvedAt: h.clock.now() });
+      store.updateOrder(id, 'B', orderB.seq, { state: 'CLOSED', cumQty: b, avgFillPrice: b === '0' ? '0' : (out.priceB ?? '3000'), resolvedAt: h.clock.now() });
     }
     store.updatePair(id, { mode: out.mode ?? 'DONE', haltKind: out.haltKind ?? null });
   };
@@ -7734,6 +7751,44 @@ describe('Realize: the limit reopen rests as maker', () => {
   });
 });
 
+describe('Realize cost when the fix button finishes the reopen', () => {
+  it('a close at 3,000 reopened from the limit hold at 3,100, after the price moved, counts the 100 a coin as a gain, and later slices add nothing', async () => {
+    const body = account({ hyperliquid: 1_000 });
+    body.body.assets[0] = { ...body.body.assets[0], liability: '0' } as (typeof body.body.assets)[number];
+    const h = sliceRun(sliceVenue(filled, body), { exec: 'market', sliceUsd: 5_000, leg: { qty: 4, positionQty: 14 } });
+    const engine = childEngine(h, (req, index) => (index === 0 ? { ...hedgeRefused(req), priceA: '3000' } : { priceA: '3100', priceB: '3100' }));
+    await h.run();
+    const gap = Number(engine.requests[0].qty);
+    await applyFix(h.deps, h.jobs.read()!, 'limit');
+    expect(engine.requests[1]).toMatchObject({ a: { side: 'SELL' }, b: null, qty: String(gap) });
+    await h.resume();
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(engine.requests.length).toBeGreaterThan(2);
+    expect(job.priceCostUsd).toBeCloseTo(-100 * gap, 6);
+    expect(job.totalCostUsd).toBeCloseTo(-100 * gap, 2);
+  });
+
+  it('a close kept smaller in slice 1 is not matched against the slice 2 reopen', async () => {
+    const body = account({ hyperliquid: 100_000, availableMargin: 1e9 });
+    body.body.assets[0] = { ...body.body.assets[0], liability: '0' } as (typeof body.body.assets)[number];
+    const h = sliceRun(sliceVenue(filled, body), { exec: 'market', sliceUsd: 5_000, leg: { qty: 4, positionQty: 14 } });
+    const price = (index: number): ChildOutcome => (index === 2 ? { priceA: '3040' } : { priceA: '3040', priceB: '3040' });
+    const engine = childEngine(h, (req, index) => (index === 0 ? { ...hedgeRefused(req), priceA: '2900' } : index === 1 ? { ...hedgeRefused(req), priceA: '3000' } : price(index)));
+    await h.run();
+    expect(await applyFix(h.deps, h.jobs.read()!, 'unwind')).toMatchObject({ status: 'halted', paused: true, notHedgedQty: 0 });
+    h.jobs.write({ ...h.jobs.read()!, paused: false });
+    await h.resume();
+    const gap = Number(engine.requests[1].qty);
+    await applyFix(h.deps, h.jobs.read()!, 'limit');
+    expect(engine.requests[2]).toMatchObject({ a: { side: 'SELL' }, b: null, qty: String(gap) });
+    await h.resume();
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.priceCostUsd).toBeCloseTo(-40 * gap, 6);
+  });
+});
+
 describe('realize margin Convert at slice 1', () => {
   type Body = ReturnType<typeof account>;
   const withDebt = (body: Body, usdt: string, usdc: string): Body => {
@@ -7954,6 +8009,23 @@ describe('realize margin Convert at slice 1', () => {
   const roomy = (usd: number): number => 9 + 0.05 * usd;
   const quotesBefore = (events: string[], stop: string): number[] =>
     events.slice(0, events.findIndex((event) => event.startsWith(stop))).filter((event) => event.startsWith('quote ')).map((event) => Number(event.slice(6)));
+
+  it('a slice 1 close that reopens after the Convert, while the mid moves, has no price cost when every fill is at one price', async () => {
+    const runAt = async (move: number) => {
+      const ref: { gate?: { price: number } } = {};
+      const run = gateRun({ usd: 100_000, first: 'gap', free: shortFree, cash: roomy(100_000), closeOut: (_filled, index) => {
+        if (index === 0) ref.gate!.price = move;
+        return {};
+      } });
+      ref.gate = run.gate;
+      await run.h.run();
+      return { events: run.events, job: run.h.jobs.read()! };
+    };
+    const moved = await runAt(1.002);
+    expect(moved.events.slice(0, 2)).toEqual([expect.stringMatching(/^close /), expect.stringMatching(/^quote /)]);
+    expect(moved.job.status).toBe('done');
+    expect(moved.job.priceCostUsd).toBeCloseTo(0, 6);
+  });
 
   it.each([
     [50, 6, 0.0126],

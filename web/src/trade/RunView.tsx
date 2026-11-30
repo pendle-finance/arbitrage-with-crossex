@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2 } from 'lucide-react';
 import { useBorosAgent, useRebalanceFix } from '../api/queries';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { useActiveWallet } from '../panels/trackedAddress';
 import type { RebalanceJob, RunLegView, RunOrderView } from '../api/types';
 import { Chip } from '../components/Chip';
 import { ResultBox, type ResultRow } from '../components/ResultBox';
+import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtAbout, fmtClock, fmtDateShort, fmtPct, sigGrouped } from '../lib/fmt';
@@ -41,6 +41,7 @@ export interface RunViewProps {
   title: ReactNode;
   chip: ReactNode;
   progress?: { ratio: number; tone: 'running' | 'done' | 'stopped' } | null;
+  busy?: boolean;
   firstLine: ReactNode;
   rows: RunRow[];
   graph: ReactNode | null;
@@ -75,14 +76,17 @@ const marginCoinOf = (leg: RunLegView | undefined): string => (leg && USDC_VENUE
 
 const isMac = (): boolean => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
-export function RunView({ title, chip, progress, firstLine, rows, graph, priceBox, orders, lines, acts, footer, ownAccount }: RunViewProps) {
+export function RunView({ title, chip, progress, busy, firstLine, rows, graph, priceBox, orders, lines, acts, footer, ownAccount }: RunViewProps) {
   const { t: tr } = useTranslation();
   const showOwnAccount = useOwnAccountNote();
   const [ordersOpen, setOrdersOpen] = useState(false);
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 text-sm font-semibold text-ink-50">{title}</div>
+        <div className="flex min-w-0 items-start gap-2">
+          <div className="min-w-0 text-sm font-semibold text-ink-50">{title}</div>
+          {busy && <RunningIcon />}
+        </div>
         <div className="shrink-0">{chip}</div>
       </div>
       {ownAccount && showOwnAccount && <div className="text-[12px] text-ink-300">{tr('trade.twap.ownAccount')}</div>}
@@ -269,7 +273,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
   }
   if (!pair && (running || halted)) lines.push(t('trade.single.notHedged'));
 
-  const base = { title, chip, progress, graph, priceBox, orders: job.orders ?? [], lines, footer: running || halted, ownAccount: true };
+  const base = { title, chip, progress, busy: running, graph, priceBox, orders: job.orders ?? [], lines, footer: running || halted, ownAccount: true };
   const sliceLabel = t('trade.twap.run.slice', { i: slice, n: of });
 
   if (job.status === 'done') {
@@ -310,10 +314,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
 
   if (pausing) {
     const firstLine = (
-      <div className="flex items-center gap-2 text-[12px] text-amber-300">
-        <Loader2 size={12} aria-hidden className="animate-spin" />
-        {t('trade.twap.run.pausing', { i: slice })}
-      </div>
+      <div className="text-[12px] text-amber-300">{t('trade.twap.run.pausing', { i: slice })}</div>
     );
     return { ...base, firstLine, rows: [{ label: sliceLabel, value: '' }, ...filledRows(), ...borosRow(), ...notHedgedRow()], acts: <TwapActs jobId={job.id} state="pausing" holds={null} borosHold={null} /> };
   }
