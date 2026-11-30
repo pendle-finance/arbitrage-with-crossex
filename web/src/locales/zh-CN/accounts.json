@@ -300,9 +300,7 @@
     "bookedBefore": "此前已实现",
     "bookedBeforePerp": "此前在该永续上已实现",
     "after": {
-      "boros": "Boros",
-      "perps": "永续",
-      "borosUnhedged": "{{qty}} {{coin}} 固定利率 · 未对冲"
+      "perps": "永续"
     },
     "head": {
       "leg": "腿",
