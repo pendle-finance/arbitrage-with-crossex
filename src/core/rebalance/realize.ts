@@ -2,9 +2,9 @@ import { type NormalizedBook, touchOf } from '../estimate/books';
 import { resolveFeeRates, type VenueFeeRow } from '../estimate/fees';
 import { DEFAULT_STEP, parseSymbol, roundToStep } from '../numbers';
 import { PREFLIGHT_MARGIN_BUFFER, TAKER_FEE_RESERVE } from '../preflight';
-import { takerAfterCapSec } from '../twap';
-import { BORROW_INITIAL_MARGIN, ceilCents, CONVERT_MAX, CONVERT_RATE, HYPERLIQUID_MIN_USDC, type Pool } from './plan';
-import { impactOf, ONE_ORDER_USD, type SliceOption, sliceQtys, twapQtysFor } from './slices';
+import { splitSlices, takerAfterCapSec } from '../twap';
+import { BORROW_INITIAL_MARGIN, ceilCents, CONVERT_MAX, CONVERT_RATE, HYPERLIQUID_MIN_USDC, type Pool, realizeTwapNeedOf } from './plan';
+import { impactOf, ONE_ORDER_USD, type SliceOption, sliceQtys, twapCountOf, twapQtysFor } from './slices';
 
 
 export const MARGIN_CONVERT_FEE = 0.0023;
@@ -106,6 +106,7 @@ export interface RealizePlan {
   legs: RealizeLeg[];
   refused: RealizeRefusal | null;
   estimates: Record<RealizeExec, RealizeEstimate>;
+  twapCheaperAt?: number;
 }
 
 export interface RealizeInput {
@@ -631,6 +632,18 @@ function sizeOrderBy(leg: Paying, state: State, mode: FitMode): Order {
 
 const canFund = (order: Order): boolean => order.net > 0 && !order.unfunded;
 
+const closeFeeOf = (leg: Paying, priced: Priced): number => (leg.makerClose ? priced.closeMakerFeeUsd : priced.closeFeeUsd);
+const walksOf = (leg: Paying, priced: Priced): number => (leg.makerClose ? 0 : priced.closeImpactUsd) + priced.reopenImpactUsd;
+
+function rankCostUsd(leg: Paying, order: Order): number {
+  const feesUsd = closeFeeOf(leg, order.priced) + order.priced.reopenFeeUsd + order.convert * MARGIN_CONVERT_FEE;
+  if (leg.split.twapSlices === undefined) return feesUsd + walksOf(leg, order.priced);
+  return slicesOf(leg, order.qty).reduce((total, qty) => total + walksOf(leg, priceOrder(leg, qty)), feesUsd);
+}
+
+const costPerUsd = (leg: Paying, order: Order): number =>
+  order.net > 0 && !sliceVerdictOf(leg, order.qty).pastBook ? rankCostUsd(leg, order) / order.net : Infinity;
+
 function stateAfter(leg: Paying, order: Order, state: State): State {
   const costUsd = order.priced.closeFeeUsd + order.priced.reopenFeeUsd + order.priced.closeImpactUsd + order.priced.reopenImpactUsd;
   return {
@@ -781,8 +794,7 @@ export function planRealize(input: RealizeInput): RealizePlan | null {
   if (!(need > 0)) return null;
   const paying = payingLegs(input);
   if (paying.feeMissing) return realizePlanOf([], NO_FEE_RATE);
-  const legs = paying.legs.sort((a, b) => b.moved - a.moved);
-  if (legs.length === 0) return null;
+  if (paying.legs.length === 0) return null;
   const known = (value: number | undefined, fallback: number): number => (value !== undefined && Number.isFinite(value) ? value : fallback);
   const start: State = {
     left: need,
@@ -793,14 +805,67 @@ export function planRealize(input: RealizeInput): RealizePlan | null {
     marginBalance: known(input.marginBalance, Infinity),
     initialMargin: known(input.initialMargin, 0),
   };
-  const first = legs.findIndex((leg) => canFund(sizeOrder(leg, start)));
-  const ordered = first > 0 ? [legs[first], ...legs.filter((_, index) => index !== first)] : legs;
+  const sized = paying.legs.map((leg) => {
+    const order = sizeOrder(leg, start);
+    return { leg, order, key: costPerUsd(leg, order) };
+  });
+  const byCost = [...sized].sort((a, b) => a.key - b.key || b.leg.moved - a.leg.moved);
+  const byMoved = [...sized].sort((a, b) => b.leg.moved - a.leg.moved);
+  const fundFirst = (list: typeof sized): Paying[] => {
+    const first = list.findIndex(({ order }) => canFund(order));
+    const legs = list.map(({ leg }) => leg);
+    return first > 0 ? [legs[first], ...legs.filter((_, index) => index !== first)] : legs;
+  };
+  const candidates = [
+    fundFirst(byCost),
+    fundFirst(byMoved),
+    ...byCost.filter(({ order }) => canFund(order)).map(({ leg }) => [leg, ...byCost.map((row) => row.leg).filter((other) => other !== leg)]),
+  ];
+  const noneFunds = !sized.some(({ order }) => canFund(order));
+  const seen = new Set<string>();
+  const tried = candidates
+    .filter((legs) => {
+      const key = legs.map((leg) => leg.symbol).join('|');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((legs) => planInOrder(input, legs, start, noneFunds));
+  const better = (run: PlanRun, pick: PlanRun | null): boolean => {
+    if (!pick) return true;
+    const covered = Math.round(Math.min(run.netUsd, need) * 100) - Math.round(Math.min(pick.netUsd, need) * 100);
+    return covered > 0 || (covered === 0 && run.costUsd < pick.costUsd);
+  };
+  const usable = (run: PlanRun): boolean => run.plan !== null && run.plan.refused === null;
+  const best = tried.filter(usable).reduce<PlanRun | null>((pick, run) => (better(run, pick) ? run : pick), null);
+  if (!best || input.twapSlices !== undefined) return (best ?? tried[0]).plan;
+  const books = Object.fromEntries(paying.legs.map((leg) => [leg.symbol, leg.book]));
+  for (const run of tried) {
+    if (run.plan?.refused?.reason !== 'past-book') continue;
+    const twapSlices = twapCountOf(realizeTwapNeedOf(run.plan, books).slices);
+    const sliced = planInOrder({ ...input, twapSlices }, run.legs.map((leg) => ({ ...leg, split: { twapSlices } })), start, noneFunds);
+    if (usable(sliced) && better(sliced, best)) return { ...(best.plan as RealizePlan), twapCheaperAt: twapSlices };
+  }
+  return best.plan;
+}
+
+interface PlanRun {
+  plan: RealizePlan | null;
+  legs: Paying[];
+  netUsd: number;
+  costUsd: number;
+}
+
+function planInOrder(input: RealizeInput, ordered: Paying[], start: State, noneFunds: boolean): PlanRun {
   let state = start;
-  let unfunded = first < 0;
+  let unfunded = noneFunds;
   const orders: Order[] = [];
   const verdicts: SliceVerdict[] = [];
   const shown: RealizeLeg[] = [];
   const planned: RealizeLeg[] = [];
+  const paid: { leg: Paying; order: Order }[] = [];
+  let netUsd = 0;
+  let costUsd = 0;
   for (const leg of ordered) {
     if (state.left <= 0) break;
     const order = sizeOrder(leg, state);
@@ -812,13 +877,23 @@ export function planRealize(input: RealizeInput): RealizePlan | null {
     if (!(order.net > 0)) continue;
     unfunded ||= !canFund(order);
     planned.push(shown[shown.length - 1]);
+    paid.push({ leg, order });
+    netUsd += order.net;
+    costUsd += rankCostUsd(leg, order);
     state = stateAfter(leg, order, state);
   }
   const refused = refusalOf(verdicts, unfunded, orders.find((order) => order.unfunded && order.short)?.short);
   // Every close loses money even with no Convert: there is nothing to realize,
   // and "no margin" would send the trader to add margin that does not help.
-  if (planned.length === 0 && refused?.reason === 'no-margin' && orders.every((order) => order.convert === 0)) return null;
-  return realizePlanOf(refused === null ? planned : shown, refused);
+  if (planned.length === 0 && refused?.reason === 'no-margin' && orders.every((order) => order.convert === 0)) return { plan: null, legs: ordered, netUsd, costUsd };
+  const plan = realizePlanOf(refused === null ? planned : shown, refused);
+  const count = input.twapSlices;
+  if (refused !== null || count === undefined || !(count > 0) || paid.length === 0) return { plan, legs: ordered, netUsd, costUsd };
+  const counts = paid.length === 1 ? [count] : splitSlices(count, paid.map(({ leg, order }) => order.qty * leg.mark)).map((n) => Math.max(2, n));
+  const qtys = Object.fromEntries(paid.map(({ leg, order }, index) => [leg.symbol, slicesOf(leg, order.qty, counts[index])]));
+  const books = Object.fromEntries(paid.map(({ leg }) => [leg.symbol, leg.book]));
+  const feesUsd = paid.reduce((total, { leg, order }) => total + closeFeeOf(leg, order.priced) + order.priced.reopenFeeUsd + order.convert * MARGIN_CONVERT_FEE, 0);
+  return { plan, legs: ordered, netUsd, costUsd: feesUsd + twapEstimateOf(plan, input.exec === 'maker' ? 'maker' : 'market', books, qtys).impactUsd };
 }
 
 export function realizedNetUsd(leg: RealizeLeg): number {
