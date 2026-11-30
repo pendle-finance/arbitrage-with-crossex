@@ -11,6 +11,7 @@ import {
   REPAY_GOAL,
   realizeTabEstimateOf,
   realizeTabOf,
+  realizeTwapNeedOf,
 } from '../../src/core/rebalance/plan';
 import {
   capsUsdOf,
@@ -27,11 +28,13 @@ import {
   realizeEstimateOf,
   realizeFeePerCoin,
   slicedEstimateOf,
+  twapEstimateOf,
 } from '../../src/core/rebalance/realize';
 import { resolveFeeRates } from '../../src/core/estimate/fees';
 import { costOf, sliceOf } from '../../web/src/panels/realizeTabCost';
 import { newJob } from '../../src/server/rebalanceJob';
-import type { SliceOption } from '../../src/core/rebalance/slices';
+import { type SliceOption, twapQtysFor } from '../../src/core/rebalance/slices';
+import { splitSlices } from '../../src/core/twap';
 import {
   bookBb43,
   bookC0df,
@@ -219,6 +222,161 @@ describe('planRealize leg order', () => {
     expect(realize.legs[1].qty).toBeLessThan(2);
   });
 
+  describe('pays the cheapest leg per dollar first, not the most-moved', () => {
+    const ethMovedMore = () => {
+      const book = twoLegs();
+      const moved = (symbol: string) => {
+        const p = book.spec.perps.find((row) => row.symbol === symbol)!;
+        return Math.abs(Number(p.entryPrice) - Number(p.markPrice)) / Number(p.markPrice);
+      };
+      expect(moved('HYPERLIQUID_FUTURE_ETH_USDC')).toBeGreaterThan(moved('HYPERLIQUID_FUTURE_BTC_USDC'));
+      return book;
+    };
+    const planOf = (over: Partial<RealizeInput>) => {
+      const plan = planRealize(bookInput(ethMovedMore(), 'HYPERLIQUID', 15_000, over));
+      if (!plan) throw new Error('no realize');
+      return plan;
+    };
+
+    it('on equal rates and deep books the most-moved leg is also the cheapest', () => {
+      expect(planOf({}).legs[0].base).toBe('ETH');
+    });
+
+    it('a more-moved leg on a thin book pays after the cheaper one', () => {
+      const book = twoLegs();
+      const plan = planOf({ books: { ...book.spec.books, HYPERLIQUID_FUTURE_ETH_USDC: flatBook(ETH_MARK, 100, 1_000) } });
+      expect(plan.legs[0].base).toBe('BTC');
+      expect(plan.refused).toBeNull();
+    });
+
+    it('a more-moved leg with a high special taker rate pays after the cheaper one', () => {
+      const feeRows = FEE_ROWS.map((row) =>
+        row.exchangeType === 'HYPERLIQUID'
+          ? { ...row, specialFeeList: [{ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', makerFeeRate: '0.03', takerFeeRate: '0.03' }] }
+          : row,
+      );
+      const plan = planOf({ feeRows });
+      expect(plan.legs[0].base).toBe('BTC');
+      expect(plan.refused).toBeNull();
+    });
+
+    it('under a maker close, legs rank by the maker close fee with no close impact', () => {
+      const feeRows = FEE_ROWS.map((row) =>
+        row.exchangeType === 'HYPERLIQUID'
+          ? {
+              ...row,
+              specialFeeList: [
+                { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', makerFeeRate: '0.001', takerFeeRate: '0.0002' },
+                { symbol: 'HYPERLIQUID_FUTURE_BTC_USDC', makerFeeRate: '0', takerFeeRate: '0.0005' },
+              ],
+            }
+          : row,
+      );
+      const eth = perp(OWNER_ETH, -400, 2_500, 2_000);
+      const btc = perp('HYPERLIQUID_FUTURE_BTC_USDC', -5, 70_000, 60_000);
+      const books = { [OWNER_ETH]: flatBook(2_000, 0.1, 10_000), HYPERLIQUID_FUTURE_BTC_USDC: flatBook(60_000, 3, 1_000) };
+      const lead = (exec: RealizeInput['exec']) => planRealize(input({ moveUsd: 20_000, perps: [eth, btc], books, feeRows, exec }))?.legs.map((leg) => leg.base);
+      expect(lead('market')).toEqual(['ETH']);
+      expect(lead('maker')).toEqual(['BTC']);
+    });
+
+    const HL_BTC_SYM = 'HYPERLIQUID_FUTURE_BTC_USDC';
+    const twoLevel = (mid: number, nearHalf: number, nearSize: number, farHalf: number, farSize: number): NormalizedBook => ({
+      bids: [[mid - nearHalf, nearSize], [mid - farHalf, farSize]],
+      asks: [[mid + nearHalf, nearSize], [mid + farHalf, farSize]],
+      ts: 0,
+    });
+    const costOfPlan = (plan: RealizePlan | null): number => costsOf(plan?.legs ?? []);
+
+    it('compares whole plans: a dearer leg first can make the whole plan cheaper', () => {
+      const eth = perp(OWNER_ETH, -400, 2_500, 2_000);
+      const btc = perp(HL_BTC_SYM, -5, 70_000, 60_000);
+      const books = { [OWNER_ETH]: twoLevel(2_000, 0.5, 150, 60, 1_000), [HL_BTC_SYM]: flatBook(60_000, 500, 100) };
+      const plan = planRealize(input({ moveUsd: 100_000, perps: [eth, btc], books }));
+      const ethOnly = planRealize(input({ moveUsd: 100_000, perps: [eth], books }));
+      expect(ethOnly?.refused).toBeNull();
+      expect(plan?.refused).toBeNull();
+      expect(plan?.legs.map((leg) => leg.base)).toEqual(['BTC', 'ETH']);
+      expect(costOfPlan(plan)).toBeLessThan(costOfPlan(ethOnly) * 0.8);
+    });
+
+    it('with TWAP on, a leg whose whole order runs past the book but whose slices fit is not sent last', () => {
+      const eth = perp(OWNER_ETH, -400, 2_500, 2_000);
+      const btc = perp(HL_BTC_SYM, -5, 70_000, 60_000);
+      const books = { [OWNER_ETH]: flatBook(2_000, 0.5, 100), [HL_BTC_SYM]: flatBook(60_000, 300, 100) };
+      const plan = planRealize(input({ moveUsd: 60_000, perps: [eth, btc], books, twapSlices: 4 }));
+      expect(plan?.refused).toBeNull();
+      expect(plan?.legs[0].base).toBe('ETH');
+    });
+
+    it('with TWAP on, legs rank by the impact of their slices, not one whole-order walk', () => {
+      const eth = perp(OWNER_ETH, -1_000, 2_200, 2_000);
+      const btc = perp(HL_BTC_SYM, -50, 64_800, 60_000);
+      const books = { [OWNER_ETH]: twoLevel(2_000, 0.2, 60, 8, 10_000), [HL_BTC_SYM]: flatBook(60_000, 120, 1_000) };
+      const run = (twapSlices?: number) => planRealize(input({ moveUsd: 100_000, perps: [eth, btc], books, twapSlices }));
+      expect(run()?.legs[0].base).toBe('BTC');
+      const sliced = run(10);
+      expect(sliced?.refused).toBeNull();
+      expect(sliced?.legs.map((leg) => leg.base)).toEqual(['ETH']);
+    });
+
+    it('flags a usable one-order plan when a past-book plan is cheaper in TWAP, so TWAP turns on', () => {
+      const eth = perp(OWNER_ETH, -1_000, 2_200, 2_000);
+      const btc = perp(HL_BTC_SYM, -50, 64_800, 60_000);
+      const books = { [OWNER_ETH]: flatBook(2_000, 0.5, 100), [HL_BTC_SYM]: flatBook(60_000, 30, 1_000) };
+      const plan = planRealize(input({ moveUsd: 100_000, perps: [eth, btc], books }));
+      expect(plan?.refused).toBeNull();
+      expect(plan?.legs.map((leg) => leg.base)).toEqual(['BTC']);
+      expect(plan?.twapCheaperAt).toBeGreaterThan(1);
+      expect(realizeTwapNeedOf(plan ?? null, books)).toEqual({ on: true, slices: plan?.twapCheaperAt });
+      const sliced = planRealize(input({ moveUsd: 100_000, perps: [eth, btc], books, twapSlices: 10 }));
+      expect(sliced?.refused).toBeNull();
+      expect(sliced?.legs.map((leg) => leg.base)).toEqual(['ETH']);
+    });
+
+    it('drops the past-book plan when its TWAP run costs more than a one-order plan', () => {
+      const eth = perp(OWNER_ETH, -1_000, 2_200, 2_000);
+      const btc = perp(HL_BTC_SYM, -50, 64_800, 60_000);
+      const books = { [OWNER_ETH]: flatBook(2_000, 10, 100), [HL_BTC_SYM]: flatBook(60_000, 30, 1_000) };
+      const plan = planRealize(input({ moveUsd: 100_000, perps: [eth, btc], books }));
+      expect(plan?.refused).toBeNull();
+      expect(plan?.legs.map((leg) => leg.base)).toEqual(['BTC']);
+      expect(plan?.twapCheaperAt).toBeUndefined();
+    });
+
+    const ladder = (mid: number, step: number, size: number): NormalizedBook => ({
+      bids: Array.from({ length: 2_000 }, (_, k): [number, number] => [mid - step * (k + 1), size]),
+      asks: Array.from({ length: 2_000 }, (_, k): [number, number] => [mid + step * (k + 1), size]),
+      ts: 0,
+    });
+
+    it('with TWAP on, a plan of two legs is priced with the slice count split across its legs', () => {
+      const eth = perp(OWNER_ETH, -1_000, 2_200, 2_000);
+      const btc = perp(HL_BTC_SYM, -15, 64_800, 60_000);
+      const books = { [OWNER_ETH]: ladder(2_000, 0.2, 10), [HL_BTC_SYM]: ladder(60_000, 6, 1 / 6) };
+      const twapCostOf = (plan: RealizePlan | null): number => {
+        const covered = (plan?.legs ?? []).reduce((total, leg) => total + realizedNetUsd(leg), 0);
+        if (!plan || plan.refused || covered < 100_000) return Infinity;
+        const usd = plan.legs.map((leg) => leg.qty * (leg.base === 'ETH' ? 2_000 : 60_000));
+        const counts = plan.legs.length === 1 ? [10] : splitSlices(10, usd).map((count) => Math.max(2, count));
+        const qtys = Object.fromEntries(plan.legs.map((leg, index) => [leg.symbol, twapQtysFor(leg.qty, counts[index], leg.base === 'ETH' ? '0.0001' : '0.00001', 0, Infinity)]));
+        return twapEstimateOf(plan, 'market', books, qtys).totalUsd;
+      };
+      const planOn = (perps: RealizeInput['perps']) => planRealize(input({ moveUsd: 100_000, perps, books, twapSlices: 10 }));
+      const picked = twapCostOf(planOn([eth, btc]));
+      const alone = Math.min(twapCostOf(planOn([eth])), twapCostOf(planOn([btc])));
+      expect(Number.isFinite(picked)).toBe(true);
+      expect(picked).toBeLessThanOrEqual(alone + 0.01);
+    });
+
+    it('a leg with no book sorts last, so a cheaper leg that covers the need adds no refusal', () => {
+      const book = twoLegs();
+      const plan = planOf({ books: { ...book.spec.books, HYPERLIQUID_FUTURE_ETH_USDC: null } });
+      expect(plan.legs.map((leg) => leg.base)).toEqual(['BTC']);
+      expect(plan.refused).toBeNull();
+    });
+  });
+
   it('two legs clear the debt', () => {
     expect(fullOf(twoLegs())).toMatchObject({ clearsBorrow: true, needsRealize: true, refused: null });
   });
@@ -267,8 +425,8 @@ describe('planRealize sizes and refusals', () => {
 
   it('no bp limit in refusals', () => {
     const realize = clearDebtOf(bookC0df());
-    expect(realize.legs[0]).toMatchObject({ exchange: 'GATE', base: 'ETH' });
-    expect(Math.abs(realize.legs[0].impactBp - 52.3)).toBeLessThanOrEqual(0.1);
+    expect(realize.legs.map((leg) => `${leg.exchange} ${leg.base}`)).toEqual(['GATE BTC', 'GATE ETH']);
+    expect(Math.abs(realize.legs[1].impactBp - 42.8)).toBeLessThanOrEqual(0.1);
     expect(realize.refused).toMatchObject({ reason: 'no-margin', bp: null });
     const at = (half: number) =>
       planRealize(input({ moveUsd: 1_000, perps: [perp(OWNER_ETH, -10, 1_200, 1_000)], books: { [OWNER_ETH]: flatBook(1_000, half, 100) } }));

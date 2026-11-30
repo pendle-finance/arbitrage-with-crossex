@@ -1183,7 +1183,7 @@ function planAfterRealize(
     balanced: false,
     routes,
     recommended: plan.balanced ? recommend(routes) : plan.recommended,
-    realize: realizePlanOf([...realize.legs, ...nested], realize.refused),
+    realize: { ...realize, ...realizePlanOf([...realize.legs, ...nested], realize.refused) },
   };
 }
 
@@ -1216,7 +1216,7 @@ function flooredRealize(buckets: Bucket[], account: AccountLike, paying: Paying,
   const amount = (last.convert?.amount ?? 0) + extra;
   if (!(amount >= convertMinOf(paying.from)) || !(extra > 0)) return realize;
   const convert = { amount, count: Math.ceil(amount / CONVERT_MAX), feeUsd: amount * MARGIN_CONVERT_FEE };
-  return realizePlanOf(realize.legs.map((leg) => (leg === last ? { ...leg, convert } : leg)), realize.refused);
+  return { ...realize, ...realizePlanOf(realize.legs.map((leg) => (leg === last ? { ...leg, convert } : leg)), realize.refused) };
 }
 
 function routedAfterRealize(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, paying: Paying, realize: RealizePlan): EvenPlan {
@@ -1308,7 +1308,8 @@ export interface ImUsedRow {
 export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: PlanInputs): FullPlan | null {
   if (!hasChargedBorrow(buckets)) return null;
   const whole = planMoves(buckets, account, inputs, REPAY_GOAL);
-  const twapSlices = whole.realize?.refused?.reason === 'past-book' ? twapCountOf(realizeTwapNeedOf(whole.realize, inputs).slices) : undefined;
+  const twapNeeded = whole.realize?.refused?.reason === 'past-book' || whole.realize?.twapCheaperAt !== undefined;
+  const twapSlices = twapNeeded ? twapCountOf(realizeTwapNeedOf(whole.realize, inputs.books).slices) : undefined;
   const plan = twapSlices === undefined ? whole : planMoves(buckets, account, { ...inputs, twapSlices }, REPAY_GOAL);
   if (plan.balanced) return null;
   const route = plan.routes[plan.recommended ?? 'convert'] ?? plan.routes.convert;
@@ -1339,9 +1340,10 @@ function profitPoolsOf(buckets: Bucket[], perps: RealizePerp[], folded: RealizeP
   return pools.sort((a, b) => (a === lead ? -1 : b === lead ? 1 : upnlOf(b) - upnlOf(a)));
 }
 
-function realizeTwapNeedOf(plan: RealizePlan | null, inputs: PlanInputs): { on: boolean; slices: number } {
+export function realizeTwapNeedOf(plan: RealizePlan | null, books: PlanInputs['books']): { on: boolean; slices: number } {
+  if (plan?.twapCheaperAt !== undefined) return { on: true, slices: plan.twapCheaperAt };
   const ordersOf = (leg: RealizeLeg): WholeOrder[] => {
-    const book = inputs.books?.[leg.symbol] ?? null;
+    const book = books?.[leg.symbol] ?? null;
     const mid = touchOf(book)?.mid ?? null;
     const close = leg.side === 'SHORT' ? 'BUY' : 'SELL';
     return [
@@ -1355,7 +1357,7 @@ function realizeTwapNeedOf(plan: RealizePlan | null, inputs: PlanInputs): { on: 
 }
 
 function realizeTwapDefaultOf(plan: RealizePlan | null, inputs: PlanInputs): TwapDefault {
-  const need = realizeTwapNeedOf(plan, inputs);
+  const need = realizeTwapNeedOf(plan, inputs.books);
   return twapDefaultOf(need.on, need.slices);
 }
 
@@ -1405,7 +1407,7 @@ export function realizeTabOf(
   const foldedPool = folded?.legs[0]?.pool ?? pools[0];
   const ownLegs = (folded?.legs ?? []).filter((leg) => leg.pool === pool);
   const clearDebt =
-    folded && pool === foldedPool && (ownLegs.length > 0 || folded.refused !== null) ? realizePlanOf(ownLegs, folded.refused) : null;
+    folded && pool === foldedPool && (ownLegs.length > 0 || folded.refused !== null) ? { ...folded, ...realizePlanOf(ownLegs, folded.refused) } : null;
   const cashUsd = cashOf(buckets, pool);
   const realizeUpTo = (moveUsd: number): RealizePlan | null =>
     planRealize(realizeInput(buckets, account, inputs, { from: pool, moveUsd, cashUsd }));
@@ -1413,6 +1415,9 @@ export function realizeTabOf(
   const allUsd = sum((all?.legs ?? []).map((leg) => Math.max(0, realizedNetUsd(leg))));
   const customAmount = customUsd !== null && customUsd > 0 ? (all ? Math.min(customUsd, allUsd) : customUsd) : 0;
   const custom = customAmount > 0 ? realizeUpTo(cashUsd + customAmount) : null;
+  const oneOrderInputs = { ...inputs, twapSlices: undefined, twapSliceSec: undefined };
+  const customOneOrder =
+    custom && inputs.twapSlices !== undefined ? planRealize(realizeInput(buckets, account, oneOrderInputs, { from: pool, moveUsd: cashUsd + customAmount, cashUsd })) : custom;
   return {
     pool,
     pools,
@@ -1420,7 +1425,7 @@ export function realizeTabOf(
     all,
     custom,
     ...leadSlicesOf(clearDebt?.legs.length ? clearDebt : all, inputs),
-    twapDefault: { clearDebt: realizeTwapDefaultOf(clearDebt, inputs), all: realizeTwapDefaultOf(all, inputs), custom: realizeTwapDefaultOf(custom, inputs) },
+    twapDefault: { clearDebt: realizeTwapDefaultOf(clearDebt, inputs), all: realizeTwapDefaultOf(all, inputs), custom: realizeTwapDefaultOf(customOneOrder, inputs) },
   };
 }
 

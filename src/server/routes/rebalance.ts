@@ -419,6 +419,12 @@ export function isShownRealize(fresh: RealizeLeg[], shown: ShownLeg[], rules: Re
   });
 }
 
+export function coinsChanged(fresh: RealizeLeg[], shown: unknown): boolean {
+  if (!Array.isArray(shown)) return false;
+  const seen = new Set(shown.map((row) => (row as { symbol?: unknown } | null)?.symbol));
+  return fresh.some((leg) => !seen.has(leg.symbol));
+}
+
 interface ShownMargin {
   symbol: string;
   at: 'before' | 'gap' | null;
@@ -1088,7 +1094,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (!tab || !plan) return conflict(reply, NOTHING_TO_REALIZE);
       if (plan.refused) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       if (plan.legs.length === 0) return conflict(reply, NOTHING_TO_REALIZE);
-      if (marginGrew(plan.legs, body.realizeShown, view.perpRules)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
+      if (coinsChanged(plan.legs, body.realizeShown) || marginGrew(plan.legs, body.realizeShown, view.perpRules)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const twap = twapInput ? await realizeTwapOf(plan, view.perps, view.books, twapInput, true) : null;
       if (twap?.refusal) return refuse400(reply, twap.refusal.text);
       if (twapInput && !twap?.plan) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);

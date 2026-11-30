@@ -20,7 +20,7 @@ import { GATE_HISTORY_FLOOR_MS } from '../../src/server/interestLedger';
 import { InterestFile } from '../../src/server/interestLedger';
 import { asRealize, convertSteps, gapsLeftBy, HALT_TEXT, JobFile, newJob, newTransferJob, TransferFile, type Job } from '../../src/server/rebalanceJob';
 import { LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
-import { isShownRealize, marginGrew } from '../../src/server/routes/rebalance';
+import { coinsChanged, isShownRealize, marginGrew } from '../../src/server/routes/rebalance';
 import { gate, HOST, makeTestApp, mockGateGet, orderBody, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
 import {
@@ -1133,6 +1133,16 @@ describe('POST /api/rebalance with a close and reopen', () => {
 
     const gapLeg = (symbol: string, firstQty: number) => ({ symbol, margin: { at: 'gap', amount: 1, firstQty, impactUsd: 0, impactBp: 0, closeWalkUsd: 0, reopenWalkUsd: 0 } }) as RealizeLeg;
     const BTC = 'HYPERLIQUID_FUTURE_BTC_USDC';
+
+    it('refuses a fresh plan that closes a coin the shown plan did not', () => {
+      const leg = (symbol: string) => ({ symbol, margin: null }) as RealizeLeg;
+      expect(coinsChanged([leg(HL_ETH)], [{ symbol: HL_ETH, at: null, firstQty: null }])).toBe(false);
+      expect(coinsChanged([leg(BTC), leg(HL_ETH)], [{ symbol: HL_ETH }, { symbol: BTC }])).toBe(false);
+      expect(coinsChanged([leg(BTC)], [{ symbol: HL_ETH }])).toBe(true);
+      expect(coinsChanged([leg(HL_ETH)], [{ symbol: HL_ETH }, { symbol: BTC }])).toBe(false);
+      expect(coinsChanged([leg(HL_ETH), leg(BTC)], [{ symbol: HL_ETH }])).toBe(true);
+      expect(coinsChanged([leg(HL_ETH)], undefined)).toBe(false);
+    });
 
     it('at $6M, a fresh gap within 1 percent of the shown size starts, past it refuses, and 79 over 40 ETH refuses', () => {
       expect(marginGrew([gapLeg(HL_ETH, 79)], [{ symbol: HL_ETH, at: 'gap', firstQty: 40 }], PERP_RULES)).toBe(true);
