@@ -475,6 +475,27 @@ describe('RunView, TWAP paused and ended', () => {
   });
 });
 
+describe('RunView, Delever cost', () => {
+  const legs = [leg('Gate', 'LONG', '0.11', '1631.38', true), leg('Hyperliquid', 'SHORT', '0.11', '1631.95', true)];
+  const fees = { readUsd: 0.1256, estUsd: 0, totalUsd: 0.1256, est: false };
+
+  it('a done TWAP Delever shows the real cost it paid beside the estimate', () => {
+    renderRun(job({ kind: 'delever', status: 'done', child: null, legs, fees, totalCostUsd: 0.15, costUsd: 0.1725, updatedAt: NOW }, { slice: 2, of: 2, nextAt: null }));
+    expect(within(rowOf('Total cost')).getByText('$0.15 (est. $0.17)')).toBeTruthy();
+    expect(within(rowOf('Fees')).getByText('$0.13')).toBeTruthy();
+  });
+
+  it('a stopped TWAP Delever shows the real cost so far', () => {
+    renderRun(job({ kind: 'delever', status: 'abandoned', child: null, legs, fees, totalCostUsd: 0.08, costUsd: 0.1725, updatedAt: NOW }, { slice: 1, of: 2, nextAt: null }));
+    expect(within(rowOf('Total cost')).getByText('$0.08 (est. $0.17)')).toBeTruthy();
+  });
+
+  it('a TWAP pair open has no Total cost row', () => {
+    renderRun(job({ status: 'done', child: null, legs, fees, updatedAt: NOW }, { slice: 2, of: 2, nextAt: null }));
+    expect(screen.queryByText('Total cost')).toBeNull();
+  });
+});
+
 describe('RunView, fix round', () => {
   const closeLegs = (a: string, b: string) => [leg('Gate', 'LONG', a, '1730', true), leg('Hyperliquid', 'SHORT', b, '1730.3', true)];
 
