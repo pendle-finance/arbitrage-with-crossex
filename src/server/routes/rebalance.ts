@@ -506,7 +506,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       return isPositive(perYu) ? perYu : null;
     };
 
-    const runnerDeps =(store: JobFile, pollOnly = false): RunnerDeps => {
+    const runnerDeps = (store: JobFile, pollOnly = false): RunnerDeps => {
       const address = configuredRoot();
       return {
         clients: () => deps.getClients(),

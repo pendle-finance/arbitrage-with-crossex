@@ -436,8 +436,9 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       const held = result.held.find((leg) => leg.marketId === row.marketId)?.size;
       const goneBefore = held === undefined ? row.closed : Math.max(row.closed, Math.abs(row.before) - held);
       const filled = result.filled.find((leg) => leg.marketId === row.marketId)?.size ?? 0;
-      await chargeBorosFee(boros, job, row.marketId, filled);
+      const closedBefore = row.closed;
       row.closed = Math.min(target, goneBefore + filled);
+      await chargeBorosFee(boros, job, row.marketId, row.closed - closedBefore);
       short += Math.max(0, target - row.closed);
       deps.jobs.write(job);
     }

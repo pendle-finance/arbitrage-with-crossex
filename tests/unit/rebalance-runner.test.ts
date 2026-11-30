@@ -6803,6 +6803,29 @@ describe('slices on engine children', () => {
     expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(3, 6);
   });
 
+  it('a Boros close that only shows in the held size still pays its fee', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    vi.mocked(closeBorosLegs)
+      .mockImplementationOnce(async (_deps, req) => {
+        borosSpy.calls.push({ input: req, gateCalls: 0 });
+        return { filled: [{ marketId: 7, size: 0 }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: 3.75 }] };
+      })
+      .mockImplementation(async (_deps, req) => {
+        borosSpy.calls.push({ input: req, gateCalls: 0 });
+        return { filled: req.legs.map((leg) => ({ marketId: leg.marketId, size: leg.size })), rest: req.legs.map((leg) => ({ marketId: leg.marketId, size: 0 })), held: [] };
+      });
+    const late = deleverRun(input, rows, 2, undefined, 3000, 0.4);
+    await late.h.run();
+    const after = late.h.jobs.read() as Job;
+    expect(after.status).toBe('done');
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(3, 6);
+  });
+
   it('twap closes boros after each slice', async () => {
     const seen: number[] = [];
     const run = deleverRun(whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5), [[HL_ETH, -7.5], [GATE_ETH, 7.5]], 2, () => {
