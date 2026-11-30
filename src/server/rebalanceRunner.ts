@@ -1306,7 +1306,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const movable = gateCash >= DUST_USDC ? gateCash : 0;
     const leftBefore = job.leftUsd ?? 0;
     const kept = (): void => {
-      step.keptUsd = nearestCents((job.leftUsd ?? 0) - leftBefore);
+      step.keptUsd = nearestCents((step.keptUsd ?? 0) + (job.leftUsd ?? 0) - leftBefore);
     };
     step.cashBefore = Number.isFinite(gateCash) ? Math.max(0, gateCash) : 0;
     const { ask } = await spotTicker();
@@ -1357,7 +1357,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       return null;
     }
     const equity = Math.max(0, account.equity(USDT_WALLET)) + (gateCash >= DUST_USDC ? gateCash : 0);
-    const real = roundBuy && !job.slice && buy.lossUsd !== undefined;
+    const real = roundBuy && !job.slice && job.totalCostUsd !== null && job.totalCostUsd !== undefined && buy.lossUsd !== undefined;
     const fee = roundBuy && !real ? (buy.feeQty ?? 0) : 0;
     const unfilled = Math.max(0, (step.planned ?? 0) - Math.max(0, gateCash));
     const size = await sizeRound(step, step.planned ?? 0, { cash: Math.max(0, gateCash), equity }, account.margins, fee);

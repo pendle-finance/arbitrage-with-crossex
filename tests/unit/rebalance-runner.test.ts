@@ -3184,6 +3184,60 @@ describe('runJob Buy USDC at size', () => {
     expect(first - 1 + job.leftUsd! + job.totalCostUsd!).toBeCloseTo(planned, 1);
   });
 
+  it('a 6000000 USDC Buy cut to the order max, refused once and resumed, still keeps only the unspent USDT as not moved', async () => {
+    const planned = 6_000_000;
+    const first = Math.min(planned, spotOrderMax(1.0007));
+    const paid = first * 1.0007;
+    const h = harness(fakeClock(), { route: 'loop', steps: [round(1, planned, planned)] }, {
+      getCrossexAccount: seq(account({ ...WHALE, usdt: 8_000_000, gate: 0 }), account({ ...WHALE, usdt: 8_000_000, gate: 0 }), account({ ...WHALE, usdt: 8_000_000 - paid, gate: first })),
+      listTickers: tickerAt('1.0006', '1.0007'),
+      createCrossexOrder: seq(gateError(400, 'BALANCE_NOT_ENOUGH', 'balance not enough'), created('o1')),
+      getCrossexOrder: seq(order('FILLED', String(first), 'o1', { executedAmount: String(paid) })),
+      createCrossexTransfer: seq(tx('x1'), tx('x2')),
+      listCrossexTransfers: seq(
+        rows(row('x1', 'SUCCESS', { amount: String(first), actualReceive: String(first) })),
+        rows(row('x2', 'SUCCESS', { amount: String(first), actualReceive: String(first - 1) })),
+      ),
+    });
+
+    await h.run();
+    const halted = h.jobs.read()!;
+    expect(halted.status).toBe('halted');
+    expect(halted.steps[0].venueId).toBeNull();
+    halted.status = 'running';
+    halted.haltReason = null;
+    h.jobs.write(halted);
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.leftUsd).toBeCloseTo(planned - paid, 1);
+    expect(first - 1 + job.leftUsd! + job.totalCostUsd!).toBeCloseTo(planned, 1);
+  });
+
+  it('a Buy in a job that tracks no cost keeps the old not moved figure', async () => {
+    const h = harness(fakeClock(), { route: 'loop', steps: [round(1, 15, 15)] }, {
+      getCrossexAccount: seq(account({ usdt: 15, gate: 0 }), account({ usdt: 0.01, gate: 14.98 })),
+      listTickers: tickerAt('1.00098', '1.00099'),
+      createCrossexOrder: seq(created('o1')),
+      getCrossexOrder: seq(order('FILLED', '14.98', 'o1', { executedAmount: '14.9948302' })),
+      createCrossexTransfer: seq(tx('x1'), tx('x2')),
+      listCrossexTransfers: seq(
+        rows(row('x1', 'SUCCESS', { amount: '14.98', actualReceive: '14.98' })),
+        rows(row('x2', 'SUCCESS', { amount: '14.98', actualReceive: '14.93' })),
+      ),
+    }, (job) => {
+      job.totalCostUsd = null;
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.totalCostUsd).toBeNull();
+    expect(job.leftUsd).toBe(0.02);
+  });
+
   it('a $1,000 loop that cash cuts and then fills 60% keeps the unspent USDT as not moved', async () => {
     const budgetFit = floorCents(1_000 / 1.00099);
     const bought = floorCents(budgetFit * 0.6);
