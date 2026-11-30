@@ -330,6 +330,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   or without TWAP. View opens the job.
 - **Move cash time left counts the steps still to run:** the running round's time left plus
   each pending round's planned time.
+- **A Move cash job adds no step mid-run:** a round cut by margin or cash moves what fits. The
+  result shows what was not moved, what that debt still costs a day, and any USDC left in
+  USDC · Gate.
 
 ## 1.7.10 — 2026-11-27
 
