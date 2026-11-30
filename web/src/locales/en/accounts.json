@@ -304,9 +304,7 @@
     "bookedBefore": "Realized earlier",
     "bookedBeforePerp": "Realized earlier on this perp",
     "after": {
-      "boros": "Boros",
-      "perps": "Perps",
-      "borosUnhedged": "{{qty}} {{coin}} fixed rate · not hedged"
+      "perps": "Perps"
     },
     "head": {
       "leg": "Leg",

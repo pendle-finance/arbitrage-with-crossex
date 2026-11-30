@@ -27,7 +27,7 @@ function useMount() {
 }
 
 vi.mock('../PerpOnlyBox', () => ({
-  ClosePairForm: ({ legs, borosUnhedged, allowTwap, bookedBefore, closed, onSent }: { legs: { symbol: string; qty: number; partial?: boolean }[]; allowTwap?: boolean; borosUnhedged?: { qty: number; coin: string } | null; bookedBefore?: { sinceSec: number; shared: boolean; bySymbol: Record<string, number> } | null; closed?: boolean; onSent?: () => void }) => {
+  ClosePairForm: ({ legs, allowTwap, bookedBefore, closed, onSent }: { legs: { symbol: string; qty: number; partial?: boolean }[]; allowTwap?: boolean; bookedBefore?: { sinceSec: number; shared: boolean; bySymbol: Record<string, number> } | null; closed?: boolean; onSent?: () => void }) => {
     const id = useMount();
     const max = String(Math.min(...legs.map((l) => l.qty)));
     const [size, setSize] = useState(max);
@@ -35,7 +35,6 @@ vi.mock('../PerpOnlyBox', () => ({
       <div data-testid="perp-form" data-mount={id}>
         <span>{legs.map((l) => l.symbol).join(' ')}</span>
         <span>{allowTwap ? 'twap allowed' : 'no twap'}</span>
-        <span>{borosUnhedged ? `unhedged ${borosUnhedged.qty} ${borosUnhedged.coin}` : 'hedged'}</span>
         <span>
           {bookedBefore
             ? `booked ${Object.values(bookedBefore.bySymbol).reduce((a, b) => a + b, 0)}${bookedBefore.shared ? ' on this perp' : ''} since ${bookedBefore.sinceSec}`
@@ -210,9 +209,8 @@ describe('ClosePairModal', () => {
     expect(screen.getByTestId('perp-form')).toHaveTextContent('GATE_FUTURE_ETH_USDT HYPERLIQUID_FUTURE_ETH_USDT');
   });
 
-  it('Close perps passes the pair\'s Boros size, Close Boros trims its box under the picker', () => {
+  it('Close perps allows TWAP, Close Boros trims its box under the picker', () => {
     const perps = closeModal('perps');
-    expect(screen.getByTestId('perp-form')).toHaveTextContent(`unhedged ${ethEntry.pair.size} ETH`);
     expect(screen.getByTestId('perp-form')).toHaveTextContent('twap allowed');
     perps.unmount();
     closeModal('boros');
@@ -422,10 +420,9 @@ describe('ClosePairModal', () => {
       const [entry] = perpOnlyOf(realized);
       renderWithClient(<ClosePerpOnlyModal pair={entry.pair} group={realized} livePositions={new Map()} onClose={() => {}} />);
       expect(screen.getByTestId('perp-form')).toHaveTextContent(`booked ${-52_240.98 + 29_447.48} since ${NOW - 40 * DAY}`);
-      expect(screen.getByTestId('perp-form')).toHaveTextContent('hedged');
     });
 
-    it('a pair with one held Boros leg shows its maturity, warns it stays unhedged and dates from its Boros open', async () => {
+    it('a pair with one held Boros leg shows its maturity and dates from its Boros open', async () => {
       const user = userEvent.setup();
       const maturity = NOW + 8 * DAY;
       const history = { marketId: 1, venue: 'GATE', spreadVenues: null, maturity, settleUsd: 0, settleFeeUsd: 0, tradePnlUsd: 0, tradeFeeUsd: 0, firstEventSec: NOW - 50 * DAY } as AssetBorosHistory;
@@ -442,7 +439,6 @@ describe('ClosePairModal', () => {
       renderWithClient(<ClosePerpOnlyModal pair={entry.pair} group={threeLeg} livePositions={new Map()} onClose={() => {}} />);
       expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(fmtDateLocal(maturity));
       expect(screen.getByRole('button', { name: 'Pair' })).not.toHaveTextContent('No Boros positions');
-      expect(screen.getByTestId('perp-form')).toHaveTextContent(`unhedged ${entry.pair.longYu?.sizeBase} ETH`);
       expect(screen.getByTestId('perp-form')).toHaveTextContent(`since ${NOW - 50 * DAY}`);
       expect((await optionTexts(user)).filter((t) => /No Boros positions/.test(t))).toHaveLength(entries.length - 1);
     });

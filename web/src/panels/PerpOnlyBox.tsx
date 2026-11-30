@@ -69,7 +69,6 @@ export function ClosePairForm({
   legs: liveLegs,
   livePositions,
   allowTwap = false,
-  borosUnhedged = null,
   bookedBefore = null,
   closed = false,
   onSent,
@@ -81,7 +80,6 @@ export function ClosePairForm({
   /** symbol → live position, for the uPnL each close realises. */
   livePositions?: Map<string, CrossexPosition>;
   allowTwap?: boolean;
-  borosUnhedged?: { qty: number; coin: string } | null;
   bookedBefore?: PerpBookedBefore | null;
   closed?: boolean;
   onSent?: () => void;
@@ -142,9 +140,6 @@ export function ClosePairForm({
           [lotA, lotB],
         )
       : null;
-  const closedShare =
-    qtyInvalid || !(maxCloseQty > 0) ? 0 : atMax ? 1 : Math.min(1, (matched ? Number(matched.qty) : qtyNum) / maxCloseQty);
-  const borosLeft = borosUnhedged && closedShare > 0 ? { ...borosUnhedged, qty: borosUnhedged.qty * closedShare } : null;
   // null, not [] — ExecuteControl disables on `!actions`, and an empty array
   // is truthy, so [] would leave the button live with nothing to send.
   const actions: ActionInput[] | null =
@@ -298,7 +293,6 @@ export function ClosePairForm({
         coin={base}
         tradeCost={tradeCost}
         pnl={<ClosePairPnl twapOn={twapOn} legPnl={legPnl} booked={bookedBefore} />}
-        borosUnhedged={borosLeft}
         slippage={
           maker ? null : (
             <SlippageLine
