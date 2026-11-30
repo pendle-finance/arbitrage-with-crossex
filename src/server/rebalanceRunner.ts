@@ -740,21 +740,33 @@ function matchedGapUsd(job: Job, symbol: string, side: 'BUY' | 'SELL', qty: numb
   return cost;
 }
 
-async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: number): Promise<void> {
+function signedMoveUsd(job: Job, pair: PairRow, filled: { a: number; b: number }, mid: number, midB: number, moved: (leg: 'A' | 'B', side: 'BUY' | 'SELL', qty: number, ref: number) => number): number {
+  const refs = (job.costRefs ??= {});
+  const refOf = (symbol: string, given: number): number => {
+    if (given > 0) refs[symbol] = given;
+    return refs[symbol] ?? 0;
+  };
+  const refA = refOf(pair.a.contract, mid);
+  const refB = pair.b ? refOf(pair.b.contract, midB) : 0;
+  if (!(refA > 0) || (pair.b && !(refB > 0))) return 0;
+  return moved('A', pair.a.side, filled.a, refA) + (pair.b ? moved('B', pair.b.side, filled.b, refB) : 0);
+}
+
+async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: number, midB = mid): Promise<void> {
   const engine = engineOf(deps);
   const fees = await engine.readFees([pair.id]).catch(() => ({}) as Record<string, number>);
   const fee = Number.isFinite(fees[pair.id]) ? Math.abs(fees[pair.id]) : 0;
   const filled = filledOf(engine.store, pair);
   const avgOf = (leg: 'A' | 'B'): number => positiveOf(engine.store.avgFillPrice(pair.id, leg) ?? '');
-  const worse = (leg: 'A' | 'B', side: 'BUY' | 'SELL', qty: number): number => {
+  const moved = (leg: 'A' | 'B', side: 'BUY' | 'SELL', qty: number, ref: number): number => {
     const avg = avgOf(leg);
-    if (!(avg > 0) || !(mid > 0)) return 0;
-    return qty * Math.max(0, side === 'BUY' ? avg - mid : mid - avg);
+    if (!(avg > 0) || !(ref > 0)) return 0;
+    return qty * (side === 'BUY' ? avg - ref : ref - avg);
   };
   const impact =
     job.kind === 'realize'
       ? matchedGapUsd(job, pair.a.contract, pair.a.side, filled.a, avgOf('A')) + (pair.b ? matchedGapUsd(job, pair.b.contract, pair.b.side, filled.b, avgOf('B')) : 0)
-      : worse('A', pair.a.side, filled.a) + (pair.b ? worse('B', pair.b.side, filled.b) : 0);
+      : signedMoveUsd(job, pair, filled, mid, midB, moved);
   job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + fee);
   job.priceCostUsd = (job.priceCostUsd ?? 0) + impact;
   job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + fee + impact);
@@ -1168,6 +1180,10 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     }
   };
 
+  const addMoveCost = (usd: number): void => {
+    if (!job.slice && job.totalCostUsd !== null && job.totalCostUsd !== undefined && Number.isFinite(usd)) job.totalCostUsd = nearestCents(job.totalCostUsd + usd);
+  };
+
   const keepLeft = (amount: number): void => {
     if (amount > 0) job.leftUsd = nearestCents((job.leftUsd ?? 0) + amount);
   };
@@ -1530,6 +1546,9 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
         if (spec.kind === 'convert' && job.slice) job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled));
         if (spec.kind === 'convert') await trimAfterRetry(step, Number(body.executedQty) || (step.planned ?? 0));
         const stuck = sell && (await sellRest(step, Number(body.executedQty)));
+        const usdtFee = String(body.feeCoin ?? '') === 'USDT' ? Math.abs(Number(body.fee ?? 0)) || 0 : 0;
+        const paid = spec.kind === 'order' && !sell ? Number(body.executedAmount ?? 0) : Number(body.executedQty ?? 0);
+        if (Number.isFinite(paid) && paid > 0) addMoveCost(paid - filled + usdtFee);
         finish(step, filled, spec.kind === 'convert' ? convertSpec(step).dest : spec.dest);
         if (stuck) halt(HALT_TEXT.sellStuck);
       } else if (spec.kind === 'convert' && retryPastReopen(step)) finish(step, 0, job.fundsAt);
@@ -1542,6 +1561,8 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const status = String(row.status ?? '');
     if (status === 'SUCCESS') {
       const received = receivedOf(row, spec);
+      const sent = Number(row.amount);
+      if (received > 0 && Number.isFinite(sent) && sent > received) addMoveCost(sent - received);
       if (received > 0) finish(step, received, spec.dest);
       else halt(HALT_TEXT.nothingReceived);
       return;
@@ -1682,6 +1703,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     if (!body.orderId) throw new Error('convert order response has no orderId');
     step.venueId = String(body.orderId);
     if (job.slice) job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + Math.max(0, amount - toAmount));
+    else addMoveCost(amount - toAmount);
     await trimAfterRetry(step, amount);
     finish(step, toAmount, spec.dest);
   };
@@ -2167,10 +2189,11 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
   };
 
   const sendChild = async (step: Step, perp: StepPerp, req: DealRequest, mid: number, entry: number | null): Promise<void> => {
+    const hedgeMid = job.kind === 'delever' && step.follow ? await midOf(deps, step.follow.symbol) : mid;
     const engine = engineOf(deps);
     const sentAt = deps.now();
     step.lead = { text: req.id, venueId: null, sentAt, credited: 0, poc: req.execution === 'maker', price: null, side: perp.side, mid, entry };
-    step.hedge = { text: req.id, venueId: null, sentAt, credited: 0, poc: false, price: null, side: step.follow?.side, mid };
+    step.hedge = { text: req.id, venueId: null, sentAt, credited: 0, poc: false, price: null, side: step.follow?.side, mid: hedgeMid };
     deps.jobs.write(job);
     try {
       await engine.createChild(req);
@@ -2185,12 +2208,12 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     engine.engineWake();
   };
 
-  const chargeChild = (pair: PairRow, mid: number): Promise<void> => chargeChildCost(deps, job, pair, mid);
+  const chargeChild = (pair: PairRow, mid: number, midB = mid): Promise<void> => chargeChildCost(deps, job, pair, mid, midB);
 
   const costChild = async (step: Step, leg: RealizeJobLeg, pair: PairRow): Promise<void> => {
     const engine = engineOf(deps);
     const lead = step.lead as PerpOrder;
-    await chargeChild(pair, lead.mid ?? 0);
+    await chargeChild(pair, lead.mid ?? 0, step.hedge ? (step.hedge.mid ?? 0) : (lead.mid ?? 0));
     const avgA = positiveOf(engine.store.avgFillPrice(pair.id, 'A') ?? '');
     const entry = lead.entry ?? 0;
     if (avgA > 0 && entry > 0 && pair.a.contract === leg.symbol) {

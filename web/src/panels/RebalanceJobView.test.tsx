@@ -200,7 +200,7 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByText('IM used · CrossEx')).toBeInTheDocument();
     expect(screen.getByText('86.2% now · 74.2% at end')).toBeInTheDocument();
     expect(screen.getByText(`${fmtUsd(job.feeSoFarUsd!)} · est. ${fmtUsd(job.estimate!.feeUsd)}`)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pause after this slice' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
   });
 
   it('a TWAP job renders the run view with its slice', () => {
@@ -218,12 +218,12 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(await screen.findByText(/^Not hedged now max 2\.5(0+)? BTC \(\$225,000\) per slice$/)).toBeInTheDocument();
   });
 
-  it('delever boros gap on pause', async () => {
+  it('delever boros gap on pause names the step when TWAP is off', async () => {
     const { posts } = show(rebalanceViews.deleverPausedGap);
     const box = screen.getByRole('alert');
     expect(box.className).toContain('alert-red');
     expect(within(box).getByText('Boros 52.82 YU has no perp behind it')).toBeInTheDocument();
-    expect(within(box).getByText('Paused after slice 19 of 65')).toBeInTheDocument();
+    expect(within(box).getByText('Paused after step 19 of 65')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Resume' }).className).not.toContain('btn-primary');
     hold('Hold to close 52.82 YU on Boros');
     await waitFor(() => expect(posts).toEqual([{ path: 'delv0001/fix', body: { action: 'boros-retry' } }]));

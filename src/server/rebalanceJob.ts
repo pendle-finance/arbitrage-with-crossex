@@ -307,6 +307,7 @@ export interface Job {
   leftUsd?: number;
   idleSaleUsd?: number;
   openFills?: Record<string, { side: 'BUY' | 'SELL'; qty: number; usd: number }>;
+  costRefs?: Record<string, number>;
   retryConverts: number;
   haltKind?: HaltKind | null;
   twap?: JobTwap | null;
@@ -807,7 +808,7 @@ export function newJob(
     imUsedNow: null,
     imUsedEnd: null,
     imUsedStart: kind === 'delever' ? (input.imUsedStart ?? null) : null,
-    totalCostUsd: null,
+    totalCostUsd: kind === 'move' ? 0 : null,
     retryConverts: 0,
     fallbackConverts: 0,
     haltKind: null,
@@ -1167,6 +1168,7 @@ function parseJob(value: unknown): Job | null {
   if (job.leftUsd !== undefined && !Number.isFinite(job.leftUsd)) delete job.leftUsd;
   if (job.idleSaleUsd !== undefined && !Number.isFinite(job.idleSaleUsd)) delete job.idleSaleUsd;
   if (job.openFills !== undefined && (typeof job.openFills !== 'object' || job.openFills === null || Array.isArray(job.openFills))) delete job.openFills;
+  if (job.costRefs !== undefined && (typeof job.costRefs !== 'object' || job.costRefs === null || Array.isArray(job.costRefs))) delete job.costRefs;
   if (!JOB_STATUSES.includes(String(job.status))) return null;
   applyDefaults(job);
   if (job.kind === 'twap') return isTwapJob(job) ? (job as Job) : null;

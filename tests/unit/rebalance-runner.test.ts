@@ -827,6 +827,33 @@ describe('runJob Gate bucket', () => {
     expect(h.sequence.indexOf('createCrossexOrder')).toBeLessThan(h.sequence.indexOf('createCrossexConvertQuote'));
   });
 
+  it.each([
+    [0, 0.11],
+    [null, null],
+  ])('a Convert move that starts at cost %s ends at %s: the Sell spread plus what the quote gave less', async (start, want) => {
+    const h = harness(fakeClock(), { direction: 'toUsdt', route: 'convert', steps: [convert(50)] }, {
+      getCrossexAccount: seq(
+        account({ gate: 20.93, hyperliquid: 60 }),
+        account({ gate: 20.93, hyperliquid: 60 }),
+        account({ gate: 0, hyperliquid: 60 }),
+      ),
+      createCrossexOrder: seq(created('o5')),
+      getCrossexOrder: seq(order('FILLED', '20.93', 'o5', { executedAmount: '20.92' })),
+      createCrossexConvertQuote: seq(quote('q1', '49.9')),
+      createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    }, (job) => {
+      job.idleSaleUsd = 20.93;
+      job.totalCostUsd = start;
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    if (want === null) expect(job.totalCostUsd).toBeNull();
+    else expect(job.totalCostUsd).toBeCloseTo(want, 6);
+  });
+
   it('a round Sell USDC sells the whole Gate bucket', async () => {
     const clock = fakeClock();
     const h = harness(
@@ -1510,6 +1537,25 @@ describe('runJob halts', () => {
     expect(job.status).toBe('done');
     expect(job.steps[0].qty).toBe(11.978);
     expect(h.transfers()[0].amount).toBe('11.97');
+  });
+
+  it('a Move cash job costs what each step really lost: the Buy, its fee and the transfer fee', async () => {
+    const h = harness(fakeClock(), oneRound, {
+      ...happyLoop(),
+      getCrossexAccount: seq(account({ gate: 0 }), account({ gate: 11.978 })),
+      getCrossexOrder: seq(order('FILLED', '11.99', 'o1', { executedAmount: '12.0084', feeCoin: 'USDC', fee: '0.012' })),
+      listCrossexTransfers: seq(
+        rows(row('x1', 'SUCCESS', { amount: '11.97', actualReceive: '11.97' })),
+        rows(row('x2', 'SUCCESS', { amount: '11.97', actualReceive: '11.92' })),
+      ),
+    });
+    expect(h.job.totalCostUsd).toBe(0);
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.totalCostUsd).toBeCloseTo(nearestCents(12.0084 - 11.978) + 0.05, 2);
   });
 
   it('keeps a USDT fee out of the executed qty', async () => {
@@ -6582,6 +6628,38 @@ describe('slices on engine children', () => {
     expect(seen).toEqual([0, 1]);
     expect(borosSizes()).toEqual([3.75, 3.75]);
     expect(run.h.jobs.read()).toMatchObject({ status: 'done' });
+  });
+
+  it.each([7.5, 2_000])('a Delever of %d ETH whose price rose 0.5% while it rested costs only its fees', async (q) => {
+    const run = deleverRun(whole({ symbol: HL_ETH, side: 'SHORT', qty: q }, { symbol: GATE_ETH, side: 'LONG', qty: q }, q), [[HL_ETH, -q], [GATE_ETH, q]], 2, () => ({ priceA: '3015', priceB: '3015' }));
+    Object.assign((run.h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, -0.5])) });
+    await run.h.run();
+    const job = run.h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.priceCostUsd).toBeCloseTo(0, 6);
+    expect(job.totalCostUsd).toBeCloseTo(run.engine.requests.length * 0.5, 2);
+  });
+
+  it('a Delever pays the signed gap of each leg from its own mid', async () => {
+    const q = 7.5;
+    const run = deleverRun(whole({ symbol: HL_ETH, side: 'SHORT', qty: q }, { symbol: GATE_ETH, side: 'LONG', qty: q }, q), [[HL_ETH, -q], [GATE_ETH, q]], null, () => ({ priceA: '3003', priceB: '2998' }));
+    await run.h.run();
+    const job = run.h.jobs.read()!;
+    const signed = (side: string, price: number, qty: number): number => qty * (side === 'BUY' ? price - 3000 : 3000 - price);
+    const want = run.engine.requests.reduce((sum, req) => sum + signed(req.a.side, 3003, Number(req.qty)) + signed(req.b!.side, 2998, Number(req.qty)), 0);
+    expect(run.engine.requests.length).toBeGreaterThan(1);
+    expect(Math.abs(want)).toBeGreaterThan(0);
+    expect(job.priceCostUsd).toBeCloseTo(want, 6);
+  });
+
+  it('a Delever with no read of the hedge mid counts no price part for its children', async () => {
+    const q = 7.5;
+    const run = deleverRun(whole({ symbol: HL_ETH, side: 'SHORT', qty: q }, { symbol: GATE_ETH, side: 'LONG', qty: q }, q), [[HL_ETH, -q], [GATE_ETH, q]], null, () => ({ priceA: '3003', priceB: '2998' }));
+    Object.assign(run.h.deps, { book: async (symbol: string) => (symbol === GATE_ETH ? null : BOOK) });
+    await run.h.run();
+    const job = run.h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.priceCostUsd ?? 0).toBeCloseTo(0, 6);
   });
 
   it.each([

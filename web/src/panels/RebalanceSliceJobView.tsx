@@ -8,7 +8,7 @@ import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtAbout, fmtUsd, num, prettyVenue, WALLET_SHORT } from '../lib/fmt';
 import { RunView } from '../trade/RunView';
-import { SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
+import { sideWord, SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
 import { spanText } from '../lib/span';
 import { markPriceOf, ProgressBar } from './RebalanceBits';
 import { poolCoin, poolKey, sideText, sizeText } from './rebalanceCopy';
@@ -23,7 +23,16 @@ const FOLLOW_MISSES_RED = 3;
 
 const sk = (key: string, values?: Record<string, string | number>): string => t(`accounts.sliceRun.${key}` as 'accounts.sliceRun.done', values);
 const dk = (key: string, values?: Record<string, string | number>): string => t(`accounts.deleverTab.${key}` as 'accounts.deleverTab.pair', values);
-const byStep = (job: RebalanceJob): boolean => job.kind === 'realize' && !job.twap;
+const byStep = (job: RebalanceJob): boolean => (job.kind === 'realize' || job.kind === 'delever') && !job.twap;
+export function deleverWhatText(job: RebalanceJob): string | null {
+  const legs = job.delever?.legs ?? [];
+  const perp = (job.steps.find((s) => s.name === 'Slices' && s.status !== 'done') ?? job.steps.filter((s) => s.name === 'Slices').at(-1))?.perp;
+  const leg = legs.find((l) => l.symbol === perp?.symbol && l.exchange === perp?.exchange) ?? legs[0];
+  if (!leg) return null;
+  return legs.some((l) => l !== leg && l.base === leg.base)
+    ? t('trade.twap.strip.what.pairClose', { coin: leg.base })
+    : t('trade.twap.strip.what.singleClose', { coin: leg.base, side: sideWord(leg.side).toLowerCase(), venue: prettyVenue(leg.exchange) });
+}
 function sliceStateLabel(job: RebalanceJob): string {
   const slice = { i: num(job.slice?.index ?? 1, 0), n: num(Math.max(1, job.slice?.count ?? 1), 0) };
   const step = byStep(job);
@@ -252,7 +261,10 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const imAccount = (job.imUsedNow ?? job.imUsedStart)?.[0]?.account;
   const imNow = imOf(job.imUsedNow ?? job.imUsedStart, imAccount);
   const imEnd = imOf(job.imUsedEnd, imAccount);
-  const stepLabel = (byStep(job) ? realizeStepText(job) : null) ?? t('trade.twap.run.slice', { i: num(index, 0), n: num(count, 0) });
+  const deleverStep = byStep(job) && delever ? deleverWhatText(job) : null;
+  const stepLabel =
+    (byStep(job) ? (deleverStep ? sk('stepRow', { step: deleverStep, i: num(index, 0), n: num(count, 0) }) : realizeStepText(job)) : null) ??
+    t('trade.twap.run.slice', { i: num(index, 0), n: num(count, 0) });
   const factRows: RunProps['rows'] = delever
     ? [
         {
