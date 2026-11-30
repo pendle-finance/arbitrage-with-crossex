@@ -153,14 +153,13 @@ export function ImpactRow({
   const { t } = useTranslation();
   const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
   const slicedPct = hasPct ? impactPct(impact.sliced / notionalUsd) : '';
-  const onLabel = !hasPct
+  const label = !hasPct
     ? t('trade.twap.area.priceImpact')
     : impact.whole === null
       ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
       : t('trade.twap.area.priceImpactPct', { from: impactPct(impact.whole / notionalUsd), to: slicedPct });
-  const label = off ? t('trade.twap.area.priceImpactOff', { label: onLabel }) : onLabel;
   return (
-    <div className="ml-auto flex min-w-0 items-center gap-2 whitespace-nowrap text-[11px] text-ink-400">
+    <div className={`ml-auto flex min-w-0 items-center gap-2 whitespace-nowrap text-[11px] text-ink-400 ${off ? 'opacity-60' : ''}`}>
       <span className="min-w-0 truncate">
         <HoverCard label={label} widthPx={260}>
           {t('trade.twap.area.priceImpactTitle')}

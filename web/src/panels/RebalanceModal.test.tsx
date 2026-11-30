@@ -440,7 +440,7 @@ describe('RebalanceModal run states', () => {
     expect(
       within(dialog()).getByText('Started 4m 58s ago. You can close this. The move keeps going.'),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'close' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'close' })).toBeNull();
     expect(within(tabRadio('Move cash')).getByText('Running')).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
     await userEvent.keyboard('{Escape}');

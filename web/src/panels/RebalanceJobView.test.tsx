@@ -358,16 +358,26 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument();
   });
 
-  it('a done realize with a profit stop names the leg that ended early', () => {
-    show(rebalanceViews.ownerRealizeDone, {
-      profitStops: [{ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', exchange: 'HYPERLIQUID', base: 'ETH', side: 'SHORT', entry: 3_210, mark: 3_200, closedQty: 2, plannedQty: 3.9, at: REBALANCE_NOW }],
-    });
-    const box = screen.getByRole('status');
-    expect(box.className).toContain('alert-green');
-    expect(within(box).getByText('Stopped early: 2.0 of 3.9 ETH. The next slice frees no cash after fees.')).toBeInTheDocument();
-    cleanup();
+  it('a realize with a profit stop shows Stopped and names the leg that ended early', () => {
+    const stop = { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', exchange: 'HYPERLIQUID', base: 'ETH', side: 'SHORT' as const, entry: 3_210, mark: 3_200, closedQty: 2, plannedQty: 3.9, at: REBALANCE_NOW };
+    for (const closedQty of [2, 0]) {
+      show(rebalanceViews.ownerRealizeDone, { profitStops: [{ ...stop, closedQty }] });
+      const box = screen.getByRole('alert');
+      expect(box.className).toContain('alert-amber');
+      expect(within(box).getByText(/^Stopped · realized/)).toBeInTheDocument();
+      expect(within(box).getByText(`Stopped early: ${closedQty.toFixed(1)} of 3.9 ETH. The next slice frees no cash after fees.`)).toBeInTheDocument();
+      cleanup();
+      renderWithClient(<JobChip job={{ ...rebalanceViews.ownerRealizeDone.job!, profitStops: [{ ...stop, closedQty }] }} />);
+      expect(screen.getByText('Stopped')).toBeInTheDocument();
+      cleanup();
+    }
     show(rebalanceViews.ownerRealizeDone, { profitStops: [] });
-    expect(screen.queryByText(/^Stopped early/)).not.toBeInTheDocument();
+    expect(screen.getByRole('status').className).toContain('alert-green');
+    expect(screen.getByText(/^Realized/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Stopped/)).not.toBeInTheDocument();
+    cleanup();
+    renderWithClient(<JobChip job={{ ...rebalanceViews.ownerRealizeDone.job!, profitStops: [] }} />);
+    expect(screen.getByText('Done')).toBeInTheDocument();
   });
 
   it('a profit stop at $6M reads the whale size', () => {
