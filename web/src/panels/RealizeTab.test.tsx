@@ -195,7 +195,7 @@ describe('RealizeTab TWAP', () => {
       http.get('/api/rebalance', () => HttpResponse.json(env({ ...owner, realizeTwap: null, realizeImpact: { clearDebt: impact, all: impact, custom: null } }))),
     );
     renderWithClient(<RealizeTab view={owner} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
-    expect(await screen.findByText(/^Price impact.*%\) if TWAP is on$/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect((await screen.findByText(/^Price impact.*%\)$/, {}, { timeout: 3000 })).closest('div')).toHaveClass('opacity-60');
     expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'false');
   });
 
@@ -203,7 +203,7 @@ describe('RealizeTab TWAP', () => {
     const owner = rebalanceViews.ownerAccount;
     render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5));
     await screen.findByRole('button', { name: 'Hold to realize' });
-    expect(screen.queryByText(/if TWAP is on$/)).toBeNull();
+    expect(screen.queryAllByText(/^Price impact/).filter((el) => el.closest('.opacity-60'))).toHaveLength(0);
   });
 
   it('shows the size of the TWAP plan, not the plan without TWAP', async () => {

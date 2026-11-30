@@ -30,6 +30,7 @@ function sliceStateLabel(job: RebalanceJob): string {
   return job.pauseRequested ? sk('pausing', slice) : sk('slice', slice);
 }
 const pctText = (ratio: number): string => num(ratio * 100, 1);
+export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
   return <p className={`num text-xs ${tone}`}>{children}</p>;
@@ -221,8 +222,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       title: null,
       firstLine: (
         <ResultBox
-          tone="done"
-          title={sk('realized', { amount: num(realized, 0), coin: cashCoin })}
+          tone={profitStopped(job) ? 'part' : 'done'}
+          title={sk(profitStopped(job) ? 'realizedStopped' : 'realized', { amount: num(realized, 0), coin: cashCoin })}
           lines={(job.profitStops ?? []).map((stop) => sk('profitStop', { closed: sizeText(stop.closedQty), planned: sizeText(stop.plannedQty), coin: stop.base }))}
           rows={totalCostRows}
         />

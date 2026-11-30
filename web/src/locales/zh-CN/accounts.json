@@ -595,6 +595,7 @@
     "imDone": "{{a}}% → {{b}}%",
     "totalCost": "{{real}}（预估 {{est}}）",
     "realized": "已兑现 {{amount}} {{coin}}",
+    "realizedStopped": "已停止 · 已兑现 {{amount}} {{coin}}",
     "done": "已完成",
     "next": "下一步：移动现金",
     "leftover": "上次移动在 Gate 现货中留下 {{amount}} USDC。",

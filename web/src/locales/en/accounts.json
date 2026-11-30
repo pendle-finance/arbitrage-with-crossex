@@ -601,6 +601,7 @@
     "imDone": "{{a}}% → {{b}}%",
     "totalCost": "{{real}} (est. {{est}})",
     "realized": "Realized {{amount}} {{coin}}",
+    "realizedStopped": "Stopped · realized {{amount}} {{coin}}",
     "done": "Done",
     "next": "Next: Move cash",
     "leftover": "The last move left {{amount}} USDC in Gate spot.",

@@ -13,6 +13,7 @@ import type { RebalanceJob } from '../api/types';
 import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { useRebalanceOpener } from '../panels/rebalanceOpener';
+import { profitStopped } from '../panels/RebalanceSliceJobView';
 import { useTradeFlow } from './TradeFlow';
 import { useOwnAccountNote } from './RunView';
 import { runShapeOf } from './RunViewBits';
@@ -125,13 +126,11 @@ function useTwapEndNote(job: RebalanceJob | null | undefined) {
     }
     if ((job.status !== 'done' && job.status !== 'abandoned') || !seenLive.current.has(id)) return;
     const { what } = runLabelOf(job, t);
-    const text =
-      job.status === 'done'
-        ? t('trade.twap.strip.done', { what })
-        : t('trade.twap.strip.stopped', { what, i: job.twap.slice, n: job.twap.of });
+    const done = job.status === 'done' && !profitStopped(job);
+    const text = done ? t('trade.twap.strip.done', { what }) : t('trade.twap.strip.stopped', { what, i: job.twap.slice, n: job.twap.of });
     const fire = () => {
       if (document.visibilityState !== 'visible' || !seenLive.current.delete(id)) return;
-      push(job.status === 'done' ? 'success' : 'info', text);
+      push(done ? 'success' : 'info', text);
     };
     fire();
     document.addEventListener('visibilitychange', fire);

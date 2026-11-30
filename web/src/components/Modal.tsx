@@ -50,12 +50,12 @@ export function Modal({ title, locked = false, onClose, widthClass = 'w-[700px]'
   }, [locked, onClose]);
 
   const bare = title === null && !tabbed;
-  const close = !locked && (
+  const close = !locked && !tabbed && (
     <button
       type="button"
       onClick={onClose}
       aria-label={t('app.closeAria')}
-      className={`shrink-0 rounded-full p-1 text-ink-300 transition-colors hover:bg-ink-500/25 hover:text-ink-50 focus:outline-none focus-visible:ring-1 focus-visible:ring-ink-400 ${tabbed ? 'mr-3' : ''}`}
+      className="shrink-0 rounded-full p-1 text-ink-300 transition-colors hover:bg-ink-500/25 hover:text-ink-50 focus:outline-none focus-visible:ring-1 focus-visible:ring-ink-400"
     >
       <X size={20} aria-hidden />
     </button>

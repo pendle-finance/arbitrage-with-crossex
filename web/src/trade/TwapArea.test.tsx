@@ -121,9 +121,11 @@ describe('TwapArea', () => {
   it('price impact sits on the TWAP row, off and on, once, in dollars', async () => {
     const impact: PriceImpactPreview = { whole: 1_320, sliced: 240, slicedLegs: [240] };
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-    expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact if TWAP is on.*\$1,320.*\$240/);
+    expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact.*\$1,320.*\$240/);
+    expect(toggleRow()).not.toHaveTextContent(/if TWAP is on/);
+    expect(screen.getByText(/^Price impact/).closest('div')).toHaveClass('opacity-60');
     await turnOn();
-    expect(screen.queryByText(/if TWAP is on/)).not.toBeInTheDocument();
+    expect(screen.getByText(/^Price impact/).closest('div')).not.toHaveClass('opacity-60');
     expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact.*\$1,320.*\$240/);
     expect(screen.getAllByText(/^Price impact/)).toHaveLength(1);
     expect(screen.getAllByText('$240')).toHaveLength(1);
@@ -142,7 +144,7 @@ describe('TwapArea', () => {
     ];
     for (const { impact, numbers } of cases) {
       const view = renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-      expect(toggleRow()).toHaveTextContent(/Price impact if TWAP is on/);
+      expect(screen.getByText(/^Price impact/).closest('div')).toHaveClass('opacity-60');
       expect(toggleRow()).toHaveTextContent(numbers);
       view.unmount();
     }
