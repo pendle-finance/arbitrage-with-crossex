@@ -340,6 +340,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Delever with TWAP off names its step:** "Pause after this step" and "Step 2 of 3", not "slice".
 - **Move cash counts a Buy USDC spread once:** it is in Total cost, no longer also in Not moved.
 - **A Delever with TWAP on shows Total cost:** the real cost beside the estimate, as with TWAP off.
+- **Delever real cost counts the Boros fee:** the estimate held it, the real cost did not. A stopped TWAP Delever compares with the estimate for the part done, and TWAP off says "step" everywhere.
 
 ## 1.7.10 — 2026-11-27
 
