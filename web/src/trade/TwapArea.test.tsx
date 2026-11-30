@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useEffect, useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type { PriceImpactPreview, TwapPlanPreview, TwapPlanView } from '../api/types';
+import type { PriceImpactPreview, TwapDefault, TwapPlanPreview, TwapPlanView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { baseHandlers, ETH_GATE, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
@@ -436,7 +436,7 @@ describe('TwapArea', () => {
 describe('useTwapDefault', () => {
   const ON = { on: true, maker: { durationSec: 3_000, intervalSec: 300 }, market: { durationSec: 600, intervalSec: 60 } };
 
-  function Probe({ value, exec, landed = false }: { value: typeof ON | null | undefined; exec: 'maker' | 'market'; landed?: boolean }) {
+  function Probe({ value, exec, landed = false }: { value: TwapDefault | null | undefined; exec: 'maker' | 'market'; landed?: boolean }) {
     const twap = useTwapInput();
     const waiting = useTwapDefault(twap, value, exec, landed);
     return (
@@ -461,6 +461,14 @@ describe('useTwapDefault', () => {
     expect(screen.getByTestId('span')).toHaveTextContent('600/10');
     rerender(<Probe value={TWAP_OFF} exec="market" />);
     expect(screen.getByRole('button', { name: 'off' })).toBeInTheDocument();
+  });
+
+  it('a per-order-type suggestion turns TWAP on for Market and off for Limit', () => {
+    const split = { ...ON, on: false, onBy: { maker: false, market: true } };
+    const { rerender } = render(<Probe value={split} exec="maker" />);
+    expect(screen.getByRole('button', { name: 'off' })).toBeInTheDocument();
+    rerender(<Probe value={split} exec="market" />);
+    expect(screen.getByRole('button', { name: 'on' })).toBeInTheDocument();
   });
 
   it('a trader pick and a typed span win over the suggestion', async () => {

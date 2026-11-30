@@ -103,7 +103,7 @@ export function useTwapInput(): TwapInputState {
 
 export function useTwapDefault(twap: TwapInputState, value: TwapDefault | null | undefined, exec: ExecMode, landed = false): boolean {
   const none = value === null;
-  const on = value?.on;
+  const on = value?.onBy?.[exec] ?? value?.on;
   const span = value?.[exec];
   const durationSec = span?.durationSec;
   const intervalSec = span?.intervalSec;
