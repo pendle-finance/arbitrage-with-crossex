@@ -4,7 +4,7 @@ import { DEFAULT_STEP, parseSymbol, roundToStep } from '../numbers';
 import { PREFLIGHT_MARGIN_BUFFER, TAKER_FEE_RESERVE } from '../preflight';
 import { splitSlices, takerAfterCapSec } from '../twap';
 import { BORROW_INITIAL_MARGIN, ceilCents, CONVERT_MAX, CONVERT_RATE, HYPERLIQUID_MIN_USDC, type Pool, realizeTwapNeedOf } from './plan';
-import { impactOf, ONE_ORDER_USD, type SliceOption, sliceQtys, twapCountOf, twapQtysFor } from './slices';
+import { impactOf, ONE_ORDER_USD, type SliceOption, sliceQtys, twapCountOf, twapQtysFor, twapRunSecOf } from './slices';
 
 
 export const MARGIN_CONVERT_FEE = 0.0023;
@@ -843,7 +843,7 @@ export function planRealize(input: RealizeInput): RealizePlan | null {
   for (const run of tried) {
     if (run.plan?.refused?.reason !== 'past-book') continue;
     const twapSlices = twapCountOf(realizeTwapNeedOf(run.plan, books).slices);
-    const sliced = planInOrder({ ...input, twapSlices }, run.legs.map((leg) => ({ ...leg, split: { twapSlices } })), start, noneFunds);
+    const sliced = planInOrder({ ...input, twapSlices, twapSliceSec: twapRunSecOf(twapSlices, input.exec ?? 'maker') / twapSlices }, run.legs.map((leg) => ({ ...leg, split: { twapSlices } })), start, noneFunds);
     if (usable(sliced) && better(sliced, best)) return { ...(best.plan as RealizePlan), twapCheaperAt: twapSlices };
   }
   return best.plan;
