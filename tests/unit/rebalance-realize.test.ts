@@ -12,6 +12,7 @@ import {
   realizeCostOf,
   realizeTabEstimateOf,
   realizeTabOf,
+  type TwapSearch,
   realizeTwapNeedOf,
 } from '../../src/core/rebalance/plan';
 import {
@@ -793,8 +794,8 @@ function realizeBookOf(debt: number, qty: number, cash = 0): RealizeBook {
   };
 }
 
-function lopsidedOf(book: RealizeBook): RealizeBook {
-  const thin = (mid: number): NormalizedBook => ({ ...evenBook(mid, 2000, 500), bids: evenBook(mid, 2000, 5).bids });
+function lopsidedOf(book: RealizeBook, bidSize = 5): RealizeBook {
+  const thin = (mid: number): NormalizedBook => ({ ...evenBook(mid, 2000, 500), bids: evenBook(mid, 2000, bidSize).bids });
   return { ...book, inputs: { ...book.inputs, books: { HYPERLIQUID_FUTURE_ETH_USDC: thin(2800), GATE_FUTURE_ETH_USDT: thin(2800) } } };
 }
 
@@ -827,17 +828,87 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     expect(slicesOf(pick.market)).toBeGreaterThanOrEqual(slicesOf(pick.maker));
   });
 
-  it('at $6M, a TWAP plan that cannot clear the debt loses to the one order that can', () => {
+  it('at $6M, 3 slices clear the debt for less than one order, so TWAP turns on at 3', () => {
     const book = realizeBookOf(6_000_000, 45_000);
     const tab = tabOf(book);
     const full = fullOf(book);
     if (!tab || !full) throw new Error('no plan');
-    expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: false, market: false });
+    expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: true, market: true });
+    expect(slicesOf(tab.twapDefault.clearDebt.maker)).toBe(3);
+    expect(slicesOf(tab.twapDefault.clearDebt.market)).toBe(3);
     expect(full.clearsBorrow).toBe(true);
     for (const span of [tab.twapDefault.clearDebt.maker, tab.twapDefault.clearDebt.market]) {
       expect(slicesOf(span)).toBeLessThanOrEqual(100);
       expect(span.durationSec).toBeLessThanOrEqual(86_400);
     }
+  });
+
+  it('$1M of debt on 50-ETH bids: Clear debt picks 4 slices, which a list of dollar slice sizes misses', () => {
+    const tab = tabOf(lopsidedOf(realizeBookOf(1_000_000, 7_500), 50));
+    if (!tab) throw new Error('no tab');
+    expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: true, market: true });
+    expect(slicesOf(tab.twapDefault.clearDebt.maker)).toBe(4);
+    expect(slicesOf(tab.twapDefault.clearDebt.market)).toBe(4);
+  });
+
+  it('two legs and an HL ETH book too thin for one order: All turns TWAP on at 2 slices, not at a high count', () => {
+    const ladder = (mid: number, levels: number, size: number, tick: number): NormalizedBook => ({
+      bids: Array.from({ length: levels }, (_, i): [number, number] => [mid - tick / 2 - i * tick, size]),
+      asks: Array.from({ length: levels }, (_, i): [number, number] => [mid + tick / 2 + i * tick, size]),
+      ts: 0,
+    });
+    const upnl = 3_000 * 200 + 100 * 6_000;
+    const book = realizeBook({
+      usdt: { cash: -1_000_000, upnl: 0 },
+      usdc: { cash: 0, upnl },
+      availableMargin: 1e9,
+      notionalUsd: 3_000 * 2_800 + 100 * 64_000,
+      perps: [
+        perp('HYPERLIQUID_FUTURE_ETH_USDC', -3_000, 3_000, 2_800),
+        perp('GATE_FUTURE_ETH_USDT', 3_000, 2_800, 2_800),
+        perp('HYPERLIQUID_FUTURE_BTC_USDC', -100, 70_000, 64_000),
+        perp('GATE_FUTURE_BTC_USDT', 100, 64_000, 64_000),
+      ],
+      books: {
+        HYPERLIQUID_FUTURE_ETH_USDC: ladder(2_800, 400, 5, 0.1),
+        GATE_FUTURE_ETH_USDT: ladder(2_800, 3_000, 500, 0.1),
+        HYPERLIQUID_FUTURE_BTC_USDC: ladder(64_000, 3_000, 20, 1),
+        GATE_FUTURE_BTC_USDT: ladder(64_000, 3_000, 20, 1),
+      },
+    });
+    const tab = tabOf(book);
+    if (!tab) throw new Error('no tab');
+    expect(tab.all?.refused?.reason).toBe('past-book');
+    expect(tab.twapDefault.all.onBy).toEqual({ maker: true, market: true });
+    expect(slicesOf(tab.twapDefault.all.maker)).toBe(2);
+  });
+
+  it('when the bids thin at the same size, the next poll finds the new best count, not one slice more', () => {
+    const tabAt = (bidSize: number, search?: TwapSearch) => {
+      const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), bidSize);
+      return realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'maker' }, 250_000, undefined, search)?.twapDefault.custom;
+    };
+    const search: TwapSearch = { memo: new Map(), frozen: false };
+    tabAt(50, search);
+    const thin = tabAt(10);
+    if (!thin) throw new Error('no pick');
+    expect(slicesOf(thin.maker)).toBeGreaterThan(40);
+    expect(tabAt(10, search)).toEqual(thin);
+  });
+
+  it('a later poll starts from the last pick and gives the same default; during a job it plans only that pick, or the full set when nothing is kept', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const search: TwapSearch = { memo: new Map(), frozen: false };
+    const cold = realizeTabOf(book.buckets, book.account, book.inputs, null, undefined, search)?.twapDefault;
+    const warm = realizeTabOf(book.buckets, book.account, book.inputs, null, undefined, search)?.twapDefault;
+    const frozen = realizeTabOf(book.buckets, book.account, book.inputs, null, undefined, { ...search, frozen: true })?.twapDefault;
+    expect(cold).toEqual(tabOf(book)?.twapDefault);
+    expect(warm).toEqual(cold);
+    expect(frozen).toEqual(cold);
+    const afterRestart = { memo: new Map(), frozen: true };
+    expect(realizeTabOf(book.buckets, book.account, book.inputs, null, undefined, afterRestart)?.twapDefault).toEqual(cold);
+    expect(fullPlanOf(book.buckets, book.account, book.inputs, afterRestart)).toEqual(fullOf(book));
+    expect([...search.memo].find(([key]) => key.startsWith('clearDebt:maker:'))?.[1].slices).toBe(4);
   });
 
   it('a book thinner than one $25k slice still gives the Borrow card a TWAP plan, at the slice count the book allows', () => {
