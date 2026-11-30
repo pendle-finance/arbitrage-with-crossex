@@ -1450,37 +1450,32 @@ describe('TWAP children, Taker after, maker leg and re-peg', () => {
     expect(t.store.getPair(id)!.deadlineAt).toBe(t.clock.now() + 240_000);
   });
 
-  it('custom taker after', async () => {
+  const plainApp = () => {
     const w = mkApp();
     app = w.app;
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     capReads();
+    return w;
+  };
+
+  it('custom taker after', async () => {
+    const w = plainApp();
     const res = await post({ timeoutSec: 1800 });
     expect(res.statusCode, res.body).toBe(202);
     expect(w.store.getPair('deal-000001')!.deadlineAt).toBe(w.clock.now() + 1_800_000);
   });
 
-  it('taker after out of range is refused', async () => {
-    const w = mkApp();
-    app = w.app;
-    mockGateGet('/rule/symbols', { body: simRules() });
-    mockGateGet('/accounts', { fixture: 'account.json' });
-    capReads();
-    for (const timeoutSec of [90_000, 20]) {
-      const res = await post({ timeoutSec });
-      expect(res.statusCode, res.body).toBe(400);
-      expect(res.json().error.message).toBe('Taker after must be 30s to 24h.');
-    }
+  it.each([90_000, 20])('taker after %d is refused', async (timeoutSec) => {
+    const w = plainApp();
+    const res = await post({ timeoutSec });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.message).toBe('Taker after must be 30s to 24h.');
     expect(w.store.getPair('deal-000001')).toBeNull();
   });
 
   it('maker leg b', async () => {
-    const w = mkApp();
-    app = w.app;
-    mockGateGet('/rule/symbols', { body: simRules() });
-    mockGateGet('/accounts', { fixture: 'account.json' });
-    capReads();
+    const w = plainApp();
     const res = await post({ makerLeg: 'b' });
     expect(res.statusCode, res.body).toBe(202);
     const pair = w.store.getPair('deal-000001')!;

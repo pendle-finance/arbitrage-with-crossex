@@ -1228,13 +1228,17 @@ class RecordFile<T extends { updatedAt: number }> {
 
   write(record: T): void {
     record.updatedAt = this.now();
-    fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
-    restrictToOwner(this.file);
+    writePrivateJson(this.file, record, 2);
     this.record = record;
   }
+}
+
+function writePrivateJson(file: string, value: unknown, space?: number): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, space), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  restrictToOwner(file);
 }
 
 export const CONVERT_QUOTES_PER_DAY = 100;
@@ -1253,21 +1257,11 @@ export class JobFile extends RecordFile<Job> {
   }
 
   noteQuote(at: number): void {
-    const kept = [...this.quoteTimes().filter((time) => time > at - DAY_MS), at];
-    fs.mkdirSync(path.dirname(this.quotesFile), { recursive: true, mode: 0o700 });
-    const tmp = `${this.quotesFile}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(kept), { mode: 0o600 });
-    fs.renameSync(tmp, this.quotesFile);
-    restrictToOwner(this.quotesFile);
+    writePrivateJson(this.quotesFile, [...this.quoteTimes().filter((time) => time > at - DAY_MS), at]);
   }
 
   blockQuotesUntil(at: number): void {
-    fs.mkdirSync(path.dirname(this.quotesFile), { recursive: true, mode: 0o700 });
-    const file = `${this.quotesFile}.blocked`;
-    const tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(at), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-    restrictToOwner(file);
+    writePrivateJson(`${this.quotesFile}.blocked`, at);
   }
 
   quotesBlockedUntil(): number {
@@ -1286,10 +1280,7 @@ export class JobFile extends RecordFile<Job> {
     const index = times.lastIndexOf(at);
     if (index < 0) return;
     times.splice(index, 1);
-    const tmp = `${this.quotesFile}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(times), { mode: 0o600 });
-    fs.renameSync(tmp, this.quotesFile);
-    restrictToOwner(this.quotesFile);
+    writePrivateJson(this.quotesFile, times);
   }
 
   private quoteTimes(): number[] {

@@ -9,6 +9,7 @@ import type { Clients } from '../clients';
 import { parseSymbol } from '../numbers';
 import { resolveReferencePrice, type Side } from '../orders';
 import { fetchVenueBook, type NormalizedBook } from './books';
+import type { MakerLegInput } from './makerLeg';
 
 /**
  * VWAP walk of one side's levels (in book order). Direction-agnostic: callers pass
@@ -37,6 +38,23 @@ export function walkBook(
   if (filled === 0) return null;
   if (remaining > 0) cost += remaining * worst;
   return { avgPrice: cost / qty, worstPrice: worst, filledQty: filled, exhausted: remaining > 0 };
+}
+
+export function makerInputOf(
+  book: NormalizedBook | null,
+  side: Side,
+  mid: number | null,
+  qty: number,
+  rates: { makerRate: number; takerRate: number } | null,
+): MakerLegInput {
+  const at = mid ?? 0;
+  const walk = book && at ? walkBook(side === 'BUY' ? book.asks : book.bids, qty) : null;
+  return {
+    makerRate: rates?.makerRate ?? null,
+    takerRate: rates?.takerRate ?? null,
+    slippagePct: walk ? (Math.abs(walk.avgPrice - at) / at) * 100 : null,
+    pastBookDepth: walk?.exhausted ? walk.filledQty : null,
+  };
 }
 
 /** Percent vs mid, signed against the taker: positive = paying up (BUY above / SELL below mid). */

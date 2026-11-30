@@ -34,22 +34,6 @@ export function twapControlOf(
   return { plan: plan ?? EMPTY_PLAN, blocked: blocked || plan === null };
 }
 
-function lotDigits(lot: string | undefined): number | null {
-  if (!lot || !/^\d*\.?\d+$/.test(lot)) return null;
-  return (lot.split('.')[1] ?? '').replace(/0+$/, '').length;
-}
-
-function atLot(text: string, coin: string, lot: string | undefined): string {
-  const digits = lotDigits(lot);
-  if (digits === null || !coin) return text;
-  const pattern = new RegExp(`(\\d[\\d,]*)(\\.\\d+)? ${coin}\\b`, 'g');
-  return text.replace(pattern, (_, whole: string, frac: string | undefined) => {
-    const kept = (frac ?? '').slice(1, 1 + digits).replace(/0+$/, '');
-    const grouped = Number(whole.replace(/,/g, '')).toLocaleString('en-US', { maximumFractionDigits: 0 });
-    return `${grouped}${kept ? `.${kept}` : ''} ${coin}`;
-  });
-}
-
 const MIN_INTERVAL_SEC = 60;
 
 const DEFAULT_INPUT: TwapInput = { durationSec: 3_600, slices: 12 };
@@ -177,20 +161,16 @@ export function ImpactRow({
 function RefusalLine({
   refusal,
   onFix,
-  coin,
-  lot,
   durationSec,
 }: {
   refusal: TwapRefusalView;
   onFix: (patch: TwapInput) => void;
-  coin: string;
-  lot?: string;
   durationSec: number | undefined;
 }) {
   const { t } = useTranslation();
   const fix = refusal.fix;
   const slicesFix = fix && refusal.field !== 'duration' && fix.patch.intervalSec !== undefined && fix.patch.durationSec !== undefined;
-  let text = atLot(localizeServerText(refusal.text), coin, lot);
+  let text = localizeServerText(refusal.text);
   const tooMany = /^([\d,]+) slices\. Max (\d+)/.exec(refusal.text);
   if (refusal.field === 'interval') {
     if (/^Interval at most /.test(refusal.text)) text = t('trade.twap.area.slicesMin');
@@ -206,7 +186,7 @@ function RefusalLine({
         <button type="button" className="btn-link text-[11px]" onClick={() => onFix(fix.patch)}>
           {slicesFix
             ? t('trade.twap.area.useSlices', { n: slicesAt(fix.patch.durationSec ?? 0, fix.patch.intervalSec ?? 0) })
-            : atLot(localizeServerText(fix.label), coin, lot)}
+            : localizeServerText(fix.label)}
         </button>
       )}
     </div>
@@ -222,7 +202,6 @@ export function TwapArea({
   impact,
   notionalUsd,
   coin,
-  lot,
   waiting = false,
 }: {
   on: boolean;
@@ -233,7 +212,6 @@ export function TwapArea({
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null;
   notionalUsd?: number | null;
   coin: string;
-  lot?: string;
   waiting?: boolean;
 }) {
   const { t } = useTranslation();
@@ -314,7 +292,7 @@ export function TwapArea({
             {field('durationSec', t('trade.twap.area.duration'))}
             {field('slices', t('trade.twap.area.sliceCount'))}
           </div>
-          {refusal && <RefusalLine refusal={refusal} onFix={applyFix} coin={coin} lot={lot} durationSec={input.durationSec ?? plan?.durationSec} />}
+          {refusal && <RefusalLine refusal={refusal} onFix={applyFix} durationSec={input.durationSec ?? plan?.durationSec} />}
           {!isComplete(input) && (
             <span className="text-[11px] text-ink-400">{t('trade.twap.area.needTwo')}</span>
           )}

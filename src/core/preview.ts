@@ -5,12 +5,13 @@
 import { resolveActions, type ActionInput, type PreviewResult } from './actions';
 import type { Clients } from './clients';
 import {
+  depthOf,
   fetchVenueBook as realFetchVenueBook,
   touchOf,
   type fetchVenueBook,
   type NormalizedBook,
 } from './estimate/books';
-import { estimateFill } from './estimate/fill';
+import { estimateFill, makerInputOf } from './estimate/fill';
 import { estimateFees, resolveFeeRates, type VenueFeeRow } from './estimate/fees';
 import { pickMakerLeg, type MakerLegPick } from './estimate/makerLeg';
 import { DEFAULT_STEP, parseSymbol } from './numbers';
@@ -156,25 +157,9 @@ function impactAt(leg: TwapLegBook, qty: number): ReturnType<typeof impactOf> {
   return leg.book && leg.mid ? impactOf(leg.book, leg.side, leg.mid, qty) : null;
 }
 
-export function depthOf(leg: TwapLegBook): number | null {
-  if (!leg.book) return null;
-  const levels = leg.side === 'BUY' ? leg.book.asks : leg.book.bids;
-  return levels.reduce((total, [, size]) => (size > 0 ? total + size : total), 0);
-}
-
 export function makerLegOf(feeRows: VenueFeeRow[], a: SizedLegBook, b: SizedLegBook): MakerLegPreview {
-  const impactA = impactAt(a, a.qty);
-  const impactB = impactAt(b, b.qty);
-  const inputOf = (leg: SizedLegBook, impact: ReturnType<typeof impactAt>) => {
-    const rates = resolveFeeRates(feeRows, leg.symbol);
-    return {
-      makerRate: rates?.makerRate ?? null,
-      takerRate: rates?.takerRate ?? null,
-      slippagePct: impact ? impact.bp / 100 : null,
-      pastBookDepth: impact?.pastBook ? (depthOf(leg) ?? 0) : null,
-    };
-  };
-  const pick = pickMakerLeg(inputOf(a, impactA), inputOf(b, impactB));
+  const inputOf = (leg: SizedLegBook) => makerInputOf(leg.book, leg.side, leg.mid, leg.qty, resolveFeeRates(feeRows, leg.symbol));
+  const pick = pickMakerLeg(inputOf(a), inputOf(b));
   return { auto: pick.leg, why: pick.why };
 }
 

@@ -672,6 +672,14 @@ async function heldSettled(deps: RunnerDeps, halted: PairRow): Promise<PairRow> 
   }
 }
 
+async function settleHalted(deps: RunnerDeps, job: Job, halted: PairRow): Promise<{ settled: PairRow; gap: number }> {
+  const store = engineOf(deps).store;
+  const settled = await heldSettled(deps, halted);
+  creditSliceChild(job, store, settled);
+  const filled = filledOf(store, settled);
+  return { settled, gap: Math.max(0, addQty(filled.a, -filled.b)) };
+}
+
 const sizeCapOf = (size: string | undefined): number => (positiveOf(size) > 0 ? positiveOf(size) : Infinity);
 
 function legCapOf(job: Job, rule: SliceRule, symbol: string, mid: number, maker: boolean): number {
@@ -758,11 +766,9 @@ async function unwindGap(deps: RunnerDeps, job: Job, halted: PairRow | null): Pr
   const alone = job.kind === 'realize' && leg.hedge === null;
   if (halted) {
     if (!alone && !unwindTargetOf(job, step, halted, gap)) throw new CoreError(REOPEN_HALT.noHedgePerp, 'validation');
-    const settled = await heldSettled(deps, halted);
-    creditSliceChild(job, engine.store, settled);
-    const filled = filledOf(engine.store, settled);
-    gap = Math.max(0, addQty(filled.a, -filled.b));
-    target = unwindTargetOf(job, step, settled, gap);
+    const held = await settleHalted(deps, job, halted);
+    gap = held.gap;
+    target = unwindTargetOf(job, step, held.settled, gap);
     engine.store.updatePair(halted.id, { mode: 'DONE' });
     job.notHedgedQty = gap;
     job.unwindTarget = target;
@@ -807,18 +813,7 @@ async function followGap(deps: RunnerDeps, job: Job, limit = false): Promise<Job
 
 async function unwindChild(deps: RunnerDeps, job: Job, halted: PairRow): Promise<Job> {
   const engine = engineOf(deps);
-  const start = deps.now();
-  let settled = halted;
-  for (;;) {
-    const pair = engine.store.getPair(halted.id);
-    if (!pair) throw new CoreError(FIX_UNCONFIRMED, 'validation');
-    if (pair.hedgeNotBefore !== HEDGE_HELD) engine.store.updatePair(halted.id, { hedgeNotBefore: HEDGE_HELD });
-    settled = pair;
-    if (project(pair, engine.store.listOrders(halted.id)).allSettled) break;
-    if (deps.now() - start > FIX_WAIT_MS) throw new CoreError(FIX_UNCONFIRMED, 'validation');
-    engine.engineWake();
-    await deps.sleep(POLL_MS);
-  }
+  const settled = await heldSettled(deps, halted);
   const filled = filledOf(engine.store, settled);
   const rule = await sliceRule(deps, halted.a.contract);
   const gap = Math.max(0, addQty(filled.a, -filled.b));
@@ -935,10 +930,7 @@ export async function applyFix(deps: RunnerDeps, job: Job, action: FixAction | '
     if (!halted) return followGap(deps, job, action === 'limit');
     if (action === 'limit' && job.follow && job.notHedgedQty > 0) {
       const store = engineOf(deps).store;
-      const settled = await heldSettled(deps, halted);
-      creditSliceChild(job, store, settled);
-      const filled = filledOf(store, settled);
-      job.notHedgedQty = Math.max(0, addQty(filled.a, -filled.b));
+      job.notHedgedQty = (await settleHalted(deps, job, halted)).gap;
       job.follow = { ...job.follow, qty: job.notHedgedQty };
       store.updatePair(halted.id, { mode: 'DONE' });
       deps.jobs.write(job);
