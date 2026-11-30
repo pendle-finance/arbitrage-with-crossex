@@ -54,6 +54,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Realize uPnL pays from the plan that costs least,** not from the most-moved perp first. It
   counts fees, close and reopen price impact and the Convert fee, priced per slice when TWAP is
   on. When a perp is cheaper to close in TWAP, TWAP turns on by default.
+- **Realize uPnL turns TWAP on only when slicing costs less,** time included. It prices one
+  order and each slice count as whole plans: fees, price impact, the Convert fee, a cost for the
+  run time and the borrow interest while it runs. A plan that clears less debt, or nets less than
+  the amount, loses. Limit and Market can default differently.
 - **Delever picks its size in the same amount box,** with 10%, 20% and 30% presets and the percent
   inside the box. A preset value has its own fill, so it reads apart from a typed one. With TWAP
   off, Delever sends one order in the mode you pick and splits only at a venue's order cap.
