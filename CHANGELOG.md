@@ -58,6 +58,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   order and each slice count as whole plans: fees, price impact, the Convert fee, a cost for the
   run time and the borrow interest while it runs. A plan that clears less debt, or nets less than
   the amount, loses. Limit and Market can default differently.
+- **Realize uPnL prices each TWAP choice the way the dialog quotes it:** at its own slice interval
+  and order type. On a tight-margin account TWAP now turns on when only the sliced plan fits,
+  instead of showing "Not enough margin to reopen". The Borrow card prices Limit + hedge, as the
+  dialog opens.
 - **Delever picks its size in the same amount box,** with 10%, 20% and 30% presets and the percent
   inside the box. A preset value has its own fill, so it reads apart from a typed one. With TWAP
   off, Delever sends one order in the mode you pick and splits only at a venue's order cap.
