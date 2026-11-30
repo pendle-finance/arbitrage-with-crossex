@@ -9,6 +9,7 @@ import {
   fullPlanOf,
   planFor,
   REPAY_GOAL,
+  realizeCostOf,
   realizeTabEstimateOf,
   realizeTabOf,
   realizeTwapNeedOf,
@@ -797,6 +798,73 @@ function lopsidedOf(book: RealizeBook): RealizeBook {
   return { ...book, inputs: { ...book.inputs, books: { HYPERLIQUID_FUTURE_ETH_USDC: thin(2800), GATE_FUTURE_ETH_USDT: thin(2800) } } };
 }
 
+describe('Realize TWAP default: the cheapest plan with time priced in', () => {
+  const slicesOf = (span: { durationSec: number; intervalSec: number }) => Math.round(span.durationSec / span.intervalSec);
+
+  it.each([
+    ['$50', realizeBookOf(50, 1)],
+    ['$1M on a deep book', realizeBookOf(1_000_000, 7_500)],
+    ['owner book', ownerBook()],
+  ] as const)('keeps TWAP off on the %s: slicing saves less than its extra fees and time', (_, book) => {
+    const tab = tabOf(book);
+    expect(tab?.twapDefault.clearDebt.onBy).toEqual({ maker: false, market: false });
+    expect(tab?.twapDefault.all.onBy).toEqual({ maker: false, market: false });
+    expect(tab?.twapDefault.clearDebt.on).toBe(false);
+  });
+
+  it('turns TWAP on for a book with thin bids, and the Borrow card prices the TWAP plan', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500));
+    const tab = tabOf(book);
+    const full = fullOf(book);
+    if (!tab?.clearDebt || !full) throw new Error('no plan');
+    expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: true, market: true });
+    expect(full.realizeCostUsd).toBeLessThan(realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd / 10);
+  });
+
+  it('a shorter slice interval costs less time, so Market slices at least as finely as Limit', () => {
+    const pick = tabOf(lopsidedOf(realizeBookOf(1_000_000, 7_500)))?.twapDefault.clearDebt;
+    if (!pick) throw new Error('no pick');
+    expect(slicesOf(pick.market)).toBeGreaterThanOrEqual(slicesOf(pick.maker));
+  });
+
+  it('at $6M, a TWAP plan that cannot clear the debt loses to the one order that can', () => {
+    const book = realizeBookOf(6_000_000, 45_000);
+    const tab = tabOf(book);
+    const full = fullOf(book);
+    if (!tab || !full) throw new Error('no plan');
+    expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: false, market: false });
+    expect(full.clearsBorrow).toBe(true);
+    for (const span of [tab.twapDefault.clearDebt.maker, tab.twapDefault.clearDebt.market]) {
+      expect(slicesOf(span)).toBeLessThanOrEqual(100);
+      expect(span.durationSec).toBeLessThanOrEqual(86_400);
+    }
+  });
+
+  it('a book thinner than one $25k slice still gives the Borrow card a TWAP plan, at the slice count the book allows', () => {
+    const base = realizeBookOf(20_000, 100);
+    const thin = (book: NormalizedBook): NormalizedBook => ({ ...book, bids: book.bids.slice(0, 4).map(([price]): [number, number] => [price, 2]) });
+    const book = { ...base, inputs: { ...base.inputs, books: Object.fromEntries(Object.entries(base.inputs.books ?? {}).map(([symbol, b]) => [symbol, thin(b as NormalizedBook)])) } } as typeof base;
+    const tab = tabOf(book);
+    const full = fullOf(book);
+    if (!tab?.clearDebt || !full) throw new Error('no plan');
+    const pick = tab.twapDefault.clearDebt;
+    expect(pick.onBy?.maker).toBe(true);
+    expect(full.refused).toBeNull();
+    const slices = slicesOf(pick.maker);
+    const shown = realizeTabOf(book.buckets, book.account, { ...book.inputs, twapSlices: slices }, null);
+    if (!shown?.clearDebt) throw new Error('no TWAP plan');
+    expect(full.realizeCostUsd).toBeCloseTo(realizeCostOf(shown.clearDebt, 'maker', book.inputs, slices).totalUsd, 2);
+  });
+
+  it('a custom amount the TWAP plans cannot reach keeps TWAP off', () => {
+    const book = realizeBookOf(0, 10);
+    const tab = realizeTabOf(book.buckets, book.account, book.inputs, 1_900);
+    if (!tab?.custom) throw new Error('no custom plan');
+    expect(sumNet(tab.custom.legs)).toBeGreaterThanOrEqual(1_900 - 0.01);
+    expect(tab.twapDefault.custom.onBy).toEqual({ maker: false, market: false });
+  });
+});
+
 describe('realize cost per slice, the same figure as the dialog', () => {
   const books = [
     ['owner book', ownerBook()],
@@ -858,7 +926,11 @@ describe('realize cost per slice, the same figure as the dialog', () => {
     const tab = tabOf(book);
     const full = fullOf(book);
     if (!tab?.clearDebt?.legs.length || !full) throw new Error('no clear debt plan');
-    const dialog = realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd;
+    const pick = tab.twapDefault.clearDebt;
+    const slices = pick.onBy?.maker ? Math.round(pick.maker.durationSec / pick.maker.intervalSec) : null;
+    const shown = slices === null ? tab : realizeTabOf(book.buckets, book.account, { ...book.inputs, twapSlices: slices }, null);
+    if (!shown?.clearDebt) throw new Error('no TWAP plan');
+    const dialog = slices === null ? realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd : realizeCostOf(shown.clearDebt, 'maker', book.inputs, slices).totalUsd;
     expect(full.realizeCostUsd).toBeCloseTo(dialog, 2);
   });
 });
