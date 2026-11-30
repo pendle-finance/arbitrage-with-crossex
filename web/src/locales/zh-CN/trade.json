@@ -245,7 +245,6 @@
       "priceImpact": "价格冲击",
       "priceImpactOne": "价格冲击（{{to}}）",
       "priceImpactPct": "价格冲击（{{from}} → {{to}}）",
-      "priceImpactOff": "若开启 TWAP，{{label}}",
       "priceImpactTitle": "整笔一次成交的冲击，与所有分片的冲击之和",
       "tooThin": "盘口太薄，无法估价",
       "readingBook": "正在读取订单簿… 打开或关闭 TWAP 即可继续。",
