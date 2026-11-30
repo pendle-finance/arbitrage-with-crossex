@@ -56,7 +56,7 @@
     "capitalTitle": "Today's initial margin across the perps and the Boros positions.",
     "estFixedApr": "Est. fixed APR",
     "estFixedAprTitle": "Locked rate after fees, on the pair's capital. Grey: the same lock as a spread on notional.",
-    "profitAtMaturity": "Est. PnL at maturity",
+    "profitAtMaturity": "Est. profit at maturity",
     "profitTitle": "Carry over the whole hedge at the locked rate, minus the fees charged."
   },
   "positionViews": "Position views",
@@ -66,7 +66,7 @@
     "carryTitleSplit": "Fixed earning over the hedge's life\nEarned so far\t≈ {{earned}}\nRemaining\t≈ {{remaining}}\n---\nTotal\t{{total}}",
     "carryTitle": "What the hedge earns at the locked rate, hedged date to maturity.",
     "modalTitle": "Fees — {{long}} / {{short}}",
-    "intro": "Fees taken from this pair's fixed earning. The switches update Est. fixed APR and PnL at maturity.",
+    "intro": "Fees taken from this pair's fixed earning. The switches update Est. fixed APR and profit at maturity.",
     "charge": "Charge",
     "perpEntry": "Perp entry fees",
     "perpEntrySwitchTitle": "Perp fees already paid on this pair. Untick to leave them out.",
@@ -79,7 +79,7 @@
     "perpEntryTileTitle": "Perp trading fees already paid on this pair.",
     "perpExitTileTitle": "Both perps closed at maturity at your taker rates. Boros positions mature with no close cost.",
     "profitTitle": "Carry over the whole hedge, minus the fees charged above.",
-    "profitAtMaturity": "Est. PnL at maturity"
+    "profitAtMaturity": "Est. profit at maturity"
   },
   "roll": {
     "oppTitle": "Roll opportunity",
@@ -114,7 +114,7 @@
     "twoMarkets": "{{long}} / {{short}}",
     "fixedApr": "Fixed APR",
     "fixedAprHint": "APR on the capital the roll ties up, after fees and exit PnL.",
-    "estProfit": "Est. PnL",
+    "estProfit": "Est. profit",
     "stepClose": "Exit {{date}}",
     "title": "Roll over Boros position",
     "stepOpen": "Roll into {{date}}",
