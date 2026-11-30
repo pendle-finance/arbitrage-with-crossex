@@ -251,9 +251,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Slippage rows show Est and Max.** Boros rows also show the dollars. Price impact shows in
   dollars, with the percent in the label.
 - **Trade cost matches the Orders row** on the pair ticket and Close perps, slippage included.
-- **Roll over says "Est. PnL", "Exit" and "Roll into".** Close perps has one leg table with an
+- **Roll over says "Exit" and "Roll into".** Close perps has one leg table with an
   After column, and Close Boros adds a Mark column.
-- **Positions say "Cost" and "Funding",** and the pair list says "Est. PnL".
+- **Positions say "Cost" and "Funding".** Roll over, the pair list and Opportunities keep
+  "Est. profit": it is the whole position's profit at maturity.
 - **Total PnL counts the Convert loss.** Assets subtracts what each USDT ⇄ USDC Convert lost
   since the account's first open, beside borrow interest. A hover gives the dollar loss and the
   Convert count. When the Convert history cannot be read, the total says it left the loss out.
