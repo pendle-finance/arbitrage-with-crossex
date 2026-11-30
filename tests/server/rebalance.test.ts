@@ -793,7 +793,6 @@ describe('POST /api/rebalance with a close and reopen', () => {
     expect(twap.plan).toMatchObject({ slices: 12, intervalSec: 300, durationSec: 3600 });
     expect(twap.legs).toEqual([{ symbol: HL_ETH, slices: 12, plan: twap.plan }]);
     expect(twapQtys(twap.plan)).toBeCloseTo(realize.clearDebt.legs[0].qty, 8);
-    expect(twap.notionalUsd / realize.clearDebt.legs[0].qty).toBeCloseTo(1_821, 4);
     for (const exec of ['maker', 'market'] as const) {
       expect(twap.estimates[exec].feeUsd).toBeCloseTo(realize.clearDebt.estimates[exec].feeUsd, 6);
       expect(twap.estimates[exec].impactUsd).toBeLessThanOrEqual(realize.clearDebt.estimates[exec].impactUsd + 1e-9);
@@ -845,7 +844,6 @@ describe('POST /api/rebalance with a close and reopen', () => {
       expect(twapQtys(leg.plan)).toBeCloseTo(realize.all.legs[index].qty, 8);
     }
     expect(twap.estimates.market.totalUsd).toBeGreaterThan(0);
-    expect(twap.notionalUsd).toBeCloseTo(usd[0] + usd[1], 4);
     const lead = usd[0] > usd[1] ? 0 : 1;
     expect(twap.price).toBeCloseTo(realize.all.legs[lead].symbol.includes('BTC') ? 64_394.5 : 1_821.7, 4);
   });

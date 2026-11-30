@@ -67,13 +67,11 @@ function Ticket({
   coin,
   impact = null,
   onStart = () => undefined,
-  notionalUsd,
 }: {
   previewOf: (input: TwapInput) => TwapPlanPreview;
   coin: string;
   impact?: PriceImpactPreview | null;
   onStart?: () => void;
-  notionalUsd?: number;
 }) {
   const twap = useTwapInput();
   const preview = twap.on ? previewOf(twap.input) : null;
@@ -86,7 +84,6 @@ function Ticket({
         onInput={twap.setInput}
         preview={preview}
         impact={impact}
-        notionalUsd={notionalUsd}
         coin={coin}
       />
       <HoldToConfirmButton holdMs={50} disabled={twap.blockedBy(preview)} onConfirm={onStart}>
@@ -174,20 +171,12 @@ describe('TwapArea', () => {
     expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
   });
 
-  it('the label carries the percent of the order notional', async () => {
-    renderWithClient(
-      <Ticket previewOf={ethPreview} coin="ETH" notionalUsd={31_700} impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />,
-    );
+  it('the label is "Price impact" with no percent; the figures are dollars only', async () => {
+    renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />);
     await turnOn();
-    expect(screen.getByText('Price impact (0.013% → 0.003%)')).toBeInTheDocument();
-  });
-
-  it('a percent that rounds to zero reads <0.001% at a $6M size, and a true zero stays 0.000%', async () => {
-    renderWithClient(
-      <Ticket previewOf={ethPreview} coin="ETH" notionalUsd={6_000_000} impact={{ whole: 0.5, sliced: 0, slicedLegs: [0] }} />,
-    );
-    await turnOn();
-    expect(screen.getByText('Price impact (<0.001% → 0.000%)')).toBeInTheDocument();
+    expect(screen.getByText('Price impact')).toBeInTheDocument();
+    expect(toggleRow()).not.toHaveTextContent(/%/);
+    expect(toggleRow()).toHaveTextContent(/\$4\.12.*\$1\.03/);
   });
 
   it('too many slices reads as a count and a max', async () => {

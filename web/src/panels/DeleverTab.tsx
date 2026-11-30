@@ -266,8 +266,6 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
     const costBox = costRows.length > 0 && !twapBlocked && !plan.refused && !slicePastBook ? <TotalCost rows={costRows} /> : null;
     const venue = plan.refused?.reason === 'below-min' ? prettyVenue(plan.refused.venue) : '';
     const lead = plan.legs[0];
-    const twapQty = plan.twap?.plan ? Number(plan.twap.plan.sliceQty) * (plan.twap.plan.slices - 1) + Number(plan.twap.plan.lastQty) : null;
-    const twapNotional = twapQty !== null && !query.isPlaceholderData && plan.twap ? twapQty * plan.twap.price * plan.legs.length : null;
     const borosUsd = estimate ? estimate.feeBorosUsd + (estimate.impactBorosUsd ?? 0) + gasUsd : null;
     const totalUsd = estimate ? estimate.totalUsd + gasUsd : null;
     const steps: PlanStep[] =
@@ -296,9 +294,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
               input={twap.input}
               onInput={twap.setInput}
               preview={plan.twap ?? null}
-              impact={twapBlocked ? null : (plan.priceImpact ?? null)}
-              notionalUsd={twapNotional}
-              waiting={twapWait}
+              impact={twapBlocked ? null : (plan.priceImpact ?? null)}              waiting={twapWait}
               coin={pair.base}
             />
             {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={pair.perps.map((p) => p.symbol)} />}
