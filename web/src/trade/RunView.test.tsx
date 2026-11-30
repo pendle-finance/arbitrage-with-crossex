@@ -485,9 +485,16 @@ describe('RunView, Delever cost', () => {
     expect(within(rowOf('Fees')).getByText('$0.13')).toBeTruthy();
   });
 
-  it('a stopped TWAP Delever shows the real cost so far', () => {
-    renderRun(job({ kind: 'delever', status: 'abandoned', child: null, legs, fees, totalCostUsd: 0.08, costUsd: 0.1725, updatedAt: NOW }, { slice: 1, of: 2, nextAt: null }));
-    expect(within(rowOf('Total cost')).getByText('$0.08 (est. $0.17)')).toBeTruthy();
+  it('a stopped TWAP Delever compares the cost so far with the estimate for the part done', () => {
+    const half = legs.map((l) => ({ ...l, plannedQty: '0.22' }));
+    renderRun(job({ kind: 'delever', status: 'abandoned', child: null, legs: half, fees, totalCostUsd: 0.08, costUsd: 0.1725, updatedAt: NOW }, { slice: 1, of: 2, nextAt: null }));
+    expect(within(rowOf('Total cost')).getByText('$0.08 (est. $0.09 for the part done)')).toBeTruthy();
+  });
+
+  it('a TWAP Delever stopped after its last fill keeps the whole estimate', () => {
+    const whole = legs.map((l) => ({ ...l, plannedQty: '0.11' }));
+    renderRun(job({ kind: 'delever', status: 'abandoned', child: null, legs: whole, fees, totalCostUsd: 0.15, costUsd: 0.1725, updatedAt: NOW }, { slice: 2, of: 2, nextAt: null }));
+    expect(within(rowOf('Total cost')).getByText('$0.15 (est. $0.17)')).toBeTruthy();
   });
 
   it('a TWAP pair open has no Total cost row', () => {

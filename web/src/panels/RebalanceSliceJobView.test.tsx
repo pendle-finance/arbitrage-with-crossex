@@ -70,7 +70,7 @@ describe('SliceJobView, one order', () => {
 
   it('a Delever in many slices keeps the count and Pause', () => {
     show(rebalanceViews.deleverRunning);
-    expect(screen.getByText(/^Perps · slice \d+ of \d+$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Perps · step \d+ of \d+$/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
   });
 
@@ -104,6 +104,16 @@ describe('SliceJobView, a Realize with TWAP off names the row by its step', () =
   it('pauses after this step', () => {
     show(rebalanceViews.ownerRealizeRunning, { slice: { index: 1, count: 2, sizeUsd: 25_000 } });
     expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
+  });
+});
+
+describe('SliceJobView, a Delever with TWAP off says step, not slice', () => {
+  it('names the perps row and the not-hedged line by step', () => {
+    const job = show(rebalanceViews.deleverRunning, { twap: null, slice: { index: 1, count: 2, sizeUsd: 25_000 } });
+    expect(job.twap ?? null).toBeNull();
+    expect(screen.getByText('Perps · step 1 of 2')).toBeInTheDocument();
+    expect(screen.getByText(/per step$/)).toBeInTheDocument();
+    expect(screen.queryByText(/slice/i)).toBeNull();
   });
 });
 
