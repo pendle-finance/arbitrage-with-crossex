@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import type { NormalizedBook } from '../../src/core/estimate/books';
 import { roundToStep } from '../../src/core/numbers';
-import { type RealizeLeg, realizedNetUsd } from '../../src/core/rebalance/realize';
+import { type RealizeLeg, realizedNetUsd, USDT_CONVERT_MIN } from '../../src/core/rebalance/realize';
 import {
   BTC_MARK,
   ETH_MARK,
@@ -920,14 +920,14 @@ describe('planFor split by notional', () => {
     expect(plan.recommended).toBe('loop');
   });
 
-  it('a Hyperliquid to Lighter round is at least 12, so an 11 move has no round and the loop closes', () => {
+  it('a Hyperliquid to Lighter round is at least 12 and a Convert needs 11.07, so a 10.50 move plans neither', () => {
     const plan = splitPlan(
       { usdt: 0, hyperliquid: 521, lighter: 500, positionIm: 0 },
       { 'USDC/HYPERLIQUID': 5000, 'USDC/LIGHTER': 5000 },
     );
-    expect(plan.routes.loop).toMatchObject({ available: false });
+    expect(plan).toMatchObject({ balanced: true, moves: 0, recommended: null });
+    expect(plan.routes.convert.steps).toHaveLength(0);
     expect(plan.routes.mix).toBeNull();
-    expect(plan.recommended).toBe('convert');
   });
 
   it('Convert closes while USDT cash is under -1 and a Hyperliquid to Lighter swap is needed, and the Spot loop row stays open', () => {
@@ -960,17 +960,23 @@ describe('planFor split by notional', () => {
     expect(plan.recommended).toBe('convert');
   });
 
-  it('Spot loop closes too while USDT cash is under -1 and its last Lighter to Hyperliquid move is a Convert', () => {
+  it('Spot loop closes too while USDT cash is under -1 and its Lighter to Hyperliquid move is a Convert', () => {
+    const plan = splitPlan(
+      { usdt: -2.08, hyperliquid: 0, lighter: 24.37, gate: 3.43, positionIm: 16 },
+      { 'USDT/CROSSEX': 484.66, 'USDC/HYPERLIQUID': 11287.38, 'USDC/LIGHTER': 1990.48 },
+    );
+    expect(plan.routes.loop!.steps.map((step) => `${step.kind} ${moveOf(step)}`)).toEqual(['convert LIGHTER>HYPERLIQUID']);
+    expect(plan.routes.loop).toMatchObject({ available: false, reason: 'A Convert between Hyperliquid and Lighter needs USDT · CrossEx cash of -1 or more.' });
+    expect(plan.recommended).toBeNull();
+  });
+
+  it('a Lighter to Hyperliquid rest whose USDT half is under 11.04 USDT is not planned, so the Spot loop stays open with its round', () => {
     const plan = splitPlan(
       { usdt: -2.08, hyperliquid: 0, lighter: 24.37, gate: 3.43, positionIm: 8.16 },
       { 'USDT/CROSSEX': 484.66, 'USDC/HYPERLIQUID': 11287.38, 'USDC/LIGHTER': 1990.48 },
     );
-    expect(plan.routes.loop!.steps.map((step) => `${step.kind} ${moveOf(step)}`)).toEqual([
-      'round LIGHTER>HYPERLIQUID',
-      'convert LIGHTER>HYPERLIQUID',
-    ]);
-    expect(plan.routes.loop).toMatchObject({ available: false, reason: 'A Convert between Hyperliquid and Lighter needs USDT · CrossEx cash of -1 or more.' });
-    expect(plan.recommended).toBeNull();
+    expect(plan.routes.loop!.steps.map((step) => `${step.kind} ${moveOf(step)}`)).toEqual(['round LIGHTER>HYPERLIQUID']);
+    expect(plan.routes.loop).toMatchObject({ available: true, reason: null });
   });
 
   it('with Convert closed, the capped mix closes with the USDT reason and the loop, though over 15 min, is the pick', () => {
@@ -1697,6 +1703,55 @@ describe('planFor custom', () => {
     expect(plan.routes.convert.steps.map(moveOf)).toEqual(['CROSSEX>LIGHTER']);
     expect(targetOf(plan, 'LIGHTER')).toBe(200);
     expect(walletIn(plan.routes.convert.after, 'USDC', 'LIGHTER').equity).toBeGreaterThan(0);
+  });
+
+  it.each([
+    [50, 11, 0],
+    [50, 11.05, 0],
+    [50, 11.06, 0],
+    [50, 11.07, 1],
+    [6_000_000, 11, 0],
+    [6_000_000, 11.05, 0],
+    [6_000_000, 11.07, 1],
+    [6_000_000, 6_000_000, 1],
+  ])('a %d USDC wallet sending %d USDC between Hyperliquid and Lighter plans %d Convert, never one whose USDT half is under 11.04 USDT', (cash, amount, converts) => {
+    for (const [from, to] of [['HYPERLIQUID', 'LIGHTER'], ['LIGHTER', 'HYPERLIQUID']] as const) {
+      const plan = goalPlan({ usdt: 0, hyperliquid: cash, lighter: cash, positionIm: 0 }, custom(from, to, amount));
+      const pair = plan.routes.convert.steps.filter((step) => step.kind === 'convert' && step.from === from && step.to === to);
+      expect(pair).toHaveLength(converts);
+      for (const route of routesOf(plan)) {
+        for (const step of route.steps.filter((s) => s.kind === 'convert' && s.from !== 'CROSSEX' && s.to !== 'CROSSEX')) {
+          expect(floorCents(step.move * KEPT)).toBeGreaterThanOrEqual(USDT_CONVERT_MIN);
+        }
+      }
+      if (converts === 0) {
+        expect(walletIn(plan.routes.convert.after, 'USDC', from).equity).toBe(cash);
+        expect(walletIn(plan.routes.convert.after, 'USDT', 'CROSSEX').equity).toBe(0);
+      }
+    }
+  });
+
+  it('a Hyperliquid to Lighter Convert counts USDT cash under 0, because the USDT half repays it first', () => {
+    const at = (usdt: number) => goalPlan({ usdt, hyperliquid: 1000, lighter: 0, positionIm: 0 }, custom('HYPERLIQUID', 'LIGHTER', 11.5)).routes.convert.steps;
+    expect(at(0).filter((step) => step.kind === 'convert')).toHaveLength(1);
+    expect(at(-0.9).filter((step) => step.kind === 'convert')).toHaveLength(0);
+  });
+
+  it.each([
+    ['HYPERLIQUID', 'LIGHTER', 11.07],
+    ['LIGHTER', 'HYPERLIQUID', 11],
+    ['HYPERLIQUID', 'CROSSEX', 11],
+    ['CROSSEX', 'HYPERLIQUID', 11],
+  ] as const)('a custom move from %s to %s says its smallest amount, %d', (from, to, least) => {
+    const plan = goalPlan({ usdt: 1000, hyperliquid: 1000, lighter: 1000, positionIm: 0 }, custom(from, to, 5));
+    expect(plan.customMinUsd).toBe(least);
+  });
+
+  it('a Hyperliquid to Lighter Convert at bid 0.999 needs 11.09 USDC for its USDT half to clear 11.04 USDT', () => {
+    const wallets = { usdt: 0, hyperliquid: 1000, lighter: 0, positionIm: 0 };
+    const at = (amount: number) => goalPlan(wallets, custom('HYPERLIQUID', 'LIGHTER', amount), {}, { ask: 1.0001, bid: 0.999 }).routes.convert.steps;
+    expect(at(11.07).filter((step) => step.kind === 'convert')).toHaveLength(0);
+    expect(at(11.09).filter((step) => step.kind === 'convert')).toEqual([expect.objectContaining({ from: 'HYPERLIQUID', to: 'LIGHTER', move: 11.09 })]);
   });
 
   it('more than the wallet holds moves the cash and reports the rest as short', () => {

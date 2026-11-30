@@ -55,7 +55,7 @@ import { amountError } from '../lib/amount';
 import { spreadName } from '../lib/spread';
 import { borosMarketUrl, daysToMaturity, isUsdCollateral } from '../lib/boros';
 import { daysLeftText } from '../panels/assets/pairs';
-import { fieldValue, fmtDateLocal, fmtDateShort, fmtPct, sigGrouped } from '../lib/fmt';
+import { fieldValue, fmtDateLocal, fmtDateShort, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { uuid } from '../lib/uuid';
 import { useActiveWallet } from '../panels/trackedAddress';
@@ -66,6 +66,7 @@ import { SwapButton } from '../components/SwapButton';
 import {
   AvailableMarginLines,
   BlockerList,
+  borosFundShort,
   blockerButtonReason,
   liqWarnOf,
   LiquidationLines,
@@ -1358,8 +1359,9 @@ export function BorosPairTicket({
           aside={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />}
         >
             <SlippageLine
-              est={estSlippageApr === null ? null : `${fmtPct(estSlippageApr)} APR`}
-              max={`${fmtPct(loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB)} APR`}
+              unit="apr"
+              est={estSlippageApr}
+              max={loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB}
               cost={slipCostText(amountText(simulation, slip?.est ?? null), slip?.max != null ? amountText(simulation, slip.max) : null)}
               title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
               open={slipOpen}
@@ -1406,6 +1408,7 @@ export function BorosPairTicket({
           <SpreadReadout sim={simulation} singleLeg={activeLeg} />
           <div className="flex flex-col gap-1.5">
             <LiquidationLines sim={simulation} singleLeg={activeLeg} warn={liqWarn} />
+            {intent !== 'close' && gate?.funding && <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />}
           </div>
           {simulation.reasons.length ? (
             <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
@@ -1418,7 +1421,7 @@ export function BorosPairTicket({
         </>
       )}
       {intent !== 'close' && (simulation || freeCollateral !== null) && (
-        <CanFundCard ok={canFundOk}>
+        <CanFundCard ok={canFundOk} short={simulation && gate?.funding ? borosFundShort(simulation, gate.funding, fundingName) : null}>
           {simulation && <MarginUsageRow sim={simulation} singleLeg={activeLeg} />}
           <AvailableMarginLines
             sim={simulation}
@@ -1427,7 +1430,6 @@ export function BorosPairTicket({
             fallback={freeCollateral}
             unit={simulation?.collateral || rowA?.collateral || ''}
           />
-          {simulation && gate?.funding && <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />}
         </CanFundCard>
       )}
       {/* --- §4 acknowledgement ------------------------------------------- */}

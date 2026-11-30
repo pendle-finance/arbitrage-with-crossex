@@ -128,9 +128,11 @@ function impactUsd(value: number): string {
 export function ImpactRow({
   impact,
   notionalUsd,
+  off = false,
 }: {
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>;
   notionalUsd?: number | null;
+  off?: boolean;
 }) {
   const { t } = useTranslation();
   const hasPct = notionalUsd !== undefined && notionalUsd !== null && notionalUsd > 0;
@@ -141,11 +143,13 @@ export function ImpactRow({
       ? t('trade.twap.area.priceImpactOne', { to: slicedPct })
       : t('trade.twap.area.priceImpactPct', { from: impactPct(impact.whole / notionalUsd), to: slicedPct });
   return (
-    <div className="flex items-center justify-between gap-2 text-[11px] text-ink-400">
-      <HoverCard label={label} widthPx={260}>
-        {t('trade.twap.area.priceImpactTitle')}
-      </HoverCard>
-      <span className="flex items-center gap-1.5">
+    <div className={`ml-auto flex min-w-0 items-center gap-2 whitespace-nowrap text-[11px] text-ink-400 ${off ? 'opacity-60' : ''}`}>
+      <span className="min-w-0 truncate">
+        <HoverCard label={label} widthPx={260}>
+          {t('trade.twap.area.priceImpactTitle')}
+        </HoverCard>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
         <span className="num text-ink-200">{impact.whole === null ? t('trade.twap.area.tooThin') : impactUsd(impact.whole)}</span>
         <ArrowRight size={12} aria-hidden />
         <span className="num text-grass">{impactUsd(impact.sliced)}</span>
@@ -276,7 +280,11 @@ export function TwapArea({
         <HoverCard underline={false} wrapsControl widthPx={260} label={<Switch on={on} onChange={onToggle} label={t('trade.twap.area.title')} heading />}>
           {t('trade.twap.area.hover')}
         </HoverCard>
-        {waiting && <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>}
+        {waiting ? (
+          <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>
+        ) : (
+          impact && <ImpactRow impact={impact} notionalUsd={notionalUsd} off={!on} />
+        )}
       </div>
       {on && (
         <div className="flex flex-col gap-2.5 border-t border-ink-700 px-3 py-2.5">
@@ -288,7 +296,6 @@ export function TwapArea({
           {!isComplete(input) && (
             <span className="text-[11px] text-ink-400">{t('trade.twap.area.needTwo')}</span>
           )}
-          {!waiting && impact && <ImpactRow impact={impact} notionalUsd={notionalUsd} />}
           {plan && !refusal && isComplete(input) && (
             <span className="num text-[11px] text-ink-300">
               {plan.lastQty === plan.sliceQty

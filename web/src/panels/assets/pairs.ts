@@ -7,7 +7,7 @@ import { daysToMaturity } from '../../lib/boros';
 import { fmtDateLocal, fmtUsdCompact, parseSymbol, qtyGrouped } from '../../lib/fmt';
 import { bookKey, useBookId } from '../bookId';
 import { useTrackedAddress } from '../trackedAddress';
-import { deriveAsset, type Exclusions, type PairEstimate } from './assetModel';
+import { deriveAsset, type Exclusions, type PairEstimate, type PerpOnlyPair } from './assetModel';
 import { legacyExclusionsFor, legSinceParam } from './assetPrefsStore';
 
 type PairKeyParts = Pick<PairEstimate, 'longVenue' | 'shortVenue' | 'soonestMaturitySec' | 'kind'>;
@@ -57,13 +57,30 @@ export interface PairEntry {
   group: AssetGroup;
 }
 
+export interface PerpOnlyEntry {
+  key: string;
+  pair: PerpOnlyPair;
+  group: AssetGroup;
+}
+
+export const perpOnlyKey = (base: string, p: Pick<PerpOnlyPair, 'partKey'>): string => `${base}:perps:${p.partKey}`;
+
+function entriesOf(
+  groups: readonly AssetGroup[],
+  view: { exclusions: Exclusions; sinceSec: number; nowSec: number },
+): { entries: PairEntry[]; perpOnly: PerpOnlyEntry[] } {
+  const derived = groups.map((group) => ({ group, asset: deriveAsset(group, view.exclusions, view.sinceSec, view.nowSec) }));
+  return {
+    entries: derived.flatMap(({ group, asset }) => asset.pairs.map((pair) => ({ open: openPairOf(group.base, pair), pair, group }))),
+    perpOnly: derived.flatMap(({ group, asset }) => asset.perpOnly.map((pair) => ({ key: perpOnlyKey(group.base, pair), pair, group }))),
+  };
+}
+
 export function pairEntriesOf(
   groups: readonly AssetGroup[],
   view: { exclusions: Exclusions; sinceSec: number; nowSec: number },
 ): PairEntry[] {
-  return groups.flatMap((group) =>
-    deriveAsset(group, view.exclusions, view.sinceSec, view.nowSec).pairs.map((pair) => ({ open: openPairOf(group.base, pair), pair, group })),
-  );
+  return entriesOf(groups, view).entries;
 }
 
 export function openPairsOf(
@@ -78,6 +95,9 @@ export const daysLeftText = (maturitySec: number, nowSec: number): string => {
   return days > 0 ? t('assetCard.daysLeft', { days }) : t('assetCard.matured');
 };
 
+const pairSizeText = (unit: 'base' | 'usd', size: number, base: string): string =>
+  unit === 'usd' ? fmtUsdCompact(size) : t('accounts.deleverTab.pairSize', { qty: qtyGrouped(size), coin: base });
+
 export function pairPickerRowOf(pair: OpenPair, nowSec: number): PairPickerRow {
   return {
     key: pair.key,
@@ -85,13 +105,34 @@ export function pairPickerRowOf(pair: OpenPair, nowSec: number): PairPickerRow {
     shortVenue: pair.shortVenue,
     base: pair.base,
     maturityText: t('assetCard.maturesDot', { date: fmtDateLocal(pair.maturitySec), left: daysLeftText(pair.maturitySec, nowSec) }),
-    sizeText:
-      pair.unit === 'usd' ? fmtUsdCompact(pair.size) : t('accounts.deleverTab.pairSize', { qty: qtyGrouped(pair.size), coin: pair.base }),
+    sizeText: pairSizeText(pair.unit, pair.size, pair.base),
     imText: fmtUsdCompact(pair.imUsd),
   };
 }
 
-export function useOpenPairs(): { pairs: OpenPair[]; entries: PairEntry[]; loading: boolean; failed: boolean; retry: () => void } {
+export function perpOnlyPickerRowOf(e: PerpOnlyEntry, nowSec: number): PairPickerRow {
+  const yu = e.pair.longYu ?? e.pair.shortYu;
+  return {
+    key: e.key,
+    longVenue: e.pair.longVenue,
+    shortVenue: e.pair.shortVenue,
+    base: e.group.base,
+    maturityText: yu
+      ? t('assetCard.maturesDot', { date: fmtDateLocal(yu.maturity), left: daysLeftText(yu.maturity, nowSec) })
+      : t('accounts.closePair.noBorosLegs'),
+    sizeText: pairSizeText(e.pair.unit, e.pair.size, e.group.base),
+    imText: fmtUsdCompact(e.pair.imUsd),
+  };
+}
+
+export function useOpenPairs(): {
+  pairs: OpenPair[];
+  entries: PairEntry[];
+  perpOnly: PerpOnlyEntry[];
+  loading: boolean;
+  failed: boolean;
+  retry: () => void;
+} {
   const { address } = useTrackedAddress();
   const book = bookKey(useBookId(address));
   const prefsQuery = useAssetPrefs(book, address !== null);
@@ -102,12 +143,12 @@ export function useOpenPairs(): { pairs: OpenPair[]; entries: PairEntry[]; loadi
   );
   const query = useAssetView(address, undefined, legSinceParam(saved?.legSince ?? {}));
   const data = query.data;
-  const entries = useMemo(
-    () => (data ? pairEntriesOf(data.assets, { exclusions, sinceSec: data.sinceSec, nowSec: data.nowSec }) : []),
+  const { entries, perpOnly } = useMemo(
+    () => (data ? entriesOf(data.assets, { exclusions, sinceSec: data.sinceSec, nowSec: data.nowSec }) : { entries: [], perpOnly: [] }),
     [data, exclusions],
   );
   const pairs = useMemo(() => entries.map((e) => e.open), [entries]);
   const loading = address !== null && !query.isError && (prefsQuery.isPending || query.isPending);
   const failed = query.isError && data === undefined;
-  return { pairs, entries, loading, failed, retry: () => void query.refetch() };
+  return { pairs, entries, perpOnly, loading, failed, retry: () => void query.refetch() };
 }

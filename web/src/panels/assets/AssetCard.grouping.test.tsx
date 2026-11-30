@@ -240,7 +240,7 @@ describe('the card, by the grouping DoD', () => {
     const cost = await within(dialog).findByRole('region', { name: 'Cost' });
     await waitFor(() => expect(textOf(cost)).toMatch(/Gate/));
     expect(textOf(cost)).not.toMatch(/not in this pair|Hyperliquid\s*left/);
-    expect(textOf(within(dialog).getByRole('region', { name: 'After' }))).not.toMatch(/not in this pair|Hyperliquid\s*left/);
+    expect(textOf(dialog)).not.toMatch(/not in this pair|Hyperliquid\s*left/);
     expect(textOf(dialog)).not.toMatch(/\b2 ETH/);
   });
 
@@ -282,7 +282,7 @@ describe('the card, by the grouping DoD', () => {
     await user.click(within(dialog).getByRole('radio', { name: /^Market/ }));
     await waitFor(() => expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: undefined, HYPERLIQUID_FUTURE_ETH_USDT: undefined }));
     await waitFor(() => expect(textOf(within(dialog).getByRole('region', { name: 'Cost' }))).toMatch(/LONG\s*Gate.*SHORT\s*Hyperliquid/));
-    expect(textOf(within(dialog).getByRole('region', { name: 'After' }))).not.toMatch(/not in this pair|left/);
+    expect(textOf(dialog)).not.toMatch(/not in this pair|\bleft\b/);
   });
 
   it.each(RUNGS)('S-CLOSE-02 a row short of its venue position sends its own size at every rung ($%i)', async (usd) => {

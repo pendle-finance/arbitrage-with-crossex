@@ -15,7 +15,7 @@ import { useDebounced } from '../lib/useDebounced';
 import { RebalanceBeforeAfter, walletChanges } from './RebalanceBeforeAfter';
 import { VerdictAlert } from './RebalanceBits';
 import { bucketOf, flowOf, unique } from './moveCashPlan';
-import { MoveCashWallets } from './MoveCashWallets';
+import { MoveCashWallets, type MovedCoin } from './MoveCashWallets';
 import { realizeText, StepsFold, stepsHoverOf, TotalCost, walletOf, type CostRow } from './RebalancePlanBits';
 import { planRows } from './rebalanceStepRows';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
@@ -56,7 +56,6 @@ export function MoveCashTab({
   const [customTo, setCustomTo] = useState<Pool>('CROSSEX');
   const [acceptNext, setAcceptNext] = useState(false);
   const [pick, setPick] = useState<RouteName | null>(null);
-  const [stepsOpen, setStepsOpen] = useState(false);
 
   const moveOf = (text: string): CustomMove | null => {
     const amount = parsedAmount(text);
@@ -118,6 +117,16 @@ export function MoveCashTab({
   const fromPools = goal === 'custom' ? [customFrom] : unique(moves.map((move) => move.from));
   const toPools = goal === 'custom' ? [customTo] : unique(moves.map((move) => move.to));
   const flow = flowOf(buckets, route, toPools);
+  const changeOf = (key: string, side: 'from' | 'to'): number => {
+    const wallet = route.after.find((w) => keyOf(w) === key);
+    const before = buckets.find((b) => keyOf(b) === key)?.cash ?? 0;
+    if (!wallet) return 0;
+    return Math.max(0, side === 'from' ? before - wallet.cash : wallet.cash - before);
+  };
+  const cashMoved = (pool: Pool, side: 'from' | 'to'): MovedCoin[] => [
+    { amount: changeOf(poolKey(pool), side), coin: poolCoin(pool) },
+    ...(pool === 'CROSSEX' && side === 'from' ? [{ amount: changeOf('USDC/GATE', side), coin: 'USDC' }] : []),
+  ];
   const aboveMost = goal === 'custom' && plan.goal.kind === 'custom' && plan.customMaxUsd != null && plan.goal.amount > plan.customMaxUsd;
   const pricing = goal === 'custom' && !customPending && (acceptNext || !quotes(plan, typedMove));
   const stale = !pricing && isStale(accepted, plan, chosen);
@@ -153,7 +162,9 @@ export function MoveCashTab({
     const hint = customMove === null ? t('accounts.rebalanceModal.typeAmount') : customQuery.isError ? customQuery.error.message : t('common.refreshing');
     body = <p className="text-xs text-ink-400">{hint}</p>;
   } else if (goal === 'custom' && plan.balanced && !aboveMost) {
-    body = <p className="text-xs text-ink-400">{isCashLimitedEven(plan) ? cashLimitedText(plan) : nothingToMove()}</p>;
+    const least = plan.goal.kind === 'custom' && plan.customMinUsd !== undefined && plan.goal.amount < plan.customMinUsd ? plan.customMinUsd : null;
+    const text = least !== null ? realizeText('customMin', { min: num(least), coin: poolCoin(customFrom) }) : isCashLimitedEven(plan) ? cashLimitedText(plan) : nothingToMove();
+    body = <p className="text-xs text-ink-400">{text}</p>;
   } else if (aboveMost) {
     body = (
       <>
@@ -194,8 +205,6 @@ export function MoveCashTab({
           </div>
           {route.steps.length > 0 && (
             <StepsFold
-              open={stepsOpen}
-              onToggle={() => setStepsOpen(!stepsOpen)}
               hover={stepsHoverOf(route.rounds, receivingHeld(buckets, planSteps(plan)))}
               rows={planRows(route)}
             />
@@ -264,6 +273,7 @@ export function MoveCashTab({
         custom={goal === 'custom'}
         sent={fromPools}
         arrives={toPools}
+        cashMoved={cashMoved}
         hasBorrow={flow.hasBorrow}
         pools={walletPools}
         from={customFrom}

@@ -82,19 +82,28 @@ const qtyRow = (label: string, before: number, after: number, suffix: string): C
 });
 
 function afterChanges(plan: DeleverPlan, pair: OpenPair): WalletChange[] {
-  const [lead, other] = plan.legs;
+  const lead = plan.legs[0];
+  const sizes = (before: number, after: number): string => `${qtyText(before)}|${qtyText(after)}`;
+  const leadSizes = lead ? sizes(lead.before, lead.after) : null;
+  const perpsEven = plan.legs.every((leg) => sizes(leg.before, leg.after) === leadSizes);
+  const borosSizes = plan.boros.map((b) => sizes(Math.abs(b.before), Math.abs(b.after)));
+  const borosEven = borosSizes.length > 1 && borosSizes.every((s) => s === borosSizes[0]);
+  const each = t('accounts.deleverTab.coinEach', { coin: pair.base });
   const perpsLabel = t('accounts.deleverTab.perpsLabel', { longVenue: prettyVenue(pair.longVenue), shortVenue: prettyVenue(pair.shortVenue) });
   const legLabel = (leg: DeleverPlan['legs'][number]): string =>
     t('accounts.deleverTab.perpLegLabel', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short') });
-  const perps =
-    lead && other && lead.before !== other.before
-      ? plan.legs.map((leg) => qtyRow(legLabel(leg), leg.before, leg.after, pair.base))
-      : lead
-        ? [qtyRow(perpsLabel, lead.before, lead.after, t('accounts.deleverTab.coinEach', { coin: pair.base }))]
-        : [];
+  const perps = !lead
+    ? []
+    : perpsEven
+      ? [qtyRow(perpsLabel, lead.before, lead.after, each)]
+      : plan.legs.map((leg) => qtyRow(legLabel(leg), leg.before, leg.after, pair.base));
   const borosLabel = (b: DeleverPlan['boros'][number]): string =>
     b.name ? t('accounts.deleverTab.borosMarketLabel', { market: b.name }) : t('accounts.deleverTab.borosLabel');
-  const boros = plan.boros.map((b) => qtyRow(borosLabel(b), Math.abs(b.before), Math.abs(b.after), t('accounts.deleverTab.yu')));
+  const boros = borosEven
+    ? [qtyRow(t('accounts.deleverTab.borosLabel'), Math.abs(plan.boros[0].before), Math.abs(plan.boros[0].after), t('accounts.deleverTab.yuEach'))]
+    : plan.boros.map((b) => qtyRow(borosLabel(b), Math.abs(b.before), Math.abs(b.after), t('accounts.deleverTab.yu')));
+  const hedged = lead !== undefined && perpsEven && borosSizes.length > 0 && borosSizes.every((s) => s === leadSizes);
+  const legs = hedged ? [qtyRow(t('accounts.deleverTab.hedgedPair'), lead.before, lead.after, each)] : [...perps, ...boros];
   const im = plan.imUsed.map((row): ChangeRow => ({
     label: t('accounts.deleverTab.imUsedLabel', { account: WALLET_SHORT[poolKey(row.account)] ?? row.account }),
     before: row.before,
@@ -102,7 +111,7 @@ function afterChanges(plan: DeleverPlan, pair: OpenPair): WalletChange[] {
     unit: 'pct',
     hover: SLICE_HOVER.imUsed,
   }));
-  return [{ key: pair.key, label: pair.base, rows: [...perps, ...boros, ...im] }];
+  return [{ key: pair.key, label: pair.base, rows: [...legs, ...im] }];
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -295,7 +304,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
             {exec === 'maker' && <CloseMakerSettings maker={maker} capSec={twapPlan?.takerAfterSec ?? null} symbols={pair.perps.map((p) => p.symbol)} />}
           </OrdersGroup>
         )}
-        <PlanSteps label={t('accounts.deleverTab.steps')} rows={steps} />
+        <PlanSteps rows={steps} />
         {costBox}
         {!plan.refused && <RebalanceBeforeAfter rows={afterChanges(plan, pair)} mode="after" />}
         {walletBlocked && !wallet.loginLabel && (

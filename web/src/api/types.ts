@@ -270,6 +270,7 @@ export interface RealizeRefusal {
   reason: RealizeRefusalReason;
   bp: number | null;
   capUsd?: number;
+  margin?: { requiredUsd: number; availableUsd: number };
 }
 
 export interface RealizeEstimate {
@@ -524,6 +525,7 @@ export interface EvenPlan {
   recommended: RouteName | null;
   realize?: RealizePlan | null;
   customMaxUsd?: number | null;
+  customMinUsd?: number;
 }
 
 export interface RebalanceStep {
@@ -656,6 +658,7 @@ export interface RebalanceView {
   plans: RebalancePlans;
   realize?: RealizeTab | null;
   realizeTwap?: RealizeTwapTargets | null;
+  realizeImpact?: RealizeTwapTargets | null;
   fullPlan?: FullPlan | null;
   imUsed?: ImUsedRow[];
   job: RebalanceJob | null;
@@ -1082,6 +1085,20 @@ export interface Trade {
   /** Present when join=1 matched the order. */
   orderType?: string;
   orderTif?: string;
+  text?: string;
+  kind: MarketKind;
+  convert?: ConvertFill;
+}
+
+export type MarketKind = 'perp' | 'spot' | 'convert' | 'other';
+
+export interface ConvertFill {
+  from: string;
+  to: string;
+  sent: number;
+  received: number;
+  rate: number;
+  costUsd: number;
 }
 
 export interface TradesResponse {
@@ -1961,6 +1978,7 @@ export interface AssetPerpOpen {
    * when unknown. Absent from older servers. */
   fundingApr7d?: number | null;
   quoteTwin?: boolean;
+  held?: { sinceSec: number; bookedUsd: number } | null;
 }
 
 /** Closed positions since the start date, aggregated per symbol. */
@@ -2132,6 +2150,12 @@ export interface AssetViewResponse {
   interest?: {
     paidUsd: number;
     byCoin: Record<string, number>;
+    coversFromSec: number;
+    available: boolean;
+  };
+  convertLoss?: {
+    lossUsd: number;
+    count: number;
     coversFromSec: number;
     available: boolean;
   };

@@ -91,6 +91,15 @@ export function prettyVenue(v: string): string {
   return v.length <= 3 ? v : v.charAt(0).toUpperCase() + v.slice(1).toLowerCase();
 }
 
+export function orderTypeLabel(type: string, tif: string): string {
+  const kind = type.toUpperCase();
+  const force = tif.toUpperCase();
+  if (force === 'POC') return t('opportunities.orders.postOnly');
+  if (kind === 'MARKET') return t('opportunities.trades.typeMarket');
+  const base = kind === 'LIMIT' ? t('opportunities.trades.typeLimit') : kind || '—';
+  return force ? `${base} ${force}` : base;
+}
+
 export const WALLET_SHORT: Readonly<Record<string, string>> = {
   'USDT/CROSSEX': 'CrossEx',
   'USDC/HYPERLIQUID': 'Hyperliquid',
@@ -183,6 +192,14 @@ export function fmtPct(ratio: number | string, dp = 2): string {
   const n = typeof ratio === 'number' ? ratio : Number(ratio);
   if (!Number.isFinite(n)) return '—';
   return `${num(n * 100, dp)}%`;
+}
+
+export function fmtPctTrim(ratio: number | string, maxDp = 2): string {
+  const n = typeof ratio === 'number' ? ratio : Number(ratio);
+  if (!Number.isFinite(n)) return '—';
+  const text = n.toLocaleString('en-US', { style: 'percent', minimumFractionDigits: 0, maximumFractionDigits: maxDp });
+  if (/[1-9]/.test(text)) return text;
+  return n === 0 ? '0%' : `${n < 0 ? '>-' : '<'}${(10 ** -maxDp).toFixed(maxDp)}%`;
 }
 
 /** Fee fraction → basis points: bps(0.0002) → "2.0 bps". */

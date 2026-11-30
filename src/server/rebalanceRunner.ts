@@ -45,7 +45,7 @@ import {
   type SpotDepth,
   type TransferCoin,
 } from '../core/rebalance/plan';
-import { borrowImRateOf, closeSecondsOf, type CloseTime, convertMinOf, convertToLift, exposureUsdOf, GAP_CONVERT_SEC, gapLotsFor, type GapSizing, imRatioOf, liftPerConvert, MIN_CONVERT_RATIO, minQtyOf, PLAN_CASH_HEADROOM, PLAN_CONVERT_RATIO, positiveOf, nakedSecondsOf, realizeFeePerCoin, sliceReserveUsd, type PerpRule } from '../core/rebalance/realize';
+import { borrowImRateOf, closeSecondsOf, type CloseTime, convertMinOf, convertToLift, exposureUsdOf, GAP_CONVERT_SEC, gapLotsFor, type GapSizing, imRatioOf, liftPerConvert, MIN_CONVERT_RATIO, minQtyOf, PLAN_CASH_HEADROOM, PLAN_CONVERT_RATIO, positiveOf, nakedSecondsOf, realizeFeePerCoin, sliceReserveUsd, type PerpRule, USDT_CONVERT_MIN } from '../core/rebalance/realize';
 import { TTL, type TtlCache } from './cache';
 import { haltWalled, isWalledStop } from './walledStop';
 import { borosShareOf, MAKER_FEE_BP, markOpenGap, runTwap, sliceStepBehind, TAKER_FEE_BP, twapHedgeOf, type TwapRunDeps, unwindTargetOf } from './twapRun';
@@ -135,6 +135,7 @@ export interface TransferRunnerDeps {
 export const STEP_TIMEOUT_MS = 600_000;
 export const HL_TRANSFER_TIMEOUT_MS = 1_800_000;
 export const POLL_MS = 1_000;
+export const CHECK_QUOTE_TRIES = 3;
 export const BALANCE_LAG_MS = 120_000;
 export const LOOKUP_RETRY_MS = 10_000;
 export const LOOKUP_WINDOW_MS = 120_000;
@@ -143,6 +144,7 @@ export const QUOTE_FLOOR = 0.997;
  * the 11th Convert order refused within about 6 s. 2 s between Convert quotes keeps a
  * run at 5 orders per 10 s. The same doc caps Convert quotes at 100 per day. */
 export const CONVERT_GAP_MS = 2_000;
+export const QUOTE_RECHECK_MS = 60_000;
 export const TRANSFER_STEP = String(MIN_TRANSFER);
 const CENT_STEP = '0.01';
 const SWEEP_PAGE_SIZE = 100;
@@ -161,7 +163,7 @@ export const GAP_GROWTH_CAP = 2;
 export const GAP_QUOTE_RETRIES = 2;
 export const GAP_NET_WAITS_SEC = [2, 4, 8, 16];
 export const GAP_NET_MS = 120_000;
-export const gapQuotesNeeded = (steps: number): number => steps * (1 + RETRY_CONVERT_CAP) + GAP_QUOTE_RETRIES;
+export const gapQuotesNeeded = (gapSteps: number, retrySteps: number): number => gapSteps + retrySteps * RETRY_CONVERT_CAP + GAP_QUOTE_RETRIES;
 
 const lotsOf = (qty: number, lot: string): number => Math.round(qty / Number(lot));
 export const lotsDownOf = (qty: number, lot: string): number => Math.round(Number(roundToStep(qty, lot, 'down')) / Number(lot));
@@ -1129,6 +1131,8 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       : { venue, fromCoin: 'USDC', toCoin: 'USDT', dest: 'CROSSEX' as FundsAt, symbol: `${venue}_CONVERT_USDC_USDT` };
   };
 
+  const sellMinOf = (convert: Step): number => (convertSpec(convert).fromCoin === 'USDT' ? USDT_CONVERT_MIN : HYPERLIQUID_MIN_USDC);
+
   const sameMove = (a: Step) => (b: Step) => a.from === b.from && a.to === b.to;
 
   const afterLast = (match: (step: Step) => boolean): number =>
@@ -1399,7 +1403,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     }
     const realizeCap = Math.min(floorCents(Math.max(0, sending)), floorCents(Math.max(0, convertCapOf(account, step.from, step.to))));
     const amount = step.phase === 'realize' && !converted ? Math.min(capToBalance(target, sending), realizeCap) : capToBalance(target, sending);
-    const minimum = convertMinOf(step.from);
+    const minimum = sellMinOf(step);
     if (step.phase === 'realize' && !converted && amount < minimum) {
       if (target > 0 && realizeCap >= minimum && account.borrow(poolWallet(step.to)) >= minimum) return minimum;
       finish(step, 0, spec.dest);
@@ -1407,6 +1411,10 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     }
     if (converted && amount <= 0 && target > 0) {
       halt(HALT_TEXT.usdtBelowZero);
+      return null;
+    }
+    if (converted && amount < minimum) {
+      finish(step, 0, spec.dest);
       return null;
     }
     const chunkDone = job.steps
@@ -1635,6 +1643,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       },
     });
     quoting = false;
+    job.quotesChecked = true;
     const netCut = reopenOf(job.stepIndex)?.cut;
     if (netCut?.netTries !== undefined || netCut?.netSince !== undefined) {
       delete netCut.netTries;
@@ -1858,11 +1867,10 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     deps.jobs.write(job);
   };
 
-  const reopenShortOf = async (step: Step, leg: RealizeJobLeg, account: AccountRead): Promise<number> => {
-    const open = openOf(leg, step);
+  const reopenNeedOf = async (step: Step, leg: RealizeJobLeg, account: AccountRead, open = openOf(leg, step)): Promise<number> => {
     const perCoin = await marginPerCoin(leg, step);
     const mid = (await midOf(deps, leg.symbol)) ?? 0;
-    return open * perCoin + (await reserveOf(leg, step.follow as StepPerp, open, mid, perCoin, account, open > 0)) - account.available;
+    return open * perCoin + (await reserveOf(leg, step.follow as StepPerp, open, mid, perCoin, account, open > 0));
   };
 
   const reopenBareShortOf = async (step: Step, leg: RealizeJobLeg): Promise<number> => {
@@ -1877,12 +1885,15 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const minimum = convertMinOf(leg.pool);
     const cap = floorCents(Math.max(0, convertCapOf(account, leg.pool, to)));
     if (cap < minimum) return halt(REOPEN_HALT.noCash(leg.pool), 'margin');
-    const short = await reopenShortOf(step, leg, account);
-    const lift = liftPerConvert(account.imRate(poolWallet(to)));
-    if (!(lift > 0)) return halt(REOPEN_HALT.noBorrow(leg.pool), 'margin');
-    const wanted = convertToLift(short, lift, minimum);
-    const convertAmount = Math.min(cap, Math.max(minimum, ceilCents(wanted * RETRY_CONVERT_HEADROOM)));
-    spliceConverts(step, { from: leg.pool, to }, { reason: 'margin', convertAmount }, leg.symbol);
+    const need = await reopenNeedOf(step, leg, account);
+    if (!(liftPerConvert(account.imRate(poolWallet(to))) > 0)) return halt(REOPEN_HALT.noBorrow(leg.pool), 'margin');
+    spliceConverts(step, { from: leg.pool, to }, { reason: 'margin', convertAmount: retryAmountOf(leg, account, need) }, leg.symbol);
+  };
+
+  const retryAmountOf = (leg: RealizeJobLeg, account: AccountRead, need: number, cap = floorCents(Math.max(0, convertCapOf(account, leg.pool, CONVERT_TO[leg.pool])))): number => {
+    const to = CONVERT_TO[leg.pool];
+    const minimum = convertMinOf(leg.pool);
+    return Math.min(cap, Math.max(minimum, ceilCents(convertToLift(need, liftPerConvert(account.imRate(poolWallet(to))), minimum) * RETRY_CONVERT_HEADROOM)));
   };
 
   const retryConvertCapped = async (step: Step, leg: RealizeJobLeg): Promise<void> => {
@@ -1911,7 +1922,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const drain = Math.max(0, addQty(leg.qty, -leg.filledQty)) * feePerCoinOf(job, step, leg, mid);
     const lift = liftPerConvert(account.imRate(poolWallet(to)));
     if (!(lift > 0)) return halt(REOPEN_HALT.noBorrow(leg.pool), 'margin');
-    const whole = ceilCents(((Math.max(0, need - account.available) + drain) / lift) * RETRY_CONVERT_HEADROOM);
+    const whole = ceilCents(convertToLift(need + drain, lift, minimum) * RETRY_CONVERT_HEADROOM);
     job.topUpPending = true;
     job.topUps = (job.topUps ?? 0) + 1;
     spliceConverts(step, { from: leg.pool, to }, { reason: 'margin', convertAmount: Math.min(cash, Math.max(minimum, whole)) }, leg.symbol);
@@ -1966,12 +1977,130 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     }
   };
 
+  const hasQuoteLeft = async (convert: Step, amount: number): Promise<boolean> => {
+    const spec = convertSpec(convert);
+    const wait = lastQuoteAt + CONVERT_GAP_MS - deps.now();
+    if (wait > 0) await deps.sleep(wait);
+    lastQuoteAt = deps.now();
+    const notedAt = deps.now();
+    deps.jobs.noteQuote(notedAt);
+    try {
+      await crossEx().createCrossexConvertQuote({
+        crossexConvertQuoteRequest: {
+          exchangeType: spec.venue,
+          fromCoin: spec.fromCoin,
+          toCoin: spec.toCoin,
+          fromAmount: stripZeros(floorToStep(amount, CENT_STEP)),
+        },
+      });
+      return true;
+    } catch (err) {
+      const c = classifyGateError(err);
+      if (!quoteMayExist(err, c)) deps.jobs.dropQuote(notedAt);
+      if (c.category === 'insufficient-margin') return true;
+      if (c.category !== 'rate-limited') throw err;
+      return false;
+    }
+  };
+
+  const unsentConverts = (): Step[] =>
+    job.steps.filter((step) => step.phase === 'realize' && step.status !== 'done' && !isSent(step) && STEPS[step.name as StepName]?.kind === 'convert');
+
+  const quoteChecksOf = async (): Promise<{ convert: Step; amount: number }[]> => {
+    if (job.quotesChecked) return [];
+    const kinds = new Map<string, Step>();
+    for (const step of unsentConverts()) if (!kinds.has(convertSpec(step).symbol)) kinds.set(convertSpec(step).symbol, step);
+    if (kinds.size === 0) return [];
+    const account = await readAccount(crossEx());
+    return [...kinds.values()]
+      .map((convert) => {
+        const spec = convertSpec(convert);
+        const wallet = spec.fromCoin === 'USDT' ? USDT_WALLET : poolWallet(spec.venue);
+        const minimum = sellMinOf(convert);
+        return { convert, minimum, amount: Math.min(floorCents(convert.planned ?? 0), floorCents(Math.max(0, account.cash(wallet)))) };
+      })
+      .filter(({ amount, minimum }) => amount >= minimum);
+  };
+
+  const quotesShort = async (need: number): Promise<boolean> => quotesLeft() < (await quoteChecksOf()).length + unsentConverts().length + need;
+
+  const checkQuotes = async (checks: { convert: Step; amount: number }[]): Promise<boolean> => {
+    for (const { convert, amount } of checks) {
+      const first = quotesLeft() >= 1 ? await askQuote(convert, amount) : false;
+      if (first === null) return unreachable();
+      if (first) continue;
+      if (quotesLeft() >= 1) {
+        await deps.sleep(QUOTE_RECHECK_MS);
+        const again = await askQuote(convert, amount);
+        if (again === null) return unreachable();
+        if (again) continue;
+        deps.jobs.blockQuotesUntil(Math.floor(deps.now() / DAY_MS + 1) * DAY_MS);
+      }
+      halt(HALT_TEXT.quotesUsed);
+      return false;
+    }
+    return true;
+  };
+
+  const askQuote = async (convert: Step, amount: number): Promise<boolean | null> => {
+    for (let tries = 0; tries < CHECK_QUOTE_TRIES; tries += 1) {
+      if (tries > 0) {
+        if (quotesLeft() < 1) return false;
+        await deps.sleep(POLL_MS);
+      }
+      try {
+        return await hasQuoteLeft(convert, amount);
+      } catch (err) {
+        if (!classifyGateError(err).retryable) throw err;
+      }
+    }
+    return null;
+  };
+
+  const unreachable = (): false => {
+    halt(HALT_TEXT.convertUnreachable);
+    return false;
+  };
+
   const mayStartSlice = async (step: Step, leg: RealizeJobLeg): Promise<boolean> => {
     if (await isCloseOnly(leg.symbol)) {
       halt(REOPEN_HALT.closeOnly(leg, openOf(leg, step)));
       return false;
     }
     return true;
+  };
+
+  const retryQuotesOf = async (step: Step, leg: RealizeJobLeg, qty: number): Promise<number> => {
+    const retriesLeft = Math.max(0, RETRY_CONVERT_CAP - job.retryConverts);
+    if (!(qty > 0) || retriesLeft === 0) return 0;
+    const account = await readAccount(crossEx());
+    const { entry, mark } = await heldOf(leg, step);
+    const profit = Math.max(0, qty * (leg.side === 'SHORT' ? entry - mark : mark - entry));
+    const to = CONVERT_TO[leg.pool];
+    const sender = poolWallet(leg.pool);
+    const cash = floorCents(Math.max(0, Math.min(account.cash(sender) + profit, account.equity(sender), account.borrow(poolWallet(to)) / (1 - CONVERT_RATE))));
+    if (cash < convertMinOf(leg.pool)) return 0;
+    const retry = retryAmountOf(leg, account, await reopenNeedOf(step, leg, account, qty), cash);
+    return convertSteps(leg.pool, to, retry).length * retriesLeft;
+  };
+
+  const mayClose = async (step: Step, leg: RealizeJobLeg, qty: number): Promise<boolean> => {
+    const checks = step.cut ? [] : await quoteChecksOf();
+    const retries = await retryQuotesOf(step, leg, qty);
+    const need = checks.length + unsentConverts().length + retries;
+    const left = quotesLeft();
+    if (left < need) {
+      halt(left <= 0 ? HALT_TEXT.quotesUsed : REOPEN_HALT.quotesShort(leg, left, need, retries));
+      return false;
+    }
+    if (step.cut) return true;
+    if (checks.length === 0) {
+      job.quotesChecked = true;
+      return true;
+    }
+    job.quotesChecked = await checkQuotes(checks);
+    deps.jobs.write(job);
+    return false;
   };
 
   const pauseNow = (): void => {
@@ -2343,8 +2472,12 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       halt(REOPEN_HALT.gapGrew(leg, margin.firstQty, firstQty), 'margin');
       return false;
     }
-    const amount = sizing.costOf(firstQty).convert;
-    if (quotesLeft() < gapQuotesNeeded(convertSteps(leg.pool, CONVERT_TO[leg.pool], amount).length)) {
+    const cost = sizing.costOf(firstQty);
+    const amount = cost.convert;
+    const cash = floorCents(Math.max(0, sizing.capOf(firstQty, cost.closeUsd)));
+    const chunks = (usd: number): number => convertSteps(leg.pool, CONVERT_TO[leg.pool], Math.min(usd, cash)).length;
+    const retry = retryAmountOf(leg, account, await reopenNeedOf(step, leg, account, firstQty), cash);
+    if (await quotesShort(gapQuotesNeeded(chunks(amount), chunks(retry)))) {
       halt(REOPEN_HALT.quotesLow(leg));
       return false;
     }
@@ -2512,7 +2645,12 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
         const capQty = capQtyOf(perp, follow, rule, followRule, mid);
         const inGapFirst = job.kind === 'realize' && !step.cut && leg.margin?.at === 'gap';
         if (inGapFirst && !(await sizeGapFirst(step, perp, leg, pairLeft, capQty))) return;
-        if (job.kind === 'realize' && !(inGapFirst && leg.margin?.at === 'gap') && !(await fundsNextSlice(step, leg, follow, sliceQtyOf(step, pairLeft, lot, rule, mid, capQty).qty, pairLeft, mid))) return;
+        if (job.kind === 'realize') {
+          const gapFirst = inGapFirst && leg.margin?.at === 'gap';
+          const qty = gapFirst ? 0 : sliceQtyOf(step, pairLeft, lot, rule, mid, capQty).qty;
+          if (!gapFirst && !(await fundsNextSlice(step, leg, follow, qty, pairLeft, mid))) return;
+          if (!(await mayClose(step, leg, qty))) return;
+        }
         return await startSlice(step, perp, follow, leg, pairLeft, lot, rule, mid, capQty);
       }
       const excessLead = followWhole !== null && wholeLegOf(job, leg.symbol) !== null && leadLive > 0;

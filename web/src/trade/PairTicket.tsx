@@ -17,6 +17,7 @@ import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, pairModeFees } from './previewBits';
 import { AffixedInput, PairEstimate, PairVenues, PerpCanFundCard, perpFundVerdict, type ExecMode, storedExecMode } from './PairTicketBits';
+import { WALLET_LABEL } from '../panels/rebalanceCopy';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
@@ -349,13 +350,6 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
     setMakerLeg('auto');
   };
 
-  const leverageText =
-    levLong !== undefined && levShort !== undefined
-      ? t('pairTicket.pair.leverage', { long: levLong, short: levShort })
-      : longSym && shortSym
-        ? t('common.loading')
-        : null;
-
   return (
     <div className="flex flex-col gap-4">
       <CoinCombobox
@@ -535,7 +529,10 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           dataUpdatedAt={preview.dataUpdatedAt}
           legLong={legLong}
           legShort={legShort}
-          leverage={leverageText}
+          legLeverage={{
+            long: levLong !== undefined ? `${levLong}x` : null,
+            short: levShort !== undefined ? `${levShort}x` : null,
+          }}
           canFund={
             <PerpCanFundCard
               ok={canFundOk}
@@ -544,6 +541,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
               gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
               requiredLabel={t('pairTicket.bits.marginRequired')}
               requiredTitle={t('pairTicket.bits.marginRequiredHint')}
+              account={WALLET_LABEL['USDT/CROSSEX']}
             />
           }
           twapOn={twapOn}

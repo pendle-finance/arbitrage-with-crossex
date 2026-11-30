@@ -1,4 +1,10 @@
 {
+  "pager": {
+    "aria": "分页",
+    "range": "第 {{from}}–{{to}} 条，共 {{total}} 条",
+    "prev": "上一页",
+    "next": "下一页"
+  },
   "long": "多头",
   "short": "空头",
   "longUpper": "做多",
@@ -61,5 +67,8 @@
   "error": "错误",
   "viewOnly": "仅查看",
   "payRate": "支付 {{rate}}",
-  "receiveRate": "收取 {{rate}}"
+  "receiveRate": "收取 {{rate}}",
+  "showSteps": "显示步骤",
+  "hideSteps": "隐藏步骤",
+  "topUp": "需追加"
 }

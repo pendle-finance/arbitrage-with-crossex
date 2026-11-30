@@ -23,6 +23,7 @@ import {
   realizedNetUsd,
   slicedEstimateOf,
   twapEstimateOf,
+  USDT_CONVERT_MIN,
 } from './realize';
 import {
   needsTwap,
@@ -259,6 +260,7 @@ export interface EvenPlan {
   recommended: RouteName | null;
   realize: RealizePlan | null;
   customMaxUsd: number | null;
+  customMinUsd?: number;
 }
 
 export interface PlanInputs {
@@ -719,11 +721,12 @@ function convertRest(book: Book, run: Run, move: Move, left: number): void {
   const holding = move.from === 'CROSSEX' ? run.usdt : run.venues[move.from];
   const room = book.goal.kind === 'repay' ? Math.min(holding.cash, holding.equity) : holding.cash;
   const size = floorCents(Math.min(left, Math.max(0, room)));
-  if (size <= 0) return;
-  if (!touchesUsdt(move) && run.usdt.cash < -DUST_USDC) run.usdtShort = true;
-  const kept = touchesUsdt(move) ? 1 - CONVERT_RATE : (1 - CONVERT_RATE) ** 2;
   const ask = priceOrOne(book.ask);
   const bid = priceOrOne(book.bid);
+  if (size <= 0) return;
+  if (!touchesUsdt(move) && floorCents(size * (1 - CONVERT_RATE) * bid + Math.min(0, run.usdt.cash)) < USDT_CONVERT_MIN) return;
+  if (!touchesUsdt(move) && run.usdt.cash < -DUST_USDC) run.usdtShort = true;
+  const kept = touchesUsdt(move) ? 1 - CONVERT_RATE : (1 - CONVERT_RATE) ** 2;
   const arrives = floorCents(size * kept * convertPrice(move, ask, bid));
   const fee = touchesUsdt(move) ? size * CONVERT_RATE : size - size * kept;
   shiftPool(run, move.from, -size);
@@ -1261,9 +1264,16 @@ function cashOf(buckets: Bucket[], pool: Pool): number {
   );
 }
 
+function customMinOf(inputs: PlanInputs, from: Pool, to: Pool): number {
+  const pair = from !== 'CROSSEX' && to !== 'CROSSEX';
+  const convert = pair ? Math.max(convertMinOf(from), ceilCents(USDT_CONVERT_MIN / ((1 - CONVERT_RATE) * priceOrOne(inputs.bid)))) : convertMinOf(from);
+  return Math.min(convert, roundMinimum(from, to, coinRule(inputs.coins, 'USDC')?.min ?? HYPERLIQUID_MIN_USDC));
+}
+
 export function planFor(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, goal: Goal = EVEN_GOAL): EvenPlan {
   const plan = planMoves(buckets, account, { ...inputs, perps: [] }, goal);
-  return goal.kind === 'custom' ? { ...plan, customMaxUsd: floorCents(cashOf(buckets, goal.from)) } : plan;
+  if (goal.kind !== 'custom') return plan;
+  return { ...plan, customMaxUsd: floorCents(cashOf(buckets, goal.from)), customMinUsd: customMinOf(inputs, goal.from, goal.to) };
 }
 
 const MONTH_DAYS = 30;

@@ -255,6 +255,8 @@ const CHILD_SUFFIX = /^(s[1-9]\d*-[1-9]\d*|f[1-9]\d*(-[1-9]\d*)?)$/;
 export const isChildOf = (jobId: string, dealId: string): boolean =>
   jobId !== '' && dealId.startsWith(`${jobId}-`) && CHILD_SUFFIX.test(dealId.slice(jobId.length + 1));
 
+export const jobIdOf = (dealId: string): string | null => dealId.match(/^(.+)-(?:s[1-9]\d*-[1-9]\d*|f[1-9]\d*(?:-[1-9]\d*)?|g\d+)$/)?.[1] ?? null;
+
 export const isGapChildOf = (jobId: string, dealId: string): boolean =>
   jobId !== '' && dealId.startsWith(`${jobId}-`) && /^g\d+$/.test(dealId.slice(jobId.length + 1));
 
@@ -294,6 +296,7 @@ export interface Job {
   estimate: RealizeEstimate | null;
   pauseRequested: boolean;
   paused: boolean;
+  quotesChecked?: boolean;
   delever: JobDelever | null;
   imUsedNow: ImUsedRow[] | null;
   imUsedEnd: ImUsedRow[] | null;
@@ -537,6 +540,8 @@ export const REOPEN_HALT = {
   ratioLow: 'The margin ratio is under 103%, so the app will not Convert. Add margin, then Resume.',
   fallbackCap: 'Free margin ran short again after 5 Converts in this run. Both legs are hedged. Add margin, then Resume.',
   quotesLow: (leg: OpenLeg): string => `Too few Convert quotes are left today for ${leg.base} slice 1. No ${leg.base} was closed. Press Resume later.`,
+  quotesShort: (leg: OpenLeg, left: number, need: number, retries: number): string =>
+    `Convert quotes left today: ${left}. The next ${leg.base} slice needs ${need}${retries > 0 ? `, ${retries} of them in case Gate wants more margin at the reopen` : ''}. It was not closed. Press Resume later.`,
   gapNoFit: (leg: OpenLeg): string => `Free margin and cash are too low to close ${leg.base} slice 1 and reopen it. No ${leg.base} was closed. Add margin, then Resume.`,
   gapGrew: (leg: OpenLeg, planned: number, now: number): string =>
     `${leg.base} slice 1 must close ${fmtSize(now)} ${leg.base}, not the planned ${fmtSize(planned)} ${leg.base}, to fund its Convert. No ${leg.base} was closed. Press Resume to close ${fmtSize(now)} ${leg.base}.`,

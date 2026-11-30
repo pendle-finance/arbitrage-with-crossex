@@ -5,10 +5,11 @@ import { Modal } from './Modal';
 const tabs = <span role="radiogroup" aria-label="Venue" />;
 
 describe('Modal close button', () => {
-  it('a tabbed window ends its tab row with a close button', () => {
+  it('a tabbed window has no close button and closes on Escape', () => {
     const onClose = vi.fn();
     render(<Modal tabbed title={tabs} onClose={onClose}>body</Modal>);
-    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    expect(screen.queryByRole('button', { name: 'close' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

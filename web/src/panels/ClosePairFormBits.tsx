@@ -6,7 +6,7 @@ import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
 import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, stripZeros } from '../lib/ticks';
-import { EstimateAge, EstimateRow, LegTable, SummaryCard } from '../trade/PairTicketBits';
+import { EstimateAge, EstimateRow, LegTable, PnlRow, SummaryCard } from '../trade/PairTicketBits';
 import { PreviewFallback } from '../trade/previewBits';
 import { FieldLabel } from '../trade/SymbolCombobox';
 import { fmtTradeCost } from '../trade/TicketEstimateBits';
@@ -123,6 +123,8 @@ export function ClosePairCost({
   coin,
   tradeCost,
   slippage,
+  pnl,
+  borosUnhedged,
 }: {
   previews: PreviewResult[] | undefined;
   isError: boolean;
@@ -134,6 +136,8 @@ export function ClosePairCost({
   coin: string;
   tradeCost: number | null;
   slippage: ReactNode;
+  pnl: ReactNode;
+  borosUnhedged: { qty: number; coin: string } | null;
 }) {
   const { t } = useTranslation();
   return (
@@ -157,65 +161,10 @@ export function ClosePairCost({
         </div>
       )}
       {slippage}
-      <div className="mt-0.5 border-t border-ink-800 pt-1.5">
+      <div className="mt-0.5 flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
+        {pnl}
         <EstimateRow label={t('pairTicket.bits.tradeCost')} value={fmtTradeCost(tradeCost)} strong />
       </div>
-    </SummaryCard>
-  );
-}
-
-export type ClosePairLegPnl = { venue: string; side: 'LONG' | 'SHORT'; pnl: number | null };
-
-export function ClosePairAfter({
-  twapOn,
-  totalPnl,
-  legPnl,
-  borosUnhedged,
-  bookedBefore,
-}: {
-  twapOn: boolean;
-  totalPnl: number | null;
-  legPnl: ClosePairLegPnl[];
-  borosUnhedged: { qty: number; coin: string } | null;
-  bookedBefore: { usd: number; sinceSec: number; shared?: boolean } | null;
-}) {
-  const { t } = useTranslation();
-  const before = bookedBefore !== null && Math.abs(bookedBefore.usd) >= 0.005 ? bookedBefore : null;
-  const total = totalPnl !== null ? totalPnl + (before?.usd ?? 0) : null;
-  return (
-    <SummaryCard title={t('accounts.moveCash.after')}>
-      <EstimateRow
-        label={
-          <HoverCard label={t('accounts.closePair.priceBooked')} widthPx={300}>
-            <span className="flex flex-col gap-1">
-              <span>
-                {bookedBefore !== null
-                  ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(bookedBefore.sinceSec) })
-                  : t('accounts.closePair.priceBookedHover')}
-              </span>
-              {legPnl.map((l) => (
-                <span key={`${l.venue}-${l.side}`} className="flex justify-between gap-4">
-                  <span>{`${prettyVenue(l.venue)} ${t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}`}</span>
-                  <span className="num">
-                    {l.pnl !== null ? <SignedNumber value={l.pnl} format={(n) => fmtUsd(n)} /> : '—'}
-                  </span>
-                </span>
-              ))}
-              {before !== null && (
-                <span className="flex justify-between gap-4">
-                  <span>{t(before.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore')}</span>
-                  <span className="num">
-                    <SignedNumber value={before.usd} format={(n) => fmtUsd(n)} />
-                  </span>
-                </span>
-              )}
-            </span>
-          </HoverCard>
-        }
-        sub={twapOn ? t('accounts.closePair.twap.headlineSub') : undefined}
-        value={total !== null ? <SignedNumber value={total} format={(n) => fmtUsd(n)} /> : '—'}
-        strong
-      />
       {borosUnhedged && (
         <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
           <EstimateRow
@@ -229,5 +178,58 @@ export function ClosePairAfter({
         </div>
       )}
     </SummaryCard>
+  );
+}
+
+export type ClosePairLegPnl = { venue: string; side: 'LONG' | 'SHORT'; pnl: number | null; earlier: number | null };
+
+export function ClosePairPnl({
+  twapOn,
+  legPnl,
+  booked,
+}: {
+  twapOn: boolean;
+  legPnl: ClosePairLegPnl[];
+  booked: { sinceSec: number; shared: boolean } | null;
+}) {
+  const { t } = useTranslation();
+  const priced = legPnl.filter((l) => l.pnl !== null);
+  const total = priced.length > 0 ? priced.reduce((s, l) => s + (l.pnl ?? 0) + (l.earlier ?? 0), 0) : null;
+  const earlierLabel = t(booked?.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore');
+  return (
+    <PnlRow
+      label={
+        <HoverCard label={t('accounts.closePair.priceBooked')} widthPx={300}>
+          <span className="flex flex-col gap-1">
+            <span>
+              {booked !== null
+                ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(booked.sinceSec) })
+                : t('accounts.closePair.priceBookedHover')}
+            </span>
+            {legPnl.map((l) => (
+              <span key={`${l.venue}-${l.side}`} className="flex flex-col gap-1">
+                <span className="flex justify-between gap-4">
+                  <span>{`${prettyVenue(l.venue)} ${t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}`}</span>
+                  <span className="num">
+                    {l.pnl !== null ? <SignedNumber value={l.pnl} format={(n) => fmtUsd(n)} /> : '—'}
+                  </span>
+                </span>
+                {l.earlier !== null && Math.abs(l.earlier) >= 0.005 && (
+                  <span className="flex justify-between gap-4 pl-3 text-ink-400">
+                    <span>{earlierLabel}</span>
+                    <span className="num">
+                      <SignedNumber value={l.earlier} format={(n) => fmtUsd(n)} />
+                    </span>
+                  </span>
+                )}
+              </span>
+            ))}
+          </span>
+        </HoverCard>
+      }
+      sub={twapOn ? t('accounts.closePair.twap.headlineSub') : undefined}
+      value={total}
+      format={(n) => fmtUsd(n)}
+    />
   );
 }

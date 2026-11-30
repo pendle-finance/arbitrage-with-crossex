@@ -30,6 +30,7 @@ function sliceStateLabel(job: RebalanceJob): string {
   return job.pauseRequested ? sk('pausing', slice) : sk('slice', slice);
 }
 const pctText = (ratio: number): string => num(ratio * 100, 1);
+export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
   return <p className={`num text-xs ${tone}`}>{children}</p>;
@@ -83,14 +84,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const closedQty = leg?.filledQty ?? 0;
   const perpBefore = delever?.legs.find((l) => l.symbol === leg?.symbol)?.before ?? delever?.legs[0]?.before ?? 0;
   const perpNow = Math.max(0, perpBefore - closedQty);
-  const borosNow = (delever?.boros ?? []).reduce((sum, row) => sum + row.before - row.closed, 0);
-  const borosBefore = (delever?.boros ?? []).reduce((sum, row) => sum + row.before, 0);
-  const borosTarget = (delever?.boros ?? []).reduce((sum, row) => sum + row.before - row.after, 0);
-  const borosEnd = (delever?.boros ?? []).reduce((sum, row) => sum + row.after, 0);
-  const realCost = job.totalCostUsd ?? null;
-  const estCost = job.estimate?.totalUsd ?? job.costUsd ?? 0;
-  const cashCoin = poolCoin(legs[0]?.pool ?? 'HYPERLIQUID');
-  const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost ?? job.feeSoFarUsd ?? 0);
+  const borosRows = (delever?.boros ?? []).map((row) => ({ before: Math.abs(row.before), after: Math.abs(row.after), closed: row.closed }));
+  const borosNow = borosRows.reduce((sum, row) => sum + row.before - row.closed, 0);
+  const borosBefore = borosRows.reduce((sum, row) => sum + row.before, 0);
+  const borosTarget = borosRows.reduce((sum, row) => sum + row.before - row.after, 0);
+  const borosEnd = borosRows.reduce((sum, row) => sum + row.after, 0);
   const addedLegs = job.steps.find((step) => step.addBack)?.addBack?.legs ?? [];
   const closedOf = (symbol: string): number =>
     legs.find((l) => l.symbol === symbol)?.filledQty ??
@@ -99,6 +97,21 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     venue: prettyVenue(l.exchange),
     qty: Math.max(0, l.before - closedOf(l.symbol)) + (addedLegs.find((row) => row.symbol === l.symbol)?.filled ?? 0),
   }));
+  const sameSize = (a: number, b: number): boolean => sizeText(a) === sizeText(b);
+  const hedged =
+    delever !== null &&
+    borosRows.length > 0 &&
+    delever.legs.every((l) => sameSize(l.before, perpBefore)) &&
+    perpSizes.every((p) => sameSize(p.qty, perpNow)) &&
+    borosRows.every((row) => sameSize(row.before, perpBefore) && sameSize(row.before - row.closed, perpNow));
+  const pairRows = (perpsLabel: string, borosRow: { label: string; value: string }[]) =>
+    hedged
+      ? [{ label: dk('hedgedPair'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }]
+      : [{ label: perpsLabel, value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }, ...borosRow];
+  const realCost = job.totalCostUsd ?? null;
+  const estCost = job.estimate?.totalUsd ?? job.costUsd ?? 0;
+  const cashCoin = poolCoin(legs[0]?.pool ?? 'HYPERLIQUID');
+  const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost ?? job.feeSoFarUsd ?? 0);
   const [perpA, perpB] = perpSizes;
   const perpsRow = {
     label: sk('perpsRow'),
@@ -194,8 +207,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
             tone="done"
             title={sk('deleverDoneHeader', { pct: pctText(delever.pct) })}
             rows={[
-              { label: sk('perpsRow'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) },
-              ...(borosBefore > 0 ? [{ label: sk('borosLabel'), value: sk('borosChange', { a: sizeText(borosBefore), b: sizeText(borosNow) }) }] : []),
+              ...pairRows(sk('perpsRow'), borosBefore > 0 ? [{ label: sk('borosLabel'), value: sk('borosChange', { a: sizeText(borosBefore), b: sizeText(borosNow) }) }] : []),
               ...(start !== null && end !== null
                 ? [{ label: sk('imLabel', { account: accountText(account) }), value: sk('imDone', { a: pctText(start), b: pctText(end) }) }]
                 : []),
@@ -210,8 +222,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       title: null,
       firstLine: (
         <ResultBox
-          tone="done"
-          title={sk('realized', { amount: num(realized, 0), coin: cashCoin })}
+          tone={profitStopped(job) ? 'part' : 'done'}
+          title={sk(profitStopped(job) ? 'realizedStopped' : 'realized', { amount: num(realized, 0), coin: cashCoin })}
           lines={(job.profitStops ?? []).map((stop) => sk('profitStop', { closed: sizeText(stop.closedQty), planned: sizeText(stop.plannedQty), coin: stop.base }))}
           rows={totalCostRows}
         />
@@ -229,7 +241,10 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const imEnd = imOf(job.imUsedEnd, imAccount);
   const factRows: RunProps['rows'] = delever
     ? [
-        { label: count > 1 ? sk('perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) },
+        {
+          label: count > 1 ? sk('perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'),
+          value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }),
+        },
         ...(borosNow > 0 ? [{ label: sk('borosLabel'), value: sk('borosLine', { amount: sizeText(borosNow), end: sizeText(borosEnd) }) }] : []),
         ...(imNow !== null && imEnd !== null
           ? [{ label: sk('imLabel', { account: accountText(imAccount) }), value: sk('imNowEnd', { a: pctText(imNow), b: pctText(imEnd) }) }]

@@ -29,7 +29,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { QueryError } from '../../components/QueryError';
 import { TableSkeleton } from '../../components/Skeleton';
 import { SignedNumber } from '../../components/SignedNumber';
-import { fmtPct, fmtUsd, num } from '../../lib/fmt';
+import { fmtPct, fmtUsd } from '../../lib/fmt';
 import { lineFor as lineIn, liquidationLines } from '../../lib/liquidation';
 import { bookKey, useBookId } from '../bookId';
 import { short } from '../HomeControls';
@@ -40,6 +40,8 @@ import { clearLegacyPrefs, dropLegacyKeys, legacyExclusionsFor, legSinceParam, r
 import { AssetCard, PortfolioBorosLegs } from './AssetCard';
 import { sizesForWholeExclusions } from './excludeLeg';
 import { Wallet } from 'lucide-react';
+import { PnlBreakdown, type PnlRow } from '../../components/PnlBreakdown';
+import { TokenIcon } from '../../components/AssetIcon';
 
 const NO_PREFS: AssetViewPrefs = { sinceByAsset: {}, exclusions: {}, legSince: {} };
 
@@ -189,7 +191,31 @@ export function AssetsHome() {
   // total then differs from the cards' sum by exactly this line.
   const interestAvailable = data?.interest?.available === true;
   const interestUsd = interestAvailable ? data!.interest!.paidUsd : 0;
-  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd;
+  const convertAvailable = data?.convertLoss?.available === true;
+  const convertLossUsd = convertAvailable ? data!.convertLoss!.lossUsd : 0;
+  const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd - convertLossUsd;
+  const coinRows: PnlRow[] = derived.map(({ group, derived: d }) => ({
+    key: group.base,
+    name: (
+      <span className="inline-flex items-center gap-1.5">
+        <TokenIcon symbol={group.base} size={14} />
+        {group.base}
+      </span>
+    ),
+    usd: d.totals.pnlUsd,
+  }));
+  const costRows: PnlRow[] = [
+    ...(interestUsd > 0 ? [{ key: 'interest', name: t('assets.home.interestPaid'), usd: -interestUsd }] : []),
+    ...(Math.abs(convertLossUsd) >= 0.005
+      ? [
+          {
+            key: 'convert',
+            name: t(convertLossUsd > 0 ? 'assets.home.convertLossCount' : 'assets.home.convertGainCount', { count: data!.convertLoss!.count }),
+            usd: -convertLossUsd,
+          },
+        ]
+      : []),
+  ];
   const totalCapital = derived.reduce((s, a) => s + a.derived.totals.capitalUsd, 0);
   // Blended APR: Σpnl over Σ(capital · its own elapsed clock) — each asset
   // keeps its clock, so a young asset doesn't dilute an old one's rate.
@@ -207,7 +233,7 @@ export function AssetsHome() {
     },
     { pnl: 0, capYears: 0 },
   );
-  const blendedApr = aprAgg.capYears > 0 ? (aprAgg.pnl - interestUsd) / aprAgg.capYears : null;
+  const blendedApr = aprAgg.capYears > 0 ? (aprAgg.pnl - interestUsd - convertLossUsd) / aprAgg.capYears : null;
   const header = (
     <div className="mb-4 flex flex-wrap items-baseline gap-2">
       <h2
@@ -316,41 +342,26 @@ export function AssetsHome() {
         <div className="flex min-w-0 flex-col gap-2">
           <div
             className="tip-label w-fit text-[14px] font-normal leading-[16.94px] text-ink-300"
-            title={
+            title={[
               interestAvailable
                 ? t('assets.home.totalPnlTitleWithInterest')
-                : t('assets.home.totalPnlTitleNoInterest')
-            }
+                : t('assets.home.totalPnlTitleNoInterest'),
+              convertAvailable
+                ? t('assets.home.totalPnlTitleWithConvert')
+                : t('assets.home.totalPnlTitleNoConvert'),
+            ].join('\n')}
           >
             {t('assets.home.totalPnl')}
           </div>
-          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span className="num text-[34px] font-bold leading-none tracking-[-0.01em]">
               <SignedNumber value={totalPnl} format={fmtUsd} />
             </span>
-            {/* Only stated when the interest is actually known: with it
-                unreadable the total IS just the cards summed, and the phrase
-                would assert an arithmetic that did not happen. */}
-            {interestAvailable && interestUsd > 0 && (
-              <span
-                className="tip-label num text-[14px] text-ink-300"
-                title={(() => {
-                  // Per-coin rows only when there ARE any: the rule and the
-                  // total on their own read as a breakdown with nothing in it.
-                  const byCoin = Object.entries(data?.interest?.byCoin ?? {});
-                  return byCoin.length > 0
-                    ? [
-                        t('assets.home.interestPaid'),
-                        ...byCoin.map(([c, n]) => `${c}\t${num(n, 2)}`),
-                        '---',
-                        `${t('assets.home.interestTotal')}\t${fmtUsd(interestUsd)}`,
-                      ].join('\n')
-                    : `${t('assets.home.interestPaid')}\t${fmtUsd(interestUsd)}`;
-                })()}
-              >
-                {t('assets.home.afterInterest', { amount: fmtUsd(interestUsd) })}
-              </span>
-            )}
+            <PnlBreakdown
+              label={t('assets.home.breakdown')}
+              groups={[coinRows, costRows]}
+              total={{ key: 'total', name: t('assets.home.total'), usd: totalPnl }}
+            />
           </div>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-x-9 gap-y-4 self-stretch border-ink-700 pl-0 sm:border-l sm:pl-9">

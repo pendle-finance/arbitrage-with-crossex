@@ -102,7 +102,7 @@ describe('the asset hero APR', () => {
     const label = screen.getByText('Current APR');
     // The hover names each venue's unlocked size and the funding it used —
     // as two-cell rows, so the value cell stays short enough not to overflow.
-    const title = label.parentElement?.getAttribute('title') ?? '';
+    const title = label.getAttribute('title') ?? '';
     expect(title).toMatch(/^Gate\tLong \$100(\.0)?k · 4\.00%$/m);
     expect(title).toMatch(/^Hyperliquid\tShort \$100(\.0)?k · 10\.00%$/m);
     for (const row of title.split('\n').filter((l) => l.includes('\t'))) {

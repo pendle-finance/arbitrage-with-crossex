@@ -82,6 +82,16 @@ async function afterRows(): Promise<string[]> {
     });
 }
 
+async function stepList(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole('button', { name: 'Show steps' }));
+  return screen.getByRole('button', { name: 'Hide steps' }).closest('div')!.parentElement!;
+}
+
+const stepItems = async (): Promise<string[]> =>
+  within(await stepList())
+    .getAllByRole('listitem')
+    .map((li) => li.textContent ?? '');
+
 const defaultOption = (plan: DeleverPlan) => plan.sliceOptions.find((o) => !o.custom && o.sizeUsd === plan.defaultSliceUsd)!;
 
 beforeEach(() => {
@@ -374,8 +384,7 @@ describe('DeleverTab plan', () => {
     const maker = { ...base.estimates.maker, impactBorosUsd: 1_234 };
     servePlan({ ...base, estimates: { ...base.estimates, maker } });
     show(openPairs.btc900);
-    const list = (await screen.findByText('Steps')).closest('div')?.parentElement as HTMLElement;
-    const items = within(list).getAllByRole('listitem').map((li) => li.textContent ?? '');
+    const items = await stepItems();
     const borosUsd = maker.feeBorosUsd + 1_234;
     expect(items[1]).toContain(fmtUsd(borosUsd));
     expect(items[0]).toContain(fmtUsd(maker.totalUsd - borosUsd));
@@ -391,7 +400,7 @@ describe('DeleverTab plan', () => {
   it('steps close the perps first, then Boros, each with its cost', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    const list = (await screen.findByText('Steps')).closest('div')?.parentElement as HTMLElement;
+    const list = await stepList();
     const items = within(list).getAllByRole('listitem').map((li) => li.textContent ?? '');
     expect(items).toHaveLength(2);
     expect(items[0]).toMatch(/Close .*180 BTC each.*\$/);
@@ -405,15 +414,13 @@ describe('DeleverTab plan', () => {
   ] as const)('the Boros step of %s names each leg, never the legs added', async (key, text) => {
     servePlan(deleverPlans[key]);
     show(openPairs.btc900);
-    const list = (await screen.findByText('Steps')).closest('div')?.parentElement as HTMLElement;
-    const items = within(list).getAllByRole('listitem').map((li) => li.textContent ?? '');
-    expect(items[1]).toContain(text);
+    expect((await stepItems())[1]).toContain(text);
   });
 
   it('Delever shows no Max not hedged, no Boros gap and no yellow warning', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    await screen.findByText('Steps');
+    await stepList();
     expect(screen.queryByText('Boros not hedged')).toBeNull();
     expect(screen.queryByText('Max not hedged')).toBeNull();
     expect(document.querySelector('.text-gold')).toBeNull();
@@ -549,6 +556,29 @@ describe('DeleverTab plan', () => {
     expect(rows.some((row) => row.includes('each'))).toBe(false);
   });
 
+  it('every leg at the same size before and after reads as one Hedged pair row', async () => {
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    const rows = (await afterRows()).filter((row) => !row.startsWith('IM used'));
+    expect(rows).toEqual(['Hedged pair 900 → 720 BTC each']);
+  });
+
+  const twenty = deleverPlans.twentyPct;
+  it.each([
+    ['two equal Boros legs under the perps', deleverPlans.twoBorosEqual, ['Hyperliquid Long · Gate Short 900 → 720 BTC each', 'Boros 450 → 360 YU each']],
+    ['a Boros leg smaller than the perps', { ...twenty, boros: [{ ...twenty.boros[0]!, before: 800, after: 640, closeSize: 160 }] }, ['Hyperliquid Long · Gate Short 900 → 720 BTC each', 'Boros 800 → 640 YU']],
+    [
+      'perps equal before but not after',
+      { ...twenty, legs: twenty.legs.map((leg, i) => (i === 1 ? { ...leg, after: 700, closeQty: 200 } : leg)) },
+      ['Hyperliquid Long 900 → 720 BTC', 'Gate Short 900 → 700 BTC', 'Boros 900 → 720 YU'],
+    ],
+  ] as const)('%s keeps a row per side, never Hedged pair', async (_name, plan, expected) => {
+    servePlan(plan as DeleverPlan);
+    show(openPairs.btc900);
+    const rows = (await afterRows()).filter((row) => !row.startsWith('IM used'));
+    expect(rows).toEqual(expected);
+  });
+
   it.each(['belowMin', 'sameSide'] as const)('a %s refusal hides the Orders group and the After card', async (key) => {
     servePlan(deleverPlans[key]);
     show(openPairs.btc900);
@@ -662,8 +692,7 @@ describe('DeleverTab TWAP', () => {
     expect(card).toHaveTextContent(fmtUsd(est.totalUsd + 12));
     const orders = screen.getByRole('radiogroup', { name: 'Orders' });
     expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(`about ${fmtUsd(plan.estimates.maker.totalUsd + 12, 0)}`);
-    const list = screen.getByText('Steps').closest('div')?.parentElement as HTMLElement;
-    const items = within(list).getAllByRole('listitem').map((li) => li.textContent ?? '');
+    const items = await stepItems();
     expect(items[0]).toContain(fmtUsd(est.totalUsd - est.feeBorosUsd));
     expect(items[1]).toContain(fmtUsd(est.feeBorosUsd + 12));
   });

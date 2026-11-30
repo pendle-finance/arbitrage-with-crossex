@@ -371,24 +371,25 @@ describe('ClosePairForm — Limit + hedge close', () => {
   }, 15_000);
 });
 
-describe('ClosePairForm: After card', () => {
+describe('ClosePairForm: no After card, price PnL in the Cost card', () => {
   it('names the open Boros side, with its size, only when the caller says it stays unhedged', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     const first = renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
-    const after = await screen.findByRole('region', { name: 'After' });
-    expect(within(after).queryByText(/not hedged/)).toBeNull();
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    expect(within(cost).queryByText(/not hedged/)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
     first.unmount();
 
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} borosUnhedged={{ qty: 1.89, coin: 'HYPE' }} />);
-    const after2 = await screen.findByRole('region', { name: 'After' });
-    const boros = within(after2).getByText('1.89 HYPE fixed rate · not hedged');
+    const cost2 = await screen.findByRole('region', { name: 'Cost' });
+    const boros = within(cost2).getByText('1.89 HYPE fixed rate · not hedged');
     expect(boros).toHaveClass('text-amber-300');
   });
 
   it('a 25% close says only 25% of the Boros loses its hedge', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} borosUnhedged={{ qty: 1.89, coin: 'HYPE' }} />);
-    const after = await screen.findByRole('region', { name: 'After' });
+    const after = await screen.findByRole('region', { name: 'Cost' });
     expect(within(after).getByText('1.89 HYPE fixed rate · not hedged')).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Share shortcuts' })).getByRole('radio', { name: '25%' }));
     expect(await within(after).findByText('0.4725 HYPE fixed rate · not hedged', {}, { timeout: 4000 })).toBeInTheDocument();
@@ -404,42 +405,99 @@ describe('ClosePairForm: After card', () => {
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} />);
     const cost = await screen.findByRole('region', { name: 'Cost' });
     await waitFor(() => expect(within(cost).getAllByText('1.89 → 0 HYPE')).toHaveLength(2));
-    const after = await screen.findByRole('region', { name: 'After' });
-    expect(within(after).queryByText('1.89 → 0 HYPE')).toBeNull();
-    expect(within(after).queryByText('Flat')).toBeNull();
-    expect(within(after).queryByText('Both legs · before fees')).toBeNull();
-    await userEvent.setup().hover(await within(after).findByText('Realized price PnL'));
+    expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
+    await userEvent.setup().hover(await within(cost).findByText('Realized price PnL'));
     const card = await screen.findByRole('tooltip');
     expect(card).toHaveTextContent('The price gain or loss on each leg, realized when it closes. Before fees.');
     expect(card).toHaveTextContent('Bybit LONG');
     expect(card).toHaveTextContent('Hyperliquid SHORT');
   });
 
-  it('the price PnL adds what earlier closes booked since the pair opened, and the hover shows it', async () => {
+  const liveOf = (held: number, longUpnl: number, shortUpnl: number) =>
+    new Map([
+      ['BYBIT_FUTURE_HYPE_USDT', { symbol: 'BYBIT_FUTURE_HYPE_USDT', positionQty: String(held), upnl: String(longUpnl) }],
+      ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: String(-held), upnl: String(shortUpnl) }],
+    ]) as unknown as Map<string, CrossexPosition>;
+  const bookedOf = (longUsd: number, shortUsd: number, shared = false) => ({
+    sinceSec: 1_792_108_800,
+    shared,
+    bySymbol: { BYBIT_FUTURE_HYPE_USDT: longUsd, HYPERLIQUID_FUTURE_HYPE_USDC: shortUsd },
+  });
+  const pnlRow = async () => {
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    const label = await within(cost).findByText('Realized price PnL');
+    return { cost, row: label.closest('.justify-between') as HTMLElement };
+  };
+  const ZERO = /[+-]?\$0\.00$/;
+
+  it.each([
+    ['$6M', 29_700, 226, 29_474, /Hyperliquid SHORT\s*\+?\$226\.00\s*Realized earlier\s*\+?\$29,474\.00/],
+    ['$50', 50, 0.38, 49.62, /Hyperliquid SHORT\s*\+?\$0\.38\s*Realized earlier\s*\+?\$49\.62/],
+  ])('a full close after a one-leg realize reads about $0 at %s size, with each leg and its earlier booking in the hover', async (_, loss, left, booked, hover) => {
+    server.use(...baseHandlers(), previewSpy([]));
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={liveOf(1.89, -loss, left)} bookedBefore={bookedOf(0, booked)} />);
+    const { cost, row } = await pnlRow();
+    await waitFor(() => expect(row).toHaveTextContent(ZERO));
+    await userEvent.setup().hover(within(cost).getByText('Realized price PnL'));
+    const card = await screen.findByRole('tooltip');
+    expect(card).toHaveTextContent(/since the pair opened on 2026-10-16/);
+    expect(card).toHaveTextContent(hover);
+    expect(card.textContent?.match(/Realized earlier/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ['$6M', 29_700, 226, 29_474, /Realized earlier\s*\+?\$14,737\.00/],
+    ['$50', 50, 0.38, 49.62, /Realized earlier\s*\+?\$24\.81/],
+  ])('a half close after a one-leg realize also reads about $0 at %s size, with half the earlier booking', async (_, loss, left, booked, hover) => {
+    server.use(...baseHandlers(), previewSpy([]));
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={liveOf(3.78, -loss, left)} bookedBefore={bookedOf(0, booked)} />);
+    const { cost, row } = await pnlRow();
+    await waitFor(() => expect(row).toHaveTextContent(ZERO));
+    await userEvent.setup().hover(within(cost).getByText('Realized price PnL'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(hover);
+  });
+
+  it('with no realize ever the line is the live uPnL sum, as before', async () => {
+    server.use(...baseHandlers(), previewSpy([]));
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={liveOf(1.89, -50_500, 21_000)} bookedBefore={bookedOf(0, 0)} />);
+    const { cost, row } = await pnlRow();
+    await waitFor(() => expect(row).toHaveTextContent('-$29,500.00'));
+    await userEvent.setup().hover(within(cost).getByText('Realized price PnL'));
+    expect(await screen.findByRole('tooltip')).not.toHaveTextContent('Realized earlier');
+  });
+
+  it('adds what both legs booked earlier, each under its own leg', async () => {
+    server.use(...baseHandlers(), previewSpy([]));
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={liveOf(1.89, -19_700, 24_700)} bookedBefore={bookedOf(-10_000, 5_000)} />);
+    const { cost, row } = await pnlRow();
+    await waitFor(() => expect(row).toHaveTextContent(ZERO));
+    await userEvent.setup().hover(within(cost).getByText('Realized price PnL'));
+    const card = await screen.findByRole('tooltip');
+    expect(card).toHaveTextContent(/Bybit LONG\s*-\$19,700\.00\s*Realized earlier\s*-\$10,000\.00/);
+    expect(card).toHaveTextContent(/Hyperliquid SHORT\s*\+?\$24,700\.00\s*Realized earlier\s*\+?\$5,000\.00/);
+  });
+
+  it('a price loss sits above Total cost with a minus sign in red, not summed into the cost', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     const live = new Map([
       ['BYBIT_FUTURE_HYPE_USDT', { symbol: 'BYBIT_FUTURE_HYPE_USDT', positionQty: '1.89', upnl: '-50500' }],
       ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: '-1.89', upnl: '21000' }],
     ]) as unknown as Map<string, CrossexPosition>;
-    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} bookedBefore={{ usd: 29_530, sinceSec: 1_792_108_800 }} />);
-    const after = await screen.findByRole('region', { name: 'After' });
-    expect(await within(after).findByText('$30.00')).toBeInTheDocument();
-    expect(within(after).queryByText('-$29,500.00')).toBeNull();
-    await userEvent.setup().hover(within(after).getByText('Realized price PnL'));
-    const card = await screen.findByRole('tooltip');
-    expect(card).toHaveTextContent(/since the pair opened on 2026-10-16/);
-    expect(card).toHaveTextContent(/Realized earlier\s*\+?\$29,530\.00/);
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} />);
+    const cost = await screen.findByRole('region', { name: 'Cost' });
+    const loss = await within(cost).findByText('-$29,500.00');
+    expect(loss).toHaveClass('text-rose-400');
+    const pnlLabel = within(cost).getByText('Realized price PnL');
+    const total = within(cost).getByText('Total cost');
+    expect(pnlLabel.compareDocumentPosition(total) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((total.closest('.justify-between') as HTMLElement).textContent).not.toContain('29,500');
   });
 
   it('says on this perp when the earlier closes are shared with another pair', async () => {
     server.use(...baseHandlers(), previewSpy([]));
-    const live = new Map([
-      ['BYBIT_FUTURE_HYPE_USDT', { symbol: 'BYBIT_FUTURE_HYPE_USDT', positionQty: '1.89', upnl: '-50500' }],
-      ['HYPERLIQUID_FUTURE_HYPE_USDC', { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', positionQty: '-1.89', upnl: '21000' }],
-    ]) as unknown as Map<string, CrossexPosition>;
-    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={live} bookedBefore={{ usd: 29_530, sinceSec: 1_792_108_800, shared: true }} />);
-    const after = await screen.findByRole('region', { name: 'After' });
-    await userEvent.setup().hover(await within(after).findByText('Realized price PnL'));
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} livePositions={liveOf(1.89, -50_500, 21_000)} bookedBefore={bookedOf(0, 29_530, true)} />);
+    const { cost } = await pnlRow();
+    await userEvent.setup().hover(within(cost).getByText('Realized price PnL'));
     const card = await screen.findByRole('tooltip');
     expect(card).toHaveTextContent(/Realized earlier on this perp\s*\+?\$29,530\.00/);
   });

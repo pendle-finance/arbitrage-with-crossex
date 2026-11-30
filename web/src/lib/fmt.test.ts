@@ -10,12 +10,14 @@ import {
   fmtDateShort,
   fmtNotionalShort,
   fmtPct,
+  fmtPctTrim,
   fmtSyncAge,
   fmtTokenQty,
   fmtUsd,
   fmtUsdCompact,
   groupedExact,
   num,
+  orderTypeLabel,
   parseDateLocal,
   parseSymbol,
   prettyVenue,
@@ -150,6 +152,18 @@ describe('web additions', () => {
 
   it('fmtPct treats input as a ratio', () => {
     expect(fmtPct('0.1234')).toBe('12.34%');
+  });
+
+  it('fmtPctTrim takes a ratio like fmtPct and drops trailing zeros', () => {
+    expect(fmtPctTrim(0.01)).toBe('1%');
+    expect(fmtPctTrim(0.001)).toBe('0.1%');
+    expect(fmtPctTrim(0.0012)).toBe('0.12%');
+    expect(fmtPctTrim('0.00012345', 3)).toBe('0.012%');
+    expect(fmtPctTrim(-0.0012)).toBe('-0.12%');
+    expect(fmtPctTrim(-0.00001)).toBe('>-0.01%');
+    expect(fmtPctTrim(0.00004)).toBe('<0.01%');
+    expect(fmtPctTrim(0)).toBe('0%');
+    expect(fmtPctTrim(NaN)).toBe('—');
   });
 
   it('bps and feePct render fee fractions', () => {
@@ -322,5 +336,19 @@ describe('qtyGrouped: one rule for every quantity, never shown above the real am
 
   it('keeps a non-number as it came', () => {
     expect(qtyGrouped('abc')).toBe('abc');
+  });
+});
+
+describe('orderTypeLabel', () => {
+  it.each([
+    ['LIMIT', 'GTC', 'LMT GTC'],
+    ['limit', 'ioc', 'LMT IOC'],
+    ['LIMIT', 'POC', 'Post-only'],
+    ['MARKET', 'IOC', 'MKT'],
+    ['LIMIT', '', 'LMT'],
+    ['STOP', 'GTC', 'STOP GTC'],
+    ['', '', '—'],
+  ])('%s %s -> %s', (type, tif, expected) => {
+    expect(orderTypeLabel(type, tif)).toBe(expected);
   });
 });

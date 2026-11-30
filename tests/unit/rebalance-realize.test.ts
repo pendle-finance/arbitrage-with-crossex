@@ -269,7 +269,7 @@ describe('planRealize sizes and refusals', () => {
     const realize = clearDebtOf(bookC0df());
     expect(realize.legs[0]).toMatchObject({ exchange: 'GATE', base: 'ETH' });
     expect(Math.abs(realize.legs[0].impactBp - 52.3)).toBeLessThanOrEqual(0.1);
-    expect(realize.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(realize.refused).toMatchObject({ reason: 'no-margin', bp: null });
     const at = (half: number) =>
       planRealize(input({ moveUsd: 1_000, perps: [perp(OWNER_ETH, -10, 1_200, 1_000)], books: { [OWNER_ETH]: flatBook(1_000, half, 100) } }));
     const wide = at(1.255);
@@ -296,7 +296,8 @@ describe('planRealize sizes and refusals', () => {
   it('refuses when no leg can fund its convert', () => {
     const realize = planRealize(input({ availableMargin: -1_000_000 }));
     expect(realize?.legs[0].convert?.amount).toBeGreaterThan(10_000);
-    expect(realize?.refused).toEqual({ reason: 'no-margin', bp: null });
+    expect(realize?.refused).toMatchObject({ reason: 'no-margin', bp: null, margin: { availableUsd: -1_000_000 } });
+    expect(realize?.refused?.margin?.requiredUsd).toBeGreaterThan(0);
   });
 
   it('no realize when closing loses money even with no Convert', () => {

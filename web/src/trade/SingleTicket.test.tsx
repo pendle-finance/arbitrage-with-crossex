@@ -286,7 +286,7 @@ describe('no Review card on a single order', () => {
 
     await waitFor(() => expect(screen.queryByText('Review')).toBeNull());
     expect(screen.queryByRole('tooltip')).toBeNull();
-    expect(await screen.findByText('Trade cost')).toBeInTheDocument();
+    expect(await screen.findByText('Total cost')).toBeInTheDocument();
   });
 });
 
@@ -301,7 +301,7 @@ describe('SingleTicket: the Estimate card', () => {
 
     expect(await screen.findByText('≈ 13.84 USDT')).toBeInTheDocument();
     const cost = screen.getByRole('region', { name: 'Cost' });
-    expect(within(cost).getByText('Trade cost')).toBeInTheDocument();
+    expect(within(cost).getByText('Total cost')).toBeInTheDocument();
     const leg = within(cost).getAllByRole('row')[1];
     expect(leg).toHaveTextContent(/LONG\s*Binance\s*Maker/);
     expect(leg).toHaveTextContent('Rests');
@@ -386,7 +386,7 @@ describe('SingleTicket with TWAP', () => {
     expect(screen.getByRole('radio', { name: 'Market' })).toBeInTheDocument();
     expect(screen.getByLabelText('Limit price')).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('Size'), '100');
-    expect(await screen.findByText('Trade cost')).toBeInTheDocument();
+    expect(await screen.findByText('Total cost')).toBeInTheDocument();
   });
 
   it('long short with no buy sell', async () => {
