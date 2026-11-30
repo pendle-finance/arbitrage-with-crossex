@@ -319,6 +319,17 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Realize uPnL:** a reopen refused for margin converts the whole need plus 5%; one Convert
   check quote runs before the first close, and a run never closes a leg without the quotes it
   needs to finish. A slice short of quotes says how many are left and how many it needs.
+- **A running job shows one spinning icon beside its heading,** on every job panel. The step
+  dot and the pending-order line stay still.
+- **A Realize's Total cost is the real cost:** fees, plus the signed price gap between each
+  close and its reopen, plus Convert loss. A price move while a maker close rests is not a
+  cost. The Realized headline is the cash credited.
+- **A Realize with TWAP off names each row by its step,** for example "Close + reopen 26.5 of
+  66 ETH Short · 2 of 2". "Slice" stays for TWAP runs.
+- **One top run strip for every running job:** Move cash, Realize uPnL, Delever and TWAP, with
+  or without TWAP. View opens the job.
+- **Move cash time left counts the steps still to run:** the running round's time left plus
+  each pending round's planned time.
 
 ## 1.7.10 — 2026-11-27
 
