@@ -723,18 +723,41 @@ function settleGap(job: Job, gap: number, done: number, lot: number): boolean {
   return true;
 }
 
+function matchedGapUsd(job: Job, symbol: string, side: 'BUY' | 'SELL', qty: number, avg: number): number {
+  if (!(qty > 0) || !(avg > 0)) return 0;
+  const open = (job.openFills ??= {});
+  const held = open[symbol];
+  if (!held || held.side === side || !(held.qty > 0)) {
+    open[symbol] = held && held.side === side ? { side, qty: held.qty + qty, usd: held.usd + qty * avg } : { side, qty, usd: qty * avg };
+    return 0;
+  }
+  const heldAvg = held.usd / held.qty;
+  const matched = Math.min(qty, held.qty);
+  const cost = matched * (held.side === 'BUY' ? heldAvg - avg : avg - heldAvg);
+  const rest = held.qty - matched;
+  if (rest > 1e-12) open[symbol] = { side: held.side, qty: rest, usd: rest * heldAvg };
+  else if (qty - matched > 1e-12) open[symbol] = { side, qty: qty - matched, usd: (qty - matched) * avg };
+  else delete open[symbol];
+  return cost;
+}
+
 async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: number): Promise<void> {
   const engine = engineOf(deps);
   const fees = await engine.readFees([pair.id]).catch(() => ({}) as Record<string, number>);
   const fee = Number.isFinite(fees[pair.id]) ? Math.abs(fees[pair.id]) : 0;
   const filled = filledOf(engine.store, pair);
+  const avgOf = (leg: 'A' | 'B'): number => positiveOf(engine.store.avgFillPrice(pair.id, leg) ?? '');
   const worse = (leg: 'A' | 'B', side: 'BUY' | 'SELL', qty: number): number => {
-    const avg = positiveOf(engine.store.avgFillPrice(pair.id, leg) ?? '');
+    const avg = avgOf(leg);
     if (!(avg > 0) || !(mid > 0)) return 0;
     return qty * Math.max(0, side === 'BUY' ? avg - mid : mid - avg);
   };
-  const impact = worse('A', pair.a.side, filled.a) + (pair.b ? worse('B', pair.b.side, filled.b) : 0);
+  const impact =
+    job.kind === 'realize'
+      ? matchedGapUsd(job, pair.a.contract, pair.a.side, filled.a, avgOf('A')) + (pair.b ? matchedGapUsd(job, pair.b.contract, pair.b.side, filled.b, avgOf('B')) : 0)
+      : worse('A', pair.a.side, filled.a) + (pair.b ? worse('B', pair.b.side, filled.b) : 0);
   job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + fee);
+  job.priceCostUsd = (job.priceCostUsd ?? 0) + impact;
   job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + fee + impact);
 }
 
@@ -780,7 +803,7 @@ async function unwindGap(deps: RunnerDeps, job: Job, halted: PairRow | null): Pr
     return holdOrPause(deps, job, gap, gap, Number((await sliceRule(deps, leg.symbol)).lot));
   }
   if (!target) throw new CoreError(REOPEN_HALT.noHedgePerp, 'validation');
-  const { done, lot } = await closeGap(deps, job, target, gap);
+  const { done, lot } = await closeGap(deps, job, target, gap, false, (_filled, part) => chargeChildCost(deps, job, part, 0));
   if (job.kind === 'realize') {
     step.qty = addQty(step.qty ?? 0, done);
     leg.shrunkQty = addQty(leg.shrunkQty ?? 0, done);
@@ -804,7 +827,7 @@ async function followGap(deps: RunnerDeps, job: Job, limit = false): Promise<Job
   const follow = job.follow;
   if (!step || !follow) throw new CoreError(FIX_UNCONFIRMED, 'validation');
   const gap = job.notHedgedQty;
-  const { done, lot } = await closeGap(deps, job, follow, gap, limit);
+  const { done, lot } = await closeGap(deps, job, follow, gap, limit, (_filled, part) => chargeChildCost(deps, job, part, 0));
   step.qty = addQty(step.qty ?? 0, done);
   if (settleGap(job, gap, done, lot)) resumeRun(job);
   deps.jobs.write(job);
@@ -2518,6 +2541,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const { n, k, qty } = sliceQtyOf(step, pairLeft, lot, rule, mid, capQty);
     const lots = lotsDownOf(qty, lot) > 0 ? lotsDownOf(qty, lot) : lotsDownOf(pairLeft, lot);
     const slice = job.slice ?? { index: n, count: 1, sizeUsd: 0 };
+    if (job.kind === 'realize' && job.openFills) delete job.openFills[perp.symbol];
     const before = { cut: step.cut ?? null, index: slice.index, qty: slice.qty };
     slice.index = n;
     if (!step.cut || slice.qty === undefined) slice.qty = qty;

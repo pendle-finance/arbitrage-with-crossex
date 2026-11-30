@@ -238,6 +238,25 @@
   "closeBoros": {
     "markCol": "标记利率"
   },
+  "runStrip": {
+    "running": "{{what}}",
+    "pausing": "暂停中 · {{what}}",
+    "paused": "已暂停 · {{what}}",
+    "restart": "已暂停：应用已重启 · {{what}}",
+    "sleep": "已暂停：Mac 已休眠 · {{what}}",
+    "refused": "已暂停：{{venue}} 拒绝了订单 · {{what}}",
+    "hedge": "已暂停：{{venue}} 拒绝了对冲 · {{what}}",
+    "error": "已暂停：出错 · {{what}}",
+    "capped": "已暂停：余量未平 · {{what}}",
+    "boros": "已暂停：Boros 平仓被拒 · {{what}}",
+    "notHedged": "已暂停：未对冲 · {{what}}",
+    "margin": "已暂停：保证金不足 · {{what}}",
+    "move": "{{head}} · {{route}}",
+    "moveRound": "{{head}} · 第 {{round}} / {{rounds}} 轮 · {{route}}",
+    "realize": "兑现未实现盈亏 · {{step}}",
+    "delever": "降规模 · {{what}} · 第 {{i}} / {{n}} 步",
+    "deleverOne": "降规模 · {{what}}"
+  },
   "twap": {
     "ownAccount": "此 TWAP 在本终端的 Gate 账户上运行。",
     "area": {

@@ -6,10 +6,11 @@ import { fmtAbout, fmtAge, fmtUsd, num } from '../lib/fmt';
 import { ProgressBar } from './RebalanceBits';
 import { DUST, Facts, receivingHeld, roundCountOf, roundOf, ROUTE_LABEL, SpotLines } from './RebalanceHovers';
 import { ResultBox } from '../components/ResultBox';
+import { RunningIcon } from '../components/Spinner';
 import { abandonNote, Actions, haltLine, StopBox, stopTitle, type JobViewProps } from './RebalanceJobBits';
 import { landedOf } from './rebalanceJobSteps';
 import { StepsFold, stepsHoverOf } from './RebalancePlanBits';
-import { jobRows, jobSeconds } from './rebalanceStepRows';
+import { jobRows, jobSeconds, jobSecondsLeft } from './rebalanceStepRows';
 import { findPath, NoSpotReadLine } from './TransferBits';
 
 const GOAL_WORD: Record<GoalKind, 'accounts.moveCash.clearDebt' | 'accounts.moveCash.balancePositions' | 'accounts.moveCash.custom'> = {
@@ -66,10 +67,13 @@ export function MoveJobView(props: JobViewProps) {
   const total = jobSeconds(job);
   const elapsed = Math.max(0, (running ? now : job.updatedAt) - job.createdAt);
   if (running) {
-    const left = Math.max(0, total - elapsed / 1000);
+    const left = jobSecondsLeft(job, now);
     return (
       <>
-        {header}
+        <div className="flex items-start gap-2">
+          {header}
+          <RunningIcon />
+        </div>
         <p className="num text-xs text-ink-400">{t('accounts.moveCash.started', { age: fmtAge(elapsed) })}</p>
         <Facts
           items={[
@@ -85,7 +89,7 @@ export function MoveJobView(props: JobViewProps) {
             },
           ]}
         />
-        <ProgressBar ratio={total > 0 ? elapsed / 1000 / total : 0} tone="running" />
+        <ProgressBar ratio={total > 0 ? 1 - left / total : 0} tone="running" />
         <p className="text-xs text-ink-400">{t('accounts.rebalanceModal.waitsLine')}</p>
         {fold}
       </>

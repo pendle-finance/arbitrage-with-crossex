@@ -11,7 +11,7 @@ import { fmtAbout, fmtUsd, num } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { useSettledError } from '../lib/useSettledError';
 import { VerdictAlert } from './RebalanceBits';
-import { jobSeconds } from './rebalanceStepRows';
+import { jobSeconds, jobSecondsLeft } from './rebalanceStepRows';
 import { abandonedGapText, hasLeftGap } from './rebalanceCardGap';
 import { CARD_LABEL, realizeBlockedReason, sizeText, verdictRateUnknown, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
 import { borrowFacts, daysText, DUST, Facts, hasUnknownRate, HYPERLIQUID_INTEREST_FREE_USDC, isFreeBorrow, WORTH_IT_DAYS, type VerdictTone } from './RebalanceHovers';
@@ -43,7 +43,7 @@ function jobVerdict(job: RebalanceJob, now: number): string {
       : t('accounts.rebalanceSection.haltedInRound', { what, round: num(round, 0) });
   }
   const total = isSliced(job) ? 0 : jobSeconds(job);
-  const left = Math.max(0, total - Math.max(0, now - job.createdAt) / 1000);
+  const left = jobSecondsLeft(job, now);
   if (total <= 0) return t('accounts.rebalanceSection.running', { what });
   return left > 0 ? t('accounts.rebalanceSection.runningLeft', { what, left: timeLeft(left) }) : t('accounts.rebalanceSection.runningLong', { what });
 }
