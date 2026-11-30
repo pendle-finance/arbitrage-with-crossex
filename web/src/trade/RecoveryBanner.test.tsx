@@ -231,6 +231,19 @@ describe('RecoveryBanner', () => {
     expect(await screen.findByText('TWAP done · ETH pair open', {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
+  it('a run a profit stop ended leaves a stopped note, not a done note', async () => {
+    let job = twapJob();
+    server.use(http.get('/api/rebalance', () => HttpResponse.json(env({ ...makeRebalanceView(), job }))));
+    renderBanner([]);
+    await screen.findByText(/TWAP · ETH pair open/);
+    job = twapJob({
+      status: 'done',
+      profitStops: [{ symbol: 'GATE_FUTURE_ETH_USDT', exchange: 'GATE', base: 'ETH', side: 'LONG', entry: 3_000, mark: 3_001, closedQty: 0, plannedQty: 2, at: Date.now() }],
+    });
+    expect(await screen.findByText(/^TWAP stopped at slice .* · ETH pair open$/, {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByText('TWAP done · ETH pair open')).not.toBeInTheDocument();
+  });
+
   it('never deal keeps its band', async () => {
     renderBanner([makeDealView({ pair: { id: 'plain1', mode: 'OPENING', deadlineAt: null } })]);
     expect(await screen.findByRole('alert')).toHaveTextContent(/deal is still working/i);
