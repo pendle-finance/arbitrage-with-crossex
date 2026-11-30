@@ -172,14 +172,15 @@ describe('the idle Gate USDC sale', () => {
 });
 
 describe('StepDot', () => {
-  it('numbers a pending step, spins a running one, ticks a done one and reds a stopped one', () => {
+  it('numbers a pending step, marks a running one with a still dot, ticks a done one and reds a stopped one', () => {
     const { container, rerender } = render(<StepDot n={2} state="pending" />);
     const dot = () => container.querySelector<HTMLElement>('[data-step-dot]')!;
     expect(dot().textContent).toBe('2');
     expect(dot().className).toContain('text-ink-400');
 
     rerender(<StepDot n={2} state="running" />);
-    expect(dot().querySelector('.animate-spin')).not.toBeNull();
+    expect(dot().querySelector('.animate-spin')).toBeNull();
+    expect(dot().querySelector('svg')).not.toBeNull();
     expect(dot().className).toContain('text-info');
 
     rerender(<StepDot n={2} state="done" />);

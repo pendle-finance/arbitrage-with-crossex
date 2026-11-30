@@ -196,6 +196,7 @@ export function dealRunProps(
     b ? [{ label: t('trade.twap.run.notHedged'), value: qty > 0 ? `${qtyText(qty)} ${coin}${usdOf(qty) ? ` (${usdOf(qty)})` : ''}` : `0 ${coin}` }] : [];
 
   const done = pair.mode === 'DONE';
+  const busy = !done && pair.mode !== 'HALTED';
   const opening = pair.mode === 'OPENING';
   const tone = pair.mode === 'HALTED' ? 'red' : pair.mode === 'OPENING' ? 'info' : 'amber';
   const chip = done ? (
@@ -220,7 +221,7 @@ export function dealRunProps(
   if (proj.anyPending || proj.anyQuarantined) {
     lines.push(
       <span className="text-amber-300">
-        <Spinner className="inline h-3 w-3" /> {t('trade.deal.resolving')}
+        {!busy && <Spinner className="inline h-3 w-3" />} {t('trade.deal.resolving')}
       </span>,
     );
   }
@@ -253,7 +254,7 @@ export function dealRunProps(
     }));
   const progress =
     total > 0 ? ({ ratio: aFilled / total, tone: done ? 'done' : pair.mode === 'HALTED' ? 'stopped' : 'running' } as const) : null;
-  const base = { title, chip, progress, busy: !done && pair.mode !== 'HALTED', orders: runOrders, lines };
+  const base = { title, chip, progress, busy, orders: runOrders, lines };
 
   if (done) {
     const usd = usdOf(aFilled);
