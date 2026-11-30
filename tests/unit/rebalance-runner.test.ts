@@ -6739,8 +6739,8 @@ describe('slices on engine children', () => {
   beforeEach(() => {
     vi.mocked(closeBorosLegs).mockReset();
   });
-  const borosAt = (h: ReturnType<typeof sliceRun>, collateralUsd = 3000) =>
-    Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1', collateralUsd: async () => collateralUsd } });
+  const borosAt = (h: ReturnType<typeof sliceRun>, collateralUsd = 3000, feeUsdPerYu?: number) =>
+    Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1', collateralUsd: async () => collateralUsd, ...(feeUsdPerYu === undefined ? {} : { feeUsdPerYu: async () => feeUsdPerYu }) } });
   const borosSizes = (): number[] => borosSpy.calls.map((call) => (call.input as BorosCloseInput).legs[0].size);
   const whole = (lead: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, follow: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, yu: number): DeleverJobInput => ({
     makerLeg: 0,
@@ -6750,7 +6750,7 @@ describe('slices on engine children', () => {
   const held = (venue: ReturnType<typeof sliceVenue>, rows: [string, number][]) => {
     venue.handlers.listCrossexPositions = seq({ body: rows.map(([symbol, qty]) => ({ symbol, positionQty: String(qty), initialMargin: '100', entryPrice: '2900' })) });
   };
-  const deleverRun = (input: DeleverJobInput, rows: [string, number][], slices: number | null, script?: (req: DealRequest, index: number) => ChildOutcome, collateralUsd = 3000) => {
+  const deleverRun = (input: DeleverJobInput, rows: [string, number][], slices: number | null, script?: (req: DealRequest, index: number) => ChildOutcome, collateralUsd = 3000, feeUsdPerYu?: number) => {
     borosSpy.calls.length = 0;
     const venue = sliceVenue();
     held(venue, rows);
@@ -6761,7 +6761,7 @@ describe('slices on engine children', () => {
         job.deleverTwap = slices === null ? null : { durationSec: slices * 60, intervalSec: 60, slices };
       },
     });
-    borosAt(h, collateralUsd);
+    borosAt(h, collateralUsd, feeUsdPerYu);
     return { h, engine: childEngine(h, script) };
   };
 
@@ -6785,6 +6785,22 @@ describe('slices on engine children', () => {
     await run.h.run();
     expect(seen).toEqual([0, 0]);
     expect(borosSizes()).toEqual([7.5]);
+  });
+
+  it('the Boros close adds its taker fee to Total cost and Fees', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    const charged = deleverRun(input, rows, 2, undefined, 3000, 0.4);
+    await charged.h.run();
+    const after = charged.h.jobs.read() as Job;
+    expect(borosSizes()).toEqual([3.75, 3.75]);
+    expect(before.totalCostUsd).not.toBeNull();
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(3, 6);
+    expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(3, 6);
   });
 
   it('twap closes boros after each slice', async () => {

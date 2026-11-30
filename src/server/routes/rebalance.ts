@@ -496,7 +496,17 @@ export function rebalanceRoutes(deps: AppDeps) {
       return isPositive(price) ? price : null;
     };
 
-    const runnerDeps = (store: JobFile, pollOnly = false): RunnerDeps => {
+    const borosFeeUsdPerYu = async (marketId: number): Promise<number | null> => {
+      const markets = await pricer.loadMarkets(false);
+      const market = markets.find((m) => m.marketId === marketId);
+      const price = market ? resolveCollateralPricesUsd(markets).get(market.tokenId) : undefined;
+      if (!market || !isPositive(price)) return null;
+      const years = borosTimeToMaturitySec(market, Math.floor(now() / 1000)) / YEAR_SEC;
+      const perYu = (takerFeeOverride ?? market.takerFeeRate) * price * years;
+      return isPositive(perYu) ? perYu : null;
+    };
+
+    const runnerDeps =(store: JobFile, pollOnly = false): RunnerDeps => {
       const address = configuredRoot();
       return {
         clients: () => deps.getClients(),
@@ -508,7 +518,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         onDone: deps.rebalance?.onDone,
         pollOnly,
         takeFix,
-        ...(address ? { boros: { deps: borosCloseDeps, address, slippagePct: borosSlippagePct, collateralUsd: borosCollateralUsd } } : {}),
+        ...(address ? { boros: { deps: borosCloseDeps, address, slippagePct: borosSlippagePct, collateralUsd: borosCollateralUsd, feeUsdPerYu: borosFeeUsdPerYu } } : {}),
         ...(deps.engine ? { twap: twapDeps(store) } : {}),
       };
     };

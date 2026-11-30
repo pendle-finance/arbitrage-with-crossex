@@ -120,6 +120,7 @@ export interface BorosRunnerDeps {
   address: string;
   slippagePct?: (marketId: number) => Promise<number | null>;
   collateralUsd?: (marketId: number) => Promise<number | null>;
+  feeUsdPerYu?: (marketId: number) => Promise<number | null>;
 }
 
 export interface TransferRunnerDeps {
@@ -400,6 +401,15 @@ export const BOROS_LATE_SEND_MS = 10 * 60_000;
 
 class BorosWaitError extends CoreError {}
 
+async function chargeBorosFee(boros: BorosRunnerDeps, job: Job, marketId: number, filled: number): Promise<void> {
+  if (job.totalCostUsd === null || job.totalCostUsd === undefined || !(filled > 0)) return;
+  const perYu = await boros.feeUsdPerYu?.(marketId).catch(() => null);
+  if (!(perYu !== null && perYu !== undefined && perYu > 0)) return;
+  const fee = filled * perYu;
+  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + fee);
+  job.totalCostUsd = nearestCents(job.totalCostUsd + fee);
+}
+
 async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, number> | null = null): Promise<number> {
   let short = 0;
   try {
@@ -426,6 +436,7 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       const held = result.held.find((leg) => leg.marketId === row.marketId)?.size;
       const goneBefore = held === undefined ? row.closed : Math.max(row.closed, Math.abs(row.before) - held);
       const filled = result.filled.find((leg) => leg.marketId === row.marketId)?.size ?? 0;
+      await chargeBorosFee(boros, job, row.marketId, filled);
       row.closed = Math.min(target, goneBefore + filled);
       short += Math.max(0, target - row.closed);
       deps.jobs.write(job);

@@ -188,7 +188,7 @@ describe('RebalanceJobView, sliced runs', () => {
 
   it('delever running legs', () => {
     show(rebalanceViews.deleverRunning);
-    expect(screen.getByText('Perps · slice 20 of 65')).toBeInTheDocument();
+    expect(screen.getByText('Perps · step 20 of 65')).toBeInTheDocument();
     expect(screen.getByText(/^900(\.0+)? → 847\.18 BTC each$/)).toBeInTheDocument();
     expect(screen.getByText(/^900(\.0+)? → 720(\.0+)? YU · closes after perps$/)).toBeInTheDocument();
     expect(screen.getByText(/^Delever BTC · \S+ \/ \S+$/)).toBeInTheDocument();
@@ -196,7 +196,7 @@ describe('RebalanceJobView, sliced runs', () => {
 
   it('delever running figures', async () => {
     const { job } = show(rebalanceViews.deleverRunning);
-    expect(await screen.findByText(/^Not hedged now max 2\.7778 BTC \(\$250,000\) per slice$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Not hedged now max 2\.7778 BTC \(\$250,000\) per step$/)).toBeInTheDocument();
     expect(screen.getByText('IM used · CrossEx')).toBeInTheDocument();
     expect(screen.getByText('86.2% now · 74.2% at end')).toBeInTheDocument();
     expect(screen.getByText(`${fmtUsd(job.feeSoFarUsd!)} · est. ${fmtUsd(job.estimate!.feeUsd)}`)).toBeInTheDocument();
@@ -215,7 +215,7 @@ describe('RebalanceJobView, sliced runs', () => {
   it('delever running max not hedged reads the slice qty the server sends', async () => {
     const view = rebalanceViews.deleverRunning;
     show({ ...view, job: { ...view.job!, slice: { ...view.job!.slice!, qty: 2.5 } } });
-    expect(await screen.findByText(/^Not hedged now max 2\.5(0+)? BTC \(\$225,000\) per slice$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Not hedged now max 2\.5(0+)? BTC \(\$225,000\) per step$/)).toBeInTheDocument();
   });
 
   it('delever boros gap on pause names the step when TWAP is off', async () => {
