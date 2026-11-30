@@ -1443,9 +1443,31 @@ function sliceFloorOf(plan: RealizePlan, inputs: PlanInputs): number {
   return TWAP_LIMITS.maxSlices;
 }
 
+const REALIZE_SLICE_SIZES_USD = [25_000, 50_000, 100_000, 250_000];
+
+function sizeCountsOf(plan: RealizePlan, inputs: PlanInputs): number[] {
+  const legs = plan.legs.flatMap((leg) => {
+    const { mark, maxUsd } = legMarketOf(leg, inputs);
+    const usd = leg.qty * mark;
+    return usd > 0 ? [{ usd, capUsd: maxUsd > 0 ? maxUsd : Infinity }] : [];
+  });
+  if (legs.length === 0) return [];
+  const sizes = [...REALIZE_SLICE_SIZES_USD, ...legs.map((leg) => leg.capUsd).filter(Number.isFinite)];
+  const counts = sizes.map((sizeUsd) =>
+    twapCountOf(Math.max(legs.length, sum(legs.map((leg) => Math.ceil(leg.usd / Math.min(sizeUsd, leg.capUsd) - 1e-9))))),
+  );
+  const need = realizeTwapNeedOf(plan, inputs.books);
+  return need.on ? [...counts, twapCountOf(need.slices)] : counts;
+}
+
 const below = (a: SliceKey, b: SliceKey): boolean => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
 
-function sliceCountsOf(floor: number, keyAt: (slices: number) => SliceKey, warm: { slices: number; reach: number } | null): { counts: number[]; best: number } {
+function sliceCountsOf(
+  floor: number,
+  keyAt: (slices: number) => SliceKey,
+  warm: { slices: number; reach: number } | null,
+  sizeCounts: () => number[],
+): { counts: number[]; best: number } {
   const keys = new Map<number, SliceKey>();
   const keyOf = (slices: number): SliceKey => {
     const known = keys.get(slices);
@@ -1486,6 +1508,7 @@ function sliceCountsOf(floor: number, keyAt: (slices: number) => SliceKey, warm:
     }
   }
   visit(lo, hi);
+  for (const slices of sizeCounts()) keyOf(slices);
   const best = bestOf();
   visit(best - 2, best + 2);
   return { counts: [...keys.keys()], best: bestOf() };
@@ -1519,7 +1542,7 @@ function searchRunsOf<T extends { slices: number | null; plan: RealizePlan | nul
     const run = runOf(slices);
     return run.plan && isUsable(run.plan) ? [Math.round(shortfallOf(run) / REACH_TOLERANCE_USD), scoreOf(run.plan, slices, scoring).score] : REFUSED_KEY;
   };
-  const found = sliceCountsOf(floor, keyAt, near);
+  const found = sliceCountsOf(floor, keyAt, near, () => sizeCountsOf(plan, scoring.inputs));
   memo?.set(at.key, { sig: at.sig, sizeUsd, slices: found.best });
   return [off, ...found.counts.map(runOf)];
 }
