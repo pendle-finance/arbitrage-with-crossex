@@ -68,6 +68,7 @@ import { usePreviewDebounced } from '../../trade/usePreview';
 import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
 import { aprCost, AvailableMarginLines, BlockerList, borosFundShort, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
+import { pairFundVerdict } from '../../trade/pairFund';
 import { CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
 import { StepsFold } from '../RebalancePlanBits';
 import { StopBox } from '../RebalanceJobBits';
@@ -2893,16 +2894,7 @@ function OpenOnlyReview({
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
   const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
   const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || settling || stale;
-  const fundBlockers = sim.data?.gate.blockers ?? [];
-  const fundShort =
-    (openFunding ?? []).some((f) => f.availableAfter !== null && f.availableAfter < 0) ||
-    fundBlockers.some((x) => x.code.endsWith('short-margin'));
-  const fundUnknown =
-    openFunding === null ||
-    openFunding.length === 0 ||
-    openFunding.some((f) => f.availableAfter === null) ||
-    fundBlockers.some((x) => x.code === 'margin-unknown');
-  const canFund: boolean | null = fundWaiting ? null : fundShort ? false : fundUnknown ? null : true;
+  const canFund = pairFundVerdict(openFunding, sim.data?.gate.blockers ?? [], fundWaiting);
   const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
   return (
     <div className="flex flex-col gap-3">

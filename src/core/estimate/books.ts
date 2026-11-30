@@ -148,6 +148,12 @@ export function touchOf(book: NormalizedBook | null): { bestBid: number; bestAsk
   return { bestBid: bestBid as number, bestAsk: bestAsk as number, mid: ((bestBid as number) + (bestAsk as number)) / 2 };
 }
 
+export function depthOf(leg: { book: NormalizedBook | null; side: 'BUY' | 'SELL' }): number | null {
+  if (!leg.book) return null;
+  const levels = leg.side === 'BUY' ? leg.book.asks : leg.book.bids;
+  return levels.reduce((total, [, size]) => (size > 0 ? total + size : total), 0);
+}
+
 interface BookSource {
   method: 'GET' | 'POST';
   url: (base: string, quote: string, marketId: string | null) => string;

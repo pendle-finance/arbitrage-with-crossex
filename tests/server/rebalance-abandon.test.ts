@@ -5,22 +5,18 @@ import type { FastifyInstance } from 'fastify';
 import nock from 'nock';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { makeClients } from '../../src/core/clients';
-import type { AccountLike } from '../../src/core/rebalance/plan';
-import type { RealizePerp } from '../../src/core/rebalance/realize';
 import { Store } from '../../src/engine/db';
 import { gateVenue } from '../../src/engine/venueGate';
 import { gapsLeftBy, JobFile, newJob, TransferFile, type Job, type JobPerp, type OpenGap } from '../../src/server/rebalanceJob';
 import { LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
-import { FEE_ROWS, GATE_ETH, OWNER_HL_ETH, perp, PERP_RULES, realizeBook, type RealizeBook } from '../unit/fixtures/realize-books';
+import { OWNER_HL_ETH, type RealizeBook } from '../unit/fixtures/realize-books';
 import { gate, HOST, makeTestApp, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
-import { asset, waitFor } from './helpers/rebalance';
+import { waitFor } from './helpers/rebalance';
+import { mockGateEthBook, mockRealizeAccount, ownerAccount, refuseSends } from './rebalanceWorld';
 
-const API = '/api/v4';
 const HL_ETH = 'HYPERLIQUID_FUTURE_ETH_USDC';
 const GATE_ETH_PERP = 'GATE_FUTURE_ETH_USDT';
 const LIGHTER_ETH = 'LIGHTER_FUTURE_ETH_USDC';
-const OWNER_MARK = 1_821;
-const REFUSAL = { label: 'INVALID_PARAM_VALUE', message: 'refused by the test' };
 
 let t: number;
 let apps: FastifyInstance[];
@@ -39,104 +35,7 @@ const sleep = async (ms: number): Promise<void> => {
   t += ms;
 };
 
-const PERP_RULE_ROWS = Object.entries(PERP_RULES).map(([symbol, rule]) => ({
-  symbol,
-  exchange_type: symbol.split('_')[0],
-  business_type: 'FUTURE',
-  state: 'live',
-  lot_size: rule.lotSize,
-  min_size: rule.minSize,
-  min_notional: rule.minNotional,
-}));
-
-const FEE_WIRE_ROWS = FEE_ROWS.map((row) => ({
-  exchange_type: row.exchangeType,
-  future_maker_fee: row.futureMakerFee,
-  future_taker_fee: row.futureTakerFee,
-  ...(row.exchangeType === 'GATE' ? { spot_maker_fee: '0', spot_taker_fee: '0' } : {}),
-  special_fee_list: [],
-}));
-
-const wireAccount = (account: AccountLike) => ({
-  user_id: '1',
-  available_margin: account.availableMargin,
-  margin_balance: account.marginBalance,
-  initial_margin: account.initialMargin,
-  account_mode: 'CROSS_EXCHANGE',
-  assets: (account.assets ?? []).map((a) =>
-    asset(a.coin ?? '', a.exchangeType ?? '', {
-      balance: a.balance ?? '0',
-      available_balance: a.availableBalance ?? '0',
-      upnl: a.upnl ?? '0',
-      equity: a.equity ?? '0',
-      liability: a.liability ?? '0',
-      borrowing_initial_margin: a.borrowingInitialMargin,
-      borrowing_maintenance_margin: a.borrowingMaintenanceMargin,
-    }),
-  ),
-});
-
-const wirePosition = (row: RealizePerp) => ({
-  symbol: row.symbol,
-  position_side: 'NONE',
-  position_qty: row.positionQty,
-  position_value: String(Math.abs(Number(row.positionQty)) * Number(row.markPrice)),
-  entry_price: row.entryPrice,
-  mark_price: row.markPrice,
-  initial_margin: row.initialMargin,
-  upnl: String(Number(row.positionQty) * (Number(row.markPrice) - Number(row.entryPrice))),
-});
-
-const OWNER_RATES = [
-  { coin: 'USDT', exchange_type: 'CROSSEX', hour_interest_rate: String(0.0596 / 8760), time: String(Date.now()) },
-  { coin: 'USDC', exchange_type: 'HYPERLIQUID', hour_interest_rate: String(0.05 / 8760), time: String(Date.now()) },
-];
-
-const ownerAccount = (): RealizeBook =>
-  realizeBook({
-    usdt: { cash: -7_169.33, upnl: 0 },
-    usdc: { cash: 55.98, upnl: 66 * (2_100 - OWNER_MARK) },
-    availableMargin: 2_000,
-    perps: [perp(HL_ETH, -66, 2_100, OWNER_MARK), perp(GATE_ETH_PERP, 66, OWNER_MARK, OWNER_MARK)],
-    books: { [HL_ETH]: OWNER_HL_ETH, GATE_FUTURE_ETH_USDT: GATE_ETH },
-    notionalUsd: 66 * OWNER_MARK,
-  });
-
-function mockAccount(book: RealizeBook): void {
-  gate().persist().get(`${API}/crossex/accounts`).query(true).reply(200, wireAccount(book.account));
-  gate().persist().get(`${API}/crossex/interest_rate`).query(true).reply(200, OWNER_RATES);
-  gate().persist().get(`${API}/crossex/history_margin_interests`).query(true).reply(200, []);
-  gate().persist().get(`${API}/crossex/positions`).query(true).reply(200, book.spec.perps.map(wirePosition));
-  gate()
-    .persist()
-    .get(`${API}/crossex/rule/symbols`)
-    .query(true)
-    .reply(200, [{ symbol: 'GATE_SPOT_USDC_USDT', exchange_type: 'GATE', business_type: 'SPOT', state: 'live' }, ...PERP_RULE_ROWS]);
-  gate().persist().get(`${API}/crossex/fee`).query(true).reply(200, FEE_WIRE_ROWS);
-  const levels = (side: Array<[number, number]>) => side.map(([px, sz]) => ({ px: String(px), sz: String(sz), n: 1 }));
-  nock('https://api.hyperliquid.xyz')
-    .persist()
-    .post('/info', (body) => body.type === 'l2Book' && body.coin === 'ETH')
-    .reply(200, { coin: 'ETH', levels: [levels(OWNER_HL_ETH.bids), levels(OWNER_HL_ETH.asks)] });
-}
-
-function mockGateEthBook(): void {
-  nock('https://api.gateio.ws')
-    .persist()
-    .get('/api/v4/futures/usdt/contracts/ETH_USDT')
-    .query(true)
-    .reply(200, { name: 'ETH_USDT', quanto_multiplier: '0.01', order_price_round: '0.01' });
-  nock('https://api.gateio.ws')
-    .persist()
-    .get('/api/v4/futures/usdt/order_book')
-    .query(true)
-    .reply(200, { bids: [{ p: '1820.9', s: 1_000_000 }], asks: [{ p: '1821.1', s: 1_000_000 }] });
-}
-
-function refuseSends(): void {
-  gate().persist().post(`${API}/crossex/transfers`).query(true).reply(400, REFUSAL);
-  gate().persist().post(`${API}/crossex/orders`).query(true).reply(400, REFUSAL);
-}
+const mockAccount = (book: RealizeBook): void => mockRealizeAccount(book, { ETH: OWNER_HL_ETH }, { transferReads: false });
 
 function boot() {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-abandon-'));

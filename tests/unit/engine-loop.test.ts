@@ -32,6 +32,19 @@ async function stepChecked(w: World, n = 1): Promise<void> {
   }
 }
 
+const liveOnVenue = (w: World) =>
+  [...w.venue.orders.values()].filter((o) => o.rawStatus === 'NEW' || o.rawStatus === 'OPEN');
+
+const expectNoOrphan = (w: World) => {
+  const known = new Set(
+    w.store
+      .listOrders(w.pairId)
+      .filter((o) => o.state !== 'DEAD')
+      .map((o) => o.clientId),
+  );
+  for (const o of liveOnVenue(w)) expect(known.has(o.clientText)).toBe(true);
+};
+
 describe('happy path', () => {
   it('places the maker, hedges incrementally as it fills, finishes DONE with an honest report', async () => {
     const w = mkWorld();
@@ -1339,39 +1352,55 @@ const waitFor = (check: () => boolean, ms = 1_500): Promise<void> =>
     }, 5);
   });
 
+type SleepGap = { fromMs: number; toMs: number };
+
+async function watchLoop(
+  w: World,
+  run: (gaps: SleepGap[]) => Promise<void>,
+  onSleep?: (gap: SleepGap) => void,
+): Promise<void> {
+  const abort = new AbortController();
+  const gaps: SleepGap[] = [];
+  startLoop(
+    {
+      ...w.deps,
+      tuning: { TICK_MS: 20, FAST_TICK_MS: 5 },
+      onSleep: (gap: SleepGap) => {
+        gaps.push(gap);
+        onSleep?.(gap);
+      },
+    },
+    { signal: abort.signal },
+  );
+  try {
+    await run(gaps);
+  } finally {
+    abort.abort();
+  }
+}
+
 describe('engine sleep flag', () => {
   it('late timer flags a sleep', async () => {
     const w = mkWorld({ deadlineInMs: 60_000 });
-    const abort = new AbortController();
-    const gaps: Array<{ fromMs: number; toMs: number }> = [];
-    const deps = {
-      ...w.deps,
-      tuning: { TICK_MS: 20, FAST_TICK_MS: 5 },
-      onSleep: (gap: { fromMs: number; toMs: number }) => {
-        gaps.push(gap);
-        commands.stop(w.store, w.pairId);
+    await watchLoop(
+      w,
+      async (gaps) => {
+        await waitFor(() => w.venue.liveOrder(A_CONTRACT) !== undefined);
+        expect(gaps).toEqual([]);
+        w.clock.advance(40 * 60_000);
+        await waitFor(() => gaps.length > 0);
+        expect(gaps).toHaveLength(1);
+        expect(gaps[0].toMs - gaps[0].fromMs).toBeGreaterThanOrEqual(40 * 60_000 - 20);
+        await waitFor(() => w.store.getPair(w.pairId)!.mode === 'DONE');
+        expect([...w.venue.orders.values()].filter((o) => o.contract === A_CONTRACT && o.tif === 'ioc')).toEqual([]);
       },
-    };
-    startLoop(deps, { signal: abort.signal });
-    try {
-      await waitFor(() => w.venue.liveOrder(A_CONTRACT) !== undefined);
-      expect(gaps).toEqual([]);
-      w.clock.advance(40 * 60_000);
-      await waitFor(() => gaps.length > 0);
-      expect(gaps).toHaveLength(1);
-      expect(gaps[0].toMs - gaps[0].fromMs).toBeGreaterThanOrEqual(40 * 60_000 - 20);
-      await waitFor(() => w.store.getPair(w.pairId)!.mode === 'DONE');
-      expect([...w.venue.orders.values()].filter((o) => o.contract === A_CONTRACT && o.tif === 'ioc')).toEqual([]);
-    } finally {
-      abort.abort();
-    }
+      () => commands.stop(w.store, w.pairId),
+    );
   });
 
   it('a 70 s pass of reads under a minute each, with an on-time timer, flags nothing', async () => {
     const w = mkWorld({ deadlineInMs: null, pricePolicy: 'touch' });
     w.store.updatePair(w.pairId, { repegBehindBp: 5 });
-    const abort = new AbortController();
-    const gaps: Array<{ fromMs: number; toMs: number }> = [];
     let slowPasses = 0;
     const read = w.venue.getOrder.bind(w.venue);
     w.venue.getOrder = async (ref) => {
@@ -1383,13 +1412,10 @@ describe('engine sleep flag', () => {
       slowPasses += 1;
       return '2500';
     };
-    startLoop({ ...w.deps, tuning: { TICK_MS: 20, FAST_TICK_MS: 5 }, onSleep: (gap) => gaps.push(gap) }, { signal: abort.signal });
-    try {
+    await watchLoop(w, async (gaps) => {
       await waitFor(() => slowPasses >= 3);
       expect(gaps).toEqual([]);
-    } finally {
-      abort.abort();
-    }
+    });
   });
 });
 
@@ -1397,8 +1423,6 @@ describe('a slow venue read is not a sleep', () => {
   it('a single 65 s venue read with an on-time timer flags nothing', async () => {
     const w = mkWorld({ deadlineInMs: null });
     await stepChecked(w);
-    const abort = new AbortController();
-    const gaps: Array<{ fromMs: number; toMs: number }> = [];
     let reads = 0;
     const read = w.venue.getOrder.bind(w.venue);
     w.venue.getOrder = async (ref) => {
@@ -1406,36 +1430,28 @@ describe('a slow venue read is not a sleep', () => {
       reads += 1;
       return read(ref);
     };
-    startLoop({ ...w.deps, tuning: { TICK_MS: 20, FAST_TICK_MS: 5 }, onSleep: (gap) => gaps.push(gap) }, { signal: abort.signal });
-    try {
+    await watchLoop(w, async (gaps) => {
       await waitFor(() => reads >= 3);
       expect(gaps).toEqual([]);
       expect(w.store.getPair(w.pairId)!.mode).toBe('OPENING');
-    } finally {
-      abort.abort();
-    }
+    });
   });
 
   it('a 70 s timer gap flags a sleep', async () => {
     const w = mkWorld({ deadlineInMs: null });
-    const abort = new AbortController();
-    const gaps: Array<{ fromMs: number; toMs: number }> = [];
-    startLoop({ ...w.deps, tuning: { TICK_MS: 20, FAST_TICK_MS: 5 }, onSleep: (gap) => gaps.push(gap) }, { signal: abort.signal });
-    try {
+    await watchLoop(w, async (gaps) => {
       await waitFor(() => w.venue.liveOrder(A_CONTRACT) !== undefined);
       expect(gaps).toEqual([]);
       w.clock.advance(70_000);
       await waitFor(() => gaps.length > 0);
       expect(gaps).toHaveLength(1);
       expect(gaps[0].toMs - gaps[0].fromMs).toBeGreaterThanOrEqual(70_000 - 20);
-    } finally {
-      abort.abort();
-    }
+    });
   });
 });
 
 describe('refused re-peg', () => {
-  it('an order-allowance refusal keeps the price, never draws the budget, and waits a minute to re-peg', async () => {
+  it('an order-allowance refusal keeps the price, never draws the budget, and waits a minute before the maker is sent again', async () => {
     const w = mkWorld();
     const t0 = w.clock.now();
     w.venue.nextCreate = ['reject:TRADE_HYPERLIQUID_ORDER_LIMIT_ERROR'];
@@ -1446,14 +1462,7 @@ describe('refused re-peg', () => {
     expect(pair.mode).toBe('OPENING');
     expect(pair.repegNotBefore).toBe(t0 + TUNING.REPEG_REFUSED_WAIT_MS);
     expect([...w.venue.orders.values()].some((o) => o.tif === 'ioc')).toBe(false);
-  });
-
-  it('an order-allowance refusal waits a minute before the maker is sent again', async () => {
-    const w = mkWorld();
-    const t0 = w.clock.now();
-    w.venue.nextCreate = ['reject:TRADE_HYPERLIQUID_ORDER_LIMIT_ERROR'];
-    await stepChecked(w);
-    expect(w.store.getPair(w.pairId)!.makerNotBefore).toBe(t0 + TUNING.REPEG_REFUSED_WAIT_MS);
+    expect(pair.makerNotBefore).toBe(t0 + TUNING.REPEG_REFUSED_WAIT_MS);
     const sent = w.venue.createCalls.length;
     await stepChecked(w, 58);
     expect(w.venue.createCalls.length).toBe(sent);
@@ -1769,28 +1778,7 @@ describe('resolveDeal: close and reopen on one contract', () => {
 });
 
 describe('an order-count refusal on a re-peg', () => {
-  it('leaves no order resting once refused, and the next accepted order rests alone', async () => {
-    const w = mkWorld({ deadlineInMs: null, pricePolicy: 'touch' });
-    w.store.updatePair(w.pairId, { repegBehindBp: 5 });
-    await stepChecked(w);
-    w.venue.nextCreate = ['reject:TRADE_HYPERLIQUID_ORDER_LIMIT_ERROR'];
-    w.venue.bestA = '2501.5';
-    const liveOnVenue = () => [...w.venue.orders.values()].filter((o) => o.rawStatus === 'NEW' || o.rawStatus === 'OPEN');
-    const refusedRow = () =>
-      w.store.listOrders(w.pairId).find((o) => o.closeReason === 'rejected:TRADE_HYPERLIQUID_ORDER_LIMIT_ERROR');
-    for (let i = 0; i < 90 && !refusedRow(); i++) await stepChecked(w);
-    const refused = refusedRow()!;
-    expect(refused).toBeDefined();
-    expect(liveOnVenue()).toHaveLength(0);
-    expect(w.store.listOrders(w.pairId).filter((o) => o.state === 'OPEN' || o.state === 'PENDING')).toHaveLength(0);
-    for (let i = 0; i < 90 && liveOnVenue().length === 0; i++) await stepChecked(w);
-    expect(liveOnVenue()).toHaveLength(1);
-    const open = w.store.listOrders(w.pairId).filter((o) => o.leg === 'A' && o.kind === 'maker' && o.state === 'OPEN');
-    expect(open).toHaveLength(1);
-    expect(open[0].seq).toBeGreaterThan(refused.seq);
-  });
-
-  it('keeps the old price, sends no storm and keeps one live order', async () => {
+  it('keeps the old price, sends no storm, leaves no order resting once refused, and the next accepted order rests alone', async () => {
     const w = mkWorld({ deadlineInMs: null, pricePolicy: 'touch' });
     w.store.updatePair(w.pairId, { repegBehindBp: 5 });
     await stepChecked(w);
@@ -1801,29 +1789,38 @@ describe('an order-count refusal on a re-peg', () => {
     const sentBefore = w.venue.createCalls.length;
     const sendTimes: number[] = [];
     let seen = sentBefore;
+    const refusedRow = () =>
+      w.store.listOrders(w.pairId).find((o) => o.closeReason === 'rejected:TRADE_HYPERLIQUID_ORDER_LIMIT_ERROR');
+    let atRefusal = false;
+    let resting = false;
     for (let i = 0; i < 90; i++) {
       await stepChecked(w);
       if (w.venue.createCalls.length > seen) {
         sendTimes.push(w.clock.now());
         seen = w.venue.createCalls.length;
       }
-      const live = [...w.venue.orders.values()].filter((o) => o.rawStatus === 'NEW' || o.rawStatus === 'OPEN');
-      expect(live.length).toBeLessThanOrEqual(1);
+      expect(liveOnVenue(w).length).toBeLessThanOrEqual(1);
       const pair = w.store.getPair(w.pairId)!;
       expect(pair.mode).toBe('OPENING');
       expect(pair.pocRejects).toBe(0);
-      const known = new Set(
-        w.store
-          .listOrders(w.pairId)
-          .filter((o) => o.state !== 'DEAD')
-          .map((o) => o.clientId),
-      );
-      for (const o of live) expect(known.has(o.clientText)).toBe(true);
+      expectNoOrphan(w);
+      const refusedNow = refusedRow();
+      if (refusedNow && !atRefusal) {
+        atRefusal = true;
+        expect(liveOnVenue(w)).toHaveLength(0);
+        expect(w.store.listOrders(w.pairId).filter((o) => o.state === 'OPEN' || o.state === 'PENDING')).toHaveLength(0);
+      } else if (atRefusal && !resting && liveOnVenue(w).length > 0) {
+        resting = true;
+        expect(liveOnVenue(w)).toHaveLength(1);
+        const open = w.store.listOrders(w.pairId).filter((o) => o.leg === 'A' && o.kind === 'maker' && o.state === 'OPEN');
+        expect(open).toHaveLength(1);
+        expect(open[0].seq).toBeGreaterThan(refusedNow!.seq);
+      }
     }
+    expect(atRefusal).toBe(true);
+    expect(resting).toBe(true);
     expect(sendTimes.length).toBeLessThanOrEqual(4);
-    const refused = w.store
-      .listOrders(w.pairId)
-      .find((o) => o.closeReason === 'rejected:TRADE_HYPERLIQUID_ORDER_LIMIT_ERROR')!;
+    const refused = refusedRow()!;
     expect(refused).toBeDefined();
     const next = w.store.listOrders(w.pairId).find((o) => o.leg === 'A' && o.seq > refused.seq)!;
     expect(next.createdAt - refused.createdAt).toBeGreaterThanOrEqual(TUNING.REPEG_REFUSED_WAIT_MS);
@@ -1852,19 +1849,6 @@ describe('an order-count refusal on a re-peg keeps the deal and does not loop', 
       clientText: 't-p1.A9',
     });
     return out.kind === 'reject' ? `reject:${out.label}` : 'unknown-lost';
-  };
-
-  const liveOnVenue = (w: World) =>
-    [...w.venue.orders.values()].filter((o) => o.rawStatus === 'NEW' || o.rawStatus === 'OPEN');
-
-  const expectNoOrphan = (w: World) => {
-    const known = new Set(
-      w.store
-        .listOrders(w.pairId)
-        .filter((o) => o.state !== 'DEAD')
-        .map((o) => o.clientId),
-    );
-    for (const o of liveOnVenue(w)) expect(known.has(o.clientText)).toBe(true);
   };
 
   const sendTimes = (w: World, leg: 'A' | 'B', from: number) =>

@@ -58,8 +58,6 @@ function closeOf(pair: OpenPair, raw: string): { close: number | null; error: st
   return { close, error: null };
 }
 
-type BorosGas = { borosCloses?: number; borosGasUsd?: number | null };
-
 function requestOf(
   pair: OpenPair,
   close: number,
@@ -178,10 +176,9 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
   const walletReady = !needsBoros || wallet.canTrade;
   const stale = plan !== null && query.isError;
   const twapPlan = twap.on ? (plan?.twap?.plan ?? null) : null;
-  const gas = (plan ?? {}) as BorosGas;
   const gasRow =
-    twapPlan && (gas.borosCloses ?? 0) > 0 && (gas.borosGasUsd ?? 0) > 0
-      ? [{ label: t('accounts.delever.borosGas', { n: gas.borosCloses }), usd: gas.borosGasUsd as number }]
+    twapPlan && (plan?.borosCloses ?? 0) > 0 && (plan?.borosGasUsd ?? 0) > 0
+      ? [{ label: t('accounts.delever.borosGas', { n: plan?.borosCloses }), usd: plan?.borosGasUsd as number }]
       : [];
   const gasUsd = gasRow[0]?.usd ?? 0;
   const slicePastBook = !twap.on && option?.pastBook === true;

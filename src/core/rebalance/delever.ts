@@ -5,7 +5,7 @@ import { type NormalizedBook, touchOf } from '../estimate/books';
 import { type MakerLegInput, pickMakerLeg } from '../estimate/makerLeg';
 import { feeRowsForTier } from '../estimate/crossexFeeTiers';
 import { resolveFeeRates, type VenueFeeRow } from '../estimate/fees';
-import { walkBook } from '../estimate/fill';
+import { makerInputOf } from '../estimate/fill';
 import { coarsestLot, DEFAULT_STEP, floorToStep, roundToStep } from '../numbers';
 import { type AccountLike, imUsedOf, type Pool } from './plan';
 import { lotOf, marketCapUsd, minQtyOf, type PerpRule, type PerpSide, positiveOf, type RealizeExec } from './realize';
@@ -126,8 +126,6 @@ function legOf(input: DeleverInput, asked: DeleverRequest['perps'][number]): Leg
   };
 }
 
-const closeLevelsOf = (leg: Leg): Array<[number, number]> => (leg.side === 'LONG' ? leg.book.bids : leg.book.asks);
-
 const closeSideOf = (leg: Leg): 'BUY' | 'SELL' => (leg.side === 'LONG' ? 'SELL' : 'BUY');
 
 function sameSizeOf(legs: Leg[], lot: string): number {
@@ -148,15 +146,7 @@ function impactUsdOf(leg: Leg, qtys: number[]): number {
   return qtys.reduce((total, qty) => total + (impactOf(leg.book, closeSideOf(leg), leg.mid, qty)?.usd ?? 0), 0);
 }
 
-function makerInputOf(leg: Leg, qty: number): MakerLegInput {
-  const walk = walkBook(closeLevelsOf(leg), qty);
-  return {
-    makerRate: leg.makerRate,
-    takerRate: leg.takerRate,
-    slippagePct: walk ? (Math.abs(walk.avgPrice - leg.mid) / leg.mid) * 100 : null,
-    pastBookDepth: walk?.exhausted ? walk.filledQty : null,
-  };
-}
+const closeInputOf = (leg: Leg, qty: number): MakerLegInput => makerInputOf(leg.book, closeSideOf(leg), leg.mid, qty, leg);
 
 function borosMidOf(book: BorosOrderBook): number | null {
   const bid = book.bids[0]?.[0];
@@ -227,7 +217,7 @@ export function planDelever(input: DeleverInput, twapQtys?: number[]): DeleverPl
   if (legs[0].base !== legs[1].base) throw new CoreError('Both perps of a Delever must be on the same coin.');
   const lot = coarsestLot(legs.map((leg) => leg.lot)) ?? DEFAULT_STEP;
   const closeQty = sameSizeOf(legs, lot);
-  const makerLeg = pickMakerLeg(makerInputOf(legs[0], closeQty), makerInputOf(legs[1], closeQty)).leg === 'a' ? 0 : 1;
+  const makerLeg = pickMakerLeg(closeInputOf(legs[0], closeQty), closeInputOf(legs[1], closeQty)).leg === 'a' ? 0 : 1;
   const lead = legs[makerLeg];
   const follow = legs[makerLeg === 0 ? 1 : 0];
   const minQty = Math.max(...legs.map((leg) => minQtyOf(leg.rule, lot, leg.mark)));
