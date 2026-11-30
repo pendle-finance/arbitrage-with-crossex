@@ -248,8 +248,8 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   the margin, the buffer the venue adds and the margin left after, and the figures add up to the
   check. The card gives no verdict while the quote refreshes or fails.
 - **TWAP takes Duration and Slices.** Interval and slice size show as a result line.
-- **Slippage rows show Est and Max.** Boros rows also show the dollars. Price impact shows in
-  dollars, with the percent in the label.
+- **Slippage rows show Est and Max.** Boros rows also show the dollars. TWAP price impact
+  shows dollars only, with no percent.
 - **Trade cost matches the Orders row** on the pair ticket and Close perps, slippage included.
 - **Roll over says "Exit" and "Roll into".** Close perps has one leg table with an
   After column, and Close Boros adds a Mark column.
