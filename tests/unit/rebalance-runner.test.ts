@@ -7751,6 +7751,25 @@ describe('Realize: the limit reopen rests as maker', () => {
   });
 });
 
+describe('Realize cost when the fix button finishes the reopen', () => {
+  it('a close at 3,000 reopened from the limit hold at 3,100, after the price moved, counts the 100 a coin as a gain, and later slices add nothing', async () => {
+    const body = account({ hyperliquid: 1_000 });
+    body.body.assets[0] = { ...body.body.assets[0], liability: '0' } as (typeof body.body.assets)[number];
+    const h = sliceRun(sliceVenue(filled, body), { exec: 'market', sliceUsd: 5_000, leg: { qty: 4, positionQty: 14 } });
+    const engine = childEngine(h, (req, index) => (index === 0 ? { ...hedgeRefused(req), priceA: '3000' } : { priceA: '3100', priceB: '3100' }));
+    await h.run();
+    const gap = Number(engine.requests[0].qty);
+    await applyFix(h.deps, h.jobs.read()!, 'limit');
+    expect(engine.requests[1]).toMatchObject({ a: { side: 'SELL' }, b: null, qty: String(gap) });
+    await h.resume();
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(engine.requests.length).toBeGreaterThan(2);
+    expect(job.priceCostUsd).toBeCloseTo(-100 * gap, 6);
+    expect(job.totalCostUsd).toBeCloseTo(-100 * gap, 2);
+  });
+});
+
 describe('realize margin Convert at slice 1', () => {
   type Body = ReturnType<typeof account>;
   const withDebt = (body: Body, usdt: string, usdc: string): Body => {

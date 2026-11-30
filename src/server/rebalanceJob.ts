@@ -303,7 +303,7 @@ export interface Job {
   imUsedStart: ImUsedRow[] | null;
   totalCostUsd: number | null;
   priceCostUsd?: number;
-  costMids?: Record<string, number>;
+  openFills?: Record<string, { side: 'BUY' | 'SELL'; qty: number; usd: number }>;
   retryConverts: number;
   haltKind?: HaltKind | null;
   twap?: JobTwap | null;
@@ -1165,7 +1165,7 @@ function parseJob(value: unknown): Job | null {
   if (job.routeImpactUsd !== undefined && !Number.isFinite(job.routeImpactUsd)) delete job.routeImpactUsd;
   if (job.openGaps !== undefined && !Array.isArray(job.openGaps)) delete job.openGaps;
   if (job.priceCostUsd !== undefined && !Number.isFinite(job.priceCostUsd)) delete job.priceCostUsd;
-  if (job.costMids !== undefined && (typeof job.costMids !== 'object' || job.costMids === null || Array.isArray(job.costMids))) delete job.costMids;
+  if (job.openFills !== undefined && (typeof job.openFills !== 'object' || job.openFills === null || Array.isArray(job.openFills))) delete job.openFills;
   if (!JOB_STATUSES.includes(String(job.status))) return null;
   applyDefaults(job);
   if (job.kind === 'twap') return isTwapJob(job) ? (job as Job) : null;

@@ -243,7 +243,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const stepLabel =
     byStep(job) && leg
       ? sk('stepRow', {
-          step: t('accounts.rebalanceRealize.closeRow', { part: sizeText(job.slice?.qty ?? leg.qty), total: sizeText(leg.positionQty), base: leg.base, side: t(leg.side === 'LONG' ? 'common.long' : 'common.short') }),
+          step: t('accounts.rebalanceRealize.closeRow', { part: sizeText(leg.qty), total: sizeText(leg.positionQty), base: leg.base, side: t(leg.side === 'LONG' ? 'common.long' : 'common.short') }),
           i: num(index, 0),
           n: num(count, 0),
         })
