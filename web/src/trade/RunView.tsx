@@ -210,10 +210,18 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
     const word = t(slip.word === 'Favorable' ? 'trade.deal.favorable' : 'trade.deal.adverse');
     return [{ label: <SlipLabel label={label} />, value: `${t('trade.twap.run.slippageValue', { amount, pct })} ${word}`, tone: slip.usd >= 0 ? 'gain' : 'loss' }];
   };
-  const costRows = (): RunRow[] =>
-    job.kind === 'delever' && job.totalCostUsd != null
-      ? [{ label: t('accounts.sliceRun.totalCostLabel'), value: t('accounts.sliceRun.totalCost', { real: fmtUsd(job.totalCostUsd), est: fmtUsd(job.estimate?.totalUsd ?? job.costUsd ?? 0) }) }]
-      : [];
+  const costRows = (part: boolean): RunRow[] => {
+    if (job.kind !== 'delever' || job.totalCostUsd == null) return [];
+    const est = job.estimate?.totalUsd ?? job.costUsd ?? 0;
+    const doneShare = total > 0 ? Math.min(1, Math.max(0, makerFilled) / total) : 1;
+    const partEst = part && doneShare < 1;
+    return [
+      {
+        label: t('accounts.sliceRun.totalCostLabel'),
+        value: t(partEst ? 'accounts.sliceRun.totalCostPart' : 'accounts.sliceRun.totalCost', { real: fmtUsd(job.totalCostUsd), est: fmtUsd(partEst ? est * doneShare : est) }),
+      },
+    ];
+  };
   const notHedgedRow = (): RunRow[] =>
     pair
       ? [{ label: t('trade.twap.run.notHedged'), value: gap > 0 ? `${qtyText(gap)} ${coin}${usdOf(gap) ? ` (${usdOf(gap)})` : ''}` : `0 ${coin}` }]
@@ -287,7 +295,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
-      ...costRows(),
+      ...costRows(false),
       { label: t('trade.twap.run.took'), value: clockSpan((job.updatedAt - (twap?.startedAt ?? job.createdAt)) / 1000) },
     ];
     const firstLine = <ResultBox tone="done" title={doneTitle} rows={toResultRows(doneRows)} />;
@@ -304,7 +312,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
-      ...costRows(),
+      ...costRows(true),
     ];
     const result = <ResultBox tone="stop" title={t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
     const borosGap = job.kind === 'delever' ? (job.borosGapYu ?? 0) : 0;

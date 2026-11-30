@@ -268,7 +268,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const factRows: RunProps['rows'] = delever
     ? [
         {
-          label: count > 1 ? sk('perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'),
+          label: count > 1 ? sk(byStep(job) ? 'perpsLabelStep' : 'perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'),
           value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }),
         },
         ...(borosNow > 0 ? [{ label: sk('borosLabel'), value: sk('borosLine', { amount: sizeText(borosNow), end: sizeText(borosEnd) }) }] : []),
@@ -289,7 +289,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       const size = job.slice?.sizeUsd ?? 0;
       const qty = job.slice?.qty ?? (mark !== null && size > 0 ? Math.min(size / mark, leadClose) : leadClose / count);
       const usd = mark !== null ? fmtUsd(qty * mark, 0) : size > 0 && count > 1 ? fmtUsd(size, 0) : '—';
-      return <NotHedgedLine text={sk('notHedgedMax', { qty: sizeText(qty), coin, usd })} />;
+      return <NotHedgedLine text={sk(byStep(job) ? 'notHedgedMaxStep' : 'notHedgedMax', { qty: sizeText(qty), coin, usd })} />;
     })()
   ) : null;
   const progress = <ProgressBar ratio={(index - (running ? 1 : 0)) / count} tone={halted || missed ? 'stopped' : 'running'} />;
