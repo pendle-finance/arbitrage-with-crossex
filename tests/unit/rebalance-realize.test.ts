@@ -13,6 +13,7 @@ import {
   realizeTabEstimateOf,
   realizeTabOf,
   type TwapSearch,
+  twapJobsOf,
   realizeTwapNeedOf,
 } from '../../src/core/rebalance/plan';
 import {
@@ -909,6 +910,223 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     expect(realizeTabOf(book.buckets, book.account, book.inputs, null, undefined, afterRestart)?.twapDefault).toEqual(cold);
     expect(fullPlanOf(book.buckets, book.account, book.inputs, afterRestart)).toEqual(fullOf(book));
     expect([...search.memo].find(([key]) => key.startsWith('clearDebt:maker:'))?.[1].slices).toBe(4);
+  });
+
+  const scanner = (paused = () => false) => {
+    const steps: (() => void)[] = [];
+    const added: string[] = [];
+    const jobs = twapJobsOf((run) => steps.push(run), paused);
+    let clock = 0;
+    const search: TwapSearch = {
+      memo: new Map(),
+      frozen: false,
+      panel: true,
+      now: () => clock,
+      jobs: {
+        ...jobs,
+        add: (key, run) => {
+          added.push(key);
+          return jobs.add(key, run);
+        },
+      },
+    };
+    return {
+      search,
+      drain: () => {
+        while (steps.length > 0) steps.shift()?.();
+      },
+      added: (prefix = '') => added.filter((key) => key.startsWith(prefix)).length,
+      later: (ms: number) => {
+        clock += ms;
+      },
+      scanOf: (prefix: string) => [...search.memo].find(([key]) => key.startsWith(prefix))?.[1].scan ?? null,
+    };
+  };
+
+  it('the background scan plans every count; the next poll serves its pick with the same default as a full search', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    const run = scanner();
+    const cold = realizeTabOf(book.buckets, book.account, inputs, null, undefined, run.search)?.twapDefault;
+    run.drain();
+    const scan = run.scanOf('clearDebt:maker:');
+    expect(scan?.best).toBe(4);
+    expect(run.scanOf('clearDebt:market:')).not.toBeNull();
+    const added = run.added();
+    const served = realizeTabOf(book.buckets, book.account, inputs, null, undefined, run.search)?.twapDefault;
+    expect(served?.clearDebt.maker).toEqual(cold?.clearDebt.maker);
+    expect(served?.clearDebt.onBy?.maker).toEqual(cold?.clearDebt.onBy?.maker);
+    expect(run.added()).toBe(added);
+  });
+
+  it('a new scan starts on a 1% mark move or after 60 s, not on a quiet poll', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    const run = scanner();
+    const poll = (at = inputs) => realizeTabOf(book.buckets, book.account, at, null, undefined, run.search);
+    poll();
+    run.drain();
+    const quiet = run.added('all:maker:');
+    poll();
+    const nudged = (by: number) => ({ ...inputs, perps: (inputs.perps ?? []).map((p) => ({ ...p, markPrice: String(Number(p.markPrice) * by) })) });
+    poll(nudged(1.0005));
+    poll(nudged(0.9995));
+    expect(run.added('all:maker:')).toBe(quiet);
+    poll({ ...inputs, availableMargin: (inputs.availableMargin ?? 0) * 0.5 });
+    expect(run.added('all:maker:')).toBeGreaterThan(quiet);
+    run.drain();
+    poll();
+    run.drain();
+    const back = run.added('all:maker:');
+    poll();
+    expect(run.added('all:maker:')).toBe(back);
+    const moved = nudged(1.01);
+    poll(moved);
+    expect(run.added('all:maker:')).toBeGreaterThan(quiet);
+    run.drain();
+    const settled = run.added('all:maker:');
+    run.later(61_000);
+    poll(moved);
+    expect(run.added('all:maker:')).toBeGreaterThan(settled);
+  });
+
+  it('taker-after "never", a number and not set keep three entries', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const run = scanner();
+    for (const realizeTakerAfterSec of [undefined, null, 30]) {
+      realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'maker', realizeTakerAfterSec }, null, undefined, run.search);
+    }
+    const keys = [...run.search.memo.keys()].filter((key) => key.startsWith('clearDebt:maker:'));
+    expect(keys.map((key) => key.split('|')[1]).sort()).toEqual(['', '30', 'never']);
+  });
+
+  it('with TWAP on, a poll still searches and rescans after a 1% move, so the default is not the old pick', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const run = scanner();
+    const on = { realizeExec: 'maker' as const, twapSlices: 4, twapSliceSec: 300 };
+    realizeTabOf(book.buckets, book.account, { ...book.inputs, ...on }, null, undefined, run.search);
+    run.drain();
+    const moved = { ...book.inputs, perps: (book.inputs.perps ?? []).map((p) => ({ ...p, markPrice: String(Number(p.markPrice) * 1.01) })) };
+    const next = realizeTabOf(book.buckets, book.account, { ...moved, ...on }, null, undefined, run.search)?.twapDefault.clearDebt;
+    const cold = realizeTabOf(book.buckets, book.account, { ...moved, realizeExec: 'maker' }, null)?.twapDefault.clearDebt;
+    expect(next?.maker).toEqual(cold?.maker);
+    run.drain();
+    expect(run.scanOf('clearDebt:maker:')?.best).toBe(slicesOf(cold!.maker));
+  });
+
+  it('no scan runs while the money lock is held', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const run = scanner(() => true);
+    realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'maker' }, null, undefined, run.search);
+    run.drain();
+    expect(run.scanOf('clearDebt:maker:')).toBeNull();
+  });
+
+  it('when the money lock ends, the next poll queues the dropped scan at once', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    let locked = true;
+    const run = scanner(() => locked);
+    const poll = () => realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'maker' }, null, undefined, run.search);
+    poll();
+    run.drain();
+    const dropped = run.added('clearDebt:maker:');
+    locked = false;
+    poll();
+    expect(run.added('clearDebt:maker:')).toBeGreaterThan(dropped);
+    run.drain();
+    expect(run.scanOf('clearDebt:maker:')).not.toBeNull();
+  });
+
+  it('a perp with no mark price does not stop the scan from being served', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const flat = { ...(book.inputs.perps ?? [])[0], symbol: 'GATE_FUTURE_SOL_USDT', positionQty: '0', markPrice: undefined };
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const, perps: [...(book.inputs.perps ?? []), flat] };
+    const run = scanner();
+    const poll = () => realizeTabOf(book.buckets, book.account, inputs, null, undefined, run.search);
+    poll();
+    run.drain();
+    expect(run.scanOf('clearDebt:maker:')).not.toBeNull();
+    const added = run.added();
+    poll();
+    expect(run.added()).toBe(added);
+  });
+
+  it('a new custom amount replaces the last amount scan instead of adding a key', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 10);
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    const run = scanner();
+    realizeTabOf(book.buckets, book.account, inputs, 250_000, undefined, run.search);
+    run.drain();
+    realizeTabOf(book.buckets, book.account, inputs, 260_000, undefined, run.search);
+    expect([...run.search.memo.keys()].filter((key) => key.startsWith('custom:maker:'))).toHaveLength(1);
+    run.drain();
+    const cold = realizeTabOf(book.buckets, book.account, inputs, 260_000)?.twapDefault.custom;
+    expect(run.scanOf('custom:maker:')?.bestOn).toBe(cold ? slicesOf(cold.maker) : null);
+  });
+
+  it('when free margin drops, the next poll still finds the funded slice count', () => {
+    const base = realizeBookOf(20_000, 300);
+    const inputs = { ...base.inputs, realizeExec: 'market' as const };
+    const run = scanner();
+    realizeTabOf(base.buckets, base.account, inputs, null, undefined, run.search);
+    run.drain();
+    const thin = { ...inputs, availableMargin: 400 };
+    const next = realizeTabOf(base.buckets, base.account, thin, null, undefined, run.search)?.twapDefault.clearDebt;
+    const cold = realizeTabOf(base.buckets, base.account, thin, null)?.twapDefault.clearDebt;
+    expect(next?.onBy?.market).toBe(true);
+    expect(next?.market).toEqual(cold?.market);
+  });
+
+  it('the first poll gives the exec not on screen its searched pick, not the one order', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const run = scanner();
+    const first = realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'maker' }, null, undefined, run.search)?.twapDefault.clearDebt;
+    const cold = realizeTabOf(book.buckets, book.account, { ...book.inputs, realizeExec: 'market' }, null)?.twapDefault.clearDebt;
+    expect(first?.onBy?.market).toBe(cold?.onBy?.market);
+    expect(first?.market).toEqual(cold?.market);
+  });
+
+  it('with a per-order cap, quiet polls keep the full-search pick and start no new scan', () => {
+    const base = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const capped = Object.fromEntries(Object.entries(base.inputs.perpRules ?? {}).map(([symbol, rule]) => [symbol, { ...rule, maxMarketSize: '600' }]));
+    const inputs = { ...base.inputs, realizeExec: 'maker' as const, perpRules: capped };
+    const cold = realizeTabOf(base.buckets, base.account, inputs, null)?.twapDefault.clearDebt;
+    expect(slicesOf(cold!.maker)).toBeGreaterThan(4);
+    const run = scanner();
+    const poll = () => realizeTabOf(base.buckets, base.account, inputs, null, undefined, run.search)?.twapDefault.clearDebt;
+    poll();
+    run.drain();
+    poll();
+    run.drain();
+    const added = run.added('clearDebt:maker:');
+    for (let i = 0; i < 4; i += 1) {
+      expect(poll()?.maker).toEqual(cold?.maker);
+      run.drain();
+    }
+    expect(run.added('clearDebt:maker:')).toBe(added);
+    expect(run.scanOf('clearDebt:maker:')?.bestOn).toBe(slicesOf(cold!.maker));
+  });
+
+  it('a new user never gets the last user scan', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 50);
+    const run = scanner();
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    realizeTabOf(book.buckets, book.account, inputs, null, undefined, { ...run.search, user: 'a' });
+    run.drain();
+    expect(run.scanOf('clearDebt:maker:')).not.toBeNull();
+    realizeTabOf(book.buckets, book.account, inputs, null, undefined, { ...run.search, user: 'b', frozen: true });
+    expect(run.scanOf('clearDebt:maker:')).toBeNull();
+  });
+
+  it('the scan of a thin book matches the full search of every count', () => {
+    const book = lopsidedOf(realizeBookOf(1_000_000, 7_500), 10);
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    const run = scanner();
+    realizeTabOf(book.buckets, book.account, inputs, 250_000, undefined, run.search);
+    run.drain();
+    const scan = run.scanOf('custom:maker:');
+    const cold = realizeTabOf(book.buckets, book.account, inputs, 250_000)?.twapDefault.custom;
+    expect(scan?.bestOn).toBe(cold ? slicesOf(cold.maker) : null);
   });
 
   it('a book thinner than one $25k slice still gives the Borrow card a TWAP plan, at the slice count the book allows', () => {

@@ -115,12 +115,14 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted }: TabProps & {
   const debouncedUsd = useDebounced(customUsd, CUSTOM_DEBOUNCE_MS);
   const leadQty = (amount === 'custom' ? customLead : (splitPlan?.legs[0]?.qty ?? 0));
   const twapQuery = twap.on && !twap.startBlocked ? twapQueryOf(twap.input, leadQty) : null;
-  const takerSec = maker.taker.sec !== null && (!twap.on || maker.taker.picked) ? maker.taker.sec : null;
+  const takerSec = maker.taker.sec !== null && maker.taker.picked ? maker.taker.sec : null;
   const never = exec === 'maker' && maker.taker.takerAfter.kind === 'never';
   const close = exec === 'market' ? { exec } : never ? { exec, takerAfterSec: null } : takerSec !== null ? { exec, takerAfterSec: takerSec } : { exec };
   const customQuery = useRealizeCustom(amount === 'custom' ? debouncedUsd : null, tab ? tab.pool : null, twapQuery, close);
   const customPlan = customQuery.data?.realize?.custom ?? null;
-  useTwapDefault(twap, amount === 'custom' ? customQuery.data?.realize?.twapDefault.custom : tab?.twapDefault[TWAP_TARGET[amount]], exec);
+  const fetched = customQuery.data?.realize ?? null;
+  const own = amount === 'custom' && (customQuery.isPlaceholderData || !fetched?.custom) ? null : fetched;
+  useTwapDefault(twap, own && own.pool === tab?.pool ? own.twapDefault[TWAP_TARGET[amount]] : undefined, exec);
   const customLeadNow = customPlan?.legs[0]?.qty ?? 0;
   useEffect(() => {
     if (customLeadNow > 0) setCustomLead(customLeadNow);
