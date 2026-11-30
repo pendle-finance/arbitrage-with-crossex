@@ -1683,7 +1683,7 @@ const LIGHTER_ACROSS_ABANDONED_JOB: RebalanceJob = {
 };
 
 const LIGHTER_CONVERT_DONE_JOB: RebalanceJob = {
-  id: 'mtzv2c1q', goal: 'even', route: 'convert', amount: 500, costUsd: 2, target: LIGHTER_ACROSS_PLAN.routes.convert.after,
+  id: 'mtzv2c1q', goal: 'even', route: 'convert', amount: 500, costUsd: 2, totalCostUsd: 2, target: LIGHTER_ACROSS_PLAN.routes.convert.after,
   status: 'done', stepIndex: 1,
   steps: [
     jobStep({

@@ -66,7 +66,9 @@ export function MoveJobView(props: JobViewProps) {
           rows={[
             { label: t('accounts.rebalanceModal.route'), value: ROUTE_LABEL[job.route] },
             { label: t('accounts.rebalanceModal.took'), value: fmtAge(took) },
-            ...(job.costUsd === null ? [] : [{ label: t('accounts.moveCash.totalCost'), value: fmtUsd(job.costUsd) }]),
+            ...(job.totalCostUsd != null
+              ? [{ label: t('accounts.moveCash.totalCost'), value: t('accounts.sliceRun.totalCost', { real: fmtUsd(job.totalCostUsd), est: fmtUsd(job.costUsd ?? 0) }) }]
+              : []),
             ...(notMoved > 0
               ? [{ label: t('accounts.moveCash.notMoved'), value: perDay > 0 ? t('accounts.moveCash.notMovedDaily', { amount: fmtUsd(notMoved), perDay: perDayText(perDay) }) : fmtUsd(notMoved) }]
               : []),

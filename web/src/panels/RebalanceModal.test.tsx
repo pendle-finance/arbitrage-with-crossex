@@ -477,6 +477,7 @@ describe('RebalanceModal run states', () => {
         ...running,
         status: 'done',
         inTransit: null,
+        totalCostUsd: 0.25,
         steps: running.steps.map(
           (step): RebalanceStep =>
             step.status === 'done'
@@ -490,7 +491,7 @@ describe('RebalanceModal run states', () => {
     await next();
     expect(screen.getAllByText('Done')[0]).toBeInTheDocument();
     expect(screen.getByText('Moved $175.63')).toBeInTheDocument();
-    expect(facts()).toEqual({ Route: 'Spot loop', Took: '4m 18s', 'Total cost': '$0.26' });
+    expect(facts()).toEqual({ Route: 'Spot loop', Took: '4m 18s', 'Total cost': '$0.25 (est. $0.26)' });
     expect(screen.queryByRole('group', { name: 'Now' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
@@ -517,6 +518,24 @@ describe('RebalanceModal run states', () => {
     const { next } = doneWith(hlBorrow(9_000), 8.01);
     await next();
     expect(facts()['Not moved']).toBe('$8.01');
+  });
+
+  it('a done move shows the real cost it paid beside the estimate held', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    const { next } = showPolled([running, { ...running, job: { ...job, status: 'done', inTransit: null, steps, totalCostUsd: 0.12, costUsd: 0.26 } }]);
+    await next();
+    expect(facts()['Total cost']).toBe('$0.12 (est. $0.26)');
+  });
+
+  it('a done move with no real cost on file shows no cost row', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    const { next } = showPolled([running, { ...running, job: { ...job, status: 'done', inTransit: null, steps, totalCostUsd: null, costUsd: 0.26 } }]);
+    await next();
+    expect(facts()['Total cost']).toBeUndefined();
   });
 
   it('a done move says how much USDC is left in USDC · Gate', async () => {
@@ -983,7 +1002,7 @@ describe('RebalanceModal where the money is', () => {
     await next();
     expect(screen.getAllByText('Done')[0]).toBeInTheDocument();
     expect(screen.getByText('Moved $498.00')).toBeInTheDocument();
-    expect(facts()).toEqual({ Route: 'Convert', Took: '2s', 'Total cost': '$2.00' });
+    expect(facts()).toEqual({ Route: 'Convert', Took: '2s', 'Total cost': '$2.00 (est. $2.00)' });
     await openSteps(userEvent.setup());
     const rows = within(dialog()).getAllByRole('listitem');
     expect(rows).toHaveLength(1);
@@ -2015,7 +2034,7 @@ describe('RebalanceModal TWAP run', () => {
       ),
     );
     show(rebalanceViews.deleverRunning);
-    fireEvent.click(screen.getByRole('button', { name: 'Pause after this slice' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pause after this step' }));
     expect(await screen.findByText('Nothing to pause.')).toBeTruthy();
   });
 });

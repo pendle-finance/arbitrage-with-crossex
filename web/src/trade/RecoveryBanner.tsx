@@ -13,12 +13,12 @@ import type { RebalanceJob } from '../api/types';
 import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { useRebalanceOpener } from '../panels/rebalanceOpener';
-import { profitStopped, realizeStepText } from '../panels/RebalanceSliceJobView';
+import { deleverWhatText, profitStopped, realizeStepText } from '../panels/RebalanceSliceJobView';
 import { roundCountOf, roundOf, ROUTE_LABEL } from '../panels/RebalanceHovers';
 import { GOAL_LABEL } from '../panels/rebalanceCopy';
 import { useTradeFlow } from './TradeFlow';
 import { useOwnAccountNote } from './RunView';
-import { runShapeOf, sideWord } from './RunViewBits';
+import { runShapeOf } from './RunViewBits';
 import { isTwapChildId, liveRunJob, liveTwapJob } from './twapJob';
 import { localizeServerText } from '../i18n/serverMessages';
 import { num, prettyVenue } from '../lib/fmt';
@@ -78,16 +78,6 @@ function runLabelOf(job: RebalanceJob, t: TFunction) {
   return { what, makerVenue: maker?.name ?? '', hedgeVenue: (hedge ?? maker)?.name ?? '' };
 }
 
-function deleverWhatOf(job: RebalanceJob, t: TFunction): string {
-  const legs = job.delever?.legs ?? [];
-  const perp = (job.steps.find((s) => s.name === 'Slices' && s.status !== 'done') ?? job.steps.filter((s) => s.name === 'Slices').at(-1))?.perp;
-  const leg = legs.find((l) => l.symbol === perp?.symbol && l.exchange === perp?.exchange) ?? legs[0];
-  if (!leg) return runLabelOf(job, t).what;
-  return legs.some((l) => l !== leg && l.base === leg.base)
-    ? t('trade.twap.strip.what.pairClose', { coin: leg.base })
-    : t('trade.twap.strip.what.singleClose', { coin: leg.base, side: sideWord(leg.side).toLowerCase(), venue: prettyVenue(leg.exchange) });
-}
-
 function stepWhatOf(job: RebalanceJob, t: TFunction): string {
   if ((job.kind ?? 'move') === 'move') {
     const head = t('accounts.sliceRun.moveHeader', { goal: GOAL_LABEL[job.goal] });
@@ -96,7 +86,7 @@ function stepWhatOf(job: RebalanceJob, t: TFunction): string {
     return round === null ? t('trade.runStrip.move', { head, route }) : t('trade.runStrip.moveRound', { head, route, round: num(round, 0), rounds: num(roundCountOf(job), 0) });
   }
   if (job.kind === 'realize') return t('trade.runStrip.realize', { step: realizeStepText(job) ?? runLabelOf(job, t).what });
-  const what = deleverWhatOf(job, t);
+  const what = deleverWhatText(job) ?? runLabelOf(job, t).what;
   const n = Math.max(1, job.slice?.count ?? 1);
   return n > 1 ? t('trade.runStrip.delever', { what, i: num(job.slice?.index ?? 1, 0), n: num(n, 0) }) : t('trade.runStrip.deleverOne', { what });
 }

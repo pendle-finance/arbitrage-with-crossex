@@ -71,7 +71,7 @@ describe('SliceJobView, one order', () => {
   it('a Delever in many slices keeps the count and Pause', () => {
     show(rebalanceViews.deleverRunning);
     expect(screen.getByText(/^Perps · slice \d+ of \d+$/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pause after this slice' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
   });
 
   it('a one-order Realize shows no Pause', () => {
