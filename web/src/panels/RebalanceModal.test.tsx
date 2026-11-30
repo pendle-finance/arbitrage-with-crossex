@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAccount, usePositions, useRebalance, useTransfer } from '../api/queries';
 import type { CrossexAccount, PositionsResponse, RebalanceStep, RebalanceView, TransferView } from '../api/types';
-import type { Pool, RebalanceJob, RouteName } from '../api/types';
+import type { Pool, RebalanceBucket, RebalanceJob, RouteName } from '../api/types';
 import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, whaleRebalanceViews } from '../test/fixtures';
 import { extraRebalanceViews, transferHandler, transferViews, twapFixtures } from '../test/fixtures';
 import { env, server } from '../test/server';
@@ -494,6 +494,45 @@ describe('RebalanceModal run states', () => {
     expect(screen.queryByRole('group', { name: 'Now' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
+  const doneWith = (edit: (b: RebalanceBucket) => RebalanceBucket, leftUsd: number) => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    expect(job.steps.every((step) => step.to === 'HYPERLIQUID')).toBe(true);
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    return showPolled([running, { ...running, buckets: running.buckets.map(edit), job: { ...job, goal: 'repay', status: 'done', inTransit: null, steps, leftUsd } }]);
+  };
+  const hlBorrow = (borrow: number) => (b: RebalanceBucket): RebalanceBucket =>
+    b.coin === 'USDC' && b.venue === 'HYPERLIQUID' ? { ...b, borrow, ratePerYear: 0.1, interestPerDayUsd: (Math.max(0, borrow - 10_000) * 0.1) / 365 } : b;
+
+  it('a done move that could not move all of its plan says how much was not moved and what the receiving wallet still pays a day', async () => {
+    const { next } = doneWith(hlBorrow(60_000), 8.01);
+    await next();
+    expect(screen.getByText('Moved $175.63 of $175.88')).toBeInTheDocument();
+    expect(facts()['Not moved']).toBe('$8.01 · $0.0022 a day');
+  });
+
+  it('a done move whose leftover sits inside the free Hyperliquid borrow shows no daily cost', async () => {
+    const { next } = doneWith(hlBorrow(9_000), 8.01);
+    await next();
+    expect(facts()['Not moved']).toBe('$8.01');
+  });
+
+  it('a done move says how much USDC is left in USDC · Gate', async () => {
+    const { next } = doneWith((b) => (b.coin === 'USDC' && b.venue === 'GATE' ? { ...b, cash: 400 } : b), 400);
+    await next();
+    expect(screen.getByText(/USDC is in USDC · Gate\. It counts as margin/)).toHaveTextContent('400');
+  });
+
+  it('a done move with nothing left out shows no Not moved line', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    const { next } = showPolled([running, { ...running, job: { ...job, status: 'done', inTransit: null, steps, leftUsd: 0.5 } }]);
+    await next();
+    expect(screen.getByText('Moved $175.63')).toBeInTheDocument();
+    expect(facts()['Not moved']).toBeUndefined();
   });
 });
 

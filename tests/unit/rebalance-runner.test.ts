@@ -379,7 +379,7 @@ describe('runJob rounds at the fresh fit', () => {
     expect(h.jobs.read()!.steps.slice(1, 3).map((s) => s.planned)).toEqual([20, 20]);
   });
 
-  it('mix shrink goes to Convert', async () => {
+  it('a mix round cut to 20 moves 20, keeps the planned Convert of 50 and keeps 10 as left', async () => {
     const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 30), convert(50)] }, {
       getCrossexAccount: seq(
         account({ marginBalance: 20, gate: 20 }),
@@ -391,7 +391,7 @@ describe('runJob rounds at the fresh fit', () => {
         rows(row('x1', 'SUCCESS', { actualReceive: '20' })),
         rows(row('x2', 'SUCCESS', { actualReceive: '19.95' })),
       ),
-      createCrossexConvertQuote: seq(quote('q1', '59.88')),
+      createCrossexConvertQuote: seq(quote('q1', '49.9')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
     });
 
@@ -399,15 +399,20 @@ describe('runJob rounds at the fresh fit', () => {
 
     const job = h.jobs.read()!;
     expect(job.status).toBe('done');
-    expect(job.steps.at(-1)).toMatchObject({ name: 'Convert', planned: 60 });
-    expect(h.sent('createCrossexConvertQuote')[0].crossexConvertQuoteRequest.fromAmount).toBe('60');
+    expect(job.leftUsd).toBe(10);
+    expect(job.steps.map((step) => step.name)).toEqual([...TO_USDC_STEPS, 'Convert']);
+    expect(job.steps.at(-1)).toMatchObject({ name: 'Convert', planned: 50 });
+    expect(h.sent('createCrossexConvertQuote')[0].crossexConvertQuoteRequest.fromAmount).toBe('50');
     expect(h.transfers().map((t) => t.amount)).toEqual(['20', '20']);
   });
 
-  it('loop shrink adds a round', async () => {
+  it.each([
+    [19, 11],
+    [20, 10],
+  ])('a loop round cut by margin to %d moves what fits, adds no round and no Convert, and keeps %d as left', async (fits, left) => {
     const steps = [1, 2, 3, 4, 5].map((n) => round(n, 30));
     const h = harness(fakeClock(), { route: 'loop', steps }, {
-      getCrossexAccount: seq(account({ marginBalance: 19, gate: 200 })),
+      getCrossexAccount: seq(account({ marginBalance: fits, gate: 200 })),
       createCrossexTransfer: seq(tx('x1')),
       listCrossexTransfers: seq(rows(row('x1', 'FAILED'))),
     });
@@ -415,32 +420,14 @@ describe('runJob rounds at the fresh fit', () => {
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job.steps).toHaveLength(18);
-    expect(job.steps.at(-1)!.round).toBe(6);
-    expect(job.steps.slice(15).map(({ name, round: r, planned }) => ({ name, round: r, planned }))).toEqual(
-      TO_USDC_STEPS.map((name) => ({ name, round: 6, planned: 11 })),
-    );
-    expect(h.transfers()[0]).toMatchObject({ amount: '19', from: 'CROSSEX_GATE', to: 'SPOT' });
+    expect(job.steps).toHaveLength(15);
+    expect(job.steps.map((step) => step.round)).toEqual([1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5]);
+    expect(job.steps.filter((step) => step.name === 'Convert')).toEqual([]);
+    expect(job.leftUsd).toBe(left);
+    expect(h.transfers()[0]).toMatchObject({ amount: String(fits), from: 'CROSSEX_GATE', to: 'SPOT' });
   });
 
-  it('loop shrink under 11 goes to Convert', async () => {
-    const steps = [1, 2, 3, 4, 5].map((n) => round(n, 30));
-    const h = harness(fakeClock(), { route: 'loop', steps }, {
-      getCrossexAccount: seq(account({ marginBalance: 20, gate: 200 })),
-      createCrossexTransfer: seq(tx('x1')),
-      listCrossexTransfers: seq(rows(row('x1', 'FAILED'))),
-    });
-
-    await h.run();
-
-    const job = h.jobs.read()!;
-    expect(job.steps).toHaveLength(16);
-    expect(job.steps.filter((step) => step.round === 6)).toEqual([]);
-    expect(job.steps.at(-1)).toMatchObject({ name: 'Convert', round: null, planned: 10 });
-    expect(h.transfers()[0]).toMatchObject({ amount: '20', from: 'CROSSEX_GATE', to: 'SPOT' });
-  });
-
-  it('loop shrink under 11 adds to the Convert it already has', async () => {
+  it('a loop round cut by 10 keeps the planned Convert of 50 and keeps 10 as left', async () => {
     const h = harness(fakeClock(), { route: 'loop', steps: [round(1, 30), convert(50)] }, {
       getCrossexAccount: seq(account({ marginBalance: 20, gate: 200 })),
       createCrossexTransfer: seq(tx('x1')),
@@ -451,10 +438,11 @@ describe('runJob rounds at the fresh fit', () => {
 
     const job = h.jobs.read()!;
     expect(job.steps.map((step) => step.name)).toEqual([...TO_USDC_STEPS, 'Convert']);
-    expect(job.steps.at(-1)).toMatchObject({ name: 'Convert', planned: 60 });
+    expect(job.steps.at(-1)).toMatchObject({ name: 'Convert', planned: 50 });
+    expect(job.leftUsd).toBe(10);
   });
 
-  it('loop shrink under 1 adds no round', async () => {
+  it('loop shrink under 1 adds no round and keeps the 0.5 as left', async () => {
     const h = harness(fakeClock(), { route: 'loop', steps: [round(1, 30)] }, {
       getCrossexAccount: seq(account({ marginBalance: 29.5, gate: 200 })),
       createCrossexTransfer: seq(tx('x1')),
@@ -465,6 +453,7 @@ describe('runJob rounds at the fresh fit', () => {
 
     const job = h.jobs.read()!;
     expect(job.steps).toHaveLength(3);
+    expect(job.leftUsd).toBe(0.5);
     expect(h.transfers()[0]).toMatchObject({ amount: '29.5', from: 'CROSSEX_GATE', to: 'SPOT' });
   });
 
@@ -481,7 +470,7 @@ describe('runJob rounds at the fresh fit', () => {
     expect(h.transfers()[0].amount).toBe('29.5');
   });
 
-  it('shrink rewrites the round figures', async () => {
+  it('a shrink rewrites the round figures, leaves round 2 as planned and keeps 10 as left', async () => {
     const steps: Planned[] = [
       { round: 1, kind: 'round', buy: 0, move: 30, arrives: 29.95, borrowLeft: 40, seconds: 130 },
       { round: 2, kind: 'round', buy: 0, move: 30, arrives: 29.95, borrowLeft: 10, seconds: 130 },
@@ -494,7 +483,8 @@ describe('runJob rounds at the fresh fit', () => {
 
     await h.run();
 
-    const figures = h.jobs.read()!.steps.map(({ name, round: r, planned, arrives, borrowLeft }) => ({ name, round: r, planned, arrives, borrowLeft }));
+    const job = h.jobs.read()!;
+    const figures = job.steps.map(({ name, round: r, planned, arrives, borrowLeft }) => ({ name, round: r, planned, arrives, borrowLeft }));
     expect(figures).toEqual([
       { name: 'Buy USDC', round: 1, planned: 0, arrives: null, borrowLeft: null },
       { name: 'To spot', round: 1, planned: 20, arrives: null, borrowLeft: null },
@@ -502,11 +492,11 @@ describe('runJob rounds at the fresh fit', () => {
       { name: 'Buy USDC', round: 2, planned: 0, arrives: null, borrowLeft: null },
       { name: 'To spot', round: 2, planned: 30, arrives: null, borrowLeft: null },
       { name: 'To Hyperliquid', round: 2, planned: 30, arrives: 29.95, borrowLeft: null },
-      { name: 'Convert', round: null, planned: 10, arrives: null, borrowLeft: null },
     ]);
+    expect(job.leftUsd).toBe(10);
   });
 
-  it('a shrink toward USDT sets what arrives after the 1 USDC fee', async () => {
+  it('a shrink toward USDT sets what arrives after the 1 USDC fee, adds no Convert and keeps 10 as left', async () => {
     const h = harness(fakeClock(), { direction: 'toUsdt', route: 'loop', steps: [round(1, 30)] }, {
       getCrossexAccount: seq(account({ marginBalance: 20, hyperliquid: 200 })),
       createCrossexTransfer: seq(tx('x1')),
@@ -515,17 +505,18 @@ describe('runJob rounds at the fresh fit', () => {
 
     await h.run();
 
-    const figures = h.jobs.read()!.steps.map(({ name, round: r, planned, borrowLeft }) => ({ name, round: r, planned, borrowLeft }));
+    const job = h.jobs.read()!;
+    const figures = job.steps.map(({ name, round: r, planned, borrowLeft }) => ({ name, round: r, planned, borrowLeft }));
     expect(figures).toEqual([
       { name: 'From Hyperliquid', round: 1, planned: 20, borrowLeft: null },
       { name: 'To Gate', round: 1, planned: 19, borrowLeft: null },
       { name: 'Sell USDC', round: 1, planned: 19, borrowLeft: null },
-      { name: 'Convert', round: null, planned: 10, borrowLeft: null },
     ]);
+    expect(job.leftUsd).toBe(10);
     expect(h.transfers()[0]).toMatchObject({ amount: '20', from: 'CROSSEX_HYPERLIQUID', to: 'SPOT' });
   });
 
-  it('a move that would open a borrow shrinks at the fresh check', async () => {
+  it('a move that would open a borrow shrinks at the fresh check, adds no Convert and keeps 3.86 as left', async () => {
     const h = harness(fakeClock(), { direction: 'toUsdt', route: 'loop', steps: [round(1, 30)] }, {
       getCrossexAccount: seq(account({ marginBalance: 32, hyperliquid: 30, hyperliquidEquity: 0 })),
       createCrossexTransfer: seq(tx('x1')),
@@ -536,7 +527,8 @@ describe('runJob rounds at the fresh fit', () => {
 
     expect(h.transfers()).toHaveLength(1);
     expect(h.transfers()[0]).toMatchObject({ amount: '26.14', from: 'CROSSEX_HYPERLIQUID', to: 'SPOT' });
-    expect(h.jobs.read()!.steps.at(-1)).toMatchObject({ name: 'Convert', planned: 3.86 });
+    expect(h.jobs.read()!.steps.map((step) => step.name)).toEqual(['From Hyperliquid', 'To Gate', 'Sell USDC']);
+    expect(h.jobs.read()!.leftUsd).toBe(3.86);
   });
 
   it('loop stops under 11', async () => {
@@ -551,34 +543,6 @@ describe('runJob rounds at the fresh fit', () => {
     expect(job.haltReason).toBe('Not enough free margin for the next round.');
     expect(job.stepIndex).toBe(0);
     expect(h.onHalt).toHaveBeenCalledTimes(1);
-  });
-
-  it('loop under 11 sends nothing', async () => {
-    const clock = fakeClock();
-    const h = harness(
-      clock,
-      { route: 'loop', steps: [round(1, 30), round(2, 30)] },
-      {
-        getCrossexAccount: seq(account({ marginBalance: 8, gate: 200 })),
-        createCrossexOrder: seq(created('o9')),
-        createCrossexTransfer: seq(tx('x9')),
-        createCrossexConvertQuote: seq(quote('q9', '30')),
-      },
-      (job) => {
-        for (const index of [0, 1, 2]) doneStep(job, index, { venueId: `v${index}`, qty: 30, at: clock.now() });
-        job.stepIndex = 3;
-        job.fundsAt = 'HYPERLIQUID';
-      },
-    );
-
-    await h.run();
-
-    expect(h.jobs.read()).toMatchObject({ status: 'halted', stepIndex: 3, haltReason: HALT_TEXT.marginTooLow });
-    expect(h.count('getCrossexAccount')).toBe(1);
-    expect(h.count('createCrossexOrder')).toBe(0);
-    expect(h.count('createCrossexTransfer')).toBe(0);
-    expect(h.count('createCrossexConvertQuote')).toBe(0);
-    expect(h.jobs.read()!.steps[3].text).toBeNull();
   });
 
   it('a loop round short of cash halts with the cash text', async () => {
@@ -596,7 +560,7 @@ describe('runJob rounds at the fresh fit', () => {
   it('mix under 11 drops the remaining rounds', async () => {
     const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 30), round(2, 40), convert(50)] }, {
       getCrossexAccount: seq(account({ marginBalance: 8, gate: 0 })),
-      createCrossexConvertQuote: seq(quote('q1', '119.8')),
+      createCrossexConvertQuote: seq(quote('q1', '49.9')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
     });
 
@@ -609,17 +573,20 @@ describe('runJob rounds at the fresh fit', () => {
     expect(h.count('createCrossexTransfer')).toBe(0);
   });
 
-  it('mix under 11 converts the rest', async () => {
+  it('mix under 11 converts only the planned 50 and keeps both dropped rounds, 70, as left', async () => {
     const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 30), round(2, 40), convert(50)] }, {
       getCrossexAccount: seq(account({ marginBalance: 8, gate: 0 })),
-      createCrossexConvertQuote: seq(quote('q1', '119.8')),
+      createCrossexConvertQuote: seq(quote('q1', '49.9')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
     });
 
     await h.run();
 
-    expect(h.jobs.read()!.steps[0]).toMatchObject({ name: 'Convert', planned: 120, status: 'done' });
-    expect(h.sent('createCrossexConvertQuote')[0].crossexConvertQuoteRequest.fromAmount).toBe('120');
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'done', leftUsd: 70 });
+    expect(job.steps).toHaveLength(1);
+    expect(job.steps[0]).toMatchObject({ name: 'Convert', planned: 50, status: 'done' });
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['50']);
   });
 
   it('sent step skips the fit check', async () => {
@@ -753,7 +720,7 @@ describe('runJob Gate bucket', () => {
     expect(h.sent('createCrossexOrder')[0].crossexOrderRequest.quoteQty).toBe('11');
   });
 
-  it('sells Gate bucket before Convert', async () => {
+  it('sells the Gate bucket the plan showed before Convert', async () => {
     const clock = fakeClock();
     const h = harness(
       clock,
@@ -765,7 +732,10 @@ describe('runJob Gate bucket', () => {
         createCrossexConvertQuote: seq(quote('q1', '49.9')),
         createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
       },
-      (job) => atConvert(job, clock.now()),
+      (job) => {
+        atConvert(job, clock.now());
+        job.idleSaleUsd = 20.93;
+      },
     );
 
     await h.run();
@@ -829,7 +799,7 @@ describe('runJob Gate bucket', () => {
     expect(h.sequence.indexOf('listTickers')).toBe(h.sequence.indexOf('createCrossexConvertQuote') - 1);
   });
 
-  it('sells Gate bucket before Convert toward USDT', async () => {
+  it('sells the Gate bucket the plan showed before Convert toward USDT', async () => {
     const h = harness(fakeClock(), { direction: 'toUsdt', route: 'convert', steps: [convert(50)] }, {
       getCrossexAccount: seq(
         account({ gate: 20.93, hyperliquid: 60 }),
@@ -840,6 +810,8 @@ describe('runJob Gate bucket', () => {
       getCrossexOrder: seq(order('FILLED', '20.93', 'o5', { executedAmount: '20.92' })),
       createCrossexConvertQuote: seq(quote('q1', '49.9')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    }, (job) => {
+      job.idleSaleUsd = 20.93;
     });
 
     await h.run();
@@ -898,6 +870,7 @@ describe('runJob Gate bucket', () => {
         Object.assign(job.steps[3], { attempt: 1, status: 'running', startedAt: clock.now() });
         job.stepIndex = 3;
         job.fundsAt = 'GATE';
+        job.idleSaleUsd = 20.93;
       },
     );
 
@@ -2326,7 +2299,7 @@ describe('runJob Lighter and moves between venue wallets', () => {
     expect(h.count('listTickers')).toBe(0);
   });
 
-  it('a Hyperliquid to Lighter shrink sets To Lighter at what reaches Gate spot and what arrives after both fees', async () => {
+  it('a Hyperliquid to Lighter shrink sets To Lighter at what reaches Gate spot and what arrives after both fees, adds no round and keeps the rest as left', async () => {
     const steps: PlannedStep[] = [
       { round: 1, kind: 'round', buy: 0, move: 401.01, arrives: 398.98, borrowLeft: 0, seconds: 625, from: 'HYPERLIQUID', to: 'LIGHTER' },
     ];
@@ -2338,35 +2311,35 @@ describe('runJob Lighter and moves between venue wallets', () => {
 
     await h.run();
 
-    const figures = h.jobs.read()!.steps.map(({ name, round: r, planned, arrives }) => ({ name, round: r, planned, arrives }));
+    const job = h.jobs.read()!;
+    const figures = job.steps.map(({ name, round: r, planned, arrives }) => ({ name, round: r, planned, arrives }));
     expect(figures).toEqual([
       { name: 'From Hyperliquid', round: 1, planned: 200, arrives: null },
       { name: 'To Lighter', round: 1, planned: 199, arrives: 197.97 },
-      { name: 'From Hyperliquid', round: 2, planned: 201.01, arrives: null },
-      { name: 'To Lighter', round: 2, planned: 200.01, arrives: 198.98 },
     ]);
+    expect(job.leftUsd).toBe(201.01);
     expect(h.transfers()[0]).toMatchObject({ amount: '200', from: 'CROSSEX_HYPERLIQUID', to: 'SPOT' });
   });
 
-  it('a mix move from Hyperliquid to Lighter under the 12 USDC minimum drops its round into both Convert halves', async () => {
+  it('a mix move from Hyperliquid to Lighter under the 12 USDC minimum drops its round, runs both Convert halves as planned and keeps 30 as left', async () => {
     const across = (step: Planned) => between('HYPERLIQUID', 'LIGHTER', step);
     const h = harness(fakeClock(), { route: 'mix', steps: [across(round(1, 30)), across(convert(50))] }, {
       getCrossexAccount: seq(account({ marginBalance: 11.5, hyperliquid: 100 })),
-      createCrossexConvertQuote: seq(quote('q1', '79.84'), quote('q2', '79.68')),
+      createCrossexConvertQuote: seq(quote('q1', '49.9'), quote('q2', '49.8')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }, { body: { orderId: 'c2', text: 'q2' } }),
     });
 
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
+    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER', leftUsd: 30 });
     expect(job.steps.map(({ name, round: r, planned, qty }) => ({ name, round: r, planned, qty }))).toEqual([
-      { name: 'Convert to USDT', round: null, planned: 80, qty: 79.84 },
-      { name: 'Convert to USDC', round: null, planned: 79.84, qty: 79.68 },
+      { name: 'Convert to USDT', round: null, planned: 50, qty: 49.9 },
+      { name: 'Convert to USDC', round: null, planned: 49.9, qty: 49.8 },
     ]);
     expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest)).toEqual([
-      { exchangeType: 'HYPERLIQUID', fromCoin: 'USDC', toCoin: 'USDT', fromAmount: '80' },
-      { exchangeType: 'LIGHTER', fromCoin: 'USDT', toCoin: 'USDC', fromAmount: '79.84' },
+      { exchangeType: 'HYPERLIQUID', fromCoin: 'USDC', toCoin: 'USDT', fromAmount: '50' },
+      { exchangeType: 'LIGHTER', fromCoin: 'USDT', toCoin: 'USDC', fromAmount: '49.9' },
     ]);
     expect(h.count('createCrossexTransfer')).toBe(0);
   });
@@ -2475,7 +2448,7 @@ describe('runJob Lighter and moves between venue wallets', () => {
     expect(h.count('createCrossexConvertOrder')).toBe(1);
   });
 
-  it('a mix job that drops the rounds of its second move still runs the Convert it adds', async () => {
+  it('a mix job whose second move falls under the minimum drops that round, adds no Convert, and ends done with 30 as left', async () => {
     const steps = [between('CROSSEX', 'HYPERLIQUID', convert(50)), intoLighter(1, 30)];
     const h = harness(fakeClock(), { route: 'mix', steps }, {
       getCrossexAccount: seq(account(), account({ marginBalance: 8 }), account()),
@@ -2486,24 +2459,21 @@ describe('runJob Lighter and moves between venue wallets', () => {
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
-    expect(job.steps.map(({ name, to, status }) => [name, to, status])).toEqual([
-      ['Convert', 'HYPERLIQUID', 'done'],
-      ['Convert', 'LIGHTER', 'done'],
-    ]);
+    expect(job).toMatchObject({ status: 'done', stepIndex: 0, haltReason: null, leftUsd: 30 });
+    expect(job.steps.map(({ name, to, status }) => [name, to, status])).toEqual([['Convert', 'HYPERLIQUID', 'done']]);
     expect(h.sent('createCrossexConvertQuote').map(({ crossexConvertQuoteRequest: q }) => [q.exchangeType, q.fromAmount])).toEqual([
       ['HYPERLIQUID', '50'],
-      ['LIGHTER', '30'],
     ]);
+    expect(h.onHalt).not.toHaveBeenCalled();
   });
 
-  it('a mix job with two moves drops only the rounds of the move that is short, and the next move runs as round 1', async () => {
+  it('a mix job with two moves drops only the rounds of the move that is short, keeps them as left, and the next move runs as round 1', async () => {
     const toHyperliquid = (step: Planned) => between('CROSSEX', 'HYPERLIQUID', step);
     const toLighter = (step: Planned) => between('CROSSEX', 'LIGHTER', step);
     const steps = [toHyperliquid(round(1, 30)), toHyperliquid(convert(50)), intoLighter(2, 30), toLighter(convert(20))];
     const h = harness(fakeClock(), { route: 'mix', steps }, {
       getCrossexAccount: seq(account({ marginBalance: 8 }), account(), account({ gate: 30 }), account({ gate: 30 }), account()),
-      createCrossexConvertQuote: seq(quote('q1', '79.84'), quote('q2', '19.96')),
+      createCrossexConvertQuote: seq(quote('q1', '49.9'), quote('q2', '19.96')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }, { body: { orderId: 'c2', text: 'q2' } }),
       createCrossexTransfer: seq(tx('x1'), tx('x2')),
       listCrossexTransfers: seq(
@@ -2515,16 +2485,16 @@ describe('runJob Lighter and moves between venue wallets', () => {
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
+    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER', leftUsd: 30 });
     expect(job.steps.map(({ name, round: r, to, planned, qty }) => ({ name, round: r, to, planned, qty }))).toEqual([
-      { name: 'Convert', round: null, to: 'HYPERLIQUID', planned: 80, qty: 79.84 },
+      { name: 'Convert', round: null, to: 'HYPERLIQUID', planned: 50, qty: 49.9 },
       { name: 'Buy USDC', round: 1, to: 'LIGHTER', planned: 0, qty: 0 },
       { name: 'To spot', round: 1, to: 'LIGHTER', planned: 30, qty: 30 },
       { name: 'To Lighter', round: 1, to: 'LIGHTER', planned: 30, qty: 28.97 },
       { name: 'Convert', round: null, to: 'LIGHTER', planned: 20, qty: 19.96 },
     ]);
     expect(h.sent('createCrossexConvertQuote').map(({ crossexConvertQuoteRequest: q }) => [q.exchangeType, q.fromAmount])).toEqual([
-      ['HYPERLIQUID', '80'],
+      ['HYPERLIQUID', '50'],
       ['LIGHTER', '20'],
     ]);
     expect(h.transfers().map(({ from, to }) => [from, to])).toEqual([
@@ -2533,7 +2503,7 @@ describe('runJob Lighter and moves between venue wallets', () => {
     ]);
   });
 
-  it('a loop job with two moves adds the extra round after the short move and moves the later round up by one', async () => {
+  it('a loop job with two moves cuts the short round to 19, adds no round, keeps the later move as round 2 and keeps 11 as left', async () => {
     const steps = [between('CROSSEX', 'HYPERLIQUID', round(1, 30)), intoLighter(2, 30)];
     const h = harness(fakeClock(), { route: 'loop', steps }, {
       getCrossexAccount: seq(account({ marginBalance: 19, gate: 200 })),
@@ -2543,18 +2513,17 @@ describe('runJob Lighter and moves between venue wallets', () => {
 
     await h.run();
 
-    const figures = h.jobs.read()!.steps.map(({ name, round: r, to, planned, arrives }) => ({ name, round: r, to, planned, arrives }));
+    const job = h.jobs.read()!;
+    const figures = job.steps.map(({ name, round: r, to, planned, arrives }) => ({ name, round: r, to, planned, arrives }));
     expect(figures).toEqual([
       { name: 'Buy USDC', round: 1, to: 'HYPERLIQUID', planned: 0, arrives: null },
       { name: 'To spot', round: 1, to: 'HYPERLIQUID', planned: 19, arrives: null },
       { name: 'To Hyperliquid', round: 1, to: 'HYPERLIQUID', planned: 19, arrives: 18.95 },
-      { name: 'Buy USDC', round: 2, to: 'HYPERLIQUID', planned: 11, arrives: null },
-      { name: 'To spot', round: 2, to: 'HYPERLIQUID', planned: 11, arrives: null },
-      { name: 'To Hyperliquid', round: 2, to: 'HYPERLIQUID', planned: 11, arrives: 10.95 },
-      { name: 'Buy USDC', round: 3, to: 'LIGHTER', planned: 0, arrives: null },
-      { name: 'To spot', round: 3, to: 'LIGHTER', planned: 30, arrives: null },
-      { name: 'To Lighter', round: 3, to: 'LIGHTER', planned: 30, arrives: 28.97 },
+      { name: 'Buy USDC', round: 2, to: 'LIGHTER', planned: 0, arrives: null },
+      { name: 'To spot', round: 2, to: 'LIGHTER', planned: 30, arrives: null },
+      { name: 'To Lighter', round: 2, to: 'LIGHTER', planned: 30, arrives: 28.97 },
     ]);
+    expect(job.leftUsd).toBe(11);
     expect(h.transfers()[0]).toMatchObject({ amount: '19', from: 'CROSSEX_GATE', to: 'SPOT' });
   });
 });
@@ -2842,7 +2811,7 @@ describe('runJob Sell USDC at size', () => {
     expect(book.cash()).toBeLessThan(1);
   });
 
-  it.each([1_000_000, 6_000_000])('a Convert of %d USDC sells the Gate cash in capped orders first', async (amount) => {
+  it.each([1_000_000, 6_000_000])('a Convert of %d USDC sells the Gate cash the plan showed in capped orders first', async (amount) => {
     const book = spotBook(amount);
     const h = harness(fakeClock(), { direction: 'toUsdt', route: 'convert', steps: [convert(50)] }, {
       listTickers: tickerAt('1.0006', '1.0007'),
@@ -2850,6 +2819,8 @@ describe('runJob Sell USDC at size', () => {
       getCrossexAccount: async () => account({ ...WHALE, gate: book.cash(), hyperliquid: 60 }),
       createCrossexConvertQuote: seq(quote('q1', '49.92')),
       createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    }, (job) => {
+      job.idleSaleUsd = amount;
     });
 
     await h.run();
@@ -2945,20 +2916,99 @@ describe('runJob Buy USDC at size', () => {
     expect(h.jobs.read()!).toMatchObject({ status: 'halted', haltReason: HALT_TEXT.cashTooLow });
   });
 
-  it('a mix Buy with under 3 USDT sends no order and moves the round to the Convert', async () => {
+  it('a mix Buy with under 3 USDT sends no order, drops the round, and halts at a Convert under the 11.04 minimum with nothing moved', async () => {
     const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 11, 11), convert(50)] }, {
       getCrossexAccount: seq(account({ ...WHALE, usdt: 2.5, gate: 0.5 })),
-      createCrossexConvertQuote: seq(quote('q1', '2.495')),
-      createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
     });
 
     await h.run();
 
     expect(h.count('createCrossexOrder')).toBe(0);
+    expect(h.count('createCrossexConvertQuote')).toBe(0);
     const job = h.jobs.read()!;
-    expect(job.status).toBe('done');
-    expect(job.steps.map(({ name, planned }) => ({ name, planned }))).toEqual([{ name: 'Convert', planned: 61 }]);
-    expect(h.sent('createCrossexConvertQuote')[0].crossexConvertQuoteRequest.fromAmount).toBe('2.5');
+    expect(job).toMatchObject({ status: 'halted', haltReason: HALT_TEXT.cashTooLow, leftUsd: 11 });
+    expect(job.steps.map(({ name, planned }) => ({ name, planned }))).toEqual([{ name: 'Convert', planned: 50 }]);
+  });
+
+  it.each([50, 400_000])('a mix Convert of %d with 20 USDT converts 20, keeps the rest as left, and a resume does not count it twice', async (planned) => {
+    const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 11), convert(planned)] }, {
+      getCrossexAccount: seq(account({ ...WHALE, usdt: 20 })),
+      createCrossexOrder: seq(created('o1')),
+      createCrossexConvertQuote: seq(quote('q1', '19.96')),
+      createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    }, (job) => {
+      for (const index of [0, 1, 2]) doneStep(job, index, { venueId: `v${index}`, qty: 11, at: 0 });
+      job.stepIndex = 3;
+      job.fundsAt = 'HYPERLIQUID';
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['20']);
+    expect(job.leftUsd).toBe(nearestCents(planned - 20));
+    expect(job.steps[3].planned).toBe(20);
+    expect(job.steps.map((step) => step.name)).not.toContain('Sell USDC');
+  });
+
+  it.each([50, 6_000_000])('a mix Convert after a round that left %d USDC in USDC · Gate adds no Sell USDC row and converts only its plan', async (gate) => {
+    const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 11), convert(50)] }, {
+      getCrossexAccount: seq(account({ ...WHALE, usdt: 1_000, gate })),
+      createCrossexConvertQuote: seq(quote('q1', '49.9')),
+      createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    }, (job) => {
+      for (const index of [0, 1, 2]) doneStep(job, index, { venueId: `v${index}`, qty: 11, at: 0 });
+      job.stepIndex = 3;
+      job.fundsAt = 'HYPERLIQUID';
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.steps.map((step) => step.name)).toEqual([...TO_USDC_STEPS, 'Convert']);
+    expect(h.count('createCrossexOrder')).toBe(0);
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['50']);
+  });
+
+  it.each([400, 6_000_000])('a mix Convert sells only the 20 USDC the plan showed when %d USDC sits in USDC · Gate', async (gate) => {
+    const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 11), convert(50)] }, {
+      getCrossexAccount: seq(account({ ...WHALE, usdt: 1_000, gate }), account({ ...WHALE, usdt: 1_000, gate }), account({ ...WHALE, usdt: 1_020, gate: gate - 20 })),
+      createCrossexOrder: seq(created('o5')),
+      getCrossexOrder: seq(order('FILLED', '20', 'o5', { executedAmount: '19.99' })),
+      createCrossexConvertQuote: seq(quote('q1', '49.9')),
+      createCrossexConvertOrder: seq({ body: { orderId: 'c1', text: 'q1' } }),
+    }, (job) => {
+      for (const index of [0, 1, 2]) doneStep(job, index, { venueId: `v${index}`, qty: 11, at: 0 });
+      job.stepIndex = 3;
+      job.fundsAt = 'HYPERLIQUID';
+      job.idleSaleUsd = 20;
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.steps.map((step) => step.name)).toEqual([...TO_USDC_STEPS, 'Sell USDC', 'Convert']);
+    expect(h.sent('createCrossexOrder').map((arg) => Number(arg.crossexOrderRequest.qty))).toEqual([20]);
+    expect(job.idleSaleUsd).toBeUndefined();
+  });
+
+  it.each([100, 6_000_000])('a To spot that finds 5 USDC after a Buy of a %d round that read stale halts at the minimum and keeps the round as planned', async (planned) => {
+    const clock = fakeClock();
+    const h = harness(clock, { route: 'loop', steps: [round(1, planned)] }, {
+      getCrossexAccount: seq(account({ ...WHALE, gate: 5 })),
+    }, (job) => {
+      doneStep(job, 0, { venueId: 'o1', qty: 0, at: clock.now() });
+      job.stepIndex = 1;
+      job.fundsAt = 'GATE';
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'halted', stepIndex: 1, haltReason: HALT_TEXT.cashTooLow });
+    expect(job.steps[1].planned).toBe(planned);
+    expect(job.leftUsd).toBeUndefined();
+    expect(h.count('createCrossexTransfer')).toBe(0);
   });
 
   it.each([30, 1_000_000, 6_000_000])('a round of %d with 15 USDC to send halts under a Gate minimum of 20 and sends nothing', async (planned) => {
@@ -2990,7 +3040,7 @@ describe('runJob Buy USDC at size', () => {
     expect(h.transfers().map((request) => request.amount)).toEqual(['15']);
   });
 
-  it.each([1_000_000, 6_000_000])('a Buy of %d USDC that fills 60% moves what landed in its round and adds a round for the rest', async (planned) => {
+  it.each([1_000_000, 6_000_000])('a Buy of %d USDC that fills 60% moves what landed in its round, adds no round and keeps the rest as left', async (planned) => {
     const first = Math.min(planned, spotOrderMax(1.0007));
     const bought = floorCents(first * 0.6);
     const h = harness(fakeClock(), { route: 'loop', steps: [round(1, planned, planned)] }, {
@@ -3007,11 +3057,12 @@ describe('runJob Buy USDC at size', () => {
 
     await h.run();
 
-    const cut = nearestCents(planned - first);
     const job = h.jobs.read()!;
-    expect(h.transfers().slice(0, 2).map((request) => Number(request.amount))).toEqual([bought, bought]);
-    expect(toSpot(job)).toEqual([bought, ...(cut > 0 ? [cut] : []), nearestCents(first - bought)]);
-    expect(Math.abs(sum(toSpot(job)) - planned)).toBeLessThanOrEqual(0.01);
+    expect(h.transfers().map((request) => Number(request.amount))).toEqual([bought, bought]);
+    expect(toSpot(job)).toEqual([bought]);
+    expect(job.steps).toHaveLength(3);
+    expect(job.leftUsd).toBe(nearestCents(planned - bought));
+    expect(Math.abs(sum(toSpot(job)) + job.leftUsd! - planned)).toBeLessThanOrEqual(0.01);
     expect(job.status).toBe('done');
     expect(h.count('createCrossexOrder')).toBe(1);
   });
@@ -3525,7 +3576,7 @@ describe('runJob Buy USDC priced from the order book', () => {
     expect(quoteQty(h)).toBe(ceilCents(Math.min(planned, sent) * BOOK_ASK));
   });
 
-  it('a $6,000,000 plan made at ask 1.0007 and sent at ask 1.0008 adds a round of the cut before the send and moves the whole plan', async () => {
+  it('a $6,000,000 plan made at ask 1.0007 and sent at ask 1.0008 keeps the cut as left before the send and adds no round', async () => {
     const first = spotOrderMax(1.0007);
     const second = floorCents(6_000_000 - first);
     const cut = nearestCents(first - sent);
@@ -3541,14 +3592,16 @@ describe('runJob Buy USDC priced from the order book', () => {
 
     const job = h.jobs.read()!;
     expect(cut).toBeGreaterThanOrEqual(11);
-    expect(toSpot(atSend!)).toEqual([sent, second, cut]);
-    expect(toSpot(job)).toEqual([sent, second, cut]);
-    expect(job.steps.map((step) => step.round)).toEqual([1, 1, 1, 2, 2, 2, 3, 3, 3]);
-    expect(Math.abs(sum(toSpot(job)) - 6_000_000)).toBeLessThanOrEqual(0.01);
+    expect(toSpot(atSend!)).toEqual([sent, second]);
+    expect(atSend!.leftUsd).toBe(cut);
+    expect(toSpot(job)).toEqual([sent, second]);
+    expect(job.leftUsd).toBe(cut);
+    expect(job.steps.map((step) => step.round)).toEqual([1, 1, 1, 2, 2, 2]);
+    expect(Math.abs(sum(toSpot(job)) + cut - 6_000_000)).toBeLessThanOrEqual(0.01);
     expect(quoteQty(h)).toBe(ceilCents(buyCostUsdt(sent, BOOK_DEPTH)));
   });
 
-  it('a cut of 5 USDC, under the round minimum, grows the Convert instead of adding a round', async () => {
+  it('a cut of 5 USDC adds no Convert and no round and keeps 5 as left', async () => {
     const planned = nearestCents(sent + 5);
     const h = bookJob([round(1, planned, planned)], { usdt: 7_000_000, gate: 0 });
 
@@ -3559,11 +3612,11 @@ describe('runJob Buy USDC priced from the order book', () => {
       { name: 'Buy USDC', round: 1, planned },
       { name: 'To spot', round: 1, planned: sent },
       { name: 'To Hyperliquid', round: 1, planned: sent },
-      { name: 'Convert', round: null, planned: 5 },
     ]);
+    expect(job.leftUsd).toBe(5);
   });
 
-  it('a resume after the added round sends no second Buy for the first round', async () => {
+  it('a resume after a cut Buy sends no second Buy for the first round and keeps the cut as left', async () => {
     const clock = fakeClock();
     const first = spotOrderMax(1.0007);
     const second = floorCents(6_000_000 - first);
@@ -3578,7 +3631,8 @@ describe('runJob Buy USDC priced from the order book', () => {
     const job = h.jobs.read()!;
     expect(h.count('createCrossexOrder')).toBe(1);
     expect(job).toMatchObject({ status: 'halted', stepIndex: 1, haltReason: HALT_TEXT.timeout });
-    expect(toSpot(job)).toEqual([sent, second, nearestCents(first - sent)]);
+    expect(toSpot(job)).toEqual([sent, second]);
+    expect(job.leftUsd).toBe(nearestCents(first - sent));
   });
 });
 
@@ -3684,39 +3738,30 @@ describe('runJob Buy USDC that fills short', () => {
   };
   const heldFor = (amount: number, share: number): number => floorCents(plannedFor(amount)[0].move * share);
 
-  it.each(LADDER)('a Buy of %d USDC that fills 60% adds a round for the missing 40%, and To spot moves the whole plan', async (amount) => {
+  it.each(LADDER)('a Buy of %d USDC that fills 60% moves what landed, adds no round and keeps the missing 40% as left', async (amount) => {
     const h = shortJob(amount, shortBy(0.6));
+    const planned = h.job.steps.length;
 
     await h.run();
 
     const job = h.jobs.read()!;
     const rounds = plannedFor(amount);
     const landed = floorCents(rounds[0].move * 0.6);
+    const left = nearestCents(rounds[0].move - landed);
     expect(job.status).toBe('done');
-    expect(toSpot(job)).toEqual([landed, ...rounds.slice(1).map((step) => step.move), nearestCents(rounds[0].move - landed)]);
-    expect(job.steps.map((step) => step.round)).toEqual(roundsOf(rounds.length + 1));
-    expect(Math.abs(sum(toSpot(job)) - amount)).toBeLessThanOrEqual(0.01);
-    expect(Math.abs(sum(moved(job)) - amount)).toBeLessThanOrEqual(0.01);
-    expect(h.count('createCrossexOrder')).toBe(rounds.length + 1);
-    expect(h.count('createCrossexTransfer')).toBe(2 * (rounds.length + 1));
+    expect(job.steps).toHaveLength(planned);
+    expect(toSpot(job)).toEqual([landed, ...rounds.slice(1).map((step) => step.move)]);
+    expect(job.steps.map((step) => step.round)).toEqual(roundsOf(rounds.length));
+    expect(job.leftUsd).toBe(left);
+    expect(Math.abs(sum(toSpot(job)) + left - amount)).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(sum(moved(job)) + left - amount)).toBeLessThanOrEqual(0.01);
+    expect(h.count('createCrossexOrder')).toBe(rounds.length);
+    expect(h.count('createCrossexTransfer')).toBe(2 * rounds.length);
     expect(new Set(job.steps.map((step) => step.venueId)).size).toBe(job.steps.length);
   });
 
-  it.each(LADDER)('a Buy of %d USDC that lands 11 USDC short, the round minimum, adds a round of 11', async (amount) => {
-    const h = shortJob(amount, missBy(11));
-
-    await h.run();
-
-    const job = h.jobs.read()!;
-    const rounds = plannedFor(amount);
-    expect(job.status).toBe('done');
-    expect(toSpot(job)).toEqual([nearestCents(rounds[0].move - 11), ...rounds.slice(1).map((step) => step.move), 11]);
-    expect(named(job, 'Convert')).toHaveLength(0);
-    expect(Math.abs(sum(moved(job)) - amount)).toBeLessThanOrEqual(0.01);
-  });
-
-  it.each(LADDER.flatMap((amount) => [[amount, 10.99], [amount, 5], [amount, 1]]))(
-    'a Buy of %d USDC that lands %d USDC short, under the round minimum, grows the Convert by that',
+  it.each(LADDER.flatMap((amount) => [[amount, 11], [amount, 10.99], [amount, 5], [amount, 1]]))(
+    'a Buy of %d USDC that lands %d USDC short sends what landed, adds no round and no Convert, and keeps the miss as left',
     async (amount, miss) => {
       const h = shortJob(amount, missBy(miss));
 
@@ -3725,9 +3770,11 @@ describe('runJob Buy USDC that fills short', () => {
       const job = h.jobs.read()!;
       const rounds = plannedFor(amount);
       expect(job.status).toBe('done');
-      expect(named(job, 'Buy USDC')).toHaveLength(rounds.length);
-      expect(named(job, 'Convert').map((step) => step.planned)).toEqual([miss]);
-      expect(h.sent('createCrossexConvertQuote')[0].crossexConvertQuoteRequest.fromAmount).toBe(String(miss));
+      expect(job.steps).toHaveLength(3 * rounds.length);
+      expect(toSpot(job)).toEqual([nearestCents(rounds[0].move - miss), ...rounds.slice(1).map((step) => step.move)]);
+      expect(named(job, 'Convert')).toHaveLength(0);
+      expect(h.count('createCrossexConvertQuote')).toBe(0);
+      expect(job.leftUsd).toBe(miss);
       expect(Math.abs(sum(moved(job)) + miss - amount)).toBeLessThanOrEqual(0.01);
       expect(h.count('createCrossexOrder')).toBe(rounds.length);
     },
@@ -3806,7 +3853,7 @@ describe('runJob Buy USDC that fills short', () => {
   );
 
   it.each(LADDER.flatMap((amount) => [[amount, 0.3], [amount, 11], [amount, 5]]))(
-    'a Buy of %d USDC read with a stale %d extra in USDC · Gate waits 120 s, sends what is there, and moves the gap in one added round or the Convert',
+    'a Buy of %d USDC read with a stale %d extra in USDC · Gate waits 120 s, sends what is there, adds no round or Convert, and keeps the gap as left',
     async (amount, extra) => {
       const rounds = plannedFor(amount).map((step) => step.move);
       const stale = extra < 1 ? floorCents(rounds[0] * extra) : extra;
@@ -3816,28 +3863,29 @@ describe('runJob Buy USDC that fills short', () => {
       await h.run();
 
       const job = h.jobs.read()!;
-      const added = stale >= 11 ? [stale] : [];
       expect(job.status).toBe('done');
       expect(h.onHalt).not.toHaveBeenCalled();
       expect(h.before[0]).toBe(nearestCents(held + stale));
       expect(named(job, 'Buy USDC')[0].qty).toBe(nearestCents(rounds[0] - held - stale));
       expect(h.sleep).toHaveBeenCalledTimes(BALANCE_LAG_MS / POLL_MS);
-      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - stale), ...rounds.slice(1), ...added]);
+      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - stale), ...rounds.slice(1)]);
       expect(Number(h.transfers()[0].amount)).toBe(nearestCents(rounds[0] - stale));
-      expect(job.steps.map((step) => step.round)).toEqual([...roundsOf(rounds.length + added.length), ...(added.length ? [] : [null])]);
-      expect(named(job, 'Convert').map((step) => step.planned)).toEqual(added.length ? [] : [stale]);
-      expect(h.count('createCrossexOrder')).toBe(rounds.length + added.length);
-      expect(Math.abs(sum(moved(job)) + (added.length ? 0 : stale) - amount)).toBeLessThanOrEqual(0.01);
+      expect(job.steps.map((step) => step.round)).toEqual(roundsOf(rounds.length));
+      expect(named(job, 'Convert')).toHaveLength(0);
+      expect(job.leftUsd).toBe(stale);
+      expect(h.count('createCrossexOrder')).toBe(rounds.length);
+      expect(Math.abs(sum(moved(job)) + stale - amount)).toBeLessThanOrEqual(0.01);
     },
   );
 
-  it.each(LADDER)(
-    'a Buy of %d USDC with 60% already in USDC · Gate and 60% of the fill hidden for 121 s stops waiting at 120 s, adds a round for the hidden part, and that round buys nothing once Gate shows it',
-    async (amount) => {
+  it.each(LADDER.flatMap((amount) => [[amount, 121, 0.6], [amount, 200, 0.4]]))(
+    'a Buy of %d USDC with 60% already in USDC · Gate and a share of the fill hidden for %d s, share %d, stops waiting at 120 s, adds no round, and keeps the hidden part as left',
+    async (amount, lag, hide) => {
       const rounds = plannedFor(amount).map((step) => step.move);
       const held = heldFor(amount, 0.6);
-      const cut = floorCents(nearestCents(rounds[0] - held) * 0.6);
-      const h = shortJob(amount, whole, { lag: 121, hide: 0.6, held });
+      const cut = floorCents(nearestCents(rounds[0] - held) * hide);
+      const fundsRound2 = amount === 6_000_000 && lag === 121;
+      const h = shortJob(amount, whole, { lag, hide, held });
 
       await h.run();
 
@@ -3845,84 +3893,37 @@ describe('runJob Buy USDC that fills short', () => {
       const bought = sum(named(job, 'Buy USDC').map((step) => step.qty ?? 0));
       expect(job.status).toBe('done');
       expect(h.onHalt).not.toHaveBeenCalled();
-      expect(cut).toBeGreaterThanOrEqual(11);
-      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - cut), ...rounds.slice(1), cut]);
-      expect(job.steps).toHaveLength(3 * (rounds.length + 1));
-      expect(h.count('createCrossexOrder')).toBe(rounds.length);
-      expect(Math.abs(sum(moved(job)) - amount)).toBeLessThanOrEqual(0.01);
-      expect(Math.abs(held + bought - sum(moved(job)))).toBeLessThanOrEqual(0.01);
+      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - cut), ...rounds.slice(1)]);
+      expect(job.steps).toHaveLength(3 * rounds.length);
+      expect(named(job, 'Convert')).toHaveLength(0);
+      expect(job.leftUsd).toBe(cut);
+      if (fundsRound2) expect(cut).toBeGreaterThanOrEqual(rounds[1]);
+      expect(h.count('createCrossexOrder')).toBe(rounds.length - (fundsRound2 ? 1 : 0));
+      expect(Math.abs(sum(moved(job)) + cut - amount)).toBeLessThanOrEqual(0.01);
+      expect(nearestCents(held + bought - sum(moved(job)))).toBe(nearestCents(cut - (fundsRound2 ? rounds[1] : 0)));
       expect(h.sleep.mock.calls.length).toBeGreaterThanOrEqual(BALANCE_LAG_MS / POLL_MS);
     },
   );
 
-  it.each(LADDER.map((amount) => [amount, amount === 50 ? 'grows the Convert' : 'adds a round']))(
-    'a Buy of %d USDC with 60% already in USDC · Gate and 40% of the fill hidden for 200 s stops waiting at 120 s and %s for the hidden part, which is then bought or converted twice and left in USDC · Gate: the limit that remains',
-    async (amount) => {
-      const rounds = plannedFor(amount).map((step) => step.move);
+  it.each(LADDER.flatMap((amount) => [[amount, 11], [amount, 5]]))(
+    'a Buy of %d USDC with 60% of the round already in USDC · Gate that lands %d USDC short, shown 3 reads late, adds no round or Convert and keeps the miss as left once',
+    async (amount, miss) => {
       const held = heldFor(amount, 0.6);
-      const fill = nearestCents(rounds[0] - held);
-      const h = shortJob(amount, whole, { lag: 200, hide: 0.4, held });
-
-      await h.run();
-
-      const job = h.jobs.read()!;
-      const buys = named(job, 'Buy USDC').map((step) => step.qty ?? 0);
-      const converted = sum(named(job, 'Convert').map((step) => step.planned ?? 0));
-      const left = nearestCents(held + sum(buys) - sum(moved(job)));
-      expect(job.status).toBe('done');
-      expect(h.onHalt).not.toHaveBeenCalled();
-      expect(toSpot(job)[0]).toBe(nearestCents(rounds[0] - floorCents(fill * 0.4)));
-      expect(Math.abs(sum(moved(job)) + converted - amount)).toBeLessThanOrEqual(0.01);
-      expect(left).toBeGreaterThan(0);
-      if (amount === 50) {
-        expect(converted).toBe(floorCents(fill * 0.4));
-        expect(left).toBe(converted);
-        expect(h.count('createCrossexOrder')).toBe(rounds.length);
-      } else {
-        expect(converted).toBe(0);
-        expect(left).toBe(buys.at(-1));
-        expect(h.count('createCrossexOrder')).toBe(rounds.length + 1);
-      }
-    },
-  );
-
-  it.each(LADDER)(
-    'a Buy of %d USDC with 60% of the round already in USDC · Gate that lands 11 USDC short, shown 3 reads late, adds one round of 11',
-    async (amount) => {
-      const held = heldFor(amount, 0.6);
-      const h = shortJob(amount, missBy(11), { lag: 3, held });
+      const h = shortJob(amount, missBy(miss), { lag: 3, held });
 
       await h.run();
 
       const job = h.jobs.read()!;
       const rounds = plannedFor(amount).map((step) => step.move);
       expect(job.status).toBe('done');
-      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - 11), ...rounds.slice(1), 11]);
-      expect(job.steps.map((step) => step.round)).toEqual(roundsOf(rounds.length + 1));
+      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - miss), ...rounds.slice(1)]);
+      expect(job.steps.map((step) => step.round)).toEqual(roundsOf(rounds.length));
       expect(named(job, 'Convert')).toHaveLength(0);
-      expect(h.count('createCrossexOrder')).toBe(rounds.length + 1);
-      expect(Math.abs(sum(moved(job)) - amount)).toBeLessThanOrEqual(0.01);
-      expect(h.before[0]).toBe(held);
-      expect(h.sleep).toHaveBeenCalledTimes(3 * (rounds.length + 1));
-    },
-  );
-
-  it.each(LADDER)(
-    'a Buy of %d USDC with 60% of the round already in USDC · Gate that lands 5 USDC short, shown 3 reads late, grows the Convert by 5 once',
-    async (amount) => {
-      const held = heldFor(amount, 0.6);
-      const h = shortJob(amount, missBy(5), { lag: 3, held });
-
-      await h.run();
-
-      const job = h.jobs.read()!;
-      const rounds = plannedFor(amount).map((step) => step.move);
-      expect(job.status).toBe('done');
-      expect(toSpot(job)).toEqual([nearestCents(rounds[0] - 5), ...rounds.slice(1)]);
-      expect(named(job, 'Convert').map((step) => step.planned)).toEqual([5]);
-      expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['5']);
+      expect(h.count('createCrossexConvertQuote')).toBe(0);
+      expect(job.leftUsd).toBe(miss);
       expect(h.count('createCrossexOrder')).toBe(rounds.length);
-      expect(Math.abs(sum(moved(job)) + 5 - amount)).toBeLessThanOrEqual(0.01);
+      expect(Math.abs(sum(moved(job)) + miss - amount)).toBeLessThanOrEqual(0.01);
+      expect(h.before[0]).toBe(held);
       expect(h.sleep).toHaveBeenCalledTimes(3 * rounds.length);
     },
   );
@@ -3982,38 +3983,38 @@ describe('runJob Buy USDC that fills short', () => {
   );
 
   it.each(LADDER.flatMap((amount) => [[amount, 0.7, 0], [amount, 0.9, 0.2]]))(
-    'a round of %d USDC whose Buy is skipped on a stale read, with %d of it really in USDC · Gate, moves that and adds the rest as a round or the Convert',
+    'a round of %d USDC whose Buy is skipped on a stale read, with %d of it really in USDC · Gate, moves that, adds no round or Convert and keeps the rest as left',
     async (amount, share, over) => {
       const rounds = plannedFor(amount).map((step) => step.move);
       const held = heldFor(amount, share);
       const stale = over > 0 ? floorCents(rounds[0] * over) : nearestCents(rounds[0] - held);
       const cut = nearestCents(rounds[0] - held);
-      const added = cut >= 11 ? [cut] : [];
       const h = shortJob(amount, whole, { held, stale });
 
       await h.run();
 
       const job = h.jobs.read()!;
-      const converted = sum(named(job, 'Convert').map((step) => step.planned ?? 0));
       expect(held + stale).toBeGreaterThanOrEqual(rounds[0]);
       expect(job.status).toBe('done');
       expect(h.onHalt).not.toHaveBeenCalled();
       expect(job.steps[0]).toMatchObject({ name: 'Buy USDC', qty: 0, venueId: null, cashBefore: nearestCents(held + stale) });
-      expect(toSpot(job)).toEqual([held, ...rounds.slice(1), ...added]);
-      expect(converted).toBe(added.length ? 0 : cut);
-      expect(h.count('createCrossexOrder')).toBe(rounds.length - 1 + added.length);
-      expect(Math.abs(sum(moved(job)) + converted - amount)).toBeLessThanOrEqual(0.01);
+      expect(job.steps).toHaveLength(3 * rounds.length);
+      expect(toSpot(job)).toEqual([held, ...rounds.slice(1)]);
+      expect(named(job, 'Convert')).toHaveLength(0);
+      expect(job.leftUsd).toBe(cut);
+      expect(h.count('createCrossexOrder')).toBe(rounds.length - 1);
+      expect(Math.abs(sum(moved(job)) + cut - amount)).toBeLessThanOrEqual(0.01);
       expect(h.sleep).not.toHaveBeenCalled();
     },
   );
 
   it.each(LADDER.flatMap((amount) => [[amount, 0.7, 0], [amount, 0.9, 0.2]]))(
-    'a mix round of %d USDC whose Buy is skipped on a stale read, with %d of it really in USDC · Gate, moves that and grows the Convert by the rest',
+    'a mix round of %d USDC whose Buy is skipped on a stale read, with %d of it really in USDC · Gate, moves that, keeps the planned Convert of 50 and keeps the rest as left',
     async (amount, share, over) => {
       const rounds = plannedFor(amount).map((step) => step.move);
       const held = heldFor(amount, share);
       const stale = over > 0 ? floorCents(rounds[0] * over) : nearestCents(rounds[0] - held);
-      const grown = nearestCents(50 + rounds[0] - held);
+      const cut = nearestCents(rounds[0] - held);
       const h = shortJob(amount, whole, { held, stale }, 'mix', [convert(50)]);
 
       await h.run();
@@ -4027,12 +4028,11 @@ describe('runJob Buy USDC that fills short', () => {
       expect(h.count('createCrossexOrder')).toBe(rounds.length - 1);
       expect(toSpot(job)).toEqual([held, ...rounds.slice(1)]);
       expect(moved(job)).toEqual([held, ...rounds.slice(1)]);
-      const chunks = convertSteps('CROSSEX', 'HYPERLIQUID', grown).map((step) => step.planned);
-      expect(named(job, 'Convert').map((step) => step.planned)).toEqual(chunks);
-      expect(nearestCents(sum(chunks.map((chunk) => chunk ?? 0)))).toBe(grown);
-      expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(chunks.map(String));
-      expect(h.count('createCrossexConvertOrder')).toBe(chunkCount(grown));
-      expect(Math.abs(sum(moved(job)) + grown - 50 - amount)).toBeLessThanOrEqual(0.01);
+      expect(named(job, 'Convert').map((step) => step.planned)).toEqual([50]);
+      expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['50']);
+      expect(h.count('createCrossexConvertOrder')).toBe(1);
+      expect(job.leftUsd).toBe(cut);
+      expect(Math.abs(sum(moved(job)) + cut - amount)).toBeLessThanOrEqual(0.01);
     },
   );
 
@@ -4119,7 +4119,7 @@ describe('runJob Buy USDC that fills short', () => {
     },
   );
 
-  it.each(LADDER)('a resume of %d USDC after a 60% fill and a failed To spot sends no second Buy and adds no second round', async (amount) => {
+  it.each(LADDER)('a resume of %d USDC after a 60% fill and a failed To spot sends no second Buy, adds no round and keeps the 40% as left once', async (amount) => {
     const h = shortJob(amount, shortBy(0.6), { failed: 1 });
 
     await h.run();
@@ -4131,14 +4131,18 @@ describe('runJob Buy USDC that fills short', () => {
     const rounds = plannedFor(amount);
     const landed = floorCents(rounds[0].move * 0.6);
     expect(job.status).toBe('done');
-    expect(toSpot(halted)).toEqual([landed, ...rounds.slice(1).map((step) => step.move), nearestCents(rounds[0].move - landed)]);
+    const left = nearestCents(rounds[0].move - landed);
+    expect(toSpot(halted)).toEqual([landed, ...rounds.slice(1).map((step) => step.move)]);
+    expect(halted.leftUsd).toBe(left);
     expect(toSpot(job)).toEqual(toSpot(halted));
+    expect(job.leftUsd).toBe(left);
+    expect(job.steps).toHaveLength(3 * rounds.length);
     expect(h.transfers().slice(0, 2).map((request) => Number(request.amount))).toEqual([landed, landed]);
-    expect(h.count('createCrossexOrder')).toBe(rounds.length + 1);
-    expect(Math.abs(sum(moved(job)) - amount)).toBeLessThanOrEqual(0.01);
+    expect(h.count('createCrossexOrder')).toBe(rounds.length);
+    expect(Math.abs(sum(moved(job)) + left - amount)).toBeLessThanOrEqual(0.01);
   });
 
-  it.each(LADDER)('a mix Buy of %d USDC that fills 60% grows the Convert by the missing 40%', async (amount) => {
+  it.each(LADDER)('a mix Buy of %d USDC that fills 60% keeps the planned Convert of 50 and keeps the missing 40% as left', async (amount) => {
     const h = shortJob(amount, shortBy(0.6), {}, 'mix', [convert(50)]);
 
     await h.run();
@@ -4146,16 +4150,175 @@ describe('runJob Buy USDC that fills short', () => {
     const job = h.jobs.read()!;
     const rounds = plannedFor(amount);
     const landed = floorCents(rounds[0].move * 0.6);
-    const grown = nearestCents(50 + rounds[0].move - landed);
+    const left = nearestCents(rounds[0].move - landed);
     expect(job.status).toBe('done');
     expect(named(job, 'Buy USDC')).toHaveLength(rounds.length);
-    const converts = named(job, 'Convert').map((step) => step.planned ?? 0);
-    expect(converts).toEqual(convertSteps('CROSSEX', 'HYPERLIQUID', grown).map((step) => step.planned));
-    for (const planned of converts) expect(planned).toBeLessThanOrEqual(CONVERT_MAX);
-    expect(nearestCents(sum(converts))).toBe(grown);
-    expect(h.sent('createCrossexConvertQuote')[0].crossexConvertQuoteRequest.fromAmount).toBe(String(firstChunk(grown)));
-    expect(Math.abs(sum(moved(job)) + grown - 50 - amount)).toBeLessThanOrEqual(0.01);
+    expect(named(job, 'Convert').map((step) => step.planned)).toEqual([50]);
+    expect(h.sent('createCrossexConvertQuote').map((arg) => arg.crossexConvertQuoteRequest.fromAmount)).toEqual(['50']);
+    expect(job.leftUsd).toBe(left);
+    expect(Math.abs(sum(moved(job)) + left - amount)).toBeLessThanOrEqual(0.01);
   });
+});
+
+describe('runJob adds no round and no Convert to a Move cash job mid-run', () => {
+  const afterRound1 = (amount: number, steps: Planned[], marginBalance: number) => {
+    const clock = fakeClock();
+    return harness(
+      clock,
+      { route: 'loop', steps },
+      {
+        getCrossexAccount: seq(account({ marginBalance, gate: 0 })),
+        createCrossexOrder: seq(created('o9')),
+        createCrossexTransfer: seq(tx('x9')),
+        createCrossexConvertQuote: seq(quote('q9', '30')),
+      },
+      (job) => {
+        for (const index of [0, 1, 2]) doneStep(job, index, { venueId: `v${index}`, qty: amount, at: clock.now() });
+        job.stepIndex = 3;
+        job.fundsAt = 'HYPERLIQUID';
+      },
+    );
+  };
+  const cutLoop = (amount: number, edit?: (job: Job) => void) =>
+    harness(
+      fakeClock(),
+      { route: 'loop', steps: [round(1, amount), round(2, amount)] },
+      {
+        getCrossexAccount: seq(account({ marginBalance: nearestCents(amount * 0.6), gate: 2 * amount })),
+        createCrossexTransfer: seq(tx('x1')),
+        listCrossexTransfers: seq(rows(row('x1', 'FAILED'))),
+      },
+      edit,
+    );
+  const feesShown = (job: Job): number =>
+    nearestCents(sum(job.steps.filter((step) => step.name === 'To Hyperliquid').map((step) => (step.planned ?? 0) - (step.arrives ?? 0))));
+
+  it.each(LADDER)('a loop of %d per round under 11 at the start of round 2 sends nothing more and ends done with round 2 kept as left', async (amount) => {
+    const h = afterRound1(amount, [round(1, amount), round(2, amount)], 8);
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'done', stepIndex: 2, haltReason: null, leftUsd: amount });
+    expect(job.steps.map((step) => step.round)).toEqual([1, 1, 1]);
+    expect(h.onHalt).not.toHaveBeenCalled();
+    expect(h.count('getCrossexAccount')).toBe(1);
+    expect(h.count('createCrossexOrder')).toBe(0);
+    expect(h.count('createCrossexTransfer')).toBe(0);
+    expect(h.count('createCrossexConvertQuote')).toBe(0);
+  });
+
+  it.each(LADDER)('a loop of %d per round cut under 11 at the start of round 2 of 3 ends done, sends nothing more and keeps rounds 2 and 3 as left', async (amount) => {
+    const third = nearestCents(amount / 3);
+    const h = afterRound1(amount, [round(1, amount), round(2, amount), round(3, third)], 10.99);
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'done', stepIndex: 2, haltReason: null });
+    expect(job.leftUsd).toBe(nearestCents(amount + third));
+    expect(job.steps).toHaveLength(3);
+    expect(job.steps.every((step) => step.status === 'done')).toBe(true);
+    expect(h.onHalt).not.toHaveBeenCalled();
+    expect(h.count('createCrossexOrder') + h.count('createCrossexTransfer') + h.count('createCrossexConvertQuote')).toBe(0);
+  });
+
+  it.each(LADDER)('a loop round of %d cut to 60% by margin keeps the step count as planned and keeps the 40% as left', async (amount) => {
+    const h = cutLoop(amount);
+    const planned = h.job.steps.map(({ name, round: r }) => [name, r]);
+    const fits = nearestCents(amount * 0.6);
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.steps.map(({ name, round: r }) => [name, r])).toEqual(planned);
+    expect(job.steps).toHaveLength(6);
+    expect(h.transfers().map((request) => Number(request.amount))).toEqual([fits]);
+    expect(job.steps[1].planned).toBe(fits);
+    expect(job.steps[4].planned).toBe(amount);
+    expect(job.leftUsd).toBe(nearestCents(amount - fits));
+  });
+
+  it.each(LADDER)('a loop round of %d cut to 60% carries no more fee than the rounds shown at the hold', async (amount) => {
+    let planCost = 0;
+    let feeSteps = 0;
+    const h = cutLoop(amount, (job) => {
+      planCost = feesShown(job);
+      feeSteps = job.steps.filter((step) => step.name === 'To Hyperliquid').length;
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(planCost).toBeGreaterThan(0);
+    expect(job.steps.filter((step) => step.name === 'To Hyperliquid')).toHaveLength(feeSteps);
+    expect(feesShown(job)).toBeLessThanOrEqual(planCost);
+    expect(job.leftUsd).toBe(nearestCents(amount - nearestCents(amount * 0.6)));
+  });
+
+  it.each(LADDER)('a Buy USDC fee on a round of %d is a cost, not money left', async (amount) => {
+    const clock = fakeClock();
+    const fee = Math.max(2, nearestCents(amount * 0.0002));
+    const h = harness(
+      clock,
+      { route: 'mix', steps: [round(1, amount, amount), convert(50)] },
+      {
+        getCrossexAccount: seq(account({ ...WHALE, gate: nearestCents(amount - fee) })),
+        createCrossexTransfer: seq(tx('x1')),
+        listCrossexTransfers: seq(rows(row('x1', 'FAILED'))),
+      },
+      (job) => {
+        doneStep(job, 0, { venueId: 'o1', qty: nearestCents(amount - fee), at: clock.now() });
+        job.steps[0].feeQty = fee;
+        job.steps[0].cashBefore = 0;
+        job.stepIndex = 1;
+        job.fundsAt = 'GATE';
+      },
+    );
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(h.transfers().map((request) => Number(request.amount))).toEqual([nearestCents(amount - fee)]);
+    expect(job.leftUsd).toBeUndefined();
+  });
+
+  it.each(LADDER.flatMap((amount) => [[amount, 8], [amount, nearestCents(amount * 0.6)]]))(
+    'a mix round of %d cut to %d after its Buy is done halts under 11 with the margin text, or else moves what fits, and keeps no more than the cut as left',
+    async (amount, marginBalance) => {
+      const clock = fakeClock();
+      const h = harness(
+        clock,
+        { route: 'mix', steps: [round(1, amount, amount), convert(50)] },
+        {
+          getCrossexAccount: seq(account({ ...WHALE, marginBalance, gate: amount })),
+          createCrossexTransfer: seq(tx('x1')),
+          listCrossexTransfers: seq(rows(row('x1', 'FAILED'))),
+          createCrossexConvertQuote: seq(quote('q9', '49.9')),
+        },
+        (job) => {
+          doneStep(job, 0, { venueId: 'o1', qty: amount, at: clock.now() });
+          job.stepIndex = 1;
+          job.fundsAt = 'GATE';
+        },
+      );
+
+      await h.run();
+
+      const job = h.jobs.read()!;
+      expect(job.steps.map((step) => step.name)).toEqual([...TO_USDC_STEPS, 'Convert']);
+      expect(job.steps[3].planned).toBe(50);
+      expect(h.count('createCrossexConvertQuote')).toBe(0);
+      if (marginBalance < 11) {
+        expect(job).toMatchObject({ status: 'halted', stepIndex: 1, haltReason: HALT_TEXT.marginTooLow });
+        expect(job.leftUsd).toBeUndefined();
+        expect(h.count('createCrossexTransfer')).toBe(0);
+      } else {
+        expect(h.transfers().map((request) => Number(request.amount))).toEqual([marginBalance]);
+        expect(job.leftUsd).toBe(nearestCents(amount - marginBalance));
+      }
+    },
+  );
 });
 
 const RUNGS = [50, 4_896_572.39];
@@ -5093,7 +5256,7 @@ describe('runJob Convert over the 500,000 cap', () => {
     expect(book.cash()).toMatchObject({ usdt: 0, hyperliquid: 1_197_600 });
   });
 
-  it('a mix job that drops rounds worth 2,000,000 into a pending Convert of 300,000 rebuilds it as 460,000 five times', async () => {
+  it('a mix job that drops rounds worth 2,000,000 runs only the pending Convert of 300,000 and keeps 2,000,000 as left', async () => {
     const h = harness(fakeClock(), { route: 'mix', steps: [round(1, 1_000_000), round(2, 1_000_000), convert(300_000)] }, {
       getCrossexAccount: seq(account({ marginBalance: 8, usdt: 2_300_000 })),
       createCrossexConvertQuote: quotesAt((from) => floorCents(from * 0.998)),
@@ -5103,16 +5266,14 @@ describe('runJob Convert over the 500,000 cap', () => {
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job.status).toBe('done');
-    expect(job.steps.map(({ name, round: r, planned }) => ({ name, round: r, planned }))).toEqual(
-      Array.from({ length: 5 }, () => ({ name: 'Convert', round: null, planned: 460_000 })),
-    );
-    expect(quoteSizes(h)).toEqual(Array(5).fill('460000'));
+    expect(job).toMatchObject({ status: 'done', leftUsd: 2_000_000 });
+    expect(job.steps.map(({ name, round: r, planned }) => ({ name, round: r, planned }))).toEqual([{ name: 'Convert', round: null, planned: 300_000 }]);
+    expect(quoteSizes(h)).toEqual(['300000']);
     expect(h.count('createCrossexOrder')).toBe(0);
     expect(h.count('createCrossexTransfer')).toBe(0);
   });
 
-  it('a mix job that drops a 700,000 round into a 500,000 Convert between Hyperliquid and Lighter rebuilds it as three pairs of 400,000, next to each other', async () => {
+  it('a mix job that drops a 700,000 round between Hyperliquid and Lighter runs only the planned 500,000 Convert halves and keeps 700,000 as left', async () => {
     const across = (step: Planned) => between('HYPERLIQUID', 'LIGHTER', step);
     const h = harness(fakeClock(), { route: 'mix', steps: [across(round(1, 700_000)), across(convert(500_000))] }, {
       getCrossexAccount: seq(account({ marginBalance: 8, hyperliquid: 1_200_000, usdt: 1_200_000 })),
@@ -5123,17 +5284,13 @@ describe('runJob Convert over the 500,000 cap', () => {
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER' });
-    expect(job.steps.map(({ name, planned }) => [name, planned])).toEqual(
-      Array.from({ length: 3 }, () => [
-        ['Convert to USDT', 400_000],
-        ['Convert to USDC', 399_200],
-      ]).flat(),
-    );
+    expect(job).toMatchObject({ status: 'done', fundsAt: 'LIGHTER', leftUsd: 700_000 });
+    expect(job.steps.map(({ name }) => name)).toEqual(convertSteps('HYPERLIQUID', 'LIGHTER', 500_000).map(({ name }) => name));
+    expect(sum(job.steps.filter((step) => step.name === 'Convert to USDT').map((step) => step.planned ?? 0))).toBe(500_000);
     for (const size of quoteSizes(h)) expect(Number(size)).toBeLessThanOrEqual(CONVERT_MAX);
   });
 
-  it('a round dropped after both 500,000 chunks of its move were sent adds a new Convert after them and leaves the sent chunks alone', async () => {
+  it('a round dropped after both 500,000 chunks of its move were sent ends the job done, adds no Convert, keeps 30 as left and leaves the sent chunks alone', async () => {
     const clock = fakeClock();
     const h = harness(
       clock,
@@ -5154,13 +5311,12 @@ describe('runJob Convert over the 500,000 cap', () => {
     await h.run();
 
     const job = h.jobs.read()!;
-    expect(job.status).toBe('done');
+    expect(job).toMatchObject({ status: 'done', stepIndex: 1, haltReason: null, leftUsd: 30 });
     expect(job.steps.map(({ name, planned, venueId, qty }) => [name, planned, venueId, qty])).toEqual([
       ['Convert', 500_000, 'c-a', 499_000],
       ['Convert', 500_000, 'c-b', 499_000],
-      ['Convert', 30, 'c1', 29.94],
     ]);
-    expect(quoteSizes(h)).toEqual(['30']);
+    expect(quoteSizes(h)).toEqual([]);
   });
 
   it.each([

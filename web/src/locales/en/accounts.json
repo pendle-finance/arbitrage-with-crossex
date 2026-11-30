@@ -481,7 +481,9 @@
     "after": "After",
     "clearDebt": "Clear debt",
     "balancePositions": "Balance positions",
-    "custom": "Custom amount"
+    "custom": "Custom amount",
+    "notMoved": "Not moved",
+    "notMovedDaily": "{{amount}} · {{perDay}}"
   },
   "realizeTab": {
     "legPart": "{{coin}} {{side}} {{size}} of {{held}}",
@@ -607,6 +609,7 @@
     "done": "Done",
     "next": "Next: Move cash",
     "leftover": "The last move left {{amount}} USDC in Gate spot.",
+    "gateLeftover": "{{amount}} USDC is in USDC · Gate. It counts as margin, and the next Move cash sends it on.",
     "transfer": "Transfer",
     "moveHeader": "Move cash · {{goal}}",
     "chipPaused": "Paused",
@@ -624,7 +627,8 @@
     "borosLabel": "Boros",
     "imLabel": "IM used · {{account}}",
     "totalCostLabel": "Total cost",
-    "realizedLabel": "Realized"
+    "realizedLabel": "Realized",
+    "movedOfTitle": "Moved {{amount}} of {{planned}}"
   },
   "delever": {
     "holdTwap": "Hold to delever {{qty}} {{coin}} · TWAP {{duration}}",

@@ -98,6 +98,7 @@ export interface Step {
   from: Pool;
   to: Pool;
   cashBefore?: number;
+  feeQty?: number;
   sentAt?: number;
   perp?: StepPerp | null;
   nextTryAt?: number | null;
@@ -303,6 +304,8 @@ export interface Job {
   imUsedStart: ImUsedRow[] | null;
   totalCostUsd: number | null;
   priceCostUsd?: number;
+  leftUsd?: number;
+  idleSaleUsd?: number;
   openFills?: Record<string, { side: 'BUY' | 'SELL'; qty: number; usd: number }>;
   retryConverts: number;
   haltKind?: HaltKind | null;
@@ -362,12 +365,6 @@ export const STEP_NAMES: readonly string[] = [
   SLICE_STEP,
   BOROS_STEP,
 ];
-
-export function roundStepNames(from: Pool, to: Pool): StepName[] {
-  if (from === 'CROSSEX') return ['Buy USDC', 'To spot', TO_VENUE_STEP[to as Venue]];
-  if (to === 'CROSSEX') return [FROM_VENUE_STEP[from], 'To Gate', 'Sell USDC'];
-  return [FROM_VENUE_STEP[from], TO_VENUE_STEP[to]];
-}
 
 const LEGACY_MOVE: Record<string, { from: Pool; to: Pool }> = {
   toUsdc: { from: 'CROSSEX', to: 'HYPERLIQUID' },
@@ -776,6 +773,7 @@ export function newJob(
     imUsedStart?: ImUsedRow[] | null;
     twap?: DeleverTwap | null;
     maker?: MakerOpts | null;
+    idleSaleUsd?: number;
   },
   now: number,
 ): Job {
@@ -838,6 +836,7 @@ export function newJob(
     ...(input.before ? { before: input.before } : {}),
     ...(input.routeImpactUsd === undefined ? {} : { routeImpactUsd: input.routeImpactUsd }),
     ...(input.openGaps?.length ? { openGaps: input.openGaps } : {}),
+    ...(input.idleSaleUsd && input.idleSaleUsd > 0 ? { idleSaleUsd: input.idleSaleUsd } : {}),
   };
 }
 
@@ -1165,6 +1164,8 @@ function parseJob(value: unknown): Job | null {
   if (job.routeImpactUsd !== undefined && !Number.isFinite(job.routeImpactUsd)) delete job.routeImpactUsd;
   if (job.openGaps !== undefined && !Array.isArray(job.openGaps)) delete job.openGaps;
   if (job.priceCostUsd !== undefined && !Number.isFinite(job.priceCostUsd)) delete job.priceCostUsd;
+  if (job.leftUsd !== undefined && !Number.isFinite(job.leftUsd)) delete job.leftUsd;
+  if (job.idleSaleUsd !== undefined && !Number.isFinite(job.idleSaleUsd)) delete job.idleSaleUsd;
   if (job.openFills !== undefined && (typeof job.openFills !== 'object' || job.openFills === null || Array.isArray(job.openFills))) delete job.openFills;
   if (!JOB_STATUSES.includes(String(job.status))) return null;
   applyDefaults(job);
@@ -1178,6 +1179,7 @@ function parseJob(value: unknown): Job | null {
     if (step.arrives === undefined) step.arrives = null;
     if (step.borrowLeft === undefined) step.borrowLeft = null;
     if (step.cashBefore !== undefined && !Number.isFinite(step.cashBefore)) delete step.cashBefore;
+    if (step.feeQty !== undefined && !Number.isFinite(step.feeQty)) delete step.feeQty;
     if (step.sentAt !== undefined && !Number.isFinite(step.sentAt)) delete step.sentAt;
     if (step.perp === undefined) step.perp = null;
     if (step.nextTryAt === undefined) step.nextTryAt = null;
