@@ -333,7 +333,6 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   const availableMargin = Number(account.data?.availableMargin ?? NaN);
   const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
   const canFundOk = perpFundVerdict(margin, availableMargin, quoteSettled);
-  const twapNotional = quoteSettled && notionalOk && legLong && legShort ? legLong.estNotional + legShort.estNotional : null;
 
   // The coin's live price beside the "Coin" caption: the preview's reference
   // once a size is typed, else the long (or short) venue's own mid.
@@ -470,9 +469,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             input={twap.input}
             onInput={twap.setInput}
             preview={twapPreview}
-            impact={previewData?.priceImpact ?? null}
-            notionalUsd={twapNotional}
-            waiting={twapWait}
+            impact={previewData?.priceImpact ?? null}            waiting={twapWait}
             coin={base ?? ''}
           />
         )}
