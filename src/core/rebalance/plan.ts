@@ -1312,7 +1312,8 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
   if (!hasChargedBorrow(buckets)) return null;
   const plain: PlanInputs = { ...oneOrderOf(inputs), realizeExec: 'maker' };
   const scoring: Scoring = { exec: 'maker', inputs: plain, interestPerHourUsd: interestPerHourOf(buckets), hasTarget: true };
-  const runs = clearsMostOf(debtRunsOf(buckets, account, plain, (moves) => moves.realize, scoring, { search, key: 'full', sig: '' }));
+  const at: SearchAt = { search, key: 'full', mode: search?.panel ? 'serve' : 'window', fingerprint: () => fingerprintOf(buckets, account, plain, search?.user ?? '') };
+  const runs = clearsMostOf(debtRunsOf(buckets, account, plain, (moves) => moves.realize, scoring, at));
   const best = bestRunOf(runs, scoring);
   const chosen = runs.find((run) => run === best) ?? runs[0];
   const plan = chosen.moves;
@@ -1370,13 +1371,90 @@ interface TwapRun {
 export interface TwapSearch {
   memo: Map<string, TwapWarm>;
   frozen: boolean;
+  user?: string;
+  panel?: boolean;
+  now?: () => number;
+  jobs?: TwapJobs;
+}
+
+export interface TwapFingerprint {
+  exact: string;
+  marks: (number | null)[];
+  margins: number[];
+  spot: (number | null)[];
+}
+
+export interface TwapScan {
+  fingerprint: TwapFingerprint;
+  at: number;
+  best: number;
+  bestOn: number | null;
+  most: number | null;
+  shortfall: { best: number; on: number | null };
 }
 
 interface TwapWarm {
-  sig: string;
+  user: string;
   sizeUsd: number;
-  slices: number;
+  slices: number | null;
+  fingerprint: TwapFingerprint;
+  scan: TwapScan | null;
+  pending: { fingerprint: TwapFingerprint; at: number } | null;
 }
+
+export interface TwapJobs {
+  add(key: string, steps: Iterator<unknown>): boolean;
+  has(key: string): boolean;
+  delete(key: string): void;
+  clear(): void;
+}
+
+export function twapJobsOf(defer: (run: () => void) => void, paused: () => boolean): TwapJobs {
+  const queue = new Map<string, Iterator<unknown>>();
+  let running = false;
+  const pausedNow = (): boolean => {
+    try {
+      return paused();
+    } catch {
+      return true;
+    }
+  };
+  const step = (): void => {
+    const next = queue.entries().next();
+    if (next.done || pausedNow()) {
+      queue.clear();
+      running = false;
+      return;
+    }
+    const [key, steps] = next.value;
+    let done: boolean;
+    try {
+      done = steps.next().done === true;
+    } catch {
+      done = true;
+    }
+    if (done) queue.delete(key);
+    defer(step);
+  };
+  return {
+    add(key, steps) {
+      if (!queue.has(key) && queue.size >= MEMO_KEYS) return false;
+      queue.set(key, steps);
+      if (!running) {
+        running = true;
+        defer(step);
+      }
+      return true;
+    },
+    has: (key) => queue.has(key),
+    delete: (key) => {
+      queue.delete(key);
+    },
+    clear: () => queue.clear(),
+  };
+}
+
+type SearchMode = 'window' | 'serve';
 
 interface Scoring {
   exec: RealizeExec;
@@ -1388,7 +1466,8 @@ interface Scoring {
 interface SearchAt {
   search?: TwapSearch;
   key: string;
-  sig: string;
+  mode: SearchMode;
+  fingerprint: () => TwapFingerprint;
 }
 
 type SliceKey = readonly [number, number];
@@ -1397,6 +1476,12 @@ const REFUSED_KEY: SliceKey = [Infinity, Infinity];
 const REACH_TOLERANCE_USD = 1;
 const WARM_MOVE = 0.05;
 const COLD_MOVE = 0.25;
+const SCAN_MAX_AGE_MS = 60_000;
+const MEMO_KEYS = 64;
+const MARK_STEP = 0.001;
+const SPOT_STEP = 0.0001;
+const MARGIN_STEP = 0.005;
+const MARGIN_FLOOR_USD = 100;
 const NO_ROUTE_USD = 1e12;
 const GOLDEN = (Math.sqrt(5) - 1) / 2;
 
@@ -1460,6 +1545,8 @@ function sizeCountsOf(plan: RealizePlan, inputs: PlanInputs): number[] {
   return need.on ? [...counts, twapCountOf(need.slices)] : counts;
 }
 
+const slackOf = (shortfallUsd: number): number => (shortfallUsd <= REPAY_DUST_USDC ? REPAY_DUST_USDC : REACH_TOLERANCE_USD);
+
 const below = (a: SliceKey, b: SliceKey): boolean => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
 
 function sliceCountsOf(
@@ -1484,7 +1571,7 @@ function sliceCountsOf(
   if (warm !== null) {
     visit(warm.slices - warm.reach, warm.slices + warm.reach);
     const best = bestOf();
-    if (best === warm.slices || best <= floor + 1) return { counts: [...keys.keys()], best };
+    if (Number.isFinite(keyOf(best)[0]) && (best === warm.slices || best <= floor + 1)) return { counts: [...keys.keys()], best };
   }
   let lo = floor;
   let hi: number = TWAP_LIMITS.maxSlices;
@@ -1520,16 +1607,14 @@ function searchRunsOf<T extends { slices: number | null; plan: RealizePlan | nul
   shortfallOf: (run: T) => number,
   scoring: Scoring,
   at: SearchAt,
+  onOf: (runs: T[]) => number | null,
+  reachOf: (runs: T[]) => boolean[],
 ): T[] {
   const plan = off.plan;
   if (!plan || plan.legs.length === 0) return [off];
-  const memo = at.search?.memo;
-  const warm = memo?.get(at.key);
+  const search = at.search;
+  const memo = search?.memo;
   const floor = sliceFloorOf(plan, scoring.inputs);
-  if (at.search?.frozen && warm) return [off, runAt(Math.max(floor, warm.slices))];
-  const sizeUsd = sum(plan.legs.map((leg) => leg.qty * legMarketOf(leg, scoring.inputs).mark));
-  const moved = warm ? Math.abs(sizeUsd - warm.sizeUsd) : Infinity;
-  const near = warm && moved <= COLD_MOVE * warm.sizeUsd ? { slices: warm.slices, reach: warm.sig === at.sig && moved <= WARM_MOVE * warm.sizeUsd ? 1 : 2 } : null;
   const runs = new Map<number, T>();
   const runOf = (slices: number): T => {
     const known = runs.get(slices);
@@ -1538,13 +1623,172 @@ function searchRunsOf<T extends { slices: number | null; plan: RealizePlan | nul
     runs.set(slices, run);
     return run;
   };
-  const keyAt = (slices: number): SliceKey => {
+  const keys = new Map<number, SliceKey>();
+  const keyOf = (slices: number): SliceKey => {
+    const known = keys.get(slices);
+    if (known) return known;
     const run = runOf(slices);
-    return run.plan && isUsable(run.plan) ? [Math.round(shortfallOf(run) / REACH_TOLERANCE_USD), scoreOf(run.plan, slices, scoring).score] : REFUSED_KEY;
+    const key: SliceKey = run.plan && isUsable(run.plan) ? [Math.round(shortfallOf(run) / REACH_TOLERANCE_USD), scoreOf(run.plan, slices, scoring).score] : REFUSED_KEY;
+    keys.set(slices, key);
+    return key;
   };
-  const found = sliceCountsOf(floor, keyAt, near, () => sizeCountsOf(plan, scoring.inputs));
-  memo?.set(at.key, { sig: at.sig, sizeUsd, slices: found.best });
+  const these = (...counts: (number | null)[]): T[] => [off, ...[...new Set(counts.filter((count) => count !== null))].map(runOf)];
+  const sizeCounts = (): number[] => sizeCountsOf(plan, scoring.inputs);
+  const sizeUsd = sum(plan.legs.map((leg) => leg.qty * legMarketOf(leg, scoring.inputs).mark));
+  if (!memo || !search) return [off, ...sliceCountsOf(floor, keyOf, null, sizeCounts).counts.map(runOf)];
+  const fingerprint = at.fingerprint();
+  const entry = heldOf(memo, at.key, fingerprint, sizeUsd, search.user ?? '', search.jobs);
+  const scan = entry.scan;
+  if (search.frozen && entry.slices !== null) return these(Math.max(floor, entry.slices), scan?.bestOn ?? null, scan?.most ?? null);
+  const now = search.now ?? Date.now;
+  const rawOf = (slices: number): number => (isUsable(runOf(slices).plan) ? shortfallOf(runOf(slices)) : Infinity);
+  const queue = (): void => {
+    const jobs = search.jobs;
+    const pending = entry.pending;
+    if (search.frozen || !jobs) return;
+    if (pending && jobs.has(at.key) && sameFingerprint(pending.fingerprint, fingerprint) && now() - pending.at <= SCAN_MAX_AGE_MS) return;
+    const done = (best: number, scanned: number[]): void => {
+      const held = memo.get(at.key);
+      if (!held || !sameFingerprint(held.fingerprint, fingerprint)) return;
+      const counts = scanned.filter((count) => Number.isFinite(rawOf(count)));
+      const most = counts.length === 0 ? null : counts.reduce((pick, count) => (rawOf(count) < rawOf(pick) ? count : pick));
+      const bestOn = onOf([off, ...scanned.map(runOf)]);
+      held.scan = { fingerprint, at: now(), best, bestOn, most, shortfall: { best: rawOf(best), on: bestOn === null ? null : rawOf(bestOn) } };
+      held.slices = best;
+      held.sizeUsd = sizeUsd;
+      held.pending = null;
+    };
+    if (jobs.add(at.key, scanOf(floor, keyOf, sizeCounts, done))) entry.pending = { fingerprint, at: now() };
+  };
+  const fresh = scan !== null && sameFingerprint(scan.fingerprint, fingerprint);
+  if (!fresh || now() - (scan?.at ?? -Infinity) > SCAN_MAX_AGE_MS) queue();
+  if (at.mode === 'serve' && (scan || entry.slices !== null)) {
+    const fit = (count: number | null): number | null => (count === null || fresh ? count : Math.max(floor, count));
+    return scan ? these(fit(scan.best), fit(scan.bestOn), fit(scan.most)) : these(fit(entry.slices));
+  }
+  if (fresh && !search.frozen) {
+    const window = [...range(floor, floor + 2), ...[scan.best, scan.bestOn, scan.most].flatMap((count) => (count === null ? [] : range(count - 1, count + 1)))];
+    const picks = [scan.best, scan.bestOn, scan.most].filter((count) => count !== null);
+    const shown = [...new Set([...window.filter((count) => count >= floor && count <= TWAP_LIMITS.maxSlices), ...picks])];
+    const near = pickOf(shown, keyOf);
+    const flags = reachOf([off, ...shown.map(runOf)]);
+    const reachedAt = (count: number): boolean => flags[shown.indexOf(count) + 1] === true;
+    const close = (a: number | null, b: number | null): boolean =>
+      a === b ||
+      (a !== null &&
+        b !== null &&
+        Math.abs(a - b) === 1 &&
+        keyOf(a)[0] === keyOf(b)[0] &&
+        Math.abs(keyOf(a)[1] - keyOf(b)[1]) < REACH_TOLERANCE_USD &&
+        reachedAt(a) === reachedAt(b));
+    const kept = (count: number | null, was: number | null): boolean =>
+      count === null ? was === null : was !== null && Number.isFinite(was) && rawOf(count) <= was + slackOf(was);
+    const on = onOf([off, ...shown.map(runOf)]);
+    const holds =
+      Number.isFinite(rawOf(scan.best)) &&
+      kept(scan.best, scan.shortfall.best) &&
+      kept(scan.bestOn, scan.shortfall.on) &&
+      (scan.bestOn === null || reachedAt(scan.bestOn) || !shown.some(reachedAt));
+    if (holds && close(near, scan.best) && close(on, scan.bestOn)) return these(...shown);
+    queue();
+  }
+  const moved = Math.abs(sizeUsd - entry.sizeUsd);
+  const warm = !fresh && entry.slices !== null && moved <= COLD_MOVE * entry.sizeUsd ? { slices: entry.slices, reach: moved <= WARM_MOVE * entry.sizeUsd ? 1 : 2 } : null;
+  const found = sliceCountsOf(floor, keyOf, warm, sizeCounts);
+  entry.slices = found.best;
+  entry.sizeUsd = sizeUsd;
   return [off, ...found.counts.map(runOf)];
+}
+
+const once = <T>(make: () => T): (() => T) => {
+  let made: { value: T } | null = null;
+  return () => (made ??= { value: make() }).value;
+};
+
+function fingerprintOf(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, user: string): TwapFingerprint {
+  const cents = (value: number | string | undefined): number => Math.round(Number(value ?? 0) * 100);
+  const perps = inputs.perps ?? [];
+  const symbols = new Set(perps.map((perp) => perp.symbol));
+  const exact = JSON.stringify([
+    user,
+    buckets.map((b) => [b.coin, b.venue, cents(b.cash), cents(b.borrow), b.ratePerYear]),
+    (account.assets ?? []).map((a) => [a.coin, a.exchangeType, cents(a.balance), cents(a.liability)]),
+    perps.map((p) => [p.symbol, p.positionQty, p.entryPrice, p.maxLeverage]),
+    Object.entries(inputs.perpRules ?? {}).filter(([symbol]) => symbols.has(symbol)),
+    inputs.coins,
+    inputs.spotRule,
+    inputs.spotTakerRate,
+    inputs.feeRows ?? null,
+  ]);
+  const margins = [
+    num(account.availableMargin),
+    num(account.marginBalance),
+    num(account.initialMargin),
+    inputs.availableMargin ?? 0,
+    ...perps.map((perp) => num(perp.initialMargin)),
+    ...buckets.flatMap((b) => [b.imHeldUsd, b.mmHeldUsd]),
+    ...(account.assets ?? []).map((a) => num(a.borrowingInitialMargin)),
+  ].map((usd) => (Number.isFinite(usd) ? usd : 0));
+  return { exact, marks: perps.map((perp) => finiteOf(Number(perp.markPrice))), margins, spot: [finiteOf(inputs.ask), finiteOf(inputs.bid)] };
+}
+
+const finiteOf = (value: number | null | undefined): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+const within = (a: number | null, b: number | null, step: number): boolean =>
+  a === b || (a !== null && b !== null && a > 0 && b > 0 && Math.abs(Math.log(a / b)) < Math.log1p(step));
+
+const nearUsd = (a: number, b: number): boolean => Math.abs(a - b) <= Math.max(MARGIN_FLOOR_USD, MARGIN_STEP * Math.max(Math.abs(a), Math.abs(b)));
+
+const sameFingerprint = (a: TwapFingerprint, b: TwapFingerprint): boolean =>
+  a.exact === b.exact &&
+  a.marks.length === b.marks.length &&
+  a.marks.every((mark, index) => within(mark, b.marks[index], MARK_STEP)) &&
+  a.margins.length === b.margins.length &&
+  a.margins.every((margin, index) => nearUsd(margin, b.margins[index])) &&
+  a.spot.every((price, index) => within(price, b.spot[index], SPOT_STEP));
+
+const range = (from: number, to: number): number[] => Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index);
+
+function pickOf(counts: number[], keyOf: (slices: number) => SliceKey): number {
+  return counts.reduce((pick, count) => {
+    const a = keyOf(count);
+    const b = keyOf(pick);
+    return below(a, b) || (!below(b, a) && count < pick) ? count : pick;
+  });
+}
+
+function heldOf(memo: Map<string, TwapWarm>, key: string, fingerprint: TwapFingerprint, sizeUsd: number, user: string, jobs?: TwapJobs): TwapWarm {
+  const known = memo.get(key);
+  const held = known && known.user === user ? known : { user, sizeUsd, slices: null, fingerprint, scan: null, pending: null };
+  held.fingerprint = fingerprint;
+  memo.delete(key);
+  memo.set(key, held);
+  for (const old of memo.keys()) {
+    if (memo.size <= MEMO_KEYS) break;
+    memo.delete(old);
+    jobs?.delete(old);
+  }
+  return held;
+}
+
+function* scanOf(
+  floor: number,
+  keyOf: (slices: number) => SliceKey,
+  sizeCounts: () => number[],
+  done: (best: number, scanned: number[]) => void,
+): Generator<void> {
+  const counts = range(floor, TWAP_LIMITS.maxSlices);
+  for (const slices of counts) {
+    keyOf(slices);
+    yield;
+  }
+  for (const slices of sizeCounts()) {
+    if (counts.includes(slices)) continue;
+    counts.push(slices);
+    keyOf(slices);
+    yield;
+  }
+  done(pickOf(counts, keyOf), counts);
 }
 
 const isUsable = (plan: RealizePlan | null): boolean => plan !== null && plan.refused === null && plan.legs.length > 0;
@@ -1575,7 +1819,12 @@ function debtRunsOf(
   };
   const shortfallOf = (run: { moves: EvenPlan }): number => leftoverOf(run.moves) + (runnableOf(run.moves) ? 0 : NO_ROUTE_USD);
   const off: { slices: number | null; moves: EvenPlan; plan: RealizePlan | null } = { slices: null, moves: offMoves, plan: planOf(offMoves) };
-  return searchRunsOf(off, runAt, shortfallOf, scoring, at);
+  const onOf = (runs: (typeof off)[]): number | null =>
+    bestRunOf(
+      clearsMostOf(runs).filter((run) => run.slices !== null),
+      scoring,
+    )?.slices ?? null;
+  return searchRunsOf(off, runAt, shortfallOf, scoring, at, onOf, (runs) => clearsMostOf(runs).map((run) => run.reached));
 }
 
 function legCountsOf(plan: RealizePlan, markets: { mark: number }[], slices: number): number[] {
@@ -1714,10 +1963,14 @@ export function realizeTabOf(
   const targeted = scoringBy(true);
   const untargeted = scoringBy(false);
   type Target = keyof RealizeTab['twapDefault'];
+  const takerAfter = plain.realizeTakerAfterSec === undefined ? '' : plain.realizeTakerAfterSec === null ? 'never' : String(plain.realizeTakerAfterSec);
+  const fingerprint = once(() => fingerprintOf(buckets, account, plain, search?.user ?? ''));
+  const customFingerprint = once(() => ({ ...fingerprint(), margins: [...fingerprint().margins, customAmount] }));
   const searchAt = (target: Target, exec: RealizeExec): SearchAt => ({
     search,
-    key: `${target}:${exec}:${pool}`,
-    sig: [plain.realizeTakerAfterSec ?? '', target === 'custom' ? customAmount : ''].join('|'),
+    key: [`${target}:${exec}:${pool}`, exec === 'maker' ? takerAfter : ''].join('|'),
+    mode: search?.panel === undefined || (search.panel && exec === shownExec) ? 'window' : 'serve',
+    fingerprint: target === 'custom' ? customFingerprint : fingerprint,
   });
   const byExec = (runsOf: (exec: RealizeExec) => TwapRun[]): Record<RealizeExec, TwapRun[]> => ({ maker: runsOf('maker'), market: runsOf('market') });
   const clearRunsOf = (exec: RealizeExec): TwapRun[] => {
@@ -1731,7 +1984,12 @@ export function realizeTabOf(
     const runOf = (slices: number | null, plan: RealizePlan | null): TwapRun => ({ slices, plan, reached: shortfallOf(plan) <= REPAY_DUST_USDC });
     const runAt = (slices: number): TwapRun => runOf(slices, realizeAt(slicedInputsOf(at, slices), moveUsd));
     const scoring = target === 'all' ? untargeted : targeted;
-    return searchRunsOf(runOf(null, offPlan), runAt, (run) => shortfallOf(run.plan), scoring[exec], searchAt(target, exec));
+    const onOf = (runs: TwapRun[]): number | null =>
+      bestRunOf(
+        runs.filter((run) => run.slices !== null),
+        scoring[exec],
+      )?.slices ?? null;
+    return searchRunsOf(runOf(null, offPlan), runAt, (run) => shortfallOf(run.plan), scoring[exec], searchAt(target, exec), onOf, (runs) => runs.map((run) => run.reached));
   };
   const netOf = (plan: RealizePlan | null): number => sum((plan?.legs ?? []).map(realizedNetUsd));
   const none = { maker: [], market: [] };
