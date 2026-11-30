@@ -3112,6 +3112,52 @@ describe('runJob Buy USDC at size', () => {
     expect(job.status).toBe('done');
     expect(h.count('createCrossexOrder')).toBe(1);
   });
+
+  it('a $15 loop with 15 USDT at a 1.00099 ask keeps only the unspent USDT as not moved, as on staging', async () => {
+    const h = harness(fakeClock(), { route: 'loop', steps: [round(1, 15, 15)] }, {
+      getCrossexAccount: seq(account({ usdt: 15, gate: 0 }), account({ usdt: 0.01, gate: 14.98 })),
+      listTickers: tickerAt('1.00098', '1.00099'),
+      createCrossexOrder: seq(created('o1')),
+      getCrossexOrder: seq(order('FILLED', '14.98', 'o1', { executedAmount: '14.9948302', feeCoin: 'USDC', fee: '0' })),
+      createCrossexTransfer: seq(tx('x1'), tx('x2')),
+      listCrossexTransfers: seq(
+        rows(row('x1', 'SUCCESS', { amount: '14.98', actualReceive: '14.98' })),
+        rows(row('x2', 'SUCCESS', { amount: '14.98', actualReceive: '14.93' })),
+      ),
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.totalCostUsd).toBe(0.06);
+    expect(job.leftUsd).toBe(0.01);
+  });
+
+  it.each([1_000_000, 6_000_000])('a Buy of %d USDC that fills 60% at a 1.0007 ask counts the spread as cost, not as not moved', async (planned) => {
+    const first = Math.min(planned, spotOrderMax(1.0007));
+    const bought = floorCents(first * 0.6);
+    const paid = bought * 1.0007;
+    const h = harness(fakeClock(), { route: 'loop', steps: [round(1, planned, planned)] }, {
+      getCrossexAccount: seq(account({ ...WHALE, usdt: 8_000_000, gate: 0 }), account({ ...WHALE, usdt: 2_000_000, gate: bought })),
+      listTickers: tickerAt('1.0006', '1.0007'),
+      createCrossexOrder: seq(created('o1')),
+      getCrossexOrder: seq(order('FILLED', String(bought), 'o1', { executedAmount: String(paid) })),
+      createCrossexTransfer: seq(tx('x1'), tx('x2')),
+      listCrossexTransfers: seq(
+        rows(row('x1', 'SUCCESS', { amount: String(bought), actualReceive: String(bought) })),
+        rows(row('x2', 'SUCCESS', { amount: String(bought), actualReceive: String(bought - 1) })),
+      ),
+    });
+
+    await h.run();
+
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.leftUsd).toBeCloseTo(planned - paid, 1);
+    expect(job.totalCostUsd).toBeCloseTo(paid - bought + 1, 1);
+    expect(bought - 1 + job.leftUsd! + job.totalCostUsd!).toBeCloseTo(planned, 1);
+  });
 });
 
 describe('runJob sends no more than the balance at size', () => {

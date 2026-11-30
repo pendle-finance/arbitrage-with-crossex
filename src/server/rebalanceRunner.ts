@@ -1249,7 +1249,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     return chain;
   };
 
-  const sizeRound = async (step: Step, plannedMove: number, sending: Sending, margins: Margins, fee = 0): Promise<number | null> => {
+  const sizeRound = async (step: Step, plannedMove: number, sending: Sending, margins: Margins, feeOf: (size: number) => number = () => 0): Promise<number | null> => {
     const planned = floorCents(plannedMove);
     const minimum = roundMinimum(step.from, step.to, await usdcMinimum());
     const size = fit(margins, Math.min(planned, sending.cash), sending.equity);
@@ -1259,7 +1259,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       endMove(step, marginFit < Math.min(minimum, planned, sending.cash) ? HALT_TEXT.marginTooLow : HALT_TEXT.cashTooLow);
       return null;
     }
-    keepLeft(nearestCents(Math.max(0, planned - size - fee)));
+    keepLeft(nearestCents(Math.max(0, planned - size - feeOf(size))));
     for (const later of job.steps.slice(job.stepIndex)) {
       if (later.round === step.round) setRoundFigures(later, size);
       later.borrowLeft = null;
@@ -1314,7 +1314,10 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       cash: buyable + movable,
       equity: Math.max(0, account.equity(USDT_WALLET)) + movable,
     };
-    const size = await sizeRound(step, move.planned ?? 0, sending, account.margins);
+    const size = await sizeRound(step, move.planned ?? 0, sending, account.margins, (fit) => {
+      const bought = Math.max(0, fit - movable);
+      return bought > 0 ? buyCostUsdt(bought, depth) - bought : 0;
+    });
     if (size === null) return null;
     if (movable >= size) {
       finish(step, 0, 'GATE');
@@ -1351,8 +1354,8 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       return null;
     }
     const equity = Math.max(0, account.equity(USDT_WALLET)) + (gateCash >= DUST_USDC ? gateCash : 0);
-    const fee = roundBuy ? (buy.feeQty ?? 0) : 0;
-    return await sizeRound(step, step.planned ?? 0, { cash: Math.max(0, gateCash), equity }, account.margins, fee);
+    const fee = roundBuy ? (buy.lossUsd ?? buy.feeQty ?? 0) : 0;
+    return await sizeRound(step, step.planned ?? 0, { cash: Math.max(0, gateCash), equity }, account.margins, () => fee);
   };
 
   const prepareFromVenue = async (step: Step): Promise<number | null> => {
@@ -1548,7 +1551,10 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
         const stuck = sell && (await sellRest(step, Number(body.executedQty)));
         const usdtFee = String(body.feeCoin ?? '') === 'USDT' ? Math.abs(Number(body.fee ?? 0)) || 0 : 0;
         const paid = spec.kind === 'order' && !sell ? Number(body.executedAmount ?? 0) : Number(body.executedQty ?? 0);
-        if (Number.isFinite(paid) && paid > 0) addMoveCost(paid - filled + usdtFee);
+        if (Number.isFinite(paid) && paid > 0) {
+          addMoveCost(paid - filled + usdtFee);
+          if (spec.kind === 'order' && !sell) step.lossUsd = paid - filled + usdtFee;
+        }
         finish(step, filled, spec.kind === 'convert' ? convertSpec(step).dest : spec.dest);
         if (stuck) halt(HALT_TEXT.sellStuck);
       } else if (spec.kind === 'convert' && retryPastReopen(step)) finish(step, 0, job.fundsAt);
