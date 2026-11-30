@@ -6,7 +6,7 @@ import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
 import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, stripZeros } from '../lib/ticks';
-import { EstimateAge, EstimateRow, LegTable, PnlRow, SummaryCard } from '../trade/PairTicketBits';
+import { EstimateRow, LegTable, PnlRow } from '../trade/PairTicketBits';
 import { PreviewFallback } from '../trade/previewBits';
 import { FieldLabel } from '../trade/SymbolCombobox';
 import { fmtTradeCost } from '../trade/TicketEstimateBits';
@@ -116,36 +116,27 @@ export function ClosePairCost({
   previews,
   isError,
   error,
-  estimating,
-  dataUpdatedAt,
   twapOn,
   rows,
   coin,
   tradeCost,
   slippage,
   pnl,
-  borosUnhedged,
 }: {
   previews: PreviewResult[] | undefined;
   isError: boolean;
   error: unknown;
-  estimating: boolean;
-  dataUpdatedAt: number;
   twapOn: boolean;
   rows: CloseCostRow[];
   coin: string;
   tradeCost: number | null;
   slippage: ReactNode;
   pnl: ReactNode;
-  borosUnhedged: { qty: number; coin: string } | null;
 }) {
   const { t } = useTranslation();
   return (
-    <SummaryCard
-      title={t('accounts.moveCash.cost')}
-      sub={twapOn ? t('trade.twap.area.wholeRun') : undefined}
-      aside={<EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />}
-    >
+    <section aria-label={t('accounts.moveCash.cost')} className="card flex flex-col gap-2 px-3.5 py-3">
+      {twapOn && <span className="num text-[11px] text-ink-400">{t('trade.twap.area.wholeRun')}</span>}
       <LegTable
         rows={rows.map((r) => ({
           side: r.side,
@@ -165,19 +156,7 @@ export function ClosePairCost({
         {pnl}
         <EstimateRow label={t('pairTicket.bits.tradeCost')} value={fmtTradeCost(tradeCost)} strong />
       </div>
-      {borosUnhedged && (
-        <div className="flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
-          <EstimateRow
-            label={t('accounts.closePair.after.boros')}
-            value={
-              <span className="text-amber-300">
-                {t('accounts.closePair.after.borosUnhedged', { qty: qtyGrouped(borosUnhedged.qty), coin: borosUnhedged.coin })}
-              </span>
-            }
-          />
-        </div>
-      )}
-    </SummaryCard>
+    </section>
   );
 }
 

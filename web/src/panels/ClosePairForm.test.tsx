@@ -371,29 +371,17 @@ describe('ClosePairForm — Limit + hedge close', () => {
   }, 15_000);
 });
 
-describe('ClosePairForm: no After card, price PnL in the Cost card', () => {
-  it('names the open Boros side, with its size, only when the caller says it stays unhedged', async () => {
+describe('ClosePairForm: no After card, an untitled card, price PnL beside the total', () => {
+  it('shows the leg table and totals in a card with no Cost title, no quote age and no Boros line', async () => {
     server.use(...baseHandlers(), previewSpy([]));
-    const first = renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
-    const cost = await screen.findByRole('region', { name: 'Cost' });
-    expect(within(cost).queryByText(/not hedged/)).toBeNull();
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
+    const block = await screen.findByRole('region', { name: 'Cost' });
+    expect(block).toHaveClass('card');
+    expect(within(block).queryByText('Cost')).toBeNull();
+    expect(within(block).queryByText(/\d+s ago/)).toBeNull();
+    expect(within(block).getByText('Total cost')).toBeInTheDocument();
+    expect(screen.queryByText(/fixed rate · not hedged/)).toBeNull();
     expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
-    first.unmount();
-
-    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} borosUnhedged={{ qty: 1.89, coin: 'HYPE' }} />);
-    const cost2 = await screen.findByRole('region', { name: 'Cost' });
-    const boros = within(cost2).getByText('1.89 HYPE fixed rate · not hedged');
-    expect(boros).toHaveClass('text-amber-300');
-  });
-
-  it('a 25% close says only 25% of the Boros loses its hedge', async () => {
-    server.use(...baseHandlers(), previewSpy([]));
-    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} borosUnhedged={{ qty: 1.89, coin: 'HYPE' }} />);
-    const after = await screen.findByRole('region', { name: 'Cost' });
-    expect(within(after).getByText('1.89 HYPE fixed rate · not hedged')).toBeInTheDocument();
-    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Share shortcuts' })).getByRole('radio', { name: '25%' }));
-    expect(await within(after).findByText('0.4725 HYPE fixed rate · not hedged', {}, { timeout: 4000 })).toBeInTheDocument();
-    expect(within(after).queryByText('1.89 HYPE fixed rate · not hedged')).toBeNull();
   });
 
   it('a full close shows each leg going to 0 and the price PnL label lists each leg', async () => {
