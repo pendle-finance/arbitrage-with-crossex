@@ -286,6 +286,8 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   (Move cash, Realize uPnL, Delever). Escape or a click outside closes them.
 - **Close perps keeps its card but drops the "Cost" title and the quote age,** and drops the
   "Boros N fixed rate · not hedged" row.
+- **The After card shows available margin before → after when the action can fund,** on the
+  Boros and perp tickets, Roll over and Open only. When it cannot, "Can it fund?" shows it.
 - **Code clean-up with no change in behaviour:** shared helpers replace copied code across
   Rebalance, the tickets and the asset cards (about 1,750 fewer lines).
 - **Funding Bundles History:** closed and matured legs move to one folded History list; the
