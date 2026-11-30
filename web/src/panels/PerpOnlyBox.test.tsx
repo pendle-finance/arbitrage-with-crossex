@@ -423,8 +423,9 @@ describe('ClosePairForm, close perps with TWAP', () => {
     renderPlain();
     await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
     const cost = await screen.findByRole('region', { name: 'Cost' });
-    expect(await within(cost).findByText(/Est 0\.2%, Max 0\.5%/)).toBeInTheDocument();
-    expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent('$400');
+    expect(await within(cost).findByText(/Est 0\.2%/)).toBeInTheDocument();
+    expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent(/^Max 0\.5%$/);
+    expect(within(cost).getByTitle('Change max slippage').closest('.justify-between')!.lastElementChild).toHaveTextContent(/^\$400$/);
   });
 
   it('market slippage shows no percent and no dollars when one leg has no fill estimate', async () => {
@@ -433,7 +434,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
     await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
     const cost = await screen.findByRole('region', { name: 'Cost' });
     expect(await within(cost).findByText(/Est —/)).toBeInTheDocument();
-    expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent('—');
+    expect(within(cost).getByTitle('Change max slippage').closest('.justify-between')!.lastElementChild).toHaveTextContent(/^—$/);
   });
 
   it('a cleared slippage box reads Max —', async () => {
