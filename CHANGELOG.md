@@ -338,6 +338,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Move cash shows the cost it really paid:** Total cost adds what each Buy, Sell, Convert and
   transfer lost, beside the estimate the plan held.
 - **Delever with TWAP off names its step:** "Pause after this step" and "Step 2 of 3", not "slice".
+- **Move cash counts a Buy USDC spread once:** it is in Total cost, no longer also in Not moved.
 
 ## 1.7.10 — 2026-11-27
 
