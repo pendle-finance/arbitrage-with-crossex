@@ -752,7 +752,6 @@ async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: n
     if (!(avg > 0) || !(mid > 0)) return 0;
     return qty * Math.max(0, side === 'BUY' ? avg - mid : mid - avg);
   };
-  if (job.kind === 'realize' && pair.b && job.openFills?.[pair.a.contract]?.side === pair.a.side) delete job.openFills[pair.a.contract];
   const impact =
     job.kind === 'realize'
       ? matchedGapUsd(job, pair.a.contract, pair.a.side, filled.a, avgOf('A')) + (pair.b ? matchedGapUsd(job, pair.b.contract, pair.b.side, filled.b, avgOf('B')) : 0)
@@ -2542,6 +2541,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const { n, k, qty } = sliceQtyOf(step, pairLeft, lot, rule, mid, capQty);
     const lots = lotsDownOf(qty, lot) > 0 ? lotsDownOf(qty, lot) : lotsDownOf(pairLeft, lot);
     const slice = job.slice ?? { index: n, count: 1, sizeUsd: 0 };
+    if (job.kind === 'realize' && job.openFills) delete job.openFills[perp.symbol];
     const before = { cut: step.cut ?? null, index: slice.index, qty: slice.qty };
     slice.index = n;
     if (!step.cut || slice.qty === undefined) slice.qty = qty;

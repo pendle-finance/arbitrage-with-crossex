@@ -82,6 +82,17 @@ function groupBase({ round, steps }: StepGroup, index: number) {
   return { key, coin: stepCoin(round === null, steps[0].from), text: jobStepText(steps, round), sub: '' };
 }
 
+export function jobSecondsLeft(job: RebalanceJob, now: number): number {
+  const current = job.steps[job.stepIndex];
+  return groupSteps(job.steps).reduce((left, { round, steps }) => {
+    if (steps.every((step) => step.status === 'done')) return left;
+    const expected = round === null ? 0 : roundSeconds(steps[0].from, steps[0].to);
+    if (!current || !steps.includes(current)) return left + expected;
+    const started = steps.find((step) => step.startedAt !== null)?.startedAt ?? null;
+    return left + Math.max(0, expected - (started === null ? 0 : Math.max(0, now - started) / 1000));
+  }, 0);
+}
+
 export function jobRows(job: RebalanceJob, now: number): StepRow[] {
   const current = job.steps[job.stepIndex];
   return groupSteps(job.steps).map((group, index): StepRow => {

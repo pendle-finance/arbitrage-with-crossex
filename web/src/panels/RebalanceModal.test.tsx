@@ -419,9 +419,11 @@ describe('RebalanceModal run states', () => {
     vi.useRealTimers();
   });
 
-  it('a move past its usual time reads Longer than usual, never about 0s', async () => {
+  it('a move whose last round is past its usual time reads Longer than usual, never about 0s', async () => {
     const running = rebalanceViews.accountARunning;
-    show({ ...running, job: { ...running.job, createdAt: REBALANCE_NOW - 3 * 3_600_000 } });
+    const steps = running.job!.steps.map((step) => (step.round !== null && step.round < 5 ? { ...step, status: 'done' as const } : step.round === 5 ? { ...step, status: 'running' as const, startedAt: REBALANCE_NOW - 3 * 3_600_000 } : step));
+    const last = steps.findIndex((step) => step.round === 5);
+    show({ ...running, job: { ...running.job!, createdAt: REBALANCE_NOW - 3 * 3_600_000, steps, stepIndex: last } });
     expect(facts()['Time left']).toBe('Longer than usual');
   });
 

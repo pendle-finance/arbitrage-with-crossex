@@ -30,6 +30,18 @@ function sliceStateLabel(job: RebalanceJob): string {
   if (job.status === 'halted' && job.paused === true) return sk(step ? 'pausedStep' : 'paused', slice);
   return job.pauseRequested ? sk(step ? 'pausingStep' : 'pausing', slice) : sk('slice', slice);
 }
+export function realizeStepText(job: RebalanceJob): string | null {
+  const legs = job.realize?.legs ?? [];
+  const steps = job.steps.filter((step) => step.name === 'Slices');
+  const current = steps.find((step) => step.status !== 'done') ?? steps.at(-1);
+  const leg = legs.find((l) => l.symbol === current?.perp?.symbol) ?? legs[0];
+  if (!leg) return null;
+  return sk('stepRow', {
+    step: t('accounts.rebalanceRealize.closeRow', { part: sizeText(leg.qty), total: sizeText(leg.positionQty), base: leg.base, side: t(leg.side === 'LONG' ? 'common.long' : 'common.short') }),
+    i: num(job.slice?.index ?? 1, 0),
+    n: num(Math.max(1, job.slice?.count ?? 1), 0),
+  });
+}
 const pctText = (ratio: number): string => num(ratio * 100, 1);
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
 
@@ -240,14 +252,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const imAccount = (job.imUsedNow ?? job.imUsedStart)?.[0]?.account;
   const imNow = imOf(job.imUsedNow ?? job.imUsedStart, imAccount);
   const imEnd = imOf(job.imUsedEnd, imAccount);
-  const stepLabel =
-    byStep(job) && leg
-      ? sk('stepRow', {
-          step: t('accounts.rebalanceRealize.closeRow', { part: sizeText(leg.qty), total: sizeText(leg.positionQty), base: leg.base, side: t(leg.side === 'LONG' ? 'common.long' : 'common.short') }),
-          i: num(index, 0),
-          n: num(count, 0),
-        })
-      : t('trade.twap.run.slice', { i: num(index, 0), n: num(count, 0) });
+  const stepLabel = (byStep(job) ? realizeStepText(job) : null) ?? t('trade.twap.run.slice', { i: num(index, 0), n: num(count, 0) });
   const factRows: RunProps['rows'] = delever
     ? [
         {

@@ -487,12 +487,13 @@ describe('RebalanceSection facts rows', () => {
 const verdictLine = (): string =>
   region().querySelector('.alert-blue span:not([aria-hidden]) span')?.textContent ?? '';
 
-const slowJob = (job: RebalanceJob, rounds: number): RebalanceJob => ({
+const slowJob = (job: RebalanceJob, rounds: number, startedAt = REBALANCE_NOW): RebalanceJob => ({
   ...job,
-  createdAt: REBALANCE_NOW,
+  createdAt: startedAt,
   stepIndex: 0,
   steps: Array.from({ length: rounds }, (_, i) => ({
     ...job.steps[0], round: i + 1, from: 'HYPERLIQUID' as const, to: 'CROSSEX' as const,
+    status: i === 0 ? ('running' as const) : ('pending' as const), startedAt: i === 0 ? startedAt : null, doneAt: null,
   })),
 });
 
@@ -528,10 +529,17 @@ describe('RebalanceSection run states', () => {
     expect(verdictLine()).toBe('Rebalance running, about 1 hour left.');
   });
 
-  it('a run past its usual time says longer than usual, never about 0s left', async () => {
+  it('a last round past its usual time says longer than usual, never about 0s left', async () => {
     const running = rebalanceViews.accountARunning;
-    await show({ ...running, job: { ...running.job, createdAt: REBALANCE_NOW - 3 * 3_600_000 } });
+    await show({ ...running, job: slowJob(running.job, 1, REBALANCE_NOW - 3 * 3_600_000) });
     expect(verdictLine()).toBe('Rebalance running, longer than usual.');
+  });
+
+  it('rounds that took longer than planned do not shorten the time left on the running and pending rounds', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = slowJob(running.job, 3, REBALANCE_NOW - 60_000);
+    await show({ ...running, job: { ...job, createdAt: REBALANCE_NOW - 3 * 3_600_000 } });
+    expect(verdictLine()).toBe('Rebalance running, about 19 minutes left.');
   });
 
   it('halted chip and button', async () => {

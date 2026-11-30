@@ -239,6 +239,25 @@
   "closeBoros": {
     "markCol": "Mark"
   },
+  "runStrip": {
+    "running": "{{what}}",
+    "pausing": "Pausing · {{what}}",
+    "paused": "Paused · {{what}}",
+    "restart": "Paused: app restarted · {{what}}",
+    "sleep": "Paused: Mac slept · {{what}}",
+    "refused": "Paused: {{venue}} refused the order · {{what}}",
+    "hedge": "Paused: {{venue}} refused the hedge · {{what}}",
+    "error": "Paused: error · {{what}}",
+    "capped": "Paused: rest not closed · {{what}}",
+    "boros": "Paused: Boros close refused · {{what}}",
+    "notHedged": "Paused: not hedged · {{what}}",
+    "margin": "Paused: not enough margin · {{what}}",
+    "move": "{{head}} · {{route}}",
+    "moveRound": "{{head}} · round {{round}} of {{rounds}} · {{route}}",
+    "realize": "Realize uPnL · {{step}}",
+    "delever": "Delever · {{what}} · {{i}} of {{n}}",
+    "deleverOne": "Delever · {{what}}"
+  },
   "twap": {
     "ownAccount": "This TWAP runs on this terminal's Gate account.",
     "area": {

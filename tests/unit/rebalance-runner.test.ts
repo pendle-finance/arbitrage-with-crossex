@@ -7768,6 +7768,25 @@ describe('Realize cost when the fix button finishes the reopen', () => {
     expect(job.priceCostUsd).toBeCloseTo(-100 * gap, 6);
     expect(job.totalCostUsd).toBeCloseTo(-100 * gap, 2);
   });
+
+  it('a close kept smaller in slice 1 is not matched against the slice 2 reopen', async () => {
+    const body = account({ hyperliquid: 100_000, availableMargin: 1e9 });
+    body.body.assets[0] = { ...body.body.assets[0], liability: '0' } as (typeof body.body.assets)[number];
+    const h = sliceRun(sliceVenue(filled, body), { exec: 'market', sliceUsd: 5_000, leg: { qty: 4, positionQty: 14 } });
+    const price = (index: number): ChildOutcome => (index === 2 ? { priceA: '3040' } : { priceA: '3040', priceB: '3040' });
+    const engine = childEngine(h, (req, index) => (index === 0 ? { ...hedgeRefused(req), priceA: '2900' } : index === 1 ? { ...hedgeRefused(req), priceA: '3000' } : price(index)));
+    await h.run();
+    expect(await applyFix(h.deps, h.jobs.read()!, 'unwind')).toMatchObject({ status: 'halted', paused: true, notHedgedQty: 0 });
+    h.jobs.write({ ...h.jobs.read()!, paused: false });
+    await h.resume();
+    const gap = Number(engine.requests[1].qty);
+    await applyFix(h.deps, h.jobs.read()!, 'limit');
+    expect(engine.requests[2]).toMatchObject({ a: { side: 'SELL' }, b: null, qty: String(gap) });
+    await h.resume();
+    const job = h.jobs.read()!;
+    expect(job.status).toBe('done');
+    expect(job.priceCostUsd).toBeCloseTo(-40 * gap, 6);
+  });
 });
 
 describe('realize margin Convert at slice 1', () => {
