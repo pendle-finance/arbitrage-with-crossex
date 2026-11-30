@@ -615,6 +615,7 @@ export interface RebalanceJob {
   imUsedStart?: ImUsedRow[] | null;
   totalCostUsd?: number | null;
   priceCostUsd?: number;
+  leftUsd?: number;
   haltKind?: JobHaltKind | null;
   sizeRefusal?: { slice: number; venue: string; limit: string; bound: 'min' | 'max'; wholeRest: boolean } | null;
   sleptFrom?: number | null;

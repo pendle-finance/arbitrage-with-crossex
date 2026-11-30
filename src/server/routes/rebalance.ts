@@ -1280,6 +1280,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           before: { buckets, perps: livePerps },
           routeImpactUsd: picked.priceImpactUsd,
           openGaps: gapsLeftBy(store.read(), livePerps),
+          idleSaleUsd: picked.idleSale?.usdc ?? 0,
         },
         now(),
       );
