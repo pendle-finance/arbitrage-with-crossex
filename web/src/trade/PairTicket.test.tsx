@@ -324,6 +324,9 @@ describe('PairTicket execution modes', () => {
     expect(screen.queryByPlaceholderText(/venue max/)).not.toBeInTheDocument();
     // Total initial margin the pair posts: 1000/10 + 1000/50 = $120.
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull(), { timeout: 4000 });
+    const margin = within(screen.getByRole('region', { name: 'After' })).getByText('Available margin').closest('.justify-between')!;
+    expect(margin.textContent).toMatch(/^Available margin\$4,200\.00→\$4,0\d\d\.\d\d$/);
+    expect(margin.querySelector('.text-guava')).toBeNull();
   });
 
   it('holding Execute pair in maker mode POSTs a touch-pegged maker deal (while tracking)', async () => {

@@ -67,9 +67,9 @@ import { legNotional } from '../../trade/previewBits';
 import { usePreviewDebounced } from '../../trade/usePreview';
 import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
-import { aprCost, AvailableMarginLines, BlockerList, borosFundShort, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
+import { aprCost, AvailableMarginLines, BlockerList, borosFundShort, borosMarginChanges, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
 import { pairFundVerdict } from '../../trade/pairFund';
-import { CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
+import { AvailableMarginRows, CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
 import { StepsFold } from '../RebalancePlanBits';
 import { StopBox } from '../RebalanceJobBits';
 import { ResultBox } from '../../components/ResultBox';
@@ -2590,6 +2590,11 @@ function RollReview({
         <div className="flex flex-col gap-1.5">
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={entrySim} legs={entryRows} liqWarn={() => suggestedTopUp === null || suggestedTopUp > 0} />
+          {canFund === true && (
+            <AvailableMarginRows
+              rows={[{ account: t('pairTicket.borosBits.crossAccount'), before: availableBefore, after: availableAfter, ...price }]}
+            />
+          )}
           {suggestedTopUp !== null && suggestedTopUp > fundGap && (
             <EstimateRow
               label={
@@ -2910,7 +2915,10 @@ function OpenOnlyReview({
           <RollFixedAprRow rate={fixedApr} />
           <AfterRates sim={simulation} legs={openRows} liqWarn={liqWarnOf(sim.data?.gate.funding)} />
           {simulation && sim.data?.gate.funding && (
-            <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
+            <>
+              {canFund === true && <AvailableMarginRows rows={borosMarginChanges(simulation, sim.data.gate.funding, nameOfAccount)} />}
+              <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
+            </>
           )}
         </div>
         {simulation && simulation.reasons.length > 0 && (

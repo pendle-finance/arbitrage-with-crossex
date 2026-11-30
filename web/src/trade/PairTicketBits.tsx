@@ -264,6 +264,49 @@ function FundShortRows({ short, many }: { short: FundShort; many: boolean }) {
   );
 }
 
+export type MarginChange = {
+  account: string;
+  before: number | null;
+  after: number | null;
+  coin: string | null;
+  usdPerCoin: number | null;
+};
+
+export function perpMarginChange(available: number | null, gateRequired: number | null): MarginChange | null {
+  if (available === null && gateRequired === null) return null;
+  return {
+    account: '',
+    before: available,
+    after: available !== null && gateRequired !== null ? available - gateRequired : null,
+    coin: null,
+    usdPerCoin: null,
+  };
+}
+
+export function AvailableMarginRows({ rows }: { rows: readonly MarginChange[] }) {
+  const { t } = useTranslation();
+  const label = t('pairTicket.borosBits.availableMargin');
+  return (
+    <>
+      {rows
+        .filter((r) => r.before !== null || r.after !== null)
+        .map((r) => (
+          <EstimateRow
+            key={r.account}
+            label={rows.length > 1 ? `${label} · ${r.account}` : label}
+            value={
+              <BeforeAfter
+                before={r.before === null ? '—' : r.coin !== null && r.after !== null ? sigGrouped(r.before) : fundAmountText(r.before, r)}
+                after={r.after === null ? '—' : fundAmountText(r.after, r)}
+                tone={r.after !== null && r.after < 0 ? 'font-semibold text-guava' : 'font-semibold'}
+              />
+            }
+          />
+        ))}
+    </>
+  );
+}
+
 export function CanFundCard({
   ok,
   short,
@@ -821,6 +864,7 @@ export function PairEstimate({
   legShort,
   legLeverage,
   canFund,
+  margin = null,
   twapOn = false,
   typedQty = null,
   tradeCost,
@@ -835,6 +879,7 @@ export function PairEstimate({
   legShort: PreviewResult | undefined;
   legLeverage?: { long: string | null; short: string | null };
   canFund?: ReactNode;
+  margin?: MarginChange | null;
   twapOn?: boolean;
   typedQty?: string | null;
 }) {
@@ -905,13 +950,16 @@ export function PairEstimate({
         )}
       </SummaryCard>
 
-      {previews && showQty && (
+      {previews && (showQty || margin) && (
         <SummaryCard title={t('accounts.moveCash.after')}>
-          <EstimateRow
-            label={t('pairTicket.bits.sharedQty')}
-            sub={rounded && binding ? t('pairTicket.bits.lotBound', { venue: binding.exchange, lot: binding.lot }) : undefined}
-            value={`${qtyGrouped(sharedQty)}${base ? ` ${base}` : ''}`}
-          />
+          {showQty && (
+            <EstimateRow
+              label={t('pairTicket.bits.sharedQty')}
+              sub={rounded && binding ? t('pairTicket.bits.lotBound', { venue: binding.exchange, lot: binding.lot }) : undefined}
+              value={`${qtyGrouped(sharedQty)}${base ? ` ${base}` : ''}`}
+            />
+          )}
+          {margin && <AvailableMarginRows rows={[margin]} />}
         </SummaryCard>
       )}
 
