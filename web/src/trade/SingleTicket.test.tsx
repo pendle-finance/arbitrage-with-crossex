@@ -309,9 +309,23 @@ describe('SingleTicket: the Estimate card', () => {
     expect(within(after).getByText('1.5 BTC')).toBeInTheDocument();
     expect(within(after).getByText('Leverage')).toBeInTheDocument();
     expect(within(after).queryByText('Margin')).toBeNull();
+    expect(within(after).queryByText('Available margin')).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Can it fund?' })).getByText('Margin')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
     expect(document.querySelector('[data-price-graph]')).toBeNull();
+  });
+
+  it('an order that can fund hides Can it fund? and shows available margin before → after in After', async () => {
+    server.use(...baseHandlers(), ...btcSymbolHandlers(), bookHandler(), echoPreviewHandler({ overrides: { fees, qty: '0.01', leverage: { requested: 10, max: 10 } } }));
+    renderWithClient(<SingleTicket />);
+    await pickBinanceBtc();
+    await userEvent.type(screen.getByPlaceholderText(/Size \(BTC\)/), '0.01');
+
+    const after = await screen.findByRole('region', { name: 'After' });
+    const margin = await within(after).findByText('Available margin', undefined, { timeout: 4000 });
+    expect(margin.closest('.justify-between')!.textContent).toBe('Available margin$4,200.00→$4,186.75');
+    expect(margin.closest('.justify-between')!.querySelector('.text-guava')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
   });
 
   it('market: the leg row has no maker chip and the trade cost is taker', async () => {

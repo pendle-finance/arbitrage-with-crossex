@@ -47,7 +47,7 @@ import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { legLetter, OpposingAcknowledgement, type SoloLeg } from './BorosPairBits';
 import { pairFundVerdict } from './pairFund';
-import { AffixedInput, CanFundCard, EstimateAge, LegHeader, ShareSlider, slipCostText, SlippageLine, SummaryCard } from './PairTicketBits';
+import { AffixedInput, AvailableMarginRows, CanFundCard, EstimateAge, LegHeader, ShareSlider, slipCostText, SlippageLine, SummaryCard } from './PairTicketBits';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SpreadIcon } from '../components/AssetIcon';
@@ -65,6 +65,7 @@ import { CoinCombobox, FieldLabel, PickChip } from './SymbolCombobox';
 import { SwapButton } from '../components/SwapButton';
 import {
   AvailableMarginLines,
+  borosMarginChanges,
   BlockerList,
   borosFundShort,
   blockerButtonReason,
@@ -1408,7 +1409,12 @@ export function BorosPairTicket({
           <SpreadReadout sim={simulation} singleLeg={activeLeg} />
           <div className="flex flex-col gap-1.5">
             <LiquidationLines sim={simulation} singleLeg={activeLeg} warn={liqWarn} />
-            {intent !== 'close' && gate?.funding && <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />}
+            {intent !== 'close' && gate?.funding && (
+              <>
+                {canFundOk === true && <AvailableMarginRows rows={borosMarginChanges(simulation, gate.funding, fundingName)} />}
+                <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />
+              </>
+            )}
           </div>
           {simulation.reasons.length ? (
             <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">

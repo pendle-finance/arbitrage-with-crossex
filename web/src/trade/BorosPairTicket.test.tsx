@@ -592,6 +592,7 @@ describe('BorosPairTicket', () => {
     const after = await screen.findByRole('region', { name: 'After' });
     await waitFor(() => expect(after).toHaveTextContent(/Suggested top-up amount\s*\+200/));
     expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
+    expect(after).toHaveTextContent(/Available margin\s*5,000\s*→\s*3,680 USDT/);
   });
 
   it('Can it fund? when short shows a red cross, the available margin now and the top-up with its account', async () => {
@@ -604,7 +605,9 @@ describe('BorosPairTicket', () => {
     expect(card).toHaveTextContent(/Available margin\s*1,000 USDT/);
     expect(card).not.toHaveTextContent('→');
     expect(within(card).getByRole('img', { name: /./ })).toHaveClass('text-guava');
-    expect(screen.getByRole('region', { name: 'After' })).toHaveTextContent(/Suggested top-up amount\s*\+500/);
+    const after = screen.getByRole('region', { name: 'After' });
+    expect(after).toHaveTextContent(/Suggested top-up amount\s*\+500/);
+    expect(within(after).queryByText('Available margin')).toBeNull();
   });
 
   it('blocks confirm behind the acknowledgement, and retracts it when the trade changes', async () => {

@@ -30,7 +30,7 @@ import { fmtDateShort, fmtDateUtc, fmtPct, fmtUsd, sigGrouped } from '../lib/fmt
 import { spreadName, type SpreadVenues } from '../lib/spread';
 import { SpreadName } from '../components/SpreadName';
 import { localizeServerText } from '../i18n/serverMessages';
-import { BeforeAfter, EstimateRow, type FundShort, VenueRows } from './PairTicketBits';
+import { BeforeAfter, EstimateRow, type FundShort, type MarginChange, VenueRows } from './PairTicketBits';
 
 /** Was this leg actually sent to the venue? A not-submitted sentinel is
  * all-zero with no failure (orders.ts `notSubmitted`); a REJECTED leg has
@@ -683,6 +683,20 @@ export function AvailableMarginLines({
       ))}
     </>
   );
+}
+
+export function borosMarginChanges(
+  sim: BorosPairSimulation,
+  funding: readonly BorosPairFunding[],
+  nameOf: (marketId: number | null) => string,
+): MarginChange[] {
+  return funding.map((f) => ({
+    account: nameOf(f.marketId),
+    before: f.availableBefore,
+    after: f.availableAfter,
+    coin: sim.collateral,
+    usdPerCoin: sim.collateralPriceUsd,
+  }));
 }
 
 export function borosFundShort(
