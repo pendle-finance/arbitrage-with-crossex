@@ -286,8 +286,6 @@ export function ClosePairForm({
         previews={previews}
         isError={preview.isError}
         error={preview.error}
-        estimating={preview.estimating}
-        dataUpdatedAt={preview.dataUpdatedAt}
         twapOn={twapOn}
         rows={costRows}
         coin={base}

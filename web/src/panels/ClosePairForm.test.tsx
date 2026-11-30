@@ -371,13 +371,14 @@ describe('ClosePairForm — Limit + hedge close', () => {
   }, 15_000);
 });
 
-describe('ClosePairForm: no After card, no Cost card frame, price PnL beside the total', () => {
-  it('shows the leg table and totals without a card, a Cost title or a Boros line', async () => {
+describe('ClosePairForm: no After card, an untitled card, price PnL beside the total', () => {
+  it('shows the leg table and totals in a card with no Cost title, no quote age and no Boros line', async () => {
     server.use(...baseHandlers(), previewSpy([]));
     renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
     const block = await screen.findByRole('region', { name: 'Cost' });
-    expect(block).not.toHaveClass('card');
+    expect(block).toHaveClass('card');
     expect(within(block).queryByText('Cost')).toBeNull();
+    expect(within(block).queryByText(/\d+s ago/)).toBeNull();
     expect(within(block).getByText('Total cost')).toBeInTheDocument();
     expect(screen.queryByText(/fixed rate · not hedged/)).toBeNull();
     expect(screen.queryByRole('region', { name: 'After' })).toBeNull();

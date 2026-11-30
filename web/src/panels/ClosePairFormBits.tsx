@@ -6,7 +6,7 @@ import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
 import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, stripZeros } from '../lib/ticks';
-import { EstimateAge, EstimateRow, LegTable, PnlRow } from '../trade/PairTicketBits';
+import { EstimateRow, LegTable, PnlRow } from '../trade/PairTicketBits';
 import { PreviewFallback } from '../trade/previewBits';
 import { FieldLabel } from '../trade/SymbolCombobox';
 import { fmtTradeCost } from '../trade/TicketEstimateBits';
@@ -116,8 +116,6 @@ export function ClosePairCost({
   previews,
   isError,
   error,
-  estimating,
-  dataUpdatedAt,
   twapOn,
   rows,
   coin,
@@ -128,8 +126,6 @@ export function ClosePairCost({
   previews: PreviewResult[] | undefined;
   isError: boolean;
   error: unknown;
-  estimating: boolean;
-  dataUpdatedAt: number;
   twapOn: boolean;
   rows: CloseCostRow[];
   coin: string;
@@ -139,11 +135,8 @@ export function ClosePairCost({
 }) {
   const { t } = useTranslation();
   return (
-    <section aria-label={t('accounts.moveCash.cost')} className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="num text-[11px] text-ink-400">{twapOn ? t('trade.twap.area.wholeRun') : null}</span>
-        <EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />
-      </div>
+    <section aria-label={t('accounts.moveCash.cost')} className="card flex flex-col gap-2 px-3.5 py-3">
+      {twapOn && <span className="num text-[11px] text-ink-400">{t('trade.twap.area.wholeRun')}</span>}
       <LegTable
         rows={rows.map((r) => ({
           side: r.side,
