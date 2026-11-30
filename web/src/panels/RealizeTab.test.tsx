@@ -93,6 +93,18 @@ describe('RealizeTab TWAP', () => {
     expect(sent[0]!.realizeShown).toEqual(owner.realize!.clearDebt!.legs.map((leg) => ({ symbol: leg.symbol, at: leg.margin?.at ?? null, firstQty: leg.margin?.firstQty ?? null })));
   });
 
+  it('with TWAP off, a Limit realize sends the 5 min taker time the settings show', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const { sent } = render(owner, () => twapOf([owner.realize!.clearDebt!.legs[0]!], [12], 41.5));
+    expect(await screen.findByText(/Taker 5m/)).toBeInTheDocument();
+    const hold = await screen.findByRole('button', { name: /^Hold to realize/ });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.twap).toBeUndefined();
+    expect(sent[0]!.maker).toEqual({ takerAfterSec: 300, repegBehindBp: 5 });
+  });
+
   it('the plan is asked again with the order setting and no taker-after until the trader picks one, and again when the trader picks Market', async () => {
     const owner = rebalanceViews.ownerAccount;
     const { asked } = render(owner, () => twapOf([owner.realize!.clearDebt!.legs[0]!], [12], 41.5));

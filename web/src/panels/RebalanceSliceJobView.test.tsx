@@ -79,6 +79,18 @@ describe('SliceJobView, one order', () => {
   });
 });
 
+describe('SliceJobView, the running icon', () => {
+  it('spins beside the heading while the job runs', () => {
+    show(rebalanceViews.ownerRealizeRunning);
+    expect(screen.getByRole('status', { name: 'Running' }).getAttribute('class')).toContain('animate-spin');
+  });
+
+  it('is gone once the job is paused', () => {
+    show(rebalanceViews.ownerRealizeRunning, { status: 'halted', paused: true });
+    expect(screen.queryByRole('status', { name: 'Running' })).toBeNull();
+  });
+});
+
 describe('SliceJobView, a done Delever', () => {
   it('shows one Hedged pair row when the perps and Boros end at the same size', () => {
     const job = show(rebalanceViews.deleverDone);

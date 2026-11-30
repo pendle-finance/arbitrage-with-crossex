@@ -4,7 +4,6 @@ import { usePositions, useRebalanceCommand, useRebalanceFix } from '../api/queri
 import type { ImUsedRow, RebalanceFixAction, RebalanceJob } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { ResultBox } from '../components/ResultBox';
-import { Spinner } from '../components/Spinner';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtAbout, fmtUsd, num, prettyVenue, WALLET_SHORT } from '../lib/fmt';
@@ -271,6 +270,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   if (running) {
     return show({
+      busy: !missed,
       firstLine: (
         <>
           {progress}
@@ -282,10 +282,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       acts: missed ? (
         fixHolds(false)
       ) : job.pauseRequested ? (
-        <p className="num flex items-center gap-2 text-xs text-ink-300">
-          <Spinner className="h-3 w-3" />
-          {sk('pausing', { i: num(index, 0), n: num(count, 0) })}
-        </p>
+        <p className="num text-xs text-ink-300">{sk('pausing', { i: num(index, 0), n: num(count, 0) })}</p>
       ) : count > 1 ? (
         <>
           <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => pause.mutate(job.id)}>

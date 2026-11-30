@@ -6,6 +6,7 @@ import { fmtAbout, fmtAge, fmtUsd, num } from '../lib/fmt';
 import { ProgressBar } from './RebalanceBits';
 import { DUST, Facts, receivingHeld, roundCountOf, roundOf, ROUTE_LABEL, SpotLines } from './RebalanceHovers';
 import { ResultBox } from '../components/ResultBox';
+import { RunningIcon } from '../components/Spinner';
 import { abandonNote, Actions, haltLine, StopBox, stopTitle, type JobViewProps } from './RebalanceJobBits';
 import { landedOf } from './rebalanceJobSteps';
 import { StepsFold, stepsHoverOf } from './RebalancePlanBits';
@@ -69,7 +70,10 @@ export function MoveJobView(props: JobViewProps) {
     const left = Math.max(0, total - elapsed / 1000);
     return (
       <>
-        {header}
+        <div className="flex items-start gap-2">
+          {header}
+          <RunningIcon />
+        </div>
         <p className="num text-xs text-ink-400">{t('accounts.moveCash.started', { age: fmtAge(elapsed) })}</p>
         <Facts
           items={[

@@ -253,7 +253,7 @@ export function dealRunProps(
     }));
   const progress =
     total > 0 ? ({ ratio: aFilled / total, tone: done ? 'done' : pair.mode === 'HALTED' ? 'stopped' : 'running' } as const) : null;
-  const base = { title, chip, progress, orders: runOrders, lines };
+  const base = { title, chip, progress, busy: !done && pair.mode !== 'HALTED', orders: runOrders, lines };
 
   if (done) {
     const usd = usdOf(aFilled);
