@@ -37,6 +37,7 @@ import {
   POOLS,
   realizeTabEstimateOf,
   realizeTabOf,
+  type TwapSearch,
   REPAY_GOAL,
   SPOT_PAIR,
   SPOT_SYMBOL,
@@ -675,6 +676,14 @@ export function rebalanceRoutes(deps: AppDeps) {
         ),
       );
 
+    const twapMemo: TwapSearch['memo'] = new Map();
+    let twapMemoUser: string | null = null;
+    const twapSearchNow = (userId: string | null): TwapSearch => {
+      if (userId !== twapMemoUser) twapMemo.clear();
+      twapMemoUser = userId;
+      return { memo: twapMemo, frozen: moneyLockNow(deps) !== null };
+    };
+
     const loadView = async (fresh: boolean, custom: Goal | null, realizeUsd: number | null = null, realizePool?: Pool, twap?: TwapInput | null, close: CloseTime = {}) => {
       const account = await readAccount(fresh);
       const userId = account.value.userId ? String(account.value.userId) : null;
@@ -728,8 +737,9 @@ export function rebalanceRoutes(deps: AppDeps) {
         custom: custom ? planFor(buckets, account.value, inputs, custom) : null,
       };
       const closeInputs = { ...inputs, realizeExec: close.exec, realizeTakerAfterSec: close.takerAfterSec };
-      const realize = realizeTabOf(buckets, account.value, twap?.slices === undefined ? closeInputs : { ...closeInputs, twapSlices: twap.slices, twapSliceSec: twapSliceSecOf(twap) }, realizeUsd, realizePool);
-      const fullPlan = fullPlanOf(buckets, account.value, inputs);
+      const search = twapSearchNow(userId);
+      const realize = realizeTabOf(buckets, account.value, twap?.slices === undefined ? closeInputs : { ...closeInputs, twapSlices: twap.slices, twapSliceSec: twapSliceSecOf(twap) }, realizeUsd, realizePool, search);
+      const fullPlan = fullPlanOf(buckets, account.value, inputs, search);
       const imUsed = imUsedOf(account.value);
       const stale = [account, positions, rates, paid, coins, rules, fees, tickers].some((r) => r.stale);
       return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };
