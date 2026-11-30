@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fmtUsd } from '../lib/fmt';
-import { BeforeAfter, CanFundCard, fundAmountText, LegTable, PnlRow, SlippageCostHead, VenueRows } from './PairTicketBits';
+import { AvailableMarginRows, BeforeAfter, CanFundCard, fundAmountText, LegTable, perpMarginChange, PnlRow, SlippageCostHead, VenueRows } from './PairTicketBits';
 
 const rowOf = (label: string) => screen.getByText(label).closest('.justify-between')!;
 
@@ -132,5 +132,53 @@ describe('LegTable', () => {
   it('has no Leverage column otherwise', () => {
     render(<LegTable rows={[{ side: 'LONG', p: undefined, venue: 'GATE' }]} />);
     expect(screen.queryByRole('columnheader', { name: 'Leverage' })).toBeNull();
+  });
+});
+
+describe('AvailableMarginRows', () => {
+  const eth = { account: 'Cross', coin: 'ETH', usdPerCoin: 3000 };
+
+  it.each([
+    ['$50', 0.02, 0.01, /^Available margin0\.02→0\.01 ETH ≈ \$30\.00$/],
+    ['$6M', 2000, 1000, /^Available margin2,000→1,000 ETH ≈ \$3,000,000$/],
+  ] as const)('at %s scale shows before → after on one row with the dollar value once', (_scale, before, after, text) => {
+    render(<AvailableMarginRows rows={[{ ...eth, before, after }]} />);
+    const row = rowOf('Available margin');
+    expect(row.textContent).toMatch(text);
+    expect(row.querySelector('.text-guava')).toBeNull();
+  });
+
+  it('an after below zero shows in the loss colour', () => {
+    render(<AvailableMarginRows rows={[{ ...eth, before: 4.2, after: -0.5 }]} />);
+    const row = rowOf('Available margin');
+    expect(row.textContent).toMatch(/4\.2→-0\.5 ETH/);
+    expect(row.querySelector('.text-guava')!.textContent).toMatch(/-0\.5 ETH/);
+  });
+
+  it('shows the known side and a dash for the unknown one, and no row when neither is known', () => {
+    render(
+      <AvailableMarginRows
+        rows={[
+          { ...eth, account: 'Cross', before: 4.2, after: null },
+          { ...eth, account: 'Market 7', before: null, after: 3.99 },
+          { ...eth, account: 'Market 9', before: null, after: null },
+        ]}
+      />,
+    );
+    expect(rowOf('Available margin · Cross').textContent).toBe('Available margin · Cross4.2 ETH ≈ $12,600→—');
+    expect(rowOf('Available margin · Market 7').textContent).toBe('Available margin · Market 7—→3.99 ETH ≈ $11,970');
+    expect(screen.queryByText('Available margin · Market 9')).toBeNull();
+  });
+
+  it('a perp row is in dollars: available less the Gate margin the order needs', () => {
+    render(<AvailableMarginRows rows={[perpMarginChange(1030, 1070)!]} />);
+    const row = rowOf('Available margin');
+    expect(row.textContent).toBe('Available margin$1,030.00→-$40.00');
+    expect(row.querySelector('.text-guava')).not.toBeNull();
+  });
+
+  it('a perp row with no account figure and no quote is no row', () => {
+    expect(perpMarginChange(null, null)).toBeNull();
+    expect(perpMarginChange(500, null)).toMatchObject({ before: 500, after: null });
   });
 });

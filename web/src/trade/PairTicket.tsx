@@ -16,7 +16,7 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, pairModeFees } from './previewBits';
-import { AffixedInput, PairEstimate, PairVenues, PerpCanFundCard, perpFundVerdict, type ExecMode, storedExecMode } from './PairTicketBits';
+import { AffixedInput, PairEstimate, PairVenues, PerpCanFundCard, perpFundVerdict, perpMarginChange, type ExecMode, storedExecMode } from './PairTicketBits';
 import { WALLET_LABEL } from '../panels/rebalanceCopy';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
@@ -544,6 +544,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
               account={WALLET_LABEL['USDT/CROSSEX']}
             />
           }
+          margin={canFundOk === true && margin ? perpMarginChange(availableMargin, margin.gateRequired) : null}
           twapOn={twapOn}
           typedQty={sizeUnit === 'base' ? notionalStr : null}
           tradeCost={modeCost[mode]}

@@ -967,6 +967,7 @@ describe('RollOverModal — the review page', () => {
     expect(rowText('Available margin')).toMatch(/0\.0525 ETH/);
     expect(rowText('Top up')).toMatch(/0\.029 ETH ≈ \$72\.50 · Cross\b/);
     expect(fund.textContent).not.toMatch(/→/);
+    expect(within(within(dialog).getByRole('region', { name: 'After' })).queryByText('Available margin')).toBeNull();
     expect(within(dialog).queryByText('Simulation failed')).not.toBeInTheDocument();
   });
 
@@ -980,6 +981,9 @@ describe('RollOverModal — the review page', () => {
     const suggested = await within(after).findByText('Suggested top-up amount', undefined, { timeout: 4_000 });
     expect((suggested.closest('.justify-between') as HTMLElement).textContent).toMatch(/\+2\.5 ETH ≈ \$6,250/);
     expect(within(dialog).queryByRole('region', { name: 'Can it fund?' })).toBeNull();
+    const margin = (within(after).getByText('Available margin').closest('.justify-between') as HTMLElement);
+    expect(margin.textContent).toBe('Available margin895→900 ETH ≈ $2,250,000');
+    expect(within(margin).queryByText(/900 ETH/)).not.toHaveClass('text-guava');
     expect(within(dialog).queryByText('Margin required')).toBeNull();
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
   });
@@ -1272,6 +1276,7 @@ describe('RollOverModal — open only (keep old legs)', () => {
       expect((top.closest('.justify-between') as HTMLElement).textContent).toMatch(topUp);
       expect(within(fund).getByLabelText('Not enough margin')).toHaveClass('text-guava');
       expect(within(dialog).queryByText('Suggested top-up amount') !== null).toBe(1 > -after);
+      expect(within(within(dialog).getByRole('region', { name: 'After' })).queryByText('Available margin')).toBeNull();
     });
   }
 
@@ -1281,6 +1286,7 @@ describe('RollOverModal — open only (keep old legs)', () => {
     const suggested = await within(after).findByText('Suggested top-up amount', undefined, { timeout: 4_000 });
     expect((suggested.closest('.justify-between') as HTMLElement).textContent).toMatch(/\+2\.5 ETH/);
     expect(within(dialog).queryByRole('region', { name: 'Can it fund?' })).toBeNull();
+    expect((within(after).getByText('Available margin').closest('.justify-between') as HTMLElement).textContent).toMatch(/^Available margin900→895 ETH ≈ \$/);
   });
 
   it('offers no Retry after a partial fill — the same ids would only replay it', async () => {

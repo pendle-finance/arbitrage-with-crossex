@@ -17,7 +17,7 @@ import { formatRestPrice } from '../lib/ticks';
 import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
-import { AffixedInput, EstimateAge, EstimateRow, LegTable, LeverageValue, PerpCanFundCard, perpFundVerdict, SummaryCard, VenueSelect } from './PairTicketBits';
+import { AffixedInput, AvailableMarginRows, EstimateAge, EstimateRow, LegTable, LeverageValue, PerpCanFundCard, perpFundVerdict, perpMarginChange, SummaryCard, VenueSelect } from './PairTicketBits';
 import { WALLET_LABEL } from '../panels/rebalanceCopy';
 import {
   estimateMargin,
@@ -188,6 +188,10 @@ export function SingleTicket() {
   const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
   const canFundOk = perpFundVerdict(margin, available, quoteSettled);
   const canFundShown = !(type === 'LIMIT' && reduceOnly) && !p?.reduceOnly;
+  const marginChange =
+    canFundShown && canFundOk === true && margin
+      ? perpMarginChange(available, margin.gateRequired)
+      : null;
 
   const resetCoin = () => {
     setUnitPinned(false);
@@ -389,6 +393,7 @@ export function SingleTicket() {
                 label={t('trade.single.leverage')}
                 value={<LeverageValue text={levMax > 0 ? `${levMax}x` : symbol ? t('common.loading') : null} />}
               />
+              {marginChange && <AvailableMarginRows rows={[marginChange]} />}
             </SummaryCard>
           )}
           {p && canFundShown && (
