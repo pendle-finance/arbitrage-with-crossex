@@ -283,6 +283,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   Stopped chip and a stopped note, also when the stop came before the first slice.
 - **Tabbed panels have no close X:** the order ticket (CrossEx perps, Boros rates) and Rebalance
   (Move cash, Realize uPnL, Delever). Escape or a click outside closes them.
+- **Close perps keeps its card but drops the "Cost" title and the quote age,** and drops the
+  "Boros N fixed rate · not hedged" row.
+- **Code clean-up with no change in behaviour:** shared helpers replace copied code across
+  Rebalance, the tickets and the asset cards (about 1,750 fewer lines).
 - **Funding Bundles History:** closed and matured legs move to one folded History list; the
   venue rows show only live legs and say how much of their total is in History.
 - **TWAP's price impact sits on the TWAP switch line,** with TWAP on or off.
