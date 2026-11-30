@@ -29,7 +29,7 @@ import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
-import { EstimateAge, EstimateRow, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from './PairTicketBits';
+import { EstimateAge, EstimateRow, SlippageLine, SummaryCard, VenueName, VenueRows } from './PairTicketBits';
 import { TotalCostRow, TradeFeeRow } from './BorosPairBits';
 import { CloseSizePresets } from '../panels/ClosePairFormBits';
 import {
@@ -506,7 +506,6 @@ export function CloseBorosForm({
     return sum;
   };
   const estSlipCost = simulation ? slipCost((f) => f.q?.estSlippageApr ?? null) : null;
-  const maxSlipCost = slipInvalid ? null : slipCost(() => slipPct / 100);
   const atMax = closesAll;
   const legShared = (l: CloseLeg): boolean => {
     const open = Math.abs(rowOf(l.marketId)?.currentSize ?? 0);
@@ -695,10 +694,7 @@ export function CloseBorosForm({
         <SlippageLine
           unit="apr"
           est={estSlippageApr}
-          cost={slipCostText(
-            estSlipCost === null ? null : inUsd ? fmtUsd(estSlipCost * (px as number), Math.abs(estSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(estSlipCost, unit0),
-            slipInvalid || maxSlipCost === null ? null : inUsd ? fmtUsd(maxSlipCost * (px as number), Math.abs(maxSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(maxSlipCost, unit0),
-          )}
+          cost={estSlipCost === null ? null : inUsd ? fmtUsd(estSlipCost * (px as number), Math.abs(estSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(estSlipCost, unit0)}
           max={slipInvalid ? null : slipPct / 100}
           open={slipOpen}
           onToggle={() => setSlipOpen((v) => !v)}

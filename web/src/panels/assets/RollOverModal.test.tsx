@@ -1041,8 +1041,10 @@ describe('RollOverModal — the review page', () => {
     expect(steps.map((li) => li.textContent?.match(/^\d(Exit|Roll into)/)?.[0])).toEqual(['1Exit', '2Roll into']);
     const cost = within(dialog).getByRole('region', { name: 'Cost' });
     for (const label of ['Exit slippage', 'Roll slippage']) {
-      const line = (await within(cost).findByText(new RegExp(`^${label} \\(Est \\d[\\d.,]*%, Max \\d[\\d.,]*% APR( \\(\\$[\\d,.]+\\))?\\)$`))).closest('.justify-between') as HTMLElement;
-      expect(within(line).getByTitle('Change max slippage').textContent).toMatch(/^\$[\d,.]+( · max \$[\d,.]+)?$/);
+      const head = new RegExp(`^${label} \\(Est \\d[\\d.,]*%, Max \\d[\\d.,]*% APR\\)$`);
+      const line = (await within(cost).findByText((_, el) => el?.tagName === 'SPAN' && head.test(el.textContent ?? ''))).closest('.justify-between') as HTMLElement;
+      expect(within(line).getByTitle('Change max slippage').textContent).toMatch(/^Max \d[\d.,]*%$/);
+      expect(line.lastElementChild?.textContent).toMatch(/^\$[\d,.]+$/);
     }
     expect(within(cost).getByText('Total cost')).toBeInTheDocument();
   });
