@@ -3,8 +3,7 @@
  * the shared row/affix primitives the single ticket reuses. Pure/prop-driven —
  * PairTicket owns all state and the preview query. */
 import { useMemo, type ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
-import { t as tr } from '../i18n';
+import { Trans, useTranslation } from 'react-i18next';
 import type { BorosLegDirection, PreviewResult, SymbolRule } from '../api/types';
 import { Chip } from '../components/Chip';
 import { HoverCard } from '../components/HoverCard';
@@ -496,13 +495,6 @@ export function LegCard({
   );
 }
 
-/**
- * The estimate card's slippage line: "Name (Est X, Max Y)" on the left and the
- * dollar cost as a button that reveals the tolerance editor.
- */
-export const slipCostText = (est: string | null, max: string | null): string | null =>
-  est === null ? null : max === null ? est : tr('pairTicket.bits.costWithMax', { est, max });
-
 export type SlipPct = number | string | null;
 
 const slipPctText = (v: SlipPct, dp: number): string => (v === null ? '—' : typeof v === 'number' ? fmtPctTrim(v, dp) : v);
@@ -527,19 +519,20 @@ export function SlippageCostHead({
   const { t } = useTranslation();
   const dp = unit === 'apr' ? 2 : 3;
   const values = { name, est: slipPctText(est, dp), max: slipPctText(max, 3) };
+  const maxButton = (
+    <button
+      type="button"
+      className="text-link underline decoration-link/40 underline-offset-2 hover:text-ink-50"
+      title={title ?? t('pairTicket.bits.changeTolerance')}
+      onClick={onToggle}
+    />
+  );
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-[12px] text-ink-200">
-        {unit === 'apr' ? t('pairTicket.bits.slipHeadApr', values) : t('pairTicket.bits.slipHead', values)}
+        <Trans i18nKey={unit === 'apr' ? 'pairTicket.bits.slipHeadApr' : 'pairTicket.bits.slipHead'} values={values} components={{ m: maxButton }} />
       </span>
-      <button
-        type="button"
-        className="num text-[12px] text-link underline decoration-link/40 underline-offset-2 hover:text-ink-50"
-        title={title ?? t('pairTicket.bits.changeTolerance')}
-        onClick={onToggle}
-      >
-        {cost ?? '—'}
-      </button>
+      <span className="num text-[12px] text-ink-50">{cost ?? '—'}</span>
     </div>
   );
 }

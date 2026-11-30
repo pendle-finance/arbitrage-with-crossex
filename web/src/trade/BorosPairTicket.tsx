@@ -47,7 +47,7 @@ import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { legLetter, OpposingAcknowledgement, type SoloLeg } from './BorosPairBits';
 import { pairFundVerdict } from './pairFund';
-import { AffixedInput, AvailableMarginRows, CanFundCard, EstimateAge, LegHeader, ShareSlider, slipCostText, SlippageLine, SummaryCard } from './PairTicketBits';
+import { AffixedInput, AvailableMarginRows, CanFundCard, EstimateAge, LegHeader, ShareSlider, SlippageLine, SummaryCard } from './PairTicketBits';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SpreadIcon } from '../components/AssetIcon';
@@ -865,21 +865,10 @@ export function BorosPairTicket({
     // slippage, not a negative one.
     return lone.estSlippageApr == null ? null : Math.max(0, lone.estSlippageApr);
   })();
-  const slip = ((): { est: number | null; max: number } | null => {
-    if (!simulation) return null;
-    const sizeOf = (i: number): number => Math.abs(simulation.legs[i]?.sizing.deltaSize ?? 0);
-    const est =
-      estSlippageApr === null
-        ? null
-        : aprCost(simulation, [{ apr: estSlippageApr, size: loneLeg === null ? simulation.hedgedSize : sizeOf(loneLeg) }]);
-    const max = aprCost(
-      simulation,
-      simulation.legs
-        .map((_, i) => ({ apr: i === 0 ? aprA : aprB, size: sizeOf(i), traded: loneLeg === null || i === loneLeg }))
-        .filter((part) => part.traded),
-    );
-    return { est, max };
-  })();
+  const slipEst =
+    simulation && estSlippageApr !== null
+      ? aprCost(simulation, [{ apr: estSlippageApr, size: loneLeg === null ? simulation.hedgedSize : Math.abs(simulation.legs[loneLeg]?.sizing.deltaSize ?? 0) }])
+      : null;
   const gate = sim.data?.gate ?? null;
   const liqWarn = liqWarnOf(gate?.funding);
   const fundingName = (marketId: number | null): string =>
@@ -1363,7 +1352,7 @@ export function BorosPairTicket({
               unit="apr"
               est={estSlippageApr}
               max={loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB}
-              cost={slipCostText(amountText(simulation, slip?.est ?? null), slip?.max != null ? amountText(simulation, slip.max) : null)}
+              cost={amountText(simulation, slipEst)}
               title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
               open={slipOpen}
               onToggle={() => setSlipOpen((v) => !v)}
@@ -1398,9 +1387,9 @@ export function BorosPairTicket({
               )}
             </SlippageLine>
             <TradeFeeRow sim={simulation} singleLeg={activeLeg} />
-            {slip && (
+            {simulation && (
               <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-                <TotalCostRow sim={simulation} slippage={slip.est} />
+                <TotalCostRow sim={simulation} slippage={slipEst} />
               </div>
             )}
         </SummaryCard>

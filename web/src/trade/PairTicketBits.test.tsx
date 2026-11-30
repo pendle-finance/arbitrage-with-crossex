@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fmtUsd } from '../lib/fmt';
 import { AvailableMarginRows, BeforeAfter, CanFundCard, fundAmountText, LegTable, perpMarginChange, PnlRow, SlippageCostHead, VenueRows } from './PairTicketBits';
@@ -6,19 +6,30 @@ import { AvailableMarginRows, BeforeAfter, CanFundCard, fundAmountText, LegTable
 const rowOf = (label: string) => screen.getByText(label).closest('.justify-between')!;
 
 describe('SlippageCostHead', () => {
+  const head = () => screen.getByRole('button', { name: /^Max / }).closest('span')!;
+
   it('Boros rate slippage trims the percent and says APR once, at the end', () => {
     render(<SlippageCostHead name="Roll slippage" est={0.0012} max={0.01} unit="apr" cost="$3" onToggle={vi.fn()} />);
-    expect(screen.getByText('Roll slippage (Est 0.12%, Max 1% APR)')).toBeInTheDocument();
+    expect(head().textContent).toBe('Roll slippage (Est 0.12%, Max 1% APR)');
   });
 
   it('perp price slippage has no APR and keeps three decimals', () => {
     render(<SlippageCostHead name="Slippage" est={0.00012} max={0.005} cost={null} onToggle={vi.fn()} />);
-    expect(screen.getByText('Slippage (Est 0.012%, Max 0.5%)')).toBeInTheDocument();
+    expect(head().textContent).toBe('Slippage (Est 0.012%, Max 0.5%)');
   });
 
   it('keeps a preformatted string and shows — while the estimate is unknown', () => {
     render(<SlippageCostHead name="Slippage" est={null} max="0.4%" cost={null} onToggle={vi.fn()} />);
-    expect(screen.getByText('Slippage (Est —, Max 0.4%)')).toBeInTheDocument();
+    expect(head().textContent).toBe('Slippage (Est —, Max 0.4%)');
+  });
+
+  it('Max opens the editor; the right side is the estimate in dollars and is not a button', () => {
+    const onToggle = vi.fn();
+    render(<SlippageCostHead name="Roll slippage" est={0.0012} max={0.01} unit="apr" cost="$0.71" onToggle={onToggle} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Max 1%' }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('$0.71').tagName).toBe('SPAN');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
   });
 });
 

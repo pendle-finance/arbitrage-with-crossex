@@ -69,7 +69,7 @@ import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
 import { aprCost, AvailableMarginLines, BlockerList, borosFundShort, borosMarginChanges, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, SpreadReadout, SuggestedTopUpLines, usdOf as simUsdOf } from '../../trade/BorosPairBits';
 import { pairFundVerdict } from '../../trade/pairFund';
-import { AvailableMarginRows, CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, slipCostText, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
+import { AvailableMarginRows, CanFundCard, EstimateAge, EstimateRow, fundAmountText, type FundShort, SlippageLine, SummaryCard, VenueName, VenueRows } from '../../trade/PairTicketBits';
 import { StepsFold } from '../RebalancePlanBits';
 import { StopBox } from '../RebalanceJobBits';
 import { ResultBox } from '../../components/ResultBox';
@@ -1536,18 +1536,16 @@ function RollProbe({
 interface BatchCost {
   feeUsd: number | null;
   estSlipUsd: number | null;
-  maxSlipUsd: number | null;
   totalUsd: number | null;
 }
 
-function batchCost(sim: BorosPairSimulation | null | undefined, toleranceApr: number): BatchCost {
-  if (!sim) return { feeUsd: null, estSlipUsd: null, maxSlipUsd: null, totalUsd: null };
+function batchCost(sim: BorosPairSimulation | null | undefined): BatchCost {
+  if (!sim) return { feeUsd: null, estSlipUsd: null, totalUsd: null };
   const sizes = sim.legs.map((l) => Math.abs(l.sizing.deltaSize));
   const traded = sizes.length > 0 ? Math.max(...sizes) : 0;
   const feeUsd = simUsdOf(sim, sim.costToCrossSize);
   const estSlipUsd = sim.slippageApr == null ? null : simUsdOf(sim, aprCost(sim, [{ apr: sim.slippageApr, size: traded }]));
-  const maxSlipUsd = simUsdOf(sim, aprCost(sim, sizes.map((size) => ({ apr: toleranceApr, size }))));
-  return { feeUsd, estSlipUsd, maxSlipUsd, totalUsd: feeUsd !== null && estSlipUsd !== null ? feeUsd + estSlipUsd : null };
+  return { feeUsd, estSlipUsd, totalUsd: feeUsd !== null && estSlipUsd !== null ? feeUsd + estSlipUsd : null };
 }
 
 const sumUsd = (parts: Array<number | null>): number | null =>
@@ -1698,7 +1696,7 @@ function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string
           </span>
         ),
         sub: null,
-        right: usdOrDash(batchCost(b.sim, b.slip.apr).totalUsd),
+        right: usdOrDash(batchCost(b.sim).totalUsd),
         state: busy ? 'running' : 'pending',
         progress: null,
       }))}
@@ -1707,7 +1705,7 @@ function RollSteps({ batches, coin, busy }: { batches: RollBatch[]; coin: string
 }
 
 function RollCostCard({ batches, age }: { batches: RollBatch[]; age: ReactNode }) {
-  const costs = batches.map((b) => batchCost(b.sim, b.slip.apr));
+  const costs = batches.map((b) => batchCost(b.sim));
   return (
     <SummaryCard title={t('accounts.moveCash.cost')} aside={age}>
       {batches.map((b, i) => {
@@ -1718,10 +1716,7 @@ function RollCostCard({ batches, age }: { batches: RollBatch[]; age: ReactNode }
             <SlippageLine
               label={b.slipLabel}
               est={b.sim?.slippageApr ?? null}
-              cost={slipCostText(
-                cost.estSlipUsd === null ? null : slipUsd(cost.estSlipUsd),
-                cost.maxSlipUsd === null ? null : slipUsd(cost.maxSlipUsd),
-              )}
+              cost={cost.estSlipUsd === null ? null : slipUsd(cost.estSlipUsd)}
               max={b.slip.apr * Math.max(1, b.legs.length)}
               unit="apr"
               open={b.slip.open}
@@ -3046,8 +3041,8 @@ function RollOption({
   const exitSim = exit.data?.simulation;
   const { netRate, netByMaturityUsd } = rollFigures({ entrySim, exitSim, size, perpImUsd, maturity: target.maturity, heldLegs: yuLegs, nowSec, keepOld: openOnly, rates });
   const costUsd = openOnly
-    ? batchCost(entrySim, entrySlippageApr).totalUsd
-    : sumUsd([batchCost(exitSim, exitSlippageApr).totalUsd, batchCost(entrySim, entrySlippageApr).totalUsd]);
+    ? batchCost(entrySim).totalUsd
+    : sumUsd([batchCost(exitSim).totalUsd, batchCost(entrySim).totalUsd]);
 
   const pending = exit.isPending || entry.isPending;
   /**
