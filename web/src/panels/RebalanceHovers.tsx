@@ -219,6 +219,8 @@ function perHourText(usd: number): string {
   return fmtUsd(usd, usd < 1 ? 4 : 2);
 }
 
+export const perDayText = (usd: number): string => INTEREST_PER_DAY(usd >= 0.01 ? fmtUsd(usd) : perHourText(usd));
+
 const walletPerHour = (b: RebalanceBucket) =>
   isRateUnknown(b) ? rateUnknown() : INTEREST_PER_HOUR(perHourText(b.interestPerDayUsd / 24));
 
@@ -226,7 +228,7 @@ const interestRows = (wallets: RebalanceBucket[]): FactRow[] =>
   wallets.map((b) => ({
     name: WALLET_SHORT[keyOf(b)],
     value: walletPerHour(b),
-    sub: isRateUnknown(b) || b.interestPerDayUsd <= 0 ? undefined : INTEREST_PER_DAY(b.interestPerDayUsd >= 0.01 ? fmtUsd(b.interestPerDayUsd) : perHourText(b.interestPerDayUsd)),
+    sub: isRateUnknown(b) || b.interestPerDayUsd <= 0 ? undefined : perDayText(b.interestPerDayUsd),
   }));
 
 const walletRows = (wallets: RebalanceBucket[], valueOf: (b: RebalanceBucket) => string): FactRow[] =>
