@@ -492,6 +492,7 @@ export interface TwapSpan {
 
 export interface TwapDefault {
   on: boolean;
+  onBy?: Record<'maker' | 'market', boolean>;
   maker: TwapSpan;
   market: TwapSpan;
 }

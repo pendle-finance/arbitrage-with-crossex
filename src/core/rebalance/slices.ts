@@ -53,13 +53,16 @@ export interface TwapSpan {
   intervalSec: number;
 }
 
+export type TwapExec = 'maker' | 'market';
+
 export interface TwapDefault {
   on: boolean;
+  onBy?: Record<TwapExec, boolean>;
   maker: TwapSpan;
   market: TwapSpan;
 }
 
-const TWAP_DEFAULT_INTERVAL_SEC = { maker: 300, market: 60 } as const;
+export const TWAP_DEFAULT_INTERVAL_SEC = { maker: 300, market: 60 } as const;
 
 export function needsTwap(order: WholeOrder): boolean {
   const mid = order.mid ?? 0;
@@ -81,13 +84,17 @@ export function twapSlicesOf(order: WholeOrder): number {
 
 export const twapCountOf = (slices: number): number => Math.min(TWAP_LIMITS.maxSlices, Math.max(TWAP_LIMITS.minSlices, slices));
 
-export function twapDefaultOf(on: boolean, slices: number): TwapDefault {
-  const count = twapCountOf(slices);
-  const span = (intervalSec: number): TwapSpan => {
-    const durationSec = Math.min(TWAP_LIMITS.maxDurationSec, Math.max(TWAP_LIMITS.minDurationSec, count * intervalSec));
+export const twapRunSecOf = (slices: number, exec: TwapExec): number =>
+  Math.min(TWAP_LIMITS.maxDurationSec, Math.max(TWAP_LIMITS.minDurationSec, twapCountOf(slices) * TWAP_DEFAULT_INTERVAL_SEC[exec]));
+
+export function twapDefaultOf(on: boolean | Record<TwapExec, boolean>, slices: number | Record<TwapExec, number>): TwapDefault {
+  const span = (exec: TwapExec): TwapSpan => {
+    const count = twapCountOf(typeof slices === 'number' ? slices : slices[exec]);
+    const durationSec = twapRunSecOf(count, exec);
     return { durationSec, intervalSec: Math.floor(durationSec / count) };
   };
-  return { on, maker: span(TWAP_DEFAULT_INTERVAL_SEC.maker), market: span(TWAP_DEFAULT_INTERVAL_SEC.market) };
+  const spans = { maker: span('maker'), market: span('market') };
+  return typeof on === 'boolean' ? { on, ...spans } : { on: on.maker, onBy: on, ...spans };
 }
 
 export const pairTwapDefaultOf = (orders: WholeOrder[]): TwapDefault =>
