@@ -333,6 +333,11 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **A Move cash job adds no step mid-run:** a round cut by margin or cash moves what fits. The
   result shows what was not moved, what that debt still costs a day, and any USDC left in
   USDC · Gate.
+- **Delever shows the cost it really paid:** each leg's price part is its signed gap from its
+  own mid, so a price that moved while a child rested is no longer a cost.
+- **Move cash shows the cost it really paid:** Total cost adds what each Buy, Sell, Convert and
+  transfer lost, beside the estimate the plan held.
+- **Delever with TWAP off names its step:** "Pause after this step" and "Step 2 of 3", not "slice".
 
 ## 1.7.10 — 2026-11-27
 
