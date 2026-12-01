@@ -342,6 +342,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **A Delever with TWAP on shows Total cost:** the real cost beside the estimate, as with TWAP off.
 - **Delever real cost counts the Boros fee:** the estimate held it, the real cost did not. A stopped TWAP Delever compares with the estimate for the part done, and TWAP off says "step" everywhere.
 - **A Realize that never goes taker shows no time left:** a maker order set to Never can rest without end, so the step row no longer says "about 10 min".
+- **Delever real cost reads each Boros fill:** the real fee and the rate gap from the mid at send time come from Boros's fill history, not an estimate. A close confirmed late is priced at its own send's mid.
 
 ## 1.7.10 — 2026-11-27
 
