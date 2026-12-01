@@ -264,23 +264,35 @@ describe('simulateBorosPair', () => {
   });
 
   it('reports SLIPPAGE as the distance from mid, not the unused tolerance', () => {
-    const sim = simulateBorosPair(simInput());
-    // Mid spread and executed spread are composed identically (receive − pay
-    // − the same fee drag), so their difference is the walk down the book
-    // alone: (0.09 − 0.045) vs (0.09 − 0.042) = 0.003.
+    const worse = {
+      legA: leg({ book: book(155, 0.088, 0.092) }),
+      legB: leg({ market: bnMarket, book: book(101, 0.04, 0.048), direction: 'long' as const }),
+    };
+    const sim = simulateBorosPair(simInput(worse));
     expect(sim.midSpreadApr).toBeCloseTo(0.09 - 0.045 - FEE_DRAG, 12);
-    expect(sim.slippageApr).toBeCloseTo(Math.abs(0.09 - 0.045 - (0.09 - 0.042)), 12);
-    // ⚠ It must NOT track the slippage SETTING: widening the tolerance moves
-    // the worst case, never what the book actually gives at this size. This
-    // is the bug it replaced — |est − worst| grew with the setting.
+    expect(sim.slippageApr).toBeCloseTo(Math.abs(0.09 - 0.045 - (0.088 - 0.048)), 12);
     const wide = simulateBorosPair(
       simInput({
-        legA: { ...simInput().legs[0], slippageApr: 0.05 },
-        legB: { ...simInput().legs[1], slippageApr: 0.05 },
+        legA: { ...worse.legA, slippageApr: 0.05 },
+        legB: { ...worse.legB, slippageApr: 0.05 },
       }),
     );
     expect(wide.slippageApr).toBeCloseTo(sim.slippageApr!, 12);
     expect(wide.worstSpreadApr).not.toBeCloseTo(sim.worstSpreadApr!, 6);
+  });
+
+  it('a close counts each leg worse than its mid as slippage: 7.00 bought at 7.02, 5.00 sold at 4.99', () => {
+    const legA = leg({ market: { ...hlMarket, midApr: 0.07 }, book: book(155, 0.0698, 0.0702), currentSize: -SIZE, direction: 'long' });
+    const legB = leg({ market: { ...bnMarket, midApr: 0.05 }, book: book(101, 0.0499, 0.0501), currentSize: SIZE, direction: 'short' });
+    const sim = simulateBorosPair(simInput({ legA, legB, intent: 'close' }));
+    expect(sim.slippageApr).toBeCloseTo(0.0003, 12);
+  });
+
+  it('an open that fills better than mid shows no slippage', () => {
+    const legA = leg({ book: book(155, 0.09001, 0.092) });
+    const legB = leg({ market: bnMarket, book: book(101, 0.04, 0.045), direction: 'long' });
+    const sim = simulateBorosPair(simInput({ legA, legB }));
+    expect(sim.slippageApr).toBe(0);
   });
 
   it('charges ONE leg\'s fees on a single-leg ticket, not the pair\'s', () => {
