@@ -742,10 +742,10 @@ describe('DeleverTab TWAP', () => {
     expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
   });
 
-  it('boros gas line with the close count in the cost box under twap', async () => {
+  it('boros gas line with the close count in the cost box, with TWAP off and on', async () => {
     servePlan({ ...deleverPlans.twentyPct, borosCloses: 48, borosGasUsd: 0.24 } as DeleverPlan);
     show(openPairs.btc900);
-    expect(screen.queryByText(/^Boros gas/)).toBeNull();
+    expect(await screen.findByText('Boros gas · 48 closes')).toBeInTheDocument();
     await turnTwapOn('4h', '48');
     expect(await screen.findByText('Boros gas · 48 closes')).toBeInTheDocument();
     expect(screen.getByText('$0.24')).toBeInTheDocument();

@@ -290,14 +290,19 @@ export interface BorosCloseCostInput {
   late: { size: number; sends: BorosCloseSend[] };
   fresh: { size: number; send: BorosCloseSend } | null;
   skip: string[];
+  skipTx?: string[];
+  dueTx?: string[];
 }
 
 export interface BorosCloseCost {
   feeUsd: number;
   impactUsd: number;
   ids: string[];
+  txHashes: string[];
   complete: boolean;
 }
+
+export type BorosCloseCharge = BorosCloseCost & { gasUsd: number; gasTxs: string[]; gasDue: string[] };
 
 export interface BorosFillRow {
   id: string;
@@ -306,6 +311,7 @@ export interface BorosFillRow {
   prevPositionS: string;
   postPositionS: string;
   fixedApr: number;
+  txHash?: string;
 }
 
 const BOROS_CLOCK_SLACK_SEC = 5;
@@ -326,6 +332,7 @@ export function borosCloseCostOf(
   const startOf = (send: BorosCloseSend): number => Math.floor(send.sentAt / 1000) - BOROS_CLOCK_SLACK_SEC;
   const used = new Set<string>();
   const ids: string[] = [];
+  const txHashes = new Set<string>();
   let feeUsd = 0;
   let impactUsd = 0;
   const take = (send: BorosCloseSend, untilSec: number, want: number): number => {
@@ -337,6 +344,7 @@ export function borosCloseCostOf(
       const qty = Math.min(whole, left);
       used.add(t.id);
       ids.push(t.id);
+      if (t.txHash) txHashes.add(t.txHash);
       feeUsd += norm18(t.fee) * (qty / whole) * market.priceUsd;
       impactUsd += gapUsd(t.fixedApr, send.midApr, qty, market.yearsAt(t.time));
       left -= qty;
@@ -355,10 +363,10 @@ export function borosCloseCostOf(
     if (send.walkApr !== null) impactUsd += gapUsd(send.walkApr, send.midApr, size, years);
   };
   if (fills === null && late[0]) estimate(late[0], lateLeft);
-  if (!input.fresh) return { feeUsd, impactUsd, ids, complete: fills !== null };
+  if (!input.fresh) return { feeUsd, impactUsd, ids, txHashes: [...txHashes], complete: fills !== null };
   const { send, size } = input.fresh;
   const rest = size - take(send, Number.POSITIVE_INFINITY, size);
   estimate(send, rest);
-  return { feeUsd, impactUsd, ids, complete: fills !== null && rest <= dust };
+  return { feeUsd, impactUsd, ids, txHashes: [...txHashes], complete: fills !== null && rest <= dust };
 }
 
