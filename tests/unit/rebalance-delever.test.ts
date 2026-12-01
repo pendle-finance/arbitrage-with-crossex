@@ -540,6 +540,12 @@ describe('borosCloseCostOf, the real cost of a Boros close from its fills', () =
     expect(cost.impactUsd).toBeCloseTo(-6, 9);
   });
 
+  it('counts no rate gap when no mid is known', () => {
+    const cost = borosCloseCostOf(input({ size: 2, midApr: null }), [fill('f1', 1001, 10, 8, 0.06, 0)], { ...market, midApr: null }, 1100);
+    expect(cost.ids).toEqual(['f1']);
+    expect(cost.impactUsd).toBe(0);
+  });
+
   it('closes a Short Boros leg with long fills, priced above mid as a cost', () => {
     const cost = borosCloseCostOf(input({ size: 2, direction: 'long', midApr: null }), [fill('f1', 1001, -10, -8, 0.103, 0)], market, 1100);
     expect(cost.ids).toEqual(['f1']);

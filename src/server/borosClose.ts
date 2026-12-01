@@ -17,6 +17,7 @@ import {
   type BorosPairSimulation,
   type PairBlocker,
 } from '../core/boros/pair';
+import { knownRateOf } from '../core/boros/spread';
 import { normalizeVenue } from '../core/boros/venue';
 import { COIN_NOT_SUPPORTED_TEXT, isSupportedCoin } from '../core/coins';
 import { CoreError } from '../core/errors';
@@ -115,7 +116,13 @@ export interface BorosSendRequest {
   address: string;
   marketIds: readonly number[];
   clientOrderIds: readonly string[];
-  onSend?: () => void;
+  onSend?: (mids: BorosSendMid[]) => void;
+}
+
+export interface BorosSendMid {
+  marketId: number;
+  midApr: number | null;
+  walkApr: number | null;
 }
 
 export type BorosSendOutcome =
@@ -186,7 +193,13 @@ export async function sendBorosPair(deps: BorosCloseDeps, request: BorosSendRequ
     const raced = recentExecutions.get(memoKey);
     if (raced) return { kind: 'replayed', payload: await raced.result };
     const thrown: unknown[] = [];
-    request.onSend?.();
+    request.onSend?.(
+      simulation.legs.map((leg, i) => ({
+        marketId: leg.marketId,
+        midApr: knownRateOf(pricedLegs[i].market, leg.midApr) ? leg.midApr : null,
+        walkApr: leg.execApr,
+      })),
+    );
     const client: BorosOrderClient = {
       ...orders,
       placeMarketOrders: (reqs, opts) =>
@@ -228,12 +241,12 @@ export interface BorosCloseInput {
   legs: (BorosCloseLeg & { keep?: number })[];
   slippagePct: number;
   clientOrderId: string;
-  onSend?: () => void;
+  onSend?: (mids: BorosSendMid[]) => void;
 }
 
 export interface BorosCloseResult {
   filled: BorosCloseLeg[];
-  mid?: { marketId: number; midApr: number | null; walkApr: number | null }[];
+  mid?: BorosSendMid[];
   rest: BorosCloseLeg[];
   held: BorosCloseLeg[];
 }
@@ -256,17 +269,15 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
       },
     ];
   });
-  const report = (fills: BorosPairResult['legs'], estimate: BorosPairSimulation | null = null): BorosCloseResult => {
+  let mids: BorosSendMid[] = [];
+  const report = (fills: BorosPairResult['legs']): BorosCloseResult => {
     const fillOf = (marketId: number) => {
       const i = sent.findIndex((l) => l.marketId === marketId);
       return i < 0 ? null : fills[i];
     };
     return {
       filled: input.legs.map((l) => ({ marketId: l.marketId, size: Math.abs(fillOf(l.marketId)?.filledSize ?? 0) })),
-      mid: input.legs.map((l) => {
-        const leg = estimate?.legs.find((e) => e.marketId === l.marketId);
-        return { marketId: l.marketId, midApr: leg?.midApr ?? null, walkApr: leg?.execApr ?? null };
-      }),
+      mid: mids,
       rest: input.legs.map((l) => ({ marketId: l.marketId, size: fillOf(l.marketId)?.shortfallSize ?? 0 })),
       held: input.legs.map((l) => ({ marketId: l.marketId, size: Math.abs(account.positionByMarket.get(l.marketId) ?? 0) })),
     };
@@ -278,7 +289,10 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
     address,
     marketIds: sent.map((l) => l.marketId),
     clientOrderIds: sent.map((l) => l.clientOrderId),
-    onSend: input.onSend,
+    onSend: (sent) => {
+      mids = sent;
+      input.onSend?.(sent);
+    },
   });
   if (outcome.kind === 'busy') throw new CoreError(CLOSE_RUNNING, 'validation');
   if (outcome.kind === 'refused') throw new CoreError(outcome.message, 'validation');
@@ -288,5 +302,5 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
   }
   const unsure = outcome.payload.result.legs.find((leg) => leg.failure?.code === 'unknown');
   if (unsure?.failure) throw new CoreError(unsure.failure.message, 'network');
-  return report(outcome.payload.result.legs, outcome.payload.estimate);
+  return report(outcome.payload.result.legs);
 }

@@ -4,6 +4,7 @@ import { classifyPlain, CoreError, describeError } from '../../core/errors';
 import { fetchBorosOrderBook, fetchBorosTransactions, resolveBorosFetch, resolveCollateralPricesUsd } from '../../core/boros/client';
 import { BOROS_API_BASE, CROSS_MARKET_ID, packMarketAcc } from '../../core/boros/borosApi';
 import { halfCapSeedPct } from '../../core/boros/rollProbe';
+import { knownRateOf } from '../../core/boros/spread';
 import { borosTimeToMaturitySec } from '../../core/boros/opportunities';
 import type { NormalizedBook } from '../../core/estimate/books';
 import { DEFAULT_STEP, parseSymbol } from '../../core/numbers';
@@ -508,7 +509,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       return borosCloseCostOf(
         input,
         read?.txns ?? [],
-        { midApr: market.midApr, feeRate: takerFeeOverride ?? market.takerFeeRate, priceUsd: price, yearsAt: (sec) => borosTimeToMaturitySec(market, sec) / YEAR_SEC },
+        { midApr: knownRateOf(market, market.midApr) ? market.midApr : null, feeRate: takerFeeOverride ?? market.takerFeeRate, priceUsd: price, yearsAt: (sec) => borosTimeToMaturitySec(market, sec) / YEAR_SEC },
         Math.floor(now() / 1000),
       );
     };

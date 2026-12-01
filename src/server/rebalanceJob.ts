@@ -194,6 +194,8 @@ export interface BorosSend {
   tag: string;
   size: number;
   sentAt: number;
+  midApr?: number | null;
+  walkApr?: number | null;
 }
 
 export interface DeleverJobInput {

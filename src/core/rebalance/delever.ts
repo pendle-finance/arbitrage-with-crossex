@@ -305,13 +305,13 @@ export interface BorosCloseCost {
 export function borosCloseCostOf(
   input: BorosCloseCostInput,
   fills: BorosFillRow[],
-  market: { midApr: number; feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
+  market: { midApr: number | null; feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
   nowSec: number,
 ): BorosCloseCost {
   const sign = input.direction === 'long' ? 1 : -1;
   const mid = input.midApr ?? market.midApr;
   const gapUsd = (rate: number, size: number, years: number): number =>
-    Number.isFinite(rate) && Number.isFinite(mid) ? sign * (rate - mid) * size * years * market.priceUsd : 0;
+    mid !== null && Number.isFinite(rate) && Number.isFinite(mid) ? sign * (rate - mid) * size * years * market.priceUsd : 0;
   const sizeOf = (t: BorosFillRow): number => norm18(t.postPositionS) - norm18(t.prevPositionS);
   const skip = new Set(input.skip);
   const fromSec = Math.floor(input.sinceMs / 1000) - 5;
