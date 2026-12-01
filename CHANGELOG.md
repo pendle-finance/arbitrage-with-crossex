@@ -351,6 +351,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Before and After keep cents on both sides of a row:** "Cash 656.01 → 641" now reads "656.01 → 641.00". A row where both sides are whole still reads "50 → 0".
 - **Boros pair Est. slippage counts only fills worse than mid:** a leg that filled better than its mid showed as a slippage cost on the pair ticket and the roll-over cards.
 - **A TWAP Delever shows the Boros fee and gas:** a row under Fees, so the cost rows add up to Total cost. A TWAP Delever of 0.04 ETH said Fees $0.05 next to Total cost $0.11.
+- **Pair ticket Est. price keeps two decimals:** "1,696.9" next to "1,696.71" now reads "1,696.90".
 
 ## 1.7.10 — 2026-11-27
 
