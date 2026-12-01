@@ -831,8 +831,10 @@ export function simulateBorosPair(input: SimulateBorosPairInput): BorosPairSimul
   const mids = input.legs.map((l) => l.market.midApr);
   const midsKnown = input.legs.every((l) => knownRateOf(l.market, l.market.midApr));
   const midSpreadApr = quotable && midsKnown ? signedSum(mids) - feeDragApr : null;
-  const slippageApr =
-    midSpreadApr !== null && estSpreadApr !== null ? Math.abs(midSpreadApr - estSpreadApr) : null;
+  const tradedSlips = legs.filter((_, i) => tradedSizes[i] > 0).map((l) => l.estSlippageApr);
+  const slippageApr = tradedSlips.some((s) => s === null)
+    ? null
+    : Math.max(0, tradedSlips.reduce<number>((sum, s) => sum + (s ?? 0), 0));
   const worstSpreadApr = quotable ? signedSum(legs.map((l) => l.worstApr!)) - feeDragApr : null;
 
   legs.forEach((l, i) => {
