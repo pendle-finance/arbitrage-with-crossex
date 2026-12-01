@@ -440,9 +440,9 @@ async function chargeBorosClose(
   row.fillIds = [...(row.fillIds ?? []), ...cost.ids];
   row.gasTxs = [...(row.gasTxs ?? []), ...cost.gasTxs];
   row.gasDue = [...(row.gasDue ?? []), ...cost.gasDue.filter((hash) => !due.includes(hash))];
-  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + cost.feeUsd + cost.gasUsd);
+  job.feeSoFarUsd += cost.feeUsd + cost.gasUsd;
   job.priceCostUsd = (job.priceCostUsd ?? 0) + cost.impactUsd;
-  job.totalCostUsd = nearestCents(job.totalCostUsd + cost.feeUsd + cost.impactUsd + cost.gasUsd);
+  job.totalCostUsd += cost.feeUsd + cost.impactUsd + cost.gasUsd;
 }
 
 async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, number> | null = null): Promise<number> {
@@ -829,9 +829,9 @@ async function chargeChildCost(deps: RunnerDeps, job: Job, pair: PairRow, mid: n
     job.kind === 'realize'
       ? matchedGapUsd(job, pair.a.contract, pair.a.side, filled.a, avgOf('A')) + (pair.b ? matchedGapUsd(job, pair.b.contract, pair.b.side, filled.b, avgOf('B')) : 0)
       : signedMoveUsd(job, pair, filled, mid, midB, moved);
-  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + fee);
+  job.feeSoFarUsd += fee;
   job.priceCostUsd = (job.priceCostUsd ?? 0) + impact;
-  job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + fee + impact);
+  job.totalCostUsd = (job.totalCostUsd ?? 0) + fee + impact;
 }
 
 export async function creditGapChild(deps: RunnerDeps, job: Job): Promise<void> {
@@ -1243,7 +1243,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
   };
 
   const addMoveCost = (usd: number): void => {
-    if (!job.slice && job.totalCostUsd !== null && job.totalCostUsd !== undefined && Number.isFinite(usd)) job.totalCostUsd = nearestCents(job.totalCostUsd + usd);
+    if (!job.slice && job.totalCostUsd !== null && job.totalCostUsd !== undefined && Number.isFinite(usd)) job.totalCostUsd += usd;
   };
 
   const keepLeft = (amount: number): void => {
@@ -1620,7 +1620,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       }
       const sell = spec.kind === 'order' && spec.side === CrossexOrderRequest.Side.SELL;
       if (filled > 0) {
-        if (spec.kind === 'convert' && job.slice) job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled));
+        if (spec.kind === 'convert' && job.slice) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled);
         if (spec.kind === 'convert') await trimAfterRetry(step, Number(body.executedQty) || (step.planned ?? 0));
         const stuck = sell && (await sellRest(step, Number(body.executedQty)));
         const usdtFee = String(body.feeCoin ?? '') === 'USDT' ? Math.abs(Number(body.fee ?? 0)) || 0 : 0;
@@ -1782,7 +1782,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     });
     if (!body.orderId) throw new Error('convert order response has no orderId');
     step.venueId = String(body.orderId);
-    if (job.slice) job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + Math.max(0, amount - toAmount));
+    if (job.slice) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, amount - toAmount);
     else addMoveCost(amount - toAmount);
     await trimAfterRetry(step, amount);
     finish(step, toAmount, spec.dest);
