@@ -177,7 +177,7 @@ describe('SingleTicket', () => {
     await marketMode();
     await userEvent.type(screen.getByLabelText('Size'), '100');
 
-    expect(await screen.findByText('65,010.5')).toBeInTheDocument();
+    expect(await screen.findByText('65,010.50')).toBeInTheDocument();
     expect(screen.getByText(/thin book/)).toBeInTheDocument();
     expect(screen.getByText('≈ 0.05 USDT')).toBeInTheDocument();
     expect(screen.getByText('Taker')).toBeInTheDocument();
