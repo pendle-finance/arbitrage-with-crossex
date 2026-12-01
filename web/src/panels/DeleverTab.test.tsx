@@ -742,6 +742,12 @@ describe('DeleverTab TWAP', () => {
     expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
   });
 
+  it('one Boros close reads "1 close"', async () => {
+    servePlan({ ...deleverPlans.twentyPct, borosCloses: 1, borosGasUsd: 0.01 } as DeleverPlan);
+    show(openPairs.btc900);
+    expect(await screen.findByText('Boros gas · 1 close')).toBeInTheDocument();
+  });
+
   it('boros gas line with the close count in the cost box, with TWAP off and on', async () => {
     servePlan({ ...deleverPlans.twentyPct, borosCloses: 48, borosGasUsd: 0.24 } as DeleverPlan);
     show(openPairs.btc900);

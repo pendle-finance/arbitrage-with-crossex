@@ -635,7 +635,8 @@
   },
   "delever": {
     "holdTwap": "Hold to delever {{qty}} {{coin}} · TWAP {{duration}}",
-    "borosGas": "Boros gas · {{n}} closes"
+    "borosGas_one": "Boros gas · {{n}} close",
+    "borosGas_other": "Boros gas · {{n}} closes"
   },
   "closeLeg": {
     "twap": {

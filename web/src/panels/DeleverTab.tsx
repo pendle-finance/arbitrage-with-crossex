@@ -178,7 +178,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
   const twapPlan = twap.on ? (plan?.twap?.plan ?? null) : null;
   const gasRow =
     (plan?.borosCloses ?? 0) > 0 && (plan?.borosGasUsd ?? 0) > 0
-      ? [{ label: t('accounts.delever.borosGas', { n: plan?.borosCloses }), usd: plan?.borosGasUsd as number }]
+      ? [{ label: t('accounts.delever.borosGas', { count: plan?.borosCloses, n: plan?.borosCloses }), usd: plan?.borosGasUsd as number }]
       : [];
   const gasUsd = gasRow[0]?.usd ?? 0;
   const slicePastBook = !twap.on && option?.pastBook === true;
