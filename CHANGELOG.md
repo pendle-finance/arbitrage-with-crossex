@@ -348,6 +348,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Delever counts Boros gas:** the panel shows the gas line with TWAP on or off, the "est." on the result counts it, and the real cost reads the gas each close paid from Boros. A TWAP Delever that quoted $0.12 had said "$0.09 (est. $0.06)" while it paid $0.12.
 - **One Boros close reads "1 close":** the Delever gas line said "Boros gas · 1 closes".
 - **Real cost adds every charge exactly:** each charge was rounded to cents before it was added, so a Boros fee under half a cent was lost each time. A TWAP Delever that paid $0.081 showed Fees $0.06. Realize adds each order's realized uPnL the same way.
+- **Before and After keep cents on both sides of a row:** "Cash 656.01 → 641" now reads "656.01 → 641.00". A row where both sides are whole still reads "50 → 0".
 
 ## 1.7.10 — 2026-11-27
 
