@@ -346,6 +346,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **A market pair's result has no stray "Converted" line:** it was the normal end reason of every market pair.
 - **Rebalance Before and After show cents on both sides:** a Before of "248.1737" next to an After of "263.15" now reads "248.17", and an After of 305.40 no longer reads "305.4".
 - **Delever counts Boros gas:** the panel shows the gas line with TWAP on or off, the "est." on the result counts it, and the real cost reads the gas each close paid from Boros. A TWAP Delever that quoted $0.12 had said "$0.09 (est. $0.06)" while it paid $0.12.
+- **One Boros close reads "1 close":** the Delever gas line said "Boros gas · 1 closes".
 
 ## 1.7.10 — 2026-11-27
 
