@@ -77,7 +77,9 @@ import {
   runJob,
   STEP_TIMEOUT_MS,
   tagFor,
+  type BorosRunnerDeps,
 } from '../../src/server/rebalanceRunner';
+import type { BorosCloseCostInput } from '../../src/core/rebalance/delever';
 import { clientsWith } from '../helpers/fake-clients';
 
 type Handler = (arg: never) => Promise<unknown>;
@@ -85,8 +87,9 @@ type Handler = (arg: never) => Promise<unknown>;
 const borosSpy = vi.hoisted(() => ({ calls: [] as { input: unknown; gateCalls: number }[], gateCalls: (): number => 0 }));
 vi.mock('../../src/server/borosClose', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/server/borosClose')>()),
-  closeBorosLegs: vi.fn(async (_deps: unknown, input: { legs: { marketId: number; size: number }[] }) => {
+  closeBorosLegs: vi.fn(async (_deps: unknown, input: { legs: { marketId: number; size: number }[]; onSend?: (mids: { marketId: number; midApr: number | null; walkApr: number | null }[]) => void }) => {
     borosSpy.calls.push({ input, gateCalls: borosSpy.gateCalls() });
+    input.onSend?.(input.legs.map((leg) => ({ marketId: leg.marketId, midApr: null, walkApr: null })));
     return { filled: input.legs, rest: input.legs.map((leg) => ({ marketId: leg.marketId, size: 0 })), held: [] };
   }),
 }));
@@ -6287,7 +6290,7 @@ describe('slices: fixes, cost and IM used', () => {
     borosSpy.calls.length = 0;
     vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
       borosSpy.calls.push({ input, gateCalls: 0 });
-      input.onSend?.();
+      input.onSend?.([]);
       throw new CoreError(`Boros timed out${MAY_HAVE_FILLED}`, 'network');
     });
     const { h } = atBorosPart(q);
@@ -6306,12 +6309,82 @@ describe('slices: fixes, cost and IM used', () => {
       borosSpy.calls.push({ input, gateCalls: 0 });
       const held = 50;
       const size = Math.min(input.legs[0].size, held - (input.legs[0].keep ?? 0));
-      if (size > 0) input.onSend?.();
+      if (size > 0) input.onSend?.([]);
       return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }] };
     });
     const job = await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
     expect(borosLegs()).toEqual([[{ marketId: 7, size: 30, keep: 50 }], [{ marketId: 7, size: 30, keep: 50 }]]);
     expect(job).toMatchObject({ status: 'done', borosLeftYu: 0, delever: { boros: [{ closed: 50, sent: null }] } });
+  });
+
+  it('a Boros close that lands late is priced at the mid of its own send, and the new close at its own', async () => {
+    borosSpy.calls.length = 0;
+    vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
+      borosSpy.calls.push({ input, gateCalls: 0 });
+      input.onSend?.([{ marketId: 7, midApr: 0.08, walkApr: 0.079 }]);
+      throw new CoreError(`Boros timed out${MAY_HAVE_FILLED}`, 'network');
+    });
+    const { h } = atBorosPart(5);
+    const seen: BorosCloseCostInput[] = [];
+    const during: [number, number][] = [];
+    Object.assign(withBoros(h).boros, {
+      closeCostUsd: async (input: BorosCloseCostInput) => {
+        seen.push(input);
+        const row = h.jobs.read()!.delever!.boros[0]!;
+        during.push([row.closed, row.pending?.length ?? 0]);
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], complete: true };
+      },
+    });
+    const start = h.jobs.read()!;
+    start.totalCostUsd = 0;
+    h.jobs.write(start);
+    const firstSentAt = h.clock.now();
+    await expect(applyFix(h.deps, h.jobs.read()!, 'boros-retry')).rejects.toThrow(MAY_HAVE_FILLED);
+    expect(h.jobs.read()?.delever?.boros[0].sent).toMatchObject({ sentAt: firstSentAt, midApr: 0.08, walkApr: 0.079 });
+
+    await h.clock.sleep(BOROS_LATE_SEND_MS);
+    const secondSentAt = h.clock.now();
+    vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
+      borosSpy.calls.push({ input, gateCalls: 0 });
+      const held = 60;
+      const size = Math.min(input.legs[0].size, held - (input.legs[0].keep ?? 0));
+      input.onSend?.([{ marketId: 7, midApr: 0.085, walkApr: 0.084 }]);
+      return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }] };
+    });
+    const job = await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
+    expect(job).toMatchObject({ status: 'done', delever: { boros: [{ closed: 50, fillIds: ['c1'], pending: [] }] } });
+    expect(seen.map((s) => [s.late, s.fresh])).toEqual([
+      [
+        { size: 20, sends: [{ sentAt: firstSentAt, midApr: 0.08, walkApr: 0.079 }] },
+        { size: 10, send: { sentAt: secondSentAt, midApr: 0.085, walkApr: 0.084 } },
+      ],
+    ]);
+    expect(job.totalCostUsd).toBeCloseTo(30, 6);
+    expect(during).toEqual([[20, 2]]);
+  });
+
+  it('a Boros size the job never sent is not charged to the job', async () => {
+    borosSpy.calls.length = 0;
+    vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
+      borosSpy.calls.push({ input, gateCalls: 0 });
+      const held = 60;
+      const size = Math.min(input.legs[0].size, held - (input.legs[0].keep ?? 0));
+      input.onSend?.([{ marketId: 7, midApr: 0.08, walkApr: 0.079 }]);
+      return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }] };
+    });
+    const { h } = atBorosPart(5);
+    const seen: BorosCloseCostInput[] = [];
+    Object.assign(withBoros(h).boros, {
+      closeCostUsd: async (input: BorosCloseCostInput) => {
+        seen.push(input);
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], complete: true };
+      },
+    });
+    const start = h.jobs.read()!;
+    start.totalCostUsd = 0;
+    h.jobs.write(start);
+    await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
+    expect(seen.map((s) => [s.late.size, s.fresh?.size])).toEqual([[0, 10]]);
   });
 
   it('a restart inside the relayer window halts the Boros step with the wait line and sends nothing', async () => {
@@ -6739,8 +6812,13 @@ describe('slices on engine children', () => {
   beforeEach(() => {
     vi.mocked(closeBorosLegs).mockReset();
   });
-  const borosAt = (h: ReturnType<typeof sliceRun>, collateralUsd = 3000, feeUsdPerYu?: number) =>
-    Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1', collateralUsd: async () => collateralUsd, ...(feeUsdPerYu === undefined ? {} : { feeUsdPerYu: async () => feeUsdPerYu }) } });
+  const borosAt = (h: ReturnType<typeof sliceRun>, collateralUsd = 3000, closeCostUsd?: BorosRunnerDeps['closeCostUsd']) =>
+    Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1', collateralUsd: async () => collateralUsd, ...(closeCostUsd === undefined ? {} : { closeCostUsd }) } });
+  const costPerYu = (fee: number, impact: number, seen: BorosCloseCostInput[] = []): BorosRunnerDeps['closeCostUsd'] => async (input) => {
+    seen.push(input);
+    const size = input.late.size + (input.fresh?.size ?? 0);
+    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], complete: true };
+  };
   const borosSizes = (): number[] => borosSpy.calls.map((call) => (call.input as BorosCloseInput).legs[0].size);
   const whole = (lead: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, follow: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, yu: number): DeleverJobInput => ({
     makerLeg: 0,
@@ -6750,7 +6828,7 @@ describe('slices on engine children', () => {
   const held = (venue: ReturnType<typeof sliceVenue>, rows: [string, number][]) => {
     venue.handlers.listCrossexPositions = seq({ body: rows.map(([symbol, qty]) => ({ symbol, positionQty: String(qty), initialMargin: '100', entryPrice: '2900' })) });
   };
-  const deleverRun = (input: DeleverJobInput, rows: [string, number][], slices: number | null, script?: (req: DealRequest, index: number) => ChildOutcome, collateralUsd = 3000, feeUsdPerYu?: number) => {
+  const deleverRun = (input: DeleverJobInput, rows: [string, number][], slices: number | null, script?: (req: DealRequest, index: number) => ChildOutcome, collateralUsd = 3000, closeCostUsd?: BorosRunnerDeps['closeCostUsd']) => {
     borosSpy.calls.length = 0;
     const venue = sliceVenue();
     held(venue, rows);
@@ -6761,7 +6839,7 @@ describe('slices on engine children', () => {
         job.deleverTwap = slices === null ? null : { durationSec: slices * 60, intervalSec: 60, slices };
       },
     });
-    borosAt(h, collateralUsd, feeUsdPerYu);
+    borosAt(h, collateralUsd, closeCostUsd);
     return { h, engine: childEngine(h, script) };
   };
 
@@ -6787,42 +6865,43 @@ describe('slices on engine children', () => {
     expect(borosSizes()).toEqual([7.5]);
   });
 
-  it('the Boros close adds its taker fee to Total cost and Fees', async () => {
+  it('the Boros close adds its real fee to Fees and its rate gap to Total cost', async () => {
     const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
     const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
     const plain = deleverRun(input, rows, 2);
     await plain.h.run();
     const before = plain.h.jobs.read() as Job;
     vi.mocked(closeBorosLegs).mockReset();
-    const charged = deleverRun(input, rows, 2, undefined, 3000, 0.4);
+    const seen: BorosCloseCostInput[] = [];
+    const charged = deleverRun(input, rows, 2, undefined, 3000, costPerYu(0.4, 0.2, seen));
     await charged.h.run();
     const after = charged.h.jobs.read() as Job;
     expect(borosSizes()).toEqual([3.75, 3.75]);
     expect(before.totalCostUsd).not.toBeNull();
-    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(3, 6);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(4.5, 6);
     expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(3, 6);
+    expect((after.priceCostUsd ?? 0) - (before.priceCostUsd ?? 0)).toBeCloseTo(1.5, 6);
+    expect(seen.map((s) => [s.marketId, s.fresh?.size, s.direction])).toEqual([[7, 3.75, 'short'], [7, 3.75, 'short']]);
+    expect(seen[1]!.skip).toEqual(['f1']);
+    expect(after.delever!.boros[0]!.fillIds).toEqual(['f1', 'f2']);
   });
 
-  it('a Boros close that only shows in the held size still pays its fee', async () => {
+  it('reads the Boros fills again while the history lags, and charges once', async () => {
     const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
     const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
     const plain = deleverRun(input, rows, 2);
     await plain.h.run();
     const before = plain.h.jobs.read() as Job;
     vi.mocked(closeBorosLegs).mockReset();
-    vi.mocked(closeBorosLegs)
-      .mockImplementationOnce(async (_deps, req) => {
-        borosSpy.calls.push({ input: req, gateCalls: 0 });
-        return { filled: [{ marketId: 7, size: 0 }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: 3.75 }] };
-      })
-      .mockImplementation(async (_deps, req) => {
-        borosSpy.calls.push({ input: req, gateCalls: 0 });
-        return { filled: req.legs.map((leg) => ({ marketId: leg.marketId, size: leg.size })), rest: req.legs.map((leg) => ({ marketId: leg.marketId, size: 0 })), held: [] };
-      });
-    const late = deleverRun(input, rows, 2, undefined, 3000, 0.4);
-    await late.h.run();
-    const after = late.h.jobs.read() as Job;
-    expect(after.status).toBe('done');
+    let reads = 0;
+    const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
+      reads += 1;
+      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(reads).toBe(4);
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(3, 6);
   });
 
@@ -6941,7 +7020,7 @@ describe('slices on engine children', () => {
       const isFirst = chain.sends.length === 0;
       const filled = isFirst && first === 'part' ? size * 0.6 : size;
       if (size > 0) {
-        input.onSend?.();
+        input.onSend?.([]);
         chain.sends.push(filled);
         chain.held = before - filled;
         if (isFirst && first === 'lost') throw new CoreError(`Boros timed out${MAY_HAVE_FILLED}`, 'network');

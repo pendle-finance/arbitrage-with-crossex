@@ -808,14 +808,14 @@ export async function fetchBorosTransactions(
   fetchImpl: FetchLike,
   marketAcc: string,
   marketId: number,
-  opts: { pace?: RequestPacer; prev?: { txns: BorosTxn[]; complete: boolean } } = {},
+  opts: { pace?: RequestPacer; prev?: { txns: BorosTxn[]; complete: boolean }; pages?: number } = {},
 ): Promise<{ txns: BorosTxn[]; complete: boolean }> {
   const held = opts.prev;
   const headId = held?.txns[0]?.id;
   const all: BorosTxn[] = [];
   // Hard page cap: 30 pages × 200 = 6k fills on ONE market. 200 is one CU per
   // page; limit=2000 bills 10 CU even when the market has a handful of fills.
-  const maxPages = 30;
+  const maxPages = opts.pages ?? 30;
   let resumeToken: string | null = null;
   for (let page = 0; page < maxPages; page += 1) {
     await opts.pace?.();

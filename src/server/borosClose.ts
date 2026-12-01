@@ -17,6 +17,7 @@ import {
   type BorosPairSimulation,
   type PairBlocker,
 } from '../core/boros/pair';
+import { knownRateOf } from '../core/boros/spread';
 import { normalizeVenue } from '../core/boros/venue';
 import { COIN_NOT_SUPPORTED_TEXT, isSupportedCoin } from '../core/coins';
 import { CoreError } from '../core/errors';
@@ -115,7 +116,13 @@ export interface BorosSendRequest {
   address: string;
   marketIds: readonly number[];
   clientOrderIds: readonly string[];
-  onSend?: () => void;
+  onSend?: (mids: BorosSendMid[]) => void;
+}
+
+export interface BorosSendMid {
+  marketId: number;
+  midApr: number | null;
+  walkApr: number | null;
 }
 
 export type BorosSendOutcome =
@@ -186,7 +193,13 @@ export async function sendBorosPair(deps: BorosCloseDeps, request: BorosSendRequ
     const raced = recentExecutions.get(memoKey);
     if (raced) return { kind: 'replayed', payload: await raced.result };
     const thrown: unknown[] = [];
-    request.onSend?.();
+    request.onSend?.(
+      simulation.legs.map((leg, i) => ({
+        marketId: leg.marketId,
+        midApr: knownRateOf(pricedLegs[i].market, leg.midApr) ? leg.midApr : null,
+        walkApr: leg.execApr,
+      })),
+    );
     const client: BorosOrderClient = {
       ...orders,
       placeMarketOrders: (reqs, opts) =>
@@ -228,7 +241,7 @@ export interface BorosCloseInput {
   legs: (BorosCloseLeg & { keep?: number })[];
   slippagePct: number;
   clientOrderId: string;
-  onSend?: () => void;
+  onSend?: (mids: BorosSendMid[]) => void;
 }
 
 export interface BorosCloseResult {
