@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RebalanceJob, RunOrderView, TwapChildView } from '../api/types';
@@ -485,12 +485,21 @@ describe('RunView, Delever cost', () => {
     expect(within(rowOf('Fees')).getByText('$0.13')).toBeTruthy();
   });
 
-  it('a TWAP Delever counts the Boros fees and gas in Fees, as Total cost does', () => {
+  it('a TWAP Delever shows the Boros fee and gas beside the perp fees, so the rows add up to Total cost', () => {
     const perps = { readUsd: 0.0476, estUsd: 0, totalUsd: 0.0476, est: false };
-    renderRun(job({ kind: 'delever', status: 'done', child: null, legs, fees: perps, feeSoFarUsd: 0.086, totalCostUsd: 0.11, costUsd: 0.12, updatedAt: NOW }, { slice: 2, of: 2, nextAt: null }));
-    expect(within(rowOf('Fees')).getByText('$0.09')).toBeTruthy();
-    renderRun(job({ kind: 'delever', status: 'running', legs, fees: perps, feeSoFarUsd: 0.043, totalCostUsd: 0.05, costUsd: 0.12 }));
-    expect(within(rowOf('Fee so far')).getByText('$0.04')).toBeTruthy();
+    renderRun(job({ kind: 'delever', status: 'done', child: null, legs, fees: perps, borosFeeUsd: 0.0384, totalCostUsd: 0.11, costUsd: 0.12, updatedAt: NOW }, { slice: 2, of: 2, nextAt: null }));
+    expect(within(rowOf('Fees')).getByText('$0.05')).toBeTruthy();
+    expect(within(rowOf('Boros fee and gas')).getByText('$0.04')).toBeTruthy();
+  });
+
+  it('a running TWAP Delever keeps the live perp fee and adds the Boros fee and gas once a close is charged', () => {
+    const perps = { readUsd: 0.0238, estUsd: 0, totalUsd: 0.0238, est: false };
+    renderRun(job({ kind: 'delever', status: 'running', legs, fees: perps, totalCostUsd: 0 }));
+    expect(within(rowOf('Fee so far')).getByText('$0.02')).toBeTruthy();
+    expect(screen.queryByText('Boros fee and gas')).toBeNull();
+    cleanup();
+    renderRun(job({ kind: 'delever', status: 'running', legs, fees: perps, borosFeeUsd: 0.0192, totalCostUsd: 0.05 }));
+    expect(within(rowOf('Boros fee and gas')).getByText('$0.02')).toBeTruthy();
   });
 
   it('a stopped TWAP Delever compares the cost so far with the estimate for the part done', () => {

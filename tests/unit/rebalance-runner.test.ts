@@ -6945,6 +6945,7 @@ describe('slices on engine children', () => {
     expect(calls).toBeGreaterThan(1);
     expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.004 * calls, 6);
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.004 * calls, 6);
+    expect(after.borosFeeUsd).toBeCloseTo(0.004 * calls, 6);
   });
 
   it('a gas row that is late in Boros history is charged with the next close, once', async () => {

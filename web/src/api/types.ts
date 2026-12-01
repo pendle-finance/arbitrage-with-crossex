@@ -602,6 +602,7 @@ export interface RebalanceJob {
   borosGapYu?: number;
   borosLeftYu?: number;
   feeSoFarUsd?: number;
+  borosFeeUsd?: number;
   estimate?: RealizeEstimate | null;
   pauseRequested?: boolean;
   paused?: boolean;
