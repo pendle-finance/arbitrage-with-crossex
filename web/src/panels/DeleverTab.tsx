@@ -177,7 +177,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
   const stale = plan !== null && query.isError;
   const twapPlan = twap.on ? (plan?.twap?.plan ?? null) : null;
   const gasRow =
-    twapPlan && (plan?.borosCloses ?? 0) > 0 && (plan?.borosGasUsd ?? 0) > 0
+    (plan?.borosCloses ?? 0) > 0 && (plan?.borosGasUsd ?? 0) > 0
       ? [{ label: t('accounts.delever.borosGas', { n: plan?.borosCloses }), usd: plan?.borosGasUsd as number }]
       : [];
   const gasUsd = gasRow[0]?.usd ?? 0;

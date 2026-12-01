@@ -550,6 +550,13 @@ describe('borosCloseCostOf, the real cost of a Boros close from its fills', () =
     expect(cost.impactUsd).toBeCloseTo(9, 9);
   });
 
+  it('names the transaction of each fill it counts, once, so its gas can be read', () => {
+    const fills = [{ ...fill('f1', 1001, 10, 9, 0.1, 0), txHash: '0xa' }, { ...fill('f2', 1001, 9, 8, 0.1, 0), txHash: '0xa' }, { ...fill('f3', 1002, 8, 7, 0.1, 0), txHash: '0xb' }];
+    const cost = borosCloseCostOf(fresh(2), fills, market, 1100);
+    expect(cost.ids).toEqual(['f1', 'f2']);
+    expect(cost.txHashes).toEqual(['0xa']);
+  });
+
   it('counts no rate gap when no mid is known', () => {
     const cost = borosCloseCostOf(fresh(4, send(1000, null, 0.095)), [fill('f1', 1001, 10, 8, 0.06, 0)], market, 1100);
     expect(cost.ids).toEqual(['f1']);
