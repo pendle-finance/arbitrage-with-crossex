@@ -3,7 +3,7 @@ import type { EvenPlan, RebalanceBucket, RebalanceView, RoutePlan, WalletAfter }
 import { microLabelClass } from '../components/Th';
 import { t } from '../i18n';
 import { borrowingBuckets } from '../lib/borrow';
-import { fmtPct, fmtUsd, sigGrouped } from '../lib/fmt';
+import { fmtPct, fmtUsd, num } from '../lib/fmt';
 import { floorCents } from '../lib/ticks';
 import { borrowLeftOf, interestAfterOf, isRateUnknown, keyOf, MONTH_DAYS, Term, WalletTerm } from './RebalanceHovers';
 import { HOVER, hoverCash, modalFrees, sizeText, WALLET_LABEL } from './rebalanceCopy';
@@ -85,7 +85,7 @@ const ROW = 'col-span-full grid grid-cols-subgrid items-center';
 function valueText(row: ChangeRow, value: number): string {
   if (row.coin) return `${sizeText(value)} ${row.coin}`;
   if (row.unit === 'pct') return fmtPct(value, 1);
-  return row.unit === 'usd' ? fmtUsd(value) : sigGrouped(value);
+  return row.unit === 'usd' ? fmtUsd(value) : num(value).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
 }
 
 function textsOf(row: ChangeRow): { before: string; after: string; changed: boolean } {
