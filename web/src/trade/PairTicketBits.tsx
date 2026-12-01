@@ -12,7 +12,7 @@ import { SwapButton } from '../components/SwapButton';
 import { SpreadIcon, VenueIcon } from '../components/AssetIcon';
 import { SignedNumber } from '../components/SignedNumber';
 import { OPPORTUNITIES_STORAGE_KEY, readJson } from '../lib/storage';
-import { bpsOf, fmtAge, fmtPctTrim, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { bpsOf, fmtAge, fmtPctTrim, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { estFeeOf, legNotional, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
 import { fmtTradeCost } from './TicketEstimateBits';
@@ -787,7 +787,7 @@ function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev
           </span>
         </td>
         <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
-          {p?.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p?.price ? sigGrouped(p.price) : '—'}
+          {p?.fillEstimate ? padTwo(sigGrouped(p.fillEstimate.avgPrice)) : isMaker && p?.price ? padTwo(sigGrouped(p.price)) : '—'}
         </td>
         <td className="num py-1.5 text-right text-[12px] text-ink-300">
           {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
