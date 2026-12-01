@@ -3133,7 +3133,7 @@ describe('runJob Buy USDC at size', () => {
 
     const job = h.jobs.read()!;
     expect(job.status).toBe('done');
-    expect(job.totalCostUsd).toBe(0.06);
+    expect(job.totalCostUsd).toBeCloseTo(0.0648302, 6);
     expect(job.leftUsd).toBe(0.01);
   });
 
@@ -6925,6 +6925,26 @@ describe('slices on engine children', () => {
     expect(after.delever!.boros[0]!.gasTxs).toEqual(['0xa', '0xb']);
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.02, 6);
     expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.02, 6);
+  });
+
+  it('Boros closes under half a cent each still add up in Fees and Total cost', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    let calls = 0;
+    const small: BorosRunnerDeps['closeCostUsd'] = async () => {
+      calls += 1;
+      return { feeUsd: 0.004, impactUsd: 0, ids: [`s${calls}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, small);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(calls).toBeGreaterThan(1);
+    expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.004 * calls, 6);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.004 * calls, 6);
   });
 
   it('a gas row that is late in Boros history is charged with the next close, once', async () => {
