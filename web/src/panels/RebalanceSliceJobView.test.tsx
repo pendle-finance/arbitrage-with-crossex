@@ -101,6 +101,16 @@ describe('SliceJobView, a Realize with TWAP off names the row by its step', () =
     expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();
   });
 
+  it('shows no time left when the maker order never goes taker', () => {
+    show(rebalanceViews.ownerRealizeRunning, { exec: 'maker', maker: { takerAfterSec: null, repegBehindBp: null }, slice: { index: 1, count: 2, sizeUsd: 25_000 } });
+    expect(screen.queryByText(/^Est\. .* left$/)).toBeNull();
+  });
+
+  it('shows the time left when the maker order goes taker after a wait', () => {
+    show(rebalanceViews.ownerRealizeRunning, { exec: 'maker', maker: { takerAfterSec: 300, repegBehindBp: null }, slice: { index: 1, count: 2, sizeUsd: 25_000 } });
+    expect(screen.getByText(/^Est\. .* left$/)).toBeInTheDocument();
+  });
+
   it('pauses after this step', () => {
     show(rebalanceViews.ownerRealizeRunning, { slice: { index: 1, count: 2, sizeUsd: 25_000 } });
     expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
