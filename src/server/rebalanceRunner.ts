@@ -5,6 +5,7 @@ import { classifyGateError, CoreError, refusalReason, type ClassifiedError } fro
 import { DEFAULT_STEP, floorDecimalString, floorToStep, parseSymbol, roundToStep, stripZeros } from '../core/numbers';
 import { fetchDeepBook, touchOf, type NormalizedBook } from '../core/estimate/books';
 import { impactOf, sliceQtys, twapSliceQty } from '../core/rebalance/slices';
+import type { BorosCloseCost, BorosCloseCostInput } from '../core/rebalance/delever';
 import { takerAfterCapSec } from '../core/twap';
 import { REPEG_DEFAULT_BP, TIMEOUT_MIN_S, type DealRequest } from '../engine/create';
 import type { Store } from '../engine/db';
@@ -82,6 +83,7 @@ import {
   type HaltKind,
   type ImUsedRow,
   type Job,
+  type JobDelever,
   type JobFile,
   type RealizeJobLeg,
   type JobFollow,
@@ -120,7 +122,7 @@ export interface BorosRunnerDeps {
   address: string;
   slippagePct?: (marketId: number) => Promise<number | null>;
   collateralUsd?: (marketId: number) => Promise<number | null>;
-  feeUsdPerYu?: (marketId: number) => Promise<number | null>;
+  closeCostUsd?: (input: BorosCloseCostInput) => Promise<BorosCloseCost | null>;
 }
 
 export interface TransferRunnerDeps {
@@ -401,13 +403,39 @@ export const BOROS_LATE_SEND_MS = 10 * 60_000;
 
 class BorosWaitError extends CoreError {}
 
-async function chargeBorosFee(boros: BorosRunnerDeps, job: Job, marketId: number, filled: number): Promise<void> {
-  if (job.totalCostUsd === null || job.totalCostUsd === undefined || !(filled > 0)) return;
-  const perYu = await boros.feeUsdPerYu?.(marketId).catch(() => null);
-  if (!(perYu !== null && perYu !== undefined && perYu > 0)) return;
-  const fee = filled * perYu;
-  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + fee);
-  job.totalCostUsd = nearestCents(job.totalCostUsd + fee);
+const BOROS_FILL_READS = 6;
+const BOROS_FILL_WAIT_MS = 5_000;
+
+async function chargeBorosClose(
+  deps: RunnerDeps,
+  boros: BorosRunnerDeps,
+  job: Job,
+  row: JobDelever['boros'][number],
+  size: number,
+  sinceMs: number,
+  mid: { midApr: number | null; walkApr: number | null } | undefined,
+): Promise<void> {
+  if (job.totalCostUsd === null || job.totalCostUsd === undefined || !(size > 0) || !boros.closeCostUsd) return;
+  const input: BorosCloseCostInput = {
+    marketId: row.marketId,
+    size,
+    sinceMs,
+    direction: row.before > 0 ? 'short' : 'long',
+    midApr: mid?.midApr ?? null,
+    walkApr: mid?.walkApr ?? null,
+    skip: row.fillIds ?? [],
+  };
+  let cost: BorosCloseCost | null = null;
+  for (let read = 1; ; read += 1) {
+    cost = await boros.closeCostUsd(input).catch(() => null);
+    if (cost?.complete || read >= BOROS_FILL_READS) break;
+    await deps.sleep(BOROS_FILL_WAIT_MS);
+  }
+  if (!cost) return;
+  row.fillIds = [...(row.fillIds ?? []), ...cost.ids];
+  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + cost.feeUsd);
+  job.priceCostUsd = (job.priceCostUsd ?? 0) + cost.impactUsd;
+  job.totalCostUsd = nearestCents(job.totalCostUsd + cost.feeUsd + cost.impactUsd);
 }
 
 async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, number> | null = null): Promise<number> {
@@ -421,6 +449,7 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       if (!boros) throw new Error(BOROS_MISSING_TEXT);
       const waitMs = row.sent ? row.sent.sentAt + BOROS_LATE_SEND_MS - deps.now() : 0;
       if (waitMs > 0) throw new BorosWaitError(borosWaitText(waitMs), 'validation');
+      let sinceMs = row.sent?.sentAt ?? deps.now();
       row.sent = null;
       job.tagCount += 1;
       const clientOrderId = tagFor(job.id, job.tagCount);
@@ -429,6 +458,7 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       const keep = Math.max(0, Math.abs(row.before) - target);
       const onSend = (): void => {
         row.sent = { tag: clientOrderId, size: rest, sentAt: deps.now() };
+        sinceMs = Math.min(sinceMs, row.sent.sentAt);
         deps.jobs.write(job);
       };
       const result = await closeBorosLegs(boros.deps, { address: boros.address, legs: [{ marketId: row.marketId, size: rest, keep }], slippagePct, clientOrderId, onSend });
@@ -438,7 +468,7 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       const filled = result.filled.find((leg) => leg.marketId === row.marketId)?.size ?? 0;
       const closedBefore = row.closed;
       row.closed = Math.min(target, goneBefore + filled);
-      await chargeBorosFee(boros, job, row.marketId, row.closed - closedBefore);
+      await chargeBorosClose(deps, boros, job, row, row.closed - closedBefore, sinceMs, result.mid?.find((leg) => leg.marketId === row.marketId));
       short += Math.max(0, target - row.closed);
       deps.jobs.write(job);
     }

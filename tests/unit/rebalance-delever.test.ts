@@ -5,7 +5,7 @@ import { type NormalizedBook, touchOf } from '../../src/core/estimate/books';
 import { pickMakerLeg } from '../../src/core/estimate/makerLeg';
 import { floorToStep } from '../../src/core/numbers';
 import { type AccountLike, imUsedOf } from '../../src/core/rebalance/plan';
-import { type DeleverInput, type DeleverRequest, planDelever } from '../../src/core/rebalance/delever';
+import { type BorosCloseCostInput, borosCloseCostOf, type BorosFillRow, type DeleverInput, type DeleverRequest, planDelever } from '../../src/core/rebalance/delever';
 import { minQtyOf } from '../../src/core/rebalance/realize';
 import { ONE_ORDER_USD, sliceQtys } from '../../src/core/rebalance/slices';
 import { BTC_MARK, FEE_ROWS, GATE_BTC, HL_BTC, PERP_RULES } from './fixtures/realize-books';
@@ -488,5 +488,61 @@ describe('planDelever: the lead book in Market mode', () => {
     const market = planFor('market');
     expect(market.sliceOptions.length).toBe(maker.sliceOptions.length);
     expect(market.sliceOptions.every((option) => option.pastBook)).toBe(true);
+  });
+});
+
+describe('borosCloseCostOf, the real cost of a Boros close from its fills', () => {
+  const e18 = (n: number): string => (BigInt(Math.round(n * 1e6)) * 10n ** 12n).toString();
+  const fill = (id: string, time: number, prev: number, post: number, rate: number, fee: number): BorosFillRow => ({
+    id,
+    time,
+    prevPositionS: e18(prev),
+    postPositionS: e18(post),
+    fixedApr: rate,
+    fee: e18(fee),
+  });
+  const market = { midApr: 0.1, feeRate: 0.001, priceUsd: 3000, yearsAt: () => 0.5 };
+  const input = (over: Partial<BorosCloseCostInput> = {}): BorosCloseCostInput => ({
+    marketId: 7,
+    size: 4,
+    sinceMs: 1_000_000,
+    direction: 'short',
+    midApr: 0.1,
+    walkApr: 0.095,
+    skip: [],
+    ...over,
+  });
+
+  it('prices each own fill at its rate gap from mid and its real fee', () => {
+    const fills = [
+      fill('early', 990, 12, 10, 0.05, 0.01),
+      fill('f1', 1001, 10, 8, 0.098, 0.0003),
+      fill('f2', 1001, 8, 6, 0.097, 0.0003),
+      fill('other-way', 1002, 6, 7, 0.2, 0.01),
+      fill('old', 1001, 6, 5, 0.05, 0.01),
+    ];
+    const cost = borosCloseCostOf(input({ skip: ['old'] }), fills, market, 1100);
+    expect(cost.ids).toEqual(['f1', 'f2']);
+    expect(cost.complete).toBe(true);
+    expect(cost.feeUsd).toBeCloseTo(1.8, 9);
+    expect(cost.impactUsd).toBeCloseTo(15, 9);
+  });
+
+  it('prices the part the history does not show yet from the book walk, and says it is not complete', () => {
+    const cost = borosCloseCostOf(input(), [fill('f1', 1001, 10, 8, 0.098, 0.0003)], market, 1100);
+    expect(cost.complete).toBe(false);
+    expect(cost.feeUsd).toBeCloseTo(0.9 + 3, 9);
+    expect(cost.impactUsd).toBeCloseTo(6 + 15, 9);
+  });
+
+  it('counts a fill better than mid as a gain', () => {
+    const cost = borosCloseCostOf(input({ size: 2 }), [fill('f1', 1001, 10, 8, 0.102, 0)], market, 1100);
+    expect(cost.impactUsd).toBeCloseTo(-6, 9);
+  });
+
+  it('closes a Short Boros leg with long fills, priced above mid as a cost', () => {
+    const cost = borosCloseCostOf(input({ size: 2, direction: 'long', midApr: null }), [fill('f1', 1001, -10, -8, 0.103, 0)], market, 1100);
+    expect(cost.ids).toEqual(['f1']);
+    expect(cost.impactUsd).toBeCloseTo(9, 9);
   });
 });

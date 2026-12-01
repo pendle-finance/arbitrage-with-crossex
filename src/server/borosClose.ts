@@ -233,6 +233,7 @@ export interface BorosCloseInput {
 
 export interface BorosCloseResult {
   filled: BorosCloseLeg[];
+  mid?: { marketId: number; midApr: number | null; walkApr: number | null }[];
   rest: BorosCloseLeg[];
   held: BorosCloseLeg[];
 }
@@ -255,13 +256,17 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
       },
     ];
   });
-  const report = (fills: BorosPairResult['legs']): BorosCloseResult => {
+  const report = (fills: BorosPairResult['legs'], estimate: BorosPairSimulation | null = null): BorosCloseResult => {
     const fillOf = (marketId: number) => {
       const i = sent.findIndex((l) => l.marketId === marketId);
       return i < 0 ? null : fills[i];
     };
     return {
       filled: input.legs.map((l) => ({ marketId: l.marketId, size: Math.abs(fillOf(l.marketId)?.filledSize ?? 0) })),
+      mid: input.legs.map((l) => {
+        const leg = estimate?.legs.find((e) => e.marketId === l.marketId);
+        return { marketId: l.marketId, midApr: leg?.midApr ?? null, walkApr: leg?.execApr ?? null };
+      }),
       rest: input.legs.map((l) => ({ marketId: l.marketId, size: fillOf(l.marketId)?.shortfallSize ?? 0 })),
       held: input.legs.map((l) => ({ marketId: l.marketId, size: Math.abs(account.positionByMarket.get(l.marketId) ?? 0) })),
     };
@@ -283,5 +288,5 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
   }
   const unsure = outcome.payload.result.legs.find((leg) => leg.failure?.code === 'unknown');
   if (unsure?.failure) throw new CoreError(unsure.failure.message, 'network');
-  return report(outcome.payload.result.legs);
+  return report(outcome.payload.result.legs, outcome.payload.estimate);
 }

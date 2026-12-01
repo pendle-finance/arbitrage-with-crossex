@@ -1,4 +1,4 @@
-import type { BorosOrderBook } from '../boros/client';
+import { type BorosOrderBook, norm18 } from '../boros/client';
 import { walkBorosBook } from '../boros/opportunities';
 import { CoreError } from '../errors';
 import { type NormalizedBook, touchOf } from '../estimate/books';
@@ -277,3 +277,62 @@ export function planDelever(input: DeleverInput, twapQtys?: number[]): DeleverPl
     refused: refusalOf(legs, closeQty),
   };
 }
+
+export interface BorosCloseCostInput {
+  marketId: number;
+  size: number;
+  sinceMs: number;
+  direction: 'long' | 'short';
+  midApr: number | null;
+  walkApr: number | null;
+  skip: string[];
+}
+
+export interface BorosCloseCost {
+  feeUsd: number;
+  impactUsd: number;
+  ids: string[];
+  complete: boolean;
+}export interface BorosFillRow {
+  id: string;
+  time: number;
+  fee: string;
+  prevPositionS: string;
+  postPositionS: string;
+  fixedApr: number;
+}
+
+export function borosCloseCostOf(
+  input: BorosCloseCostInput,
+  fills: BorosFillRow[],
+  market: { midApr: number; feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
+  nowSec: number,
+): BorosCloseCost {
+  const sign = input.direction === 'long' ? 1 : -1;
+  const mid = input.midApr ?? market.midApr;
+  const gapUsd = (rate: number, size: number, years: number): number =>
+    Number.isFinite(rate) && Number.isFinite(mid) ? sign * (rate - mid) * size * years * market.priceUsd : 0;
+  const sizeOf = (t: BorosFillRow): number => norm18(t.postPositionS) - norm18(t.prevPositionS);
+  const skip = new Set(input.skip);
+  const fromSec = Math.floor(input.sinceMs / 1000) - 5;
+  const ours = fills.filter((t) => t.time >= fromSec && !skip.has(t.id) && sign * sizeOf(t) > 0).sort((a, b) => a.time - b.time);
+  const dust = Math.max(1e-9, input.size * 1e-6);
+  let matched = 0;
+  let feeUsd = 0;
+  let impactUsd = 0;
+  const ids: string[] = [];
+  for (const t of ours) {
+    if (matched >= input.size - dust) break;
+    const qty = Math.abs(sizeOf(t));
+    ids.push(t.id);
+    matched += qty;
+    feeUsd += norm18(t.fee) * market.priceUsd;
+    impactUsd += gapUsd(t.fixedApr, qty, market.yearsAt(t.time));
+  }
+  const rest = Math.max(0, input.size - matched);
+  const years = market.yearsAt(nowSec);
+  feeUsd += rest * market.feeRate * market.priceUsd * years;
+  if (input.walkApr !== null) impactUsd += gapUsd(input.walkApr, rest, years);
+  return { feeUsd, impactUsd, ids, complete: rest <= dust };
+}
+
