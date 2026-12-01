@@ -391,6 +391,7 @@
       "notClosedEach": "未平仓 · 每条腿",
       "qtyValue": "{{qty}} {{coin}}",
       "fees": "手续费",
+      "borosFees": "Boros 手续费和 gas",
       "took": "用时",
       "stopped": "在第 {{i}} 片停止，共 {{n}} 片",
       "paused": "在第 {{i}} 片暂停，共 {{n}} 片",

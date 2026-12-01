@@ -392,6 +392,7 @@
       "notClosedEach": "Not closed · each leg",
       "qtyValue": "{{qty}} {{coin}}",
       "fees": "Fees",
+      "borosFees": "Boros fee and gas",
       "took": "Took",
       "stopped": "Stopped at slice {{i}} of {{n}}",
       "paused": "Paused at slice {{i}} of {{n}}",
