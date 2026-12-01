@@ -278,7 +278,13 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         feeRow,
       ]
     : [
-        { label: stepLabel, value: sk('left', { time: fmtAbout((count - index + 1) * (twap ? twap.intervalSec : (job.exec ?? 'maker') === 'maker' && job.maker?.takerAfterSec ? job.maker.takerAfterSec : SLICE_SECONDS[job.exec ?? 'maker'])) }) },
+        {
+          label: stepLabel,
+          value:
+            !twap && (job.exec ?? 'maker') === 'maker' && job.maker?.takerAfterSec === null
+              ? ''
+              : sk('left', { time: fmtAbout((count - index + 1) * (twap ? twap.intervalSec : (job.exec ?? 'maker') === 'maker' && job.maker?.takerAfterSec ? job.maker.takerAfterSec : SLICE_SECONDS[job.exec ?? 'maker'])) }),
+        },
         { label: sk('realizedLabel'), value: sk('realizedOf', { x: num(realized, 0), y: num(job.amount, 0), coin: cashCoin }) },
         { label: t('trade.twap.run.notHedged'), value: `${sizeText(open)} ${coin} (${usdOf(open)})` },
         feeRow,
