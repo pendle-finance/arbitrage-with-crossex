@@ -6332,7 +6332,7 @@ describe('slices: fixes, cost and IM used', () => {
         seen.push(input);
         const row = h.jobs.read()!.delever!.boros[0]!;
         during.push([row.closed, row.pending?.length ?? 0]);
-        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -6377,7 +6377,7 @@ describe('slices: fixes, cost and IM used', () => {
     Object.assign(withBoros(h).boros, {
       closeCostUsd: async (input: BorosCloseCostInput) => {
         seen.push(input);
-        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -6817,7 +6817,7 @@ describe('slices on engine children', () => {
   const costPerYu = (fee: number, impact: number, seen: BorosCloseCostInput[] = []): BorosRunnerDeps['closeCostUsd'] => async (input) => {
     seen.push(input);
     const size = input.late.size + (input.fresh?.size ?? 0);
-    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], complete: true };
+    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
   };
   const borosSizes = (): number[] => borosSpy.calls.map((call) => (call.input as BorosCloseInput).legs[0].size);
   const whole = (lead: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, follow: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, yu: number): DeleverJobInput => ({
@@ -6896,13 +6896,35 @@ describe('slices on engine children', () => {
     let reads = 0;
     const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
       reads += 1;
-      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], complete: true };
+      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], txHashes: [], gasUsd: 99, gasTxs: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
     };
     const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
     await run.h.run();
     const after = run.h.jobs.read() as Job;
     expect(reads).toBe(4);
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(3, 6);
+  });
+
+  it('Boros gas joins Fees and Total cost once for each transaction', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    const seen: BorosCloseCostInput[] = [];
+    const gas: BorosRunnerDeps['closeCostUsd'] = async (req) => {
+      seen.push(req);
+      const tx = seen.length === 1 ? '0xa' : ['0xa', '0xb'].find((hash) => !(req.skipTx ?? []).includes(hash))!;
+      return { feeUsd: 0, impactUsd: 0, ids: [`g${seen.length}`], txHashes: [tx], gasUsd: 0.01, gasTxs: [tx], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, gas);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(seen[1]!.skipTx).toEqual(['0xa']);
+    expect(after.delever!.boros[0]!.gasTxs).toEqual(['0xa', '0xb']);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.02, 6);
+    expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.02, 6);
   });
 
   it('twap closes boros after each slice', async () => {

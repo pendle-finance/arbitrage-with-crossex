@@ -5,7 +5,7 @@ import { classifyGateError, CoreError, refusalReason, type ClassifiedError } fro
 import { DEFAULT_STEP, floorDecimalString, floorToStep, parseSymbol, roundToStep, stripZeros } from '../core/numbers';
 import { fetchDeepBook, touchOf, type NormalizedBook } from '../core/estimate/books';
 import { impactOf, sliceQtys, twapSliceQty } from '../core/rebalance/slices';
-import type { BorosCloseCost, BorosCloseCostInput } from '../core/rebalance/delever';
+import type { BorosCloseCharge, BorosCloseCostInput } from '../core/rebalance/delever';
 import { takerAfterCapSec } from '../core/twap';
 import { REPEG_DEFAULT_BP, TIMEOUT_MIN_S, type DealRequest } from '../engine/create';
 import type { Store } from '../engine/db';
@@ -123,7 +123,7 @@ export interface BorosRunnerDeps {
   address: string;
   slippagePct?: (marketId: number) => Promise<number | null>;
   collateralUsd?: (marketId: number) => Promise<number | null>;
-  closeCostUsd?: (input: BorosCloseCostInput) => Promise<BorosCloseCost | null>;
+  closeCostUsd?: (input: BorosCloseCostInput) => Promise<BorosCloseCharge | null>;
 }
 
 export interface TransferRunnerDeps {
@@ -423,8 +423,9 @@ async function chargeBorosClose(
     late,
     fresh: fresh && fresh.size > 0 ? fresh : null,
     skip: row.fillIds ?? [],
+    skipTx: (job.delever?.boros ?? []).flatMap((r) => r.gasTxs ?? []),
   };
-  let cost: BorosCloseCost | null = null;
+  let cost: BorosCloseCharge | null = null;
   for (let read = 1; ; read += 1) {
     cost = (await boros.closeCostUsd(input).catch(() => null)) ?? cost;
     if (cost?.complete || read >= BOROS_FILL_READS) break;
@@ -432,9 +433,10 @@ async function chargeBorosClose(
   }
   if (!cost) return;
   row.fillIds = [...(row.fillIds ?? []), ...cost.ids];
-  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + cost.feeUsd);
+  row.gasTxs = [...(row.gasTxs ?? []), ...cost.gasTxs];
+  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + cost.feeUsd + cost.gasUsd);
   job.priceCostUsd = (job.priceCostUsd ?? 0) + cost.impactUsd;
-  job.totalCostUsd = nearestCents(job.totalCostUsd + cost.feeUsd + cost.impactUsd);
+  job.totalCostUsd = nearestCents(job.totalCostUsd + cost.feeUsd + cost.impactUsd + cost.gasUsd);
 }
 
 async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, number> | null = null): Promise<number> {

@@ -7,7 +7,7 @@ import { halfCapSeedPct } from '../../core/boros/rollProbe';
 import { borosTimeToMaturitySec } from '../../core/boros/opportunities';
 import type { NormalizedBook } from '../../core/estimate/books';
 import { DEFAULT_STEP, parseSymbol } from '../../core/numbers';
-import { type BorosCloseCost, type BorosCloseCostInput, borosCloseCostOf, type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
+import { type BorosCloseCharge, type BorosCloseCostInput, borosCloseCostOf, type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
 import { computeExposure } from '../../core/positions';
 import {
   capsUsdOf,
@@ -496,7 +496,25 @@ export function rebalanceRoutes(deps: AppDeps) {
       return isPositive(price) ? price : null;
     };
 
-    const borosCloseCostUsd = async (input: BorosCloseCostInput): Promise<BorosCloseCost | null> => {
+    const borosGasOf = async (root: string, txs: string[]): Promise<{ gasUsd: number; gasTxs: string[] } | null> => {
+      if (txs.length === 0) return { gasUsd: 0, gasTxs: [] };
+      const resp = await borosFetch(`${BOROS_API_BASE}/v1/accounts/gas-consumption-history?root=${root}&limit=100`, { signal: AbortSignal.timeout(15_000) });
+      if (!resp.ok) return null;
+      const rows = ((await resp.json()) as { results?: { txHash?: unknown; gasFee?: unknown }[] }).results ?? [];
+      const want = new Set(txs);
+      const found = new Set<string>();
+      let gasUsd = 0;
+      for (const row of rows) {
+        const hash = typeof row.txHash === 'string' ? row.txHash.toLowerCase() : '';
+        const fee = Number(row.gasFee);
+        if (!want.has(hash) || !Number.isFinite(fee)) continue;
+        found.add(hash);
+        gasUsd += fee;
+      }
+      return { gasUsd, gasTxs: [...found] };
+    };
+
+    const borosCloseCostUsd = async (input: BorosCloseCostInput): Promise<BorosCloseCharge | null> => {
       const root = configuredRoot();
       const markets = await pricer.loadMarkets(false);
       const market = markets.find((m) => m.marketId === input.marketId);
@@ -505,12 +523,16 @@ export function rebalanceRoutes(deps: AppDeps) {
       const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
       const marketAcc = packMarketAcc(root as `0x${string}`, accountId, market.tokenId, CROSS_MARKET_ID);
       const read = await fetchBorosTransactions(borosFetch, marketAcc, input.marketId, { pages: 1 }).catch(() => null);
-      return borosCloseCostOf(
+      const cost = borosCloseCostOf(
         input,
         read?.txns ?? null,
         { feeRate: takerFeeOverride ?? market.takerFeeRate, priceUsd: price, yearsAt: (sec) => borosTimeToMaturitySec(market, sec) / YEAR_SEC },
         Math.floor(now() / 1000),
       );
+      const charged = new Set((input.skipTx ?? []).map((hash) => hash.toLowerCase()));
+      const txs = [...new Set(cost.txHashes.map((hash) => hash.toLowerCase()))].filter((hash) => !charged.has(hash));
+      const gas = await borosGasOf(root, txs).catch(() => null);
+      return { ...cost, gasUsd: gas?.gasUsd ?? 0, gasTxs: gas?.gasTxs ?? [], complete: cost.complete && gas !== null && gas.gasTxs.length === txs.length };
     };
 
     const runnerDeps = (store: JobFile, pollOnly = false): RunnerDeps => {
@@ -812,6 +834,12 @@ export function rebalanceRoutes(deps: AppDeps) {
           () => null,
         );
 
+    const borosGasEstimateOf = async (plan: DeleverPlan, slices: number | undefined): Promise<{ closes: number; usd: number | null }> => {
+      const closes = (slices ?? 1) * plan.boros.filter((row) => row.closeSize > 0).length;
+      const perCloseUsd = closes > 0 ? await borosOrderGasUsd() : 0;
+      return { closes, usd: perCloseUsd === null ? null : closes * perCloseUsd };
+    };
+
     const loadDelever = async (request: DeleverRequest, fresh: boolean) => {
       const [account, positions, rules, fees, books, boros] = await Promise.all([
         readAccount(fresh),
@@ -989,10 +1017,9 @@ export function rebalanceRoutes(deps: AppDeps) {
       const { input, names, plan: whole, perps } = await loadDelever(request, false);
       const twapped = await deleverTwapOf(whole, perps, twapInput, false);
       const plan = twapped.twap?.plan ? planDelever(input, twapQtysOf(twapped.twap.plan)) : whole;
-      const borosCloses = twapped.twap?.plan ? twapped.twap.plan.slices * plan.boros.filter((row) => row.closeSize > 0).length : 0;
-      const perCloseUsd = borosCloses > 0 ? await borosOrderGasUsd() : 0;
+      const gas = await borosGasEstimateOf(plan, twapped.twap?.plan?.slices);
       const boros = plan.boros.map((row) => ({ ...row, name: names.get(row.marketId) ?? null }));
-      return reply.ok({ ...plan, boros, ...twapped, borosCloses, borosGasUsd: perCloseUsd === null ? null : borosCloses * perCloseUsd });
+      return reply.ok({ ...plan, boros, ...twapped, borosCloses: gas.closes, borosGasUsd: gas.usd });
     });
 
     interface StartBody {
@@ -1202,7 +1229,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       const maker = exec === 'maker' && !twap?.plan ? makerOf(body.maker) : null;
       const cost = plan.estimates[exec];
       if (costRoseTooMuch(cost.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
-      const [rates, paid] = await Promise.all([readRates(), interestPaid(userId)]);
+      const [rates, paid, gas] = await Promise.all([readRates(), interestPaid(userId), borosGasEstimateOf(plan, twap?.plan?.slices)]);
+      const gasUsd = gas.usd ?? 0;
       const lockedNow = findLock();
       if (lockedNow) return conflict(reply, lockedNow);
       const sliceUsd = plan.defaultSliceUsd;
@@ -1215,7 +1243,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           route: 'mix',
           steps: [],
           amount: 0,
-          costUsd: cost.totalUsd,
+          costUsd: cost.totalUsd + gasUsd,
           target: [],
           userId,
           before: { buckets: bucketsFrom(account, rates.value, paid.value), perps: livePerps },
@@ -1225,7 +1253,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           sliceUsd,
           sliceCount: sliceCountOf(plan.sliceOptions, sliceUsd, leadUsd),
           capsUsd: capsUsdOf(loaded.perps, loaded.input.rules),
-          estimate: { feeUsd: cost.feePerpsUsd + cost.feeBorosUsd, impactUsd: cost.impactUsd, totalUsd: cost.totalUsd },
+          estimate: { feeUsd: cost.feePerpsUsd + cost.feeBorosUsd + gasUsd, impactUsd: cost.impactUsd, totalUsd: cost.totalUsd + gasUsd },
           delever: plan,
           imUsedStart: plan.imUsed.map((row) => ({ account: row.account, pct: row.before })),
           twap: twap?.plan
