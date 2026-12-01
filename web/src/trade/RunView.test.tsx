@@ -485,6 +485,14 @@ describe('RunView, Delever cost', () => {
     expect(within(rowOf('Fees')).getByText('$0.13')).toBeTruthy();
   });
 
+  it('a TWAP Delever counts the Boros fees and gas in Fees, as Total cost does', () => {
+    const perps = { readUsd: 0.0476, estUsd: 0, totalUsd: 0.0476, est: false };
+    renderRun(job({ kind: 'delever', status: 'done', child: null, legs, fees: perps, feeSoFarUsd: 0.086, totalCostUsd: 0.11, costUsd: 0.12, updatedAt: NOW }, { slice: 2, of: 2, nextAt: null }));
+    expect(within(rowOf('Fees')).getByText('$0.09')).toBeTruthy();
+    renderRun(job({ kind: 'delever', status: 'running', legs, fees: perps, feeSoFarUsd: 0.043, totalCostUsd: 0.05, costUsd: 0.12 }));
+    expect(within(rowOf('Fee so far')).getByText('$0.04')).toBeTruthy();
+  });
+
   it('a stopped TWAP Delever compares the cost so far with the estimate for the part done', () => {
     const half = legs.map((l) => ({ ...l, plannedQty: '0.22' }));
     renderRun(job({ kind: 'delever', status: 'abandoned', child: null, legs: half, fees, totalCostUsd: 0.08, costUsd: 0.1725, updatedAt: NOW }, { slice: 1, of: 2, nextAt: null }));

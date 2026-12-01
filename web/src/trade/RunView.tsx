@@ -170,7 +170,10 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
   const stuck = kind === 'refused' && job.sizeRefusal?.wholeRest === true;
   const never = twap?.takerAfterSec === null;
   const lastSlice = slice >= of;
-  const fees = job.fees ?? { readUsd: 0, estUsd: 0, totalUsd: 0, est: false };
+  const fees =
+    job.kind === 'delever' && job.feeSoFarUsd != null
+      ? { readUsd: job.feeSoFarUsd, estUsd: 0, totalUsd: job.feeSoFarUsd, est: false }
+      : (job.fees ?? { readUsd: 0, estUsd: 0, totalUsd: 0, est: false });
 
   const perpsSet = legs.length > 0 && legs.every((leg) => leg.beforeQty !== undefined && leg.nowQty !== undefined);
   const perpsRows = (): RunRow[] => {
