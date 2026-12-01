@@ -2297,7 +2297,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     const avgA = positiveOf(engine.store.avgFillPrice(pair.id, 'A') ?? '');
     const entry = lead.entry ?? 0;
     if (avgA > 0 && entry > 0 && pair.a.contract === leg.symbol) {
-      leg.realizedUsd = nearestCents(leg.realizedUsd + filledOf(engine.store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry));
+      leg.realizedUsd += filledOf(engine.store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry);
     }
     step.lead = null;
     step.hedge = null;
