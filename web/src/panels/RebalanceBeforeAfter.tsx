@@ -85,7 +85,7 @@ const ROW = 'col-span-full grid grid-cols-subgrid items-center';
 function valueText(row: ChangeRow, value: number): string {
   if (row.coin) return `${sizeText(value)} ${row.coin}`;
   if (row.unit === 'pct') return fmtPct(value, 1);
-  return row.unit === 'usd' ? fmtUsd(value) : num(value).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+  return row.unit === 'usd' ? fmtUsd(value) : num(value).replace(/\.00$/, '');
 }
 
 function textsOf(row: ChangeRow): { before: string; after: string; changed: boolean } {
