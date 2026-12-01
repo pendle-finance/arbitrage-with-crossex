@@ -5,7 +5,7 @@ import { type NormalizedBook, touchOf } from '../../src/core/estimate/books';
 import { pickMakerLeg } from '../../src/core/estimate/makerLeg';
 import { floorToStep } from '../../src/core/numbers';
 import { type AccountLike, imUsedOf } from '../../src/core/rebalance/plan';
-import { type DeleverInput, type DeleverRequest, planDelever } from '../../src/core/rebalance/delever';
+import { type BorosCloseCostInput, borosCloseCostOf, type BorosCloseSend, type BorosFillRow, type DeleverInput, type DeleverRequest, planDelever } from '../../src/core/rebalance/delever';
 import { minQtyOf } from '../../src/core/rebalance/realize';
 import { ONE_ORDER_USD, sliceQtys } from '../../src/core/rebalance/slices';
 import { BTC_MARK, FEE_ROWS, GATE_BTC, HL_BTC, PERP_RULES } from './fixtures/realize-books';
@@ -488,5 +488,117 @@ describe('planDelever: the lead book in Market mode', () => {
     const market = planFor('market');
     expect(market.sliceOptions.length).toBe(maker.sliceOptions.length);
     expect(market.sliceOptions.every((option) => option.pastBook)).toBe(true);
+  });
+});
+
+describe('borosCloseCostOf, the real cost of a Boros close from its fills', () => {
+  const e18 = (n: number): string => (BigInt(Math.round(n * 1e6)) * 10n ** 12n).toString();
+  const fill = (id: string, time: number, prev: number, post: number, rate: number, fee: number): BorosFillRow => ({
+    id,
+    time,
+    prevPositionS: e18(prev),
+    postPositionS: e18(post),
+    fixedApr: rate,
+    fee: e18(fee),
+  });
+  const market = { feeRate: 0.001, priceUsd: 3000, yearsAt: () => 0.5 };
+  const send = (sec: number, midApr: number | null, walkApr: number | null): BorosCloseSend => ({ sentAt: sec * 1000, midApr, walkApr });
+  const fresh = (size: number, sent = send(1000, 0.1, 0.095), direction: 'long' | 'short' = 'short', skip: string[] = []): BorosCloseCostInput => ({
+    marketId: 7,
+    direction,
+    late: { size: 0, sends: [] },
+    fresh: { size, send: sent },
+    skip,
+  });
+
+  it('prices each own fill at its rate gap from the send-time mid and its real fee', () => {
+    const fills = [
+      fill('early', 990, 12, 10, 0.05, 0.01),
+      fill('f1', 1001, 10, 8, 0.098, 0.0003),
+      fill('f2', 1001, 8, 6, 0.097, 0.0003),
+      fill('other-way', 1002, 6, 7, 0.2, 0.01),
+      fill('old', 1001, 6, 5, 0.05, 0.01),
+    ];
+    const cost = borosCloseCostOf(fresh(4, undefined, 'short', ['old']), fills, market, 1100);
+    expect(cost.ids).toEqual(['f1', 'f2']);
+    expect(cost.complete).toBe(true);
+    expect(cost.feeUsd).toBeCloseTo(1.8, 9);
+    expect(cost.impactUsd).toBeCloseTo(15, 9);
+  });
+
+  it('prices the part the history does not show yet from the book walk, and says it is not complete', () => {
+    const cost = borosCloseCostOf(fresh(4), [fill('f1', 1001, 10, 8, 0.098, 0.0003)], market, 1100);
+    expect(cost.complete).toBe(false);
+    expect(cost.feeUsd).toBeCloseTo(0.9 + 3, 9);
+    expect(cost.impactUsd).toBeCloseTo(6 + 15, 9);
+  });
+
+  it('counts only the part of a fill this close needs', () => {
+    const cost = borosCloseCostOf(fresh(1), [fill('f1', 1001, 10, 8, 0.098, 0.0004)], market, 1100);
+    expect(cost.feeUsd).toBeCloseTo(0.6, 9);
+    expect(cost.impactUsd).toBeCloseTo(3, 9);
+  });
+
+  it('counts a fill better than mid as a gain', () => {
+    const cost = borosCloseCostOf(fresh(2), [fill('f1', 1001, 10, 8, 0.102, 0)], market, 1100);
+    expect(cost.impactUsd).toBeCloseTo(-6, 9);
+  });
+
+  it('closes a Short Boros leg with long fills, priced above mid as a cost', () => {
+    const cost = borosCloseCostOf(fresh(2, undefined, 'long'), [fill('f1', 1001, -10, -8, 0.103, 0)], market, 1100);
+    expect(cost.ids).toEqual(['f1']);
+    expect(cost.impactUsd).toBeCloseTo(9, 9);
+  });
+
+  it('counts no rate gap when no mid is known', () => {
+    const cost = borosCloseCostOf(fresh(4, send(1000, null, 0.095)), [fill('f1', 1001, 10, 8, 0.06, 0)], market, 1100);
+    expect(cost.ids).toEqual(['f1']);
+    expect(cost.impactUsd).toBe(0);
+  });
+
+  it('prices a late send in its own time slot at its own mid, and never takes the next send fills', () => {
+    const input: BorosCloseCostInput = {
+      marketId: 7,
+      direction: 'short',
+      late: { size: 3, sends: [send(1000, 0.1, 0.099)] },
+      fresh: { size: 2, send: send(1600, 0.12, 0.119) },
+      skip: [],
+    };
+    const fills = [fill('a1', 1001, 10, 8, 0.098, 0), fill('b1', 1601, 8, 6, 0.118, 0)];
+    const cost = borosCloseCostOf(input, fills, market, 1700);
+    expect(cost.ids).toEqual(['a1', 'b1']);
+    expect(cost.complete).toBe(true);
+    expect(cost.impactUsd).toBeCloseTo(6 + 6, 9);
+    expect(cost.feeUsd).toBe(0);
+  });
+
+  it('prices late and own size from each send estimate when the fills read fails, and says it is not complete', () => {
+    const input: BorosCloseCostInput = {
+      marketId: 7,
+      direction: 'short',
+      late: { size: 3, sends: [send(1000, 0.1, 0.099)] },
+      fresh: { size: 2, send: send(1600, 0.12, 0.119) },
+      skip: [],
+    };
+    const cost = borosCloseCostOf(input, null, market, 1700);
+    expect(cost.complete).toBe(false);
+    expect(cost.ids).toEqual([]);
+    expect(cost.feeUsd).toBeCloseTo((3 + 2) * 0.001 * 3000 * 0.5, 9);
+    expect(cost.impactUsd).toBeCloseTo(0.001 * 3 * 1500 + 0.001 * 2 * 1500, 9);
+  });
+
+  it('charges nothing for a late size with no fill in its slot, and counts no gap for a send with no stored mid', () => {
+    const input: BorosCloseCostInput = {
+      marketId: 7,
+      direction: 'short',
+      late: { size: 5, sends: [send(1000, null, null)] },
+      fresh: null,
+      skip: [],
+    };
+    const cost = borosCloseCostOf(input, [fill('a1', 1001, 10, 8, 0.05, 0.0002)], market, 1700);
+    expect(cost.ids).toEqual(['a1']);
+    expect(cost.complete).toBe(true);
+    expect(cost.impactUsd).toBe(0);
+    expect(cost.feeUsd).toBeCloseTo(0.6, 9);
   });
 });

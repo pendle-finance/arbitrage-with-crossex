@@ -1,4 +1,4 @@
-import type { BorosOrderBook } from '../boros/client';
+import { type BorosOrderBook, norm18 } from '../boros/client';
 import { walkBorosBook } from '../boros/opportunities';
 import { CoreError } from '../errors';
 import { type NormalizedBook, touchOf } from '../estimate/books';
@@ -277,3 +277,88 @@ export function planDelever(input: DeleverInput, twapQtys?: number[]): DeleverPl
     refused: refusalOf(legs, closeQty),
   };
 }
+
+export interface BorosCloseSend {
+  sentAt: number;
+  midApr: number | null;
+  walkApr: number | null;
+}
+
+export interface BorosCloseCostInput {
+  marketId: number;
+  direction: 'long' | 'short';
+  late: { size: number; sends: BorosCloseSend[] };
+  fresh: { size: number; send: BorosCloseSend } | null;
+  skip: string[];
+}
+
+export interface BorosCloseCost {
+  feeUsd: number;
+  impactUsd: number;
+  ids: string[];
+  complete: boolean;
+}
+
+export interface BorosFillRow {
+  id: string;
+  time: number;
+  fee: string;
+  prevPositionS: string;
+  postPositionS: string;
+  fixedApr: number;
+}
+
+const BOROS_CLOCK_SLACK_SEC = 5;
+
+export function borosCloseCostOf(
+  input: BorosCloseCostInput,
+  fills: BorosFillRow[] | null,
+  market: { feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
+  nowSec: number,
+): BorosCloseCost {
+  const sign = input.direction === 'long' ? 1 : -1;
+  const gapUsd = (rate: number, mid: number | null, size: number, years: number): number =>
+    mid !== null && Number.isFinite(rate) && Number.isFinite(mid) ? sign * (rate - mid) * size * years * market.priceUsd : 0;
+  const sizeOf = (t: BorosFillRow): number => norm18(t.postPositionS) - norm18(t.prevPositionS);
+  const skip = new Set(input.skip);
+  const own = (fills ?? []).filter((t) => !skip.has(t.id) && sign * sizeOf(t) > 0).sort((a, b) => a.time - b.time);
+  const dust = Math.max(1e-9, (input.late.size + (input.fresh?.size ?? 0)) * 1e-6);
+  const startOf = (send: BorosCloseSend): number => Math.floor(send.sentAt / 1000) - BOROS_CLOCK_SLACK_SEC;
+  const used = new Set<string>();
+  const ids: string[] = [];
+  let feeUsd = 0;
+  let impactUsd = 0;
+  const take = (send: BorosCloseSend, untilSec: number, want: number): number => {
+    let left = want;
+    for (const t of own) {
+      if (left <= dust) break;
+      if (used.has(t.id) || t.time < startOf(send) || t.time >= untilSec) continue;
+      const whole = Math.abs(sizeOf(t));
+      const qty = Math.min(whole, left);
+      used.add(t.id);
+      ids.push(t.id);
+      feeUsd += norm18(t.fee) * (qty / whole) * market.priceUsd;
+      impactUsd += gapUsd(t.fixedApr, send.midApr, qty, market.yearsAt(t.time));
+      left -= qty;
+    }
+    return want - left;
+  };
+  const late = [...input.late.sends].sort((a, b) => a.sentAt - b.sentAt);
+  let lateLeft = input.late.size;
+  late.forEach((send, i) => {
+    const next = late[i + 1] ?? input.fresh?.send;
+    lateLeft -= take(send, next ? startOf(next) : Number.POSITIVE_INFINITY, lateLeft);
+  });
+  const years = market.yearsAt(nowSec);
+  const estimate = (send: BorosCloseSend, size: number): void => {
+    feeUsd += size * market.feeRate * market.priceUsd * years;
+    if (send.walkApr !== null) impactUsd += gapUsd(send.walkApr, send.midApr, size, years);
+  };
+  if (fills === null && late[0]) estimate(late[0], lateLeft);
+  if (!input.fresh) return { feeUsd, impactUsd, ids, complete: fills !== null };
+  const { send, size } = input.fresh;
+  const rest = size - take(send, Number.POSITIVE_INFINITY, size);
+  estimate(send, rest);
+  return { feeUsd, impactUsd, ids, complete: fills !== null && rest <= dust };
+}
+

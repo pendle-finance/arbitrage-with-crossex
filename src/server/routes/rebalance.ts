@@ -1,13 +1,13 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { CrossexTrade } from 'gate-api';
 import { classifyPlain, CoreError, describeError } from '../../core/errors';
-import { fetchBorosOrderBook, resolveBorosFetch, resolveCollateralPricesUsd } from '../../core/boros/client';
-import { BOROS_API_BASE } from '../../core/boros/borosApi';
+import { fetchBorosOrderBook, fetchBorosTransactions, resolveBorosFetch, resolveCollateralPricesUsd } from '../../core/boros/client';
+import { BOROS_API_BASE, CROSS_MARKET_ID, packMarketAcc } from '../../core/boros/borosApi';
 import { halfCapSeedPct } from '../../core/boros/rollProbe';
 import { borosTimeToMaturitySec } from '../../core/boros/opportunities';
 import type { NormalizedBook } from '../../core/estimate/books';
 import { DEFAULT_STEP, parseSymbol } from '../../core/numbers';
-import { type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
+import { type BorosCloseCost, type BorosCloseCostInput, borosCloseCostOf, type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
 import { computeExposure } from '../../core/positions';
 import {
   capsUsdOf,
@@ -496,14 +496,21 @@ export function rebalanceRoutes(deps: AppDeps) {
       return isPositive(price) ? price : null;
     };
 
-    const borosFeeUsdPerYu = async (marketId: number): Promise<number | null> => {
+    const borosCloseCostUsd = async (input: BorosCloseCostInput): Promise<BorosCloseCost | null> => {
+      const root = configuredRoot();
       const markets = await pricer.loadMarkets(false);
-      const market = markets.find((m) => m.marketId === marketId);
+      const market = markets.find((m) => m.marketId === input.marketId);
       const price = market ? resolveCollateralPricesUsd(markets).get(market.tokenId) : undefined;
-      if (!market || !isPositive(price)) return null;
-      const years = borosTimeToMaturitySec(market, Math.floor(now() / 1000)) / YEAR_SEC;
-      const perYu = (takerFeeOverride ?? market.takerFeeRate) * price * years;
-      return isPositive(perYu) ? perYu : null;
+      if (!root || !market || !isPositive(price)) return null;
+      const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
+      const marketAcc = packMarketAcc(root as `0x${string}`, accountId, market.tokenId, CROSS_MARKET_ID);
+      const read = await fetchBorosTransactions(borosFetch, marketAcc, input.marketId, { pages: 1 }).catch(() => null);
+      return borosCloseCostOf(
+        input,
+        read?.txns ?? null,
+        { feeRate: takerFeeOverride ?? market.takerFeeRate, priceUsd: price, yearsAt: (sec) => borosTimeToMaturitySec(market, sec) / YEAR_SEC },
+        Math.floor(now() / 1000),
+      );
     };
 
     const runnerDeps = (store: JobFile, pollOnly = false): RunnerDeps => {
@@ -518,7 +525,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         onDone: deps.rebalance?.onDone,
         pollOnly,
         takeFix,
-        ...(address ? { boros: { deps: borosCloseDeps, address, slippagePct: borosSlippagePct, collateralUsd: borosCollateralUsd, feeUsdPerYu: borosFeeUsdPerYu } } : {}),
+        ...(address ? { boros: { deps: borosCloseDeps, address, slippagePct: borosSlippagePct, collateralUsd: borosCollateralUsd, closeCostUsd: borosCloseCostUsd } } : {}),
         ...(deps.engine ? { twap: twapDeps(store) } : {}),
       };
     };
