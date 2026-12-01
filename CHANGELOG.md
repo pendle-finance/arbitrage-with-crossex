@@ -345,6 +345,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Delever real cost reads each Boros fill:** the real fee and the rate gap from the mid at send time come from Boros's fill history, not an estimate. A close confirmed late is priced at its own send's mid.
 - **A market pair's result has no stray "Converted" line:** it was the normal end reason of every market pair.
 - **Rebalance Before and After show cents on both sides:** a Before of "248.1737" next to an After of "263.15" now reads "248.17".
+- **Delever counts Boros gas:** the panel shows the gas line with TWAP on or off, the "est." on the result counts it, and the real cost reads the gas each close paid from Boros. A TWAP Delever that quoted $0.12 had said "$0.09 (est. $0.06)" while it paid $0.12.
 
 ## 1.7.10 — 2026-11-27
 
