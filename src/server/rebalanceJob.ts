@@ -187,7 +187,7 @@ export interface ImUsedRow {
 export interface JobDelever {
   pct: number;
   legs: { symbol: string; exchange: string; base: string; side: PerpSide; before: number; after: number; closeAll?: boolean }[];
-  boros: { marketId: number; before: number; after: number; closed: number; sent?: BorosSend | null; fillIds?: string[] }[];
+  boros: { marketId: number; before: number; after: number; closed: number; sent?: BorosSend | null; pending?: BorosSend[]; fillIds?: string[] }[];
 }
 
 export interface BorosSend {

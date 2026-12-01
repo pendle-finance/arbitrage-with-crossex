@@ -278,13 +278,17 @@ export function planDelever(input: DeleverInput, twapQtys?: number[]): DeleverPl
   };
 }
 
-export interface BorosCloseCostInput {
-  marketId: number;
-  size: number;
-  sinceMs: number;
-  direction: 'long' | 'short';
+export interface BorosCloseSend {
+  sentAt: number;
   midApr: number | null;
   walkApr: number | null;
+}
+
+export interface BorosCloseCostInput {
+  marketId: number;
+  direction: 'long' | 'short';
+  late: { size: number; sends: BorosCloseSend[] };
+  fresh: { size: number; send: BorosCloseSend } | null;
   skip: string[];
 }
 
@@ -293,7 +297,9 @@ export interface BorosCloseCost {
   impactUsd: number;
   ids: string[];
   complete: boolean;
-}export interface BorosFillRow {
+}
+
+export interface BorosFillRow {
   id: string;
   time: number;
   fee: string;
@@ -302,37 +308,53 @@ export interface BorosCloseCost {
   fixedApr: number;
 }
 
+const BOROS_CLOCK_SLACK_SEC = 5;
+
 export function borosCloseCostOf(
   input: BorosCloseCostInput,
   fills: BorosFillRow[],
-  market: { midApr: number | null; feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
+  market: { feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
   nowSec: number,
 ): BorosCloseCost {
   const sign = input.direction === 'long' ? 1 : -1;
-  const mid = input.midApr ?? market.midApr;
-  const gapUsd = (rate: number, size: number, years: number): number =>
+  const gapUsd = (rate: number, mid: number | null, size: number, years: number): number =>
     mid !== null && Number.isFinite(rate) && Number.isFinite(mid) ? sign * (rate - mid) * size * years * market.priceUsd : 0;
   const sizeOf = (t: BorosFillRow): number => norm18(t.postPositionS) - norm18(t.prevPositionS);
   const skip = new Set(input.skip);
-  const fromSec = Math.floor(input.sinceMs / 1000) - 5;
-  const ours = fills.filter((t) => t.time >= fromSec && !skip.has(t.id) && sign * sizeOf(t) > 0).sort((a, b) => a.time - b.time);
-  const dust = Math.max(1e-9, input.size * 1e-6);
-  let matched = 0;
+  const own = fills.filter((t) => !skip.has(t.id) && sign * sizeOf(t) > 0).sort((a, b) => a.time - b.time);
+  const dust = Math.max(1e-9, (input.late.size + (input.fresh?.size ?? 0)) * 1e-6);
+  const startOf = (send: BorosCloseSend): number => Math.floor(send.sentAt / 1000) - BOROS_CLOCK_SLACK_SEC;
+  const used = new Set<string>();
+  const ids: string[] = [];
   let feeUsd = 0;
   let impactUsd = 0;
-  const ids: string[] = [];
-  for (const t of ours) {
-    if (matched >= input.size - dust) break;
-    const qty = Math.abs(sizeOf(t));
-    ids.push(t.id);
-    matched += qty;
-    feeUsd += norm18(t.fee) * market.priceUsd;
-    impactUsd += gapUsd(t.fixedApr, qty, market.yearsAt(t.time));
-  }
-  const rest = Math.max(0, input.size - matched);
+  const take = (send: BorosCloseSend, untilSec: number, want: number): number => {
+    let left = want;
+    for (const t of own) {
+      if (left <= dust) break;
+      if (used.has(t.id) || t.time < startOf(send) || t.time >= untilSec) continue;
+      const whole = Math.abs(sizeOf(t));
+      const qty = Math.min(whole, left);
+      used.add(t.id);
+      ids.push(t.id);
+      feeUsd += norm18(t.fee) * (qty / whole) * market.priceUsd;
+      impactUsd += gapUsd(t.fixedApr, send.midApr, qty, market.yearsAt(t.time));
+      left -= qty;
+    }
+    return want - left;
+  };
+  const late = [...input.late.sends].sort((a, b) => a.sentAt - b.sentAt);
+  let lateLeft = input.late.size;
+  late.forEach((send, i) => {
+    const next = late[i + 1] ?? input.fresh?.send;
+    lateLeft -= take(send, next ? startOf(next) : Number.POSITIVE_INFINITY, lateLeft);
+  });
+  if (!input.fresh) return { feeUsd, impactUsd, ids, complete: true };
+  const { send, size } = input.fresh;
+  const rest = size - take(send, Number.POSITIVE_INFINITY, size);
   const years = market.yearsAt(nowSec);
   feeUsd += rest * market.feeRate * market.priceUsd * years;
-  if (input.walkApr !== null) impactUsd += gapUsd(input.walkApr, rest, years);
+  if (send.walkApr !== null) impactUsd += gapUsd(send.walkApr, send.midApr, rest, years);
   return { feeUsd, impactUsd, ids, complete: rest <= dust };
 }
 

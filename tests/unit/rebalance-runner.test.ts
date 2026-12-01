@@ -87,8 +87,9 @@ type Handler = (arg: never) => Promise<unknown>;
 const borosSpy = vi.hoisted(() => ({ calls: [] as { input: unknown; gateCalls: number }[], gateCalls: (): number => 0 }));
 vi.mock('../../src/server/borosClose', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/server/borosClose')>()),
-  closeBorosLegs: vi.fn(async (_deps: unknown, input: { legs: { marketId: number; size: number }[] }) => {
+  closeBorosLegs: vi.fn(async (_deps: unknown, input: { legs: { marketId: number; size: number }[]; onSend?: (mids: { marketId: number; midApr: number | null; walkApr: number | null }[]) => void }) => {
     borosSpy.calls.push({ input, gateCalls: borosSpy.gateCalls() });
+    input.onSend?.(input.legs.map((leg) => ({ marketId: leg.marketId, midApr: null, walkApr: null })));
     return { filled: input.legs, rest: input.legs.map((leg) => ({ marketId: leg.marketId, size: 0 })), held: [] };
   }),
 }));
@@ -6328,7 +6329,7 @@ describe('slices: fixes, cost and IM used', () => {
     Object.assign(withBoros(h).boros, {
       closeCostUsd: async (input: BorosCloseCostInput) => {
         seen.push(input);
-        return { feeUsd: 0, impactUsd: input.size, ids: [`c${seen.length}`], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -6345,13 +6346,15 @@ describe('slices: fixes, cost and IM used', () => {
       const held = 60;
       const size = Math.min(input.legs[0].size, held - (input.legs[0].keep ?? 0));
       input.onSend?.([{ marketId: 7, midApr: 0.085, walkApr: 0.084 }]);
-      return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }], mid: [{ marketId: 7, midApr: 0.085, walkApr: 0.084 }] };
+      return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }] };
     });
     const job = await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
-    expect(job).toMatchObject({ status: 'done', delever: { boros: [{ closed: 50, fillIds: ['c1', 'c2'] }] } });
-    expect(seen.map((s) => [s.size, s.sinceMs, s.midApr, s.walkApr])).toEqual([
-      [20, firstSentAt, 0.08, 0.079],
-      [10, secondSentAt, 0.085, 0.084],
+    expect(job).toMatchObject({ status: 'done', delever: { boros: [{ closed: 50, fillIds: ['c1'], pending: [] }] } });
+    expect(seen.map((s) => [s.late, s.fresh])).toEqual([
+      [
+        { size: 20, sends: [{ sentAt: firstSentAt, midApr: 0.08, walkApr: 0.079 }] },
+        { size: 10, send: { sentAt: secondSentAt, midApr: 0.085, walkApr: 0.084 } },
+      ],
     ]);
     expect(job.totalCostUsd).toBeCloseTo(30, 6);
   });
@@ -6363,21 +6366,21 @@ describe('slices: fixes, cost and IM used', () => {
       const held = 60;
       const size = Math.min(input.legs[0].size, held - (input.legs[0].keep ?? 0));
       input.onSend?.([{ marketId: 7, midApr: 0.08, walkApr: 0.079 }]);
-      return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }], mid: [{ marketId: 7, midApr: 0.08, walkApr: 0.079 }] };
+      return { filled: [{ marketId: 7, size }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: held }] };
     });
     const { h } = atBorosPart(5);
     const seen: BorosCloseCostInput[] = [];
     Object.assign(withBoros(h).boros, {
       closeCostUsd: async (input: BorosCloseCostInput) => {
         seen.push(input);
-        return { feeUsd: 0, impactUsd: input.size, ids: [], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
     start.totalCostUsd = 0;
     h.jobs.write(start);
     await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
-    expect(seen.map((s) => s.size)).toEqual([10]);
+    expect(seen.map((s) => [s.late.size, s.fresh?.size])).toEqual([[0, 10]]);
   });
 
   it('a restart inside the relayer window halts the Boros step with the wait line and sends nothing', async () => {
@@ -6809,7 +6812,8 @@ describe('slices on engine children', () => {
     Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1', collateralUsd: async () => collateralUsd, ...(closeCostUsd === undefined ? {} : { closeCostUsd }) } });
   const costPerYu = (fee: number, impact: number, seen: BorosCloseCostInput[] = []): BorosRunnerDeps['closeCostUsd'] => async (input) => {
     seen.push(input);
-    return { feeUsd: input.size * fee, impactUsd: input.size * impact, ids: [`f${seen.length}`], complete: true };
+    const size = input.late.size + (input.fresh?.size ?? 0);
+    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], complete: true };
   };
   const borosSizes = (): number[] => borosSpy.calls.map((call) => (call.input as BorosCloseInput).legs[0].size);
   const whole = (lead: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, follow: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, yu: number): DeleverJobInput => ({
@@ -6873,7 +6877,7 @@ describe('slices on engine children', () => {
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(4.5, 6);
     expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(3, 6);
     expect((after.priceCostUsd ?? 0) - (before.priceCostUsd ?? 0)).toBeCloseTo(1.5, 6);
-    expect(seen.map((s) => [s.marketId, s.size, s.direction])).toEqual([[7, 3.75, 'short'], [7, 3.75, 'short']]);
+    expect(seen.map((s) => [s.marketId, s.fresh?.size, s.direction])).toEqual([[7, 3.75, 'short'], [7, 3.75, 'short']]);
     expect(seen[1]!.skip).toEqual(['f1']);
     expect(after.delever!.boros[0]!.fillIds).toEqual(['f1', 'f2']);
   });
@@ -6888,7 +6892,7 @@ describe('slices on engine children', () => {
     let reads = 0;
     const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
       reads += 1;
-      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], complete: false } : { feeUsd: req.size * 0.4, impactUsd: 0, ids: [`r${reads}`], complete: true };
+      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], complete: true };
     };
     const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
     await run.h.run();

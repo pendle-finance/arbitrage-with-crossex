@@ -246,7 +246,6 @@ export interface BorosCloseInput {
 
 export interface BorosCloseResult {
   filled: BorosCloseLeg[];
-  mid?: BorosSendMid[];
   rest: BorosCloseLeg[];
   held: BorosCloseLeg[];
 }
@@ -269,7 +268,6 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
       },
     ];
   });
-  let mids: BorosSendMid[] = [];
   const report = (fills: BorosPairResult['legs']): BorosCloseResult => {
     const fillOf = (marketId: number) => {
       const i = sent.findIndex((l) => l.marketId === marketId);
@@ -277,7 +275,6 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
     };
     return {
       filled: input.legs.map((l) => ({ marketId: l.marketId, size: Math.abs(fillOf(l.marketId)?.filledSize ?? 0) })),
-      mid: mids,
       rest: input.legs.map((l) => ({ marketId: l.marketId, size: fillOf(l.marketId)?.shortfallSize ?? 0 })),
       held: input.legs.map((l) => ({ marketId: l.marketId, size: Math.abs(account.positionByMarket.get(l.marketId) ?? 0) })),
     };
@@ -289,10 +286,7 @@ export async function closeBorosLegs(deps: BorosCloseDeps, input: BorosCloseInpu
     address,
     marketIds: sent.map((l) => l.marketId),
     clientOrderIds: sent.map((l) => l.clientOrderId),
-    onSend: (sent) => {
-      mids = sent;
-      input.onSend?.(sent);
-    },
+    onSend: input.onSend,
   });
   if (outcome.kind === 'busy') throw new CoreError(CLOSE_RUNNING, 'validation');
   if (outcome.kind === 'refused') throw new CoreError(outcome.message, 'validation');

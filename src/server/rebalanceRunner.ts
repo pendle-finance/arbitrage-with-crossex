@@ -82,6 +82,7 @@ import {
   type FundsAt,
   type HaltKind,
   type ImUsedRow,
+  type BorosSend,
   type Job,
   type JobDelever,
   type JobFile,
@@ -411,18 +412,16 @@ async function chargeBorosClose(
   boros: BorosRunnerDeps,
   job: Job,
   row: JobDelever['boros'][number],
-  size: number,
-  sinceMs: number,
-  mid: { midApr: number | null; walkApr: number | null } | undefined,
+  late: BorosCloseCostInput['late'],
+  fresh: BorosCloseCostInput['fresh'],
 ): Promise<void> {
-  if (job.totalCostUsd === null || job.totalCostUsd === undefined || !(size > 0) || !boros.closeCostUsd) return;
+  if (job.totalCostUsd === null || job.totalCostUsd === undefined || !boros.closeCostUsd) return;
+  if (!(late.size > 0 && late.sends.length > 0) && !(fresh && fresh.size > 0)) return;
   const input: BorosCloseCostInput = {
     marketId: row.marketId,
-    size,
-    sinceMs,
     direction: row.before > 0 ? 'short' : 'long',
-    midApr: mid?.midApr ?? null,
-    walkApr: mid?.walkApr ?? null,
+    late,
+    fresh: fresh && fresh.size > 0 ? fresh : null,
     skip: row.fillIds ?? [],
   };
   let cost: BorosCloseCost | null = null;
@@ -449,9 +448,8 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       if (!boros) throw new Error(BOROS_MISSING_TEXT);
       const waitMs = row.sent ? row.sent.sentAt + BOROS_LATE_SEND_MS - deps.now() : 0;
       if (waitMs > 0) throw new BorosWaitError(borosWaitText(waitMs), 'validation');
-      const prior = row.sent ?? null;
-      let sentAt = deps.now();
-      row.sent = null;
+      const earlier = row.pending?.length ? row.pending : row.sent ? [row.sent] : [];
+      let fresh = null as BorosSend | null;
       job.tagCount += 1;
       const clientOrderId = tagFor(job.id, job.tagCount);
       deps.jobs.write(job);
@@ -459,20 +457,29 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       const keep = Math.max(0, Math.abs(row.before) - target);
       const onSend = (mids: BorosSendMid[]): void => {
         const mid = mids.find((leg) => leg.marketId === row.marketId);
-        sentAt = deps.now();
-        row.sent = { tag: clientOrderId, size: rest, sentAt, midApr: mid?.midApr ?? null, walkApr: mid?.walkApr ?? null };
+        fresh = { tag: clientOrderId, size: rest, sentAt: deps.now(), midApr: mid?.midApr ?? null, walkApr: mid?.walkApr ?? null };
+        row.sent = fresh;
+        row.pending = [...earlier, fresh];
         deps.jobs.write(job);
       };
       const result = await closeBorosLegs(boros.deps, { address: boros.address, legs: [{ marketId: row.marketId, size: rest, keep }], slippagePct, clientOrderId, onSend });
       row.sent = null;
+      row.pending = [];
       const held = result.held.find((leg) => leg.marketId === row.marketId)?.size;
       const goneBefore = held === undefined ? row.closed : Math.max(row.closed, Math.abs(row.before) - held);
       const filled = result.filled.find((leg) => leg.marketId === row.marketId)?.size ?? 0;
       const closedBefore = row.closed;
       row.closed = Math.min(target, goneBefore + filled);
       const late = Math.max(0, Math.min(row.closed, goneBefore) - closedBefore);
-      if (prior && late > 0) await chargeBorosClose(deps, boros, job, row, late, prior.sentAt, { midApr: prior.midApr ?? null, walkApr: prior.walkApr ?? null });
-      await chargeBorosClose(deps, boros, job, row, row.closed - closedBefore - late, sentAt, result.mid?.find((leg) => leg.marketId === row.marketId));
+      const sendOf = (sent: BorosSend) => ({ sentAt: sent.sentAt, midApr: sent.midApr ?? null, walkApr: sent.walkApr ?? null });
+      await chargeBorosClose(
+        deps,
+        boros,
+        job,
+        row,
+        { size: earlier.length > 0 ? late : 0, sends: earlier.map(sendOf) },
+        fresh ? { size: row.closed - closedBefore - late, send: sendOf(fresh) } : null,
+      );
       short += Math.max(0, target - row.closed);
       deps.jobs.write(job);
     }
