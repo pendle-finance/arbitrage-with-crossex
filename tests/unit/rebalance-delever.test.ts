@@ -572,6 +572,21 @@ describe('borosCloseCostOf, the real cost of a Boros close from its fills', () =
     expect(cost.feeUsd).toBe(0);
   });
 
+  it('prices late and own size from each send estimate when the fills read fails, and says it is not complete', () => {
+    const input: BorosCloseCostInput = {
+      marketId: 7,
+      direction: 'short',
+      late: { size: 3, sends: [send(1000, 0.1, 0.099)] },
+      fresh: { size: 2, send: send(1600, 0.12, 0.119) },
+      skip: [],
+    };
+    const cost = borosCloseCostOf(input, null, market, 1700);
+    expect(cost.complete).toBe(false);
+    expect(cost.ids).toEqual([]);
+    expect(cost.feeUsd).toBeCloseTo((3 + 2) * 0.001 * 3000 * 0.5, 9);
+    expect(cost.impactUsd).toBeCloseTo(0.001 * 3 * 1500 + 0.001 * 2 * 1500, 9);
+  });
+
   it('charges nothing for a late size with no fill in its slot, and counts no gap for a send with no stored mid', () => {
     const input: BorosCloseCostInput = {
       marketId: 7,

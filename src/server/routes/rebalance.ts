@@ -507,7 +507,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const read = await fetchBorosTransactions(borosFetch, marketAcc, input.marketId, { pages: 1 }).catch(() => null);
       return borosCloseCostOf(
         input,
-        read?.txns ?? [],
+        read?.txns ?? null,
         { feeRate: takerFeeOverride ?? market.takerFeeRate, priceUsd: price, yearsAt: (sec) => borosTimeToMaturitySec(market, sec) / YEAR_SEC },
         Math.floor(now() / 1000),
       );

@@ -6326,9 +6326,12 @@ describe('slices: fixes, cost and IM used', () => {
     });
     const { h } = atBorosPart(5);
     const seen: BorosCloseCostInput[] = [];
+    const during: [number, number][] = [];
     Object.assign(withBoros(h).boros, {
       closeCostUsd: async (input: BorosCloseCostInput) => {
         seen.push(input);
+        const row = h.jobs.read()!.delever!.boros[0]!;
+        during.push([row.closed, row.pending?.length ?? 0]);
         return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], complete: true };
       },
     });
@@ -6357,6 +6360,7 @@ describe('slices: fixes, cost and IM used', () => {
       ],
     ]);
     expect(job.totalCostUsd).toBeCloseTo(30, 6);
+    expect(during).toEqual([[20, 2]]);
   });
 
   it('a Boros size the job never sent is not charged to the job', async () => {

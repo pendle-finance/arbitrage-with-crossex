@@ -312,7 +312,7 @@ const BOROS_CLOCK_SLACK_SEC = 5;
 
 export function borosCloseCostOf(
   input: BorosCloseCostInput,
-  fills: BorosFillRow[],
+  fills: BorosFillRow[] | null,
   market: { feeRate: number; priceUsd: number; yearsAt: (sec: number) => number },
   nowSec: number,
 ): BorosCloseCost {
@@ -321,7 +321,7 @@ export function borosCloseCostOf(
     mid !== null && Number.isFinite(rate) && Number.isFinite(mid) ? sign * (rate - mid) * size * years * market.priceUsd : 0;
   const sizeOf = (t: BorosFillRow): number => norm18(t.postPositionS) - norm18(t.prevPositionS);
   const skip = new Set(input.skip);
-  const own = fills.filter((t) => !skip.has(t.id) && sign * sizeOf(t) > 0).sort((a, b) => a.time - b.time);
+  const own = (fills ?? []).filter((t) => !skip.has(t.id) && sign * sizeOf(t) > 0).sort((a, b) => a.time - b.time);
   const dust = Math.max(1e-9, (input.late.size + (input.fresh?.size ?? 0)) * 1e-6);
   const startOf = (send: BorosCloseSend): number => Math.floor(send.sentAt / 1000) - BOROS_CLOCK_SLACK_SEC;
   const used = new Set<string>();
@@ -349,12 +349,16 @@ export function borosCloseCostOf(
     const next = late[i + 1] ?? input.fresh?.send;
     lateLeft -= take(send, next ? startOf(next) : Number.POSITIVE_INFINITY, lateLeft);
   });
-  if (!input.fresh) return { feeUsd, impactUsd, ids, complete: true };
+  const years = market.yearsAt(nowSec);
+  const estimate = (send: BorosCloseSend, size: number): void => {
+    feeUsd += size * market.feeRate * market.priceUsd * years;
+    if (send.walkApr !== null) impactUsd += gapUsd(send.walkApr, send.midApr, size, years);
+  };
+  if (fills === null && late[0]) estimate(late[0], lateLeft);
+  if (!input.fresh) return { feeUsd, impactUsd, ids, complete: fills !== null };
   const { send, size } = input.fresh;
   const rest = size - take(send, Number.POSITIVE_INFINITY, size);
-  const years = market.yearsAt(nowSec);
-  feeUsd += rest * market.feeRate * market.priceUsd * years;
-  if (send.walkApr !== null) impactUsd += gapUsd(send.walkApr, send.midApr, rest, years);
-  return { feeUsd, impactUsd, ids, complete: rest <= dust };
+  estimate(send, rest);
+  return { feeUsd, impactUsd, ids, complete: fills !== null && rest <= dust };
 }
 
