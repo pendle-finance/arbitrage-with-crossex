@@ -6332,7 +6332,7 @@ describe('slices: fixes, cost and IM used', () => {
         seen.push(input);
         const row = h.jobs.read()!.delever!.boros[0]!;
         during.push([row.closed, row.pending?.length ?? 0]);
-        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -6377,7 +6377,7 @@ describe('slices: fixes, cost and IM used', () => {
     Object.assign(withBoros(h).boros, {
       closeCostUsd: async (input: BorosCloseCostInput) => {
         seen.push(input);
-        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -6817,7 +6817,7 @@ describe('slices on engine children', () => {
   const costPerYu = (fee: number, impact: number, seen: BorosCloseCostInput[] = []): BorosRunnerDeps['closeCostUsd'] => async (input) => {
     seen.push(input);
     const size = input.late.size + (input.fresh?.size ?? 0);
-    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
+    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
   };
   const borosSizes = (): number[] => borosSpy.calls.map((call) => (call.input as BorosCloseInput).legs[0].size);
   const whole = (lead: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, follow: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, yu: number): DeleverJobInput => ({
@@ -6896,7 +6896,7 @@ describe('slices on engine children', () => {
     let reads = 0;
     const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
       reads += 1;
-      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], txHashes: [], gasUsd: 99, gasTxs: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], txHashes: [], gasUsd: 0, gasTxs: [], complete: true };
+      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], txHashes: [], gasUsd: 99, gasTxs: [], gasDue: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
     };
     const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
     await run.h.run();
@@ -6916,7 +6916,7 @@ describe('slices on engine children', () => {
     const gas: BorosRunnerDeps['closeCostUsd'] = async (req) => {
       seen.push(req);
       const tx = seen.length === 1 ? '0xa' : ['0xa', '0xb'].find((hash) => !(req.skipTx ?? []).includes(hash))!;
-      return { feeUsd: 0, impactUsd: 0, ids: [`g${seen.length}`], txHashes: [tx], gasUsd: 0.01, gasTxs: [tx], complete: true };
+      return { feeUsd: 0, impactUsd: 0, ids: [`g${seen.length}`], txHashes: [tx], gasUsd: 0.01, gasTxs: [tx], gasDue: [], complete: true };
     };
     const run = deleverRun(input, rows, 2, undefined, 3000, gas);
     await run.h.run();
@@ -6925,6 +6925,30 @@ describe('slices on engine children', () => {
     expect(after.delever!.boros[0]!.gasTxs).toEqual(['0xa', '0xb']);
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.02, 6);
     expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.02, 6);
+  });
+
+  it('a gas row that is late in Boros history is charged with the next close, once', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    const seen: BorosCloseCostInput[] = [];
+    const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
+      seen.push(req);
+      if ((req.dueTx ?? []).length === 0 && !(req.skipTx ?? []).length && seen.length <= 6)
+        return { feeUsd: 0, impactUsd: 0, ids: ['g1'], txHashes: ['0xa'], gasUsd: 0, gasTxs: [], gasDue: ['0xa'], complete: true };
+      return { feeUsd: 0, impactUsd: 0, ids: ['g2'], txHashes: ['0xb'], gasUsd: 0.02, gasTxs: ['0xa', '0xb'], gasDue: [], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(seen).toHaveLength(7);
+    expect(seen[6]!.dueTx).toEqual(['0xa']);
+    expect(after.delever!.boros[0]!.gasDue).toEqual([]);
+    expect(after.delever!.boros[0]!.gasTxs).toEqual(['0xa', '0xb']);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.02, 6);
   });
 
   it('twap closes boros after each slice', async () => {

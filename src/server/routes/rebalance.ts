@@ -95,6 +95,7 @@ import {
 import { applyFix, cancelRestingLead, creditGapChild, endHaltedChildren, receivedOf, runJob, settleAddBack, STEPS, transferRow, type QueuedFix, type RunnerDeps } from '../rebalanceRunner';
 import { configuredRoot, createBorosCloseDeps, createPairPricer } from './borosPair';
 
+const BOROS_GAS_PAGES = 3;
 const ROUTE_NAMES: readonly string[] = ['mix', 'loop', 'convert'];
 const GOAL_KINDS: readonly string[] = ['even', 'repay', 'custom'];
 const ALREADY_EVEN = 'Already even.';
@@ -496,20 +497,27 @@ export function rebalanceRoutes(deps: AppDeps) {
       return isPositive(price) ? price : null;
     };
 
-    const borosGasOf = async (root: string, txs: string[]): Promise<{ gasUsd: number; gasTxs: string[] } | null> => {
-      if (txs.length === 0) return { gasUsd: 0, gasTxs: [] };
-      const resp = await borosFetch(`${BOROS_API_BASE}/v1/accounts/gas-consumption-history?root=${root}&limit=100`, { signal: AbortSignal.timeout(15_000) });
-      if (!resp.ok) return null;
-      const rows = ((await resp.json()) as { results?: { txHash?: unknown; gasFee?: unknown }[] }).results ?? [];
+    const borosGasOf = async (root: string, txs: string[]): Promise<{ gasUsd: number; gasTxs: string[] }> => {
       const want = new Set(txs);
       const found = new Set<string>();
       let gasUsd = 0;
-      for (const row of rows) {
-        const hash = typeof row.txHash === 'string' ? row.txHash.toLowerCase() : '';
-        const fee = Number(row.gasFee);
-        if (!want.has(hash) || !Number.isFinite(fee)) continue;
-        found.add(hash);
-        gasUsd += fee;
+      let resumeToken: string | null = null;
+      for (let page = 0; page < BOROS_GAS_PAGES && found.size < want.size; page += 1) {
+        const resp = await borosFetch(
+          `${BOROS_API_BASE}/v1/accounts/gas-consumption-history?root=${root}&limit=100${resumeToken ? `&resumeToken=${encodeURIComponent(resumeToken)}` : ''}`,
+          { signal: AbortSignal.timeout(15_000) },
+        );
+        if (!resp.ok) break;
+        const body = (await resp.json()) as { results?: { txHash?: unknown; gasFee?: unknown }[]; resumeToken?: string | null };
+        for (const row of body.results ?? []) {
+          const hash = typeof row.txHash === 'string' ? row.txHash.toLowerCase() : '';
+          const fee = typeof row.gasFee === 'number' ? row.gasFee : typeof row.gasFee === 'string' && row.gasFee.trim() !== '' ? Number(row.gasFee) : Number.NaN;
+          if (!want.has(hash) || !(fee >= 0)) continue;
+          found.add(hash);
+          gasUsd += fee;
+        }
+        resumeToken = body.resumeToken ?? null;
+        if (!resumeToken || !body.results?.length) break;
       }
       return { gasUsd, gasTxs: [...found] };
     };
@@ -530,9 +538,10 @@ export function rebalanceRoutes(deps: AppDeps) {
         Math.floor(now() / 1000),
       );
       const charged = new Set((input.skipTx ?? []).map((hash) => hash.toLowerCase()));
-      const txs = [...new Set(cost.txHashes.map((hash) => hash.toLowerCase()))].filter((hash) => !charged.has(hash));
-      const gas = await borosGasOf(root, txs).catch(() => null);
-      return { ...cost, gasUsd: gas?.gasUsd ?? 0, gasTxs: gas?.gasTxs ?? [], complete: cost.complete && gas !== null && gas.gasTxs.length === txs.length };
+      const txs = [...new Set([...cost.txHashes, ...(input.dueTx ?? [])].map((hash) => hash.toLowerCase()))].filter((hash) => !charged.has(hash));
+      const gas = txs.length > 0 ? await borosGasOf(root, txs).catch(() => null) : { gasUsd: 0, gasTxs: [] };
+      const paid = new Set(gas?.gasTxs ?? []);
+      return { ...cost, gasUsd: gas?.gasUsd ?? 0, gasTxs: [...paid], gasDue: txs.filter((hash) => !paid.has(hash)) };
     };
 
     const runnerDeps = (store: JobFile, pollOnly = false): RunnerDeps => {

@@ -291,6 +291,7 @@ export interface BorosCloseCostInput {
   fresh: { size: number; send: BorosCloseSend } | null;
   skip: string[];
   skipTx?: string[];
+  dueTx?: string[];
 }
 
 export interface BorosCloseCost {
@@ -301,7 +302,7 @@ export interface BorosCloseCost {
   complete: boolean;
 }
 
-export type BorosCloseCharge = BorosCloseCost & { gasUsd: number; gasTxs: string[] };
+export type BorosCloseCharge = BorosCloseCost & { gasUsd: number; gasTxs: string[]; gasDue: string[] };
 
 export interface BorosFillRow {
   id: string;

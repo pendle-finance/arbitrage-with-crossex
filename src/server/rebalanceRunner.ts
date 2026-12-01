@@ -417,23 +417,29 @@ async function chargeBorosClose(
 ): Promise<void> {
   if (job.totalCostUsd === null || job.totalCostUsd === undefined || !boros.closeCostUsd) return;
   if (!(late.size > 0 && late.sends.length > 0) && !(fresh && fresh.size > 0)) return;
+  const rows = job.delever?.boros ?? [];
+  const due = [...new Set(rows.flatMap((r) => r.gasDue ?? []))];
   const input: BorosCloseCostInput = {
     marketId: row.marketId,
     direction: row.before > 0 ? 'short' : 'long',
     late,
     fresh: fresh && fresh.size > 0 ? fresh : null,
     skip: row.fillIds ?? [],
-    skipTx: (job.delever?.boros ?? []).flatMap((r) => r.gasTxs ?? []),
+    skipTx: rows.flatMap((r) => r.gasTxs ?? []),
+    dueTx: due,
   };
   let cost: BorosCloseCharge | null = null;
   for (let read = 1; ; read += 1) {
     cost = (await boros.closeCostUsd(input).catch(() => null)) ?? cost;
-    if (cost?.complete || read >= BOROS_FILL_READS) break;
+    if ((cost?.complete && (cost.gasDue.length === 0 || due.length > 0)) || read >= BOROS_FILL_READS) break;
     await deps.sleep(BOROS_FILL_WAIT_MS);
   }
   if (!cost) return;
+  const paid = new Set(cost.gasTxs);
+  for (const r of rows) r.gasDue = (r.gasDue ?? []).filter((hash) => !paid.has(hash));
   row.fillIds = [...(row.fillIds ?? []), ...cost.ids];
   row.gasTxs = [...(row.gasTxs ?? []), ...cost.gasTxs];
+  row.gasDue = [...(row.gasDue ?? []), ...cost.gasDue.filter((hash) => !due.includes(hash))];
   job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + cost.feeUsd + cost.gasUsd);
   job.priceCostUsd = (job.priceCostUsd ?? 0) + cost.impactUsd;
   job.totalCostUsd = nearestCents(job.totalCostUsd + cost.feeUsd + cost.impactUsd + cost.gasUsd);
