@@ -291,8 +291,8 @@ describe('PairTicket execution modes', () => {
 
     await userEvent.click(screen.getByRole('radio', { name: /^Market/ }));
     const legRows = () => within(screen.getByRole('region', { name: 'Cost' })).getAllByRole('row').slice(1);
-    await waitFor(() => expect(legRows()[0]).toHaveTextContent('2,500.5'));
-    expect(legRows()[1]).toHaveTextContent('2,500.5');
+    await waitFor(() => expect(legRows()[0]).toHaveTextContent('2,500.50'));
+    expect(legRows()[1]).toHaveTextContent('2,500.50');
     expect(legRows().some((row) => /Maker/.test(row.textContent ?? ''))).toBe(false);
     expect(document.querySelector('[data-price-graph]')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
