@@ -1911,7 +1911,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const row = within(usdt).getAllByRole('row').find((r) => within(r).queryByRole('rowheader')?.textContent === 'Borrow')!;
     const [before, after] = within(row).getAllByRole('cell');
     expect(before!.textContent).toBe(sigGrouped(borrow));
-    expect(after!.textContent).toBe(sigGrouped(Math.max(0, borrow - landed)));
+    expect(after!.textContent).toBe(num(Math.max(0, borrow - landed)));
   });
 
   it('realize hold label', async () => {

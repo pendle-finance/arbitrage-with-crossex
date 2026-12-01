@@ -64,6 +64,17 @@ describe('RebalanceBeforeAfter', () => {
     expect(afters).toContain('305.40');
   });
 
+  it('a whole After beside a Before with cents keeps its cents: 656.01 → 641.00', () => {
+    const route = ownerRoute();
+    const after = route.after.map((w, i) => (i === 1 ? { ...w, cash: 641 } : w));
+    const buckets = owner.buckets.map((b) => {
+      const i = route.after.findIndex((w) => w.venue === b.venue && w.coin === b.coin);
+      return i === 1 ? { ...b, cash: 656.01 } : b;
+    });
+    planCard({ ...owner, buckets }, { ...route, after });
+    expect(valuesOf(group('USDC · Hyperliquid'), 'Cash')).toEqual(['656.01', '641.00']);
+  });
+
   it('grouped by wallet: one head per changed wallet, the borrowing wallet first', () => {
     planCard(owner, ownerRoute());
     expect(groupNames()).toEqual(['USDT · CrossEx', 'USDC · Hyperliquid']);
