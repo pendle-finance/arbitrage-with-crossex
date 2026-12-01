@@ -308,6 +308,7 @@ export interface Job {
   imUsedStart: ImUsedRow[] | null;
   totalCostUsd: number | null;
   priceCostUsd?: number;
+  borosFeeUsd?: number;
   leftUsd?: number;
   idleSaleUsd?: number;
   openFills?: Record<string, { side: 'BUY' | 'SELL'; qty: number; usd: number }>;
@@ -1169,6 +1170,7 @@ function parseJob(value: unknown): Job | null {
   if (job.routeImpactUsd !== undefined && !Number.isFinite(job.routeImpactUsd)) delete job.routeImpactUsd;
   if (job.openGaps !== undefined && !Array.isArray(job.openGaps)) delete job.openGaps;
   if (job.priceCostUsd !== undefined && !Number.isFinite(job.priceCostUsd)) delete job.priceCostUsd;
+  if (job.borosFeeUsd !== undefined && !Number.isFinite(job.borosFeeUsd)) delete job.borosFeeUsd;
   if (job.leftUsd !== undefined && !Number.isFinite(job.leftUsd)) delete job.leftUsd;
   if (job.idleSaleUsd !== undefined && !Number.isFinite(job.idleSaleUsd)) delete job.idleSaleUsd;
   if (job.openFills !== undefined && (typeof job.openFills !== 'object' || job.openFills === null || Array.isArray(job.openFills))) delete job.openFills;

@@ -441,6 +441,7 @@ async function chargeBorosClose(
   row.gasTxs = [...(row.gasTxs ?? []), ...cost.gasTxs];
   row.gasDue = [...(row.gasDue ?? []), ...cost.gasDue.filter((hash) => !due.includes(hash))];
   job.feeSoFarUsd += cost.feeUsd + cost.gasUsd;
+  job.borosFeeUsd = (job.borosFeeUsd ?? 0) + cost.feeUsd + cost.gasUsd;
   job.priceCostUsd = (job.priceCostUsd ?? 0) + cost.impactUsd;
   job.totalCostUsd += cost.feeUsd + cost.impactUsd + cost.gasUsd;
 }
