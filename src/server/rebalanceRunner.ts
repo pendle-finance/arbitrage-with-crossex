@@ -1549,6 +1549,7 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
   const prepareSell = async (step: Step): Promise<number | null> => {
     const account = await readAccount(crossEx());
     const cash = account.cash(GATE_WALLET);
+    step.cashBefore = cash;
     const first = step.round !== null && sellChain(step).length <= 1;
     const arrived = first ? previousQty() : 0;
     const toGate = job.steps[job.stepIndex - 1];
@@ -1570,8 +1571,13 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
     return Math.min(amount, await sellMax(ticker));
   };
 
-  const sellRest = async (step: Step, sold: number): Promise<boolean> => {
-    const cash = (await readAccount(crossEx())).cash(GATE_WALLET);
+  const saleUnbooked = (step: Step, sold: number, cash: number): boolean =>
+    step.cashBefore !== undefined &&
+    Number.isFinite(sold) &&
+    deps.now() - (step.sentAt ?? step.startedAt ?? 0) < BALANCE_LAG_MS &&
+    cash > step.cashBefore - sold + DUST_USDC;
+
+  const sellRest = async (step: Step, sold: number, cash: number): Promise<boolean> => {
     if (cash < DUST_USDC) return false;
     const ticker = await spotTicker();
     const quote = Number.isFinite(ticker.bid) && ticker.bid > 0 ? cash * ticker.bid : cash;
@@ -1629,9 +1635,11 @@ export async function runJob(deps: RunnerDeps): Promise<void> {
       }
       const sell = spec.kind === 'order' && spec.side === CrossexOrderRequest.Side.SELL;
       if (filled > 0) {
+        const gateCash = sell ? (await readAccount(crossEx())).cash(GATE_WALLET) : 0;
+        if (sell && saleUnbooked(step, Number(body.executedQty), gateCash)) return;
         if (spec.kind === 'convert' && job.slice) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled);
         if (spec.kind === 'convert') await trimAfterRetry(step, Number(body.executedQty) || (step.planned ?? 0));
-        const stuck = sell && (await sellRest(step, Number(body.executedQty)));
+        const stuck = sell && (await sellRest(step, Number(body.executedQty), gateCash));
         const usdtFee = String(body.feeCoin ?? '') === 'USDT' ? Math.abs(Number(body.fee ?? 0)) || 0 : 0;
         const paid = spec.kind === 'order' && !sell ? Number(body.executedAmount ?? 0) : Number(body.executedQty ?? 0);
         if (Number.isFinite(paid) && paid > 0) {
