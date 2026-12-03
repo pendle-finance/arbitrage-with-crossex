@@ -305,8 +305,7 @@ export interface RealizeTab {
   clearDebt: RealizePlan | null;
   all: RealizePlan | null;
   custom: RealizePlan | null;
-  sliceOptions: SliceOption[];
-  defaultSliceUsd: number;
+  slices: Record<'clearDebt' | 'all' | 'custom', SliceOption | null>;
   twapDefault: Record<'clearDebt' | 'all' | 'custom', TwapDefault>;
 }
 

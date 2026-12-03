@@ -23,7 +23,7 @@ import {
   type RealizePerp,
   type RealizePlan,
 } from '../../core/rebalance/realize';
-import type { SliceOption } from '../../core/rebalance/slices';
+import { oneOrderUsdOf, type SliceOption } from '../../core/rebalance/slices';
 import {
   bookLevels,
   bucketsFrom,
@@ -1171,7 +1171,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (!view) return conflict(reply, STALE_TEXT);
       const tab = view.realize;
       if (tab && realizePool !== undefined && tab.pool !== realizePool) return conflict(reply, WALLET_HAS_NO_UPNL, PLAN_CHANGED_LABEL);
-      const plan = tab ? tab[REALIZE_TARGETS[target]] : null;
+      const key = REALIZE_TARGETS[target];
+      const plan = tab ? tab[key] : null;
       if (!tab || !plan) return conflict(reply, NOTHING_TO_REALIZE);
       if (plan.refused) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       if (plan.legs.length === 0) return conflict(reply, NOTHING_TO_REALIZE);
@@ -1181,13 +1182,14 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (twapInput && !twap?.plan) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const takerAfterSec = twap?.plan ? takerAfterOf({ timeoutSec: askedTwap?.takerAfterSec }, twap.plan) : null;
       const repegBehindBp = repegOf({ repegBehindBp: askedTwap?.repegBehindBp });
-      const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, plan, exec);
+      const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, key, plan, exec);
       if (costRoseTooMuch(estimate.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const lockedNow = findLock();
       if (lockedNow) return conflict(reply, lockedNow);
       const live = livePerpsOf(view.perps);
       const notionalUsd = plan.legs.reduce((total, leg) => total + leg.qty * (live.find((perp) => perp.symbol === leg.symbol)?.markPrice ?? 0), 0);
       const livePerps = jobPerpsOf(view.perps);
+      const capsUsd = capsUsdOf(view.perps, view.perpRules);
       const job = newJob(
         {
           route: 'mix',
@@ -1203,8 +1205,8 @@ export function rebalanceRoutes(deps: AppDeps) {
           kind: 'realize',
           exec,
           sliceUsd: 0,
-          sliceCount: twap?.plan ? twap.plan.slices : sliceCountOf(tab.sliceOptions, tab.defaultSliceUsd, notionalUsd),
-          capsUsd: capsUsdOf(view.perps, view.perpRules),
+          sliceCount: twap?.plan ? twap.plan.slices : (tab.slices[key]?.count ?? Math.max(1, Math.ceil(notionalUsd / oneOrderUsdOf(capsUsd[plan.legs[0].symbol] ?? Infinity)))),
+          capsUsd,
           estimate,
           twap: twap?.plan
             ? {

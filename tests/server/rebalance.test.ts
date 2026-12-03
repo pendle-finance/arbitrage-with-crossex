@@ -8,7 +8,7 @@ import { makeClients } from '../../src/core/clients';
 import { roundToStep } from '../../src/core/numbers';
 import type { NormalizedBook } from '../../src/core/estimate/books';
 import type { EvenPlan, PlannedStep } from '../../src/core/rebalance/plan';
-import type { RealizeLeg, RealizePlan } from '../../src/core/rebalance/realize';
+import { type RealizeLeg, type RealizePlan, slicedEstimateOf } from '../../src/core/rebalance/realize';
 import type { SliceOption } from '../../src/core/rebalance/slices';
 import { HL_BTC, HL_ETH as HL_ETH_BOOK, OWNER_HL_ETH, ownerBook, perp, PERP_RULES, realizeBook, twoLegs, type RealizeBook } from '../unit/fixtures/realize-books';
 import { Store } from '../../src/engine/db';
@@ -1247,7 +1247,11 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const res = await h.get('/api/rebalance?sliceUsd=30000');
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.realize.sliceOptions).toEqual([expect.objectContaining({ whole: true, custom: false })]);
+    expect(res.json().data.realize.slices).toEqual({
+      clearDebt: expect.objectContaining({ whole: true, custom: false }),
+      all: expect.objectContaining({ whole: true, custom: false }),
+      custom: null,
+    });
   });
 
   it('a realize job is rebuilt from realizeUsd and ignores sent leg sizes', async () => {
@@ -1326,6 +1330,24 @@ describe('POST /api/rebalance with a close and reopen', () => {
 
     expect(all.statusCode).toBe(202);
     expect(h.file().realize!.legs.map((leg) => leg.qty)).toEqual(realize.all.legs.map((leg: RealizeLeg) => leg.qty));
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
+  it('a Custom realize is priced and counted with its own orders', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    const h = boot();
+    const { realize } = (await h.get('/api/rebalance?realizeUsd=500')).json().data;
+    const option = realize.slices.custom as SliceOption;
+    expect(realize.custom.legs.length).toBeGreaterThan(0);
+    expect(option.notHedgedMaxQty).toBeLessThanOrEqual(realize.custom.legs[0].qty + 1e-9);
+    const costUsd = slicedEstimateOf(realize.custom, 'maker', option).totalUsd;
+
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'custom', realizeUsd: 500, exec: 'maker', costUsd });
+
+    expect(res.statusCode, res.body).toBe(202);
+    expect(h.file().costUsd).toBeCloseTo(costUsd, 6);
+    expect(h.file().slice?.count).toBe(option.count);
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
 
@@ -1664,7 +1686,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    expect((realize.sliceOptions as SliceOption[]).find((option) => option.whole)?.pastBook).toBe(true);
+    expect((realize.slices.all as SliceOption).pastBook).toBe(true);
     const costUsd = realize.all.estimates.maker.totalUsd;
 
     const refused = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd });
@@ -1683,8 +1705,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    const whole = (realize.sliceOptions as SliceOption[]).find((option) => option.whole)!;
-    expect(whole.count).toBe(1);
+    expect((realize.slices.all as SliceOption).count).toBe(1);
     const plan = realize.all;
 
     const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd: plan.estimates.maker.totalUsd });

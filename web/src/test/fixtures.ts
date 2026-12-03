@@ -2461,11 +2461,10 @@ const TWAP_OFF_TARGETS ={ clearDebt: TWAP_OFF, all: TWAP_OFF, custom: TWAP_OFF }
 function acctTab(b: BorrowBook, refused: RealizeRefusal | null, custom: number | null): RealizeTab {
   const clearDebt = b.realized > 0 ? acctRealize(b.realized, refused, custom ?? 25_000) : null;
   const all = b.upnl > 0 ? acctRealize(b.upnl, refused, clearDebt ? null : (custom ?? 25_000)) : null;
-  const lead = clearDebt ?? all;
+  const wholeOf = (plan: RealizePlan | null): SliceOption | null => (plan?.legs[0] ? sliceRow(plan.legs[0].qty * b.mid, b.mid, 1e12, false, true) : null);
   return {
     pool: 'HYPERLIQUID', pools: ['HYPERLIQUID'], clearDebt, all, custom: null,
-    sliceOptions: lead === null ? [] : sliceRowsOf(lead.legs[0]!.qty * b.mid, b.mid, custom),
-    defaultSliceUsd: custom ?? 25_000,
+    slices: { clearDebt: wholeOf(clearDebt), all: wholeOf(all), custom: null },
     twapDefault: TWAP_OFF_TARGETS,
   };
 }
@@ -3196,7 +3195,7 @@ export const whaleRebalanceViews = {
   ownerAccount: acctView(WHALE_ACCOUNT, null, WHALE_SLICE_USD),
   realizeRunning: withJob(acctView(WHALE_ACCOUNT, null, WHALE_SLICE_USD), WHALE_JOBS.running),
   deleverRunning: withJob(acctView(WHALE_ACCOUNT, null, WHALE_SLICE_USD), WHALE_DELEVER_JOBS.running),
-  realizeWhale: { ...WHALE_VIEW, realize: { ...acctTab(WHALE_ACCOUNT, null, null), defaultSliceUsd: 50_000 }, job: null },
+  realizeWhale: { ...WHALE_VIEW, realize: acctTab(WHALE_ACCOUNT, null, null), job: null },
 } satisfies Record<string, RebalanceView>;
 
 interface TwapLegFixture {
