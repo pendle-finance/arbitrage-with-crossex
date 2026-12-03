@@ -2583,13 +2583,24 @@ const LADDER = [50, 5_000, 100_000, 1_000_000, 6_000_000];
 const HAIRS = [999_999.9991, 5_999_999.996];
 const tickerAt = (bid: string, ask: string): Handler => seq({ body: [{ highestBid: bid, lowestAsk: ask }] });
 
-function spotBook(start: number, fills: number[] = [], lost: number[] = []) {
+function spotBook(
+  start: number,
+  fills: number[] = [],
+  lost: number[] = [],
+  late: { reads?: number; arrives?: number } = {},
+) {
   let cash = start;
   let sent = 0;
+  let shown: number | null = null;
+  let staleReads = 0;
   const orders = new Map<string, { orderId: string; fill: number }>();
   const before: number[] = [];
   const handlers: Record<string, Handler> = {
-    getCrossexAccount: async () => account({ ...WHALE, gate: cash }),
+    getCrossexAccount: async () => {
+      if (staleReads > 0) staleReads -= 1;
+      else shown = null;
+      return account({ ...WHALE, gate: shown ?? cash });
+    },
     createCrossexOrder: async (arg: RequestOf<'createCrossexOrder'>) => {
       const { qty, text } = arg.crossexOrderRequest;
       sent += 1;
@@ -2598,7 +2609,10 @@ function spotBook(start: number, fills: number[] = [], lost: number[] = []) {
       const record = { orderId: `o${sent}`, fill };
       orders.set(record.orderId, record);
       orders.set(String(text), record);
+      shown = cash;
+      staleReads = late.reads ?? 0;
       cash -= fill;
+      if (sent === 1) cash += late.arrives ?? 0;
       if (lost.includes(sent)) networkError();
       return created(record.orderId);
     },
@@ -2802,6 +2816,48 @@ describe('runJob Sell USDC at size', () => {
       expect(book.cash()).toBeLessThan(1);
     },
   );
+
+  it.each([4_390.62, 1_000_000])(
+    'a Sell of %d USDC that Gate books in the balance 3 reads late finishes with one order and no extra Sell',
+    async (amount) => {
+      const book = spotBook(amount, [], [], { reads: 3 });
+      const h = sellJob(amount, book);
+
+      await h.run();
+
+      const job = h.jobs.read()!;
+      expect(job).toMatchObject({ status: 'done', fundsAt: 'CROSSEX' });
+      expect(h.qtys()).toEqual([amount]);
+      expect(job.steps.slice(2).map((step) => step.name)).toEqual(['Sell USDC']);
+      expect(h.onHalt).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([1_000_000, 6_000_000])(
+    'a Sell of %d USDC that fills 60% and is booked 3 reads late sells only the real rest',
+    async (amount) => {
+      const book = spotBook(amount, [0.6, 1], [], { reads: 3 });
+      const h = sellJob(amount, book);
+
+      await h.run();
+
+      expect(h.jobs.read()!.status).toBe('done');
+      expect(h.qtys()).toHaveLength(2);
+      expect(h.qtys()[1]).toBe(floorCents(amount - floorCents(h.qtys()[0] * 0.6)));
+      expect(book.cash()).toBeLessThan(1);
+    },
+  );
+
+  it('a Sell whose wallet gets 500 USDC more while it fills waits out the balance lag, then sells the 500', async () => {
+    const book = spotBook(4_390.62, [], [], { arrives: 500 });
+    const h = sellJob(4_390.62, book);
+
+    await h.run();
+
+    expect(h.jobs.read()!.status).toBe('done');
+    expect(h.qtys()).toEqual([4_390.62, 500]);
+    expect(book.cash()).toBeLessThan(1);
+  });
 
   it.each([
     [1_000_000, 3],
