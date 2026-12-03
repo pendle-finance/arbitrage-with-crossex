@@ -68,6 +68,11 @@ export function readBorosAgentConfig(
   if (!Number.isInteger(accountId) || accountId < 0) {
     throw new CoreError('BOROS_ACCOUNT_ID must be a non-negative integer.', 'validation');
   }
+  // Orders would sign for the sub-account while every position and cash read
+  // asks Boros for account 0, so a close could open a new position instead.
+  if (accountId !== 0) {
+    throw new CoreError('BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.', 'validation');
+  }
 
   return {
     root: root as `0x${string}`,

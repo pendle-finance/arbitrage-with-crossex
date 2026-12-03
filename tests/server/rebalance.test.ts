@@ -1870,6 +1870,25 @@ describe('POST /api/rebalance with a close and reopen', () => {
       else expect(data.borosGasUsd).toBeCloseTo(gasUsd, 9);
     });
 
+    it('refuses a delever plan when the Boros market also has an isolated order, before any perp closes', async () => {
+      mockAccount(ownerAccount());
+      mockGateEthBook();
+      const body = heldBoros({ estimatedOrderGasCostUsd: 0.004 });
+      const rows = (body['/apis/v1/accounts/market-acc-infos-by-root'] as { results: unknown[] }).results;
+      rows.push({
+        marketAcc: marketAcc('0x00000000000000000000000000000000000000a1', 2, 7),
+        netBalance: raw(5),
+        initialMargin: raw(1),
+        positions: [{ marketId: 7, signedSize: '0', initialMargin: raw(1), orders: [{ side: 0, size: raw(1), initialMargin: raw(1) }] }],
+      });
+      const h = boot({ borosFetch: borosStub(body) });
+
+      const res = await h.post('/api/rebalance/delever/plan', { ...DELEVER_ASK, boros: [{ marketId: 7, size: 10 }], twap: { durationSec: 3600, slices: 12 } });
+
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(res.body).toContain('Hyperliquid ETH 31 Dec 2099 has an isolated position or orders on Boros. Close them on Boros first.');
+    });
+
     it.each([
       ['waits for the $10 floor when the route reads the ETH price', [ETH_MARKET], 0],
       ['closes the Boros share at once when the route has no collateral price', [], 1],

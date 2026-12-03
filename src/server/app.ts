@@ -179,12 +179,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     // Hash both sides before timingSafeEqual: it throws on unequal lengths,
     // so comparing a raw attacker string would be a 500 — and hashing keeps
     // the comparison constant-time whatever length arrives.
-    let pathname = req.url.split('?', 1)[0];
-    try {
-      pathname = decodeURIComponent(pathname);
-    } catch {
-    }
-    if (expectedTokenHash && pathname.startsWith('/api/') && pathname !== '/api/health') {
+    //
+    // Gate on the route the router matched, never on a second parse of
+    // req.url: a raw client can send targets (absolute-form, a leading `*`, a
+    // bad escape before `#`) that a hand parse reads as outside /api while the
+    // router still serves an /api route.
+    const route = req.routeOptions.url;
+    if (expectedTokenHash && route !== undefined && route.startsWith('/api/') && route !== '/api/health') {
       const given = req.headers['x-arb-token'];
       const ok =
         typeof given === 'string' &&

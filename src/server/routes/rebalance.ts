@@ -121,6 +121,8 @@ const CUSTOM_NEEDS_USD = 'Enter the Custom amount before you realize.';
 const WALLET_HAS_NO_UPNL = 'This wallet has no uPnL to realize now. Pick another wallet.';
 const DELEVER_NEEDS = 'A Delever needs perps, Boros legs and an order mode.';
 const NO_BOROS_WALLET = 'The app has no Boros wallet to close the Boros share with.';
+const DELEVER_ISOLATED = (market: string): string =>
+  `${market} has an isolated position or orders on Boros. Close them on Boros first.`;
 const YEAR_SEC = 365 * 86_400;
 
 export const STALE_TEXT = 'Gate is limiting requests from this account. Try again in a few seconds.';
@@ -812,6 +814,12 @@ export function rebalanceRoutes(deps: AppDeps) {
       const legs = request.boros.flatMap(({ marketId }) => {
         const size = account.positionByMarket.get(marketId) ?? 0;
         const market = markets.find((m) => m.marketId === marketId);
+        // Refused before the plan, not at the Boros close: the job closes a
+        // perp slice first, and a Boros leg the gate then blocks would leave
+        // the book unhedged mid-run.
+        if (account.isolatedOccupied.has(marketId)) {
+          throw new CoreError(DELEVER_ISOLATED(market?.name ?? `market ${marketId}`), 'validation');
+        }
         return size !== 0 && market ? [{ marketId, size, market }] : [];
       });
       return Promise.all(

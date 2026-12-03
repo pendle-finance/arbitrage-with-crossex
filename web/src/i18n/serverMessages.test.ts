@@ -98,6 +98,8 @@ const ENGLISH = [
   "expiry must be a positive integer of unix seconds",
   "expiry 1700000000 is already in the past — it must be an ABSOLUTE unix timestamp, not a duration.",
   "accountId must be a non-negative integer",
+  "accountId must be 0: the app reads and trades only the main Boros account",
+  "BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.",
   "approveAgentCalldata must be 0x hex",
   "Could not save the login on this machine: EACCES",
   "onlyLeg must be the index of a leg",
@@ -132,6 +134,7 @@ const ENGLISH = [
   "A close on this market is already running.",
   "An order on this market is already running.",
   "This position is on isolated margin. Close it on Boros.",
+  "ETH 26 Dec has an isolated position or orders on Boros. Close them on Boros first.",
   "Boros is limiting requests. Nothing was sent. Try again in a minute.",
   "Boros is limiting requests. Your open orders on this market were cancelled. The close was not sent. Try again in a minute.",
   "This coin is not supported. Pick ETH, HYPE or BTC.",
@@ -698,6 +701,9 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["Re-peg if behind must be 0.02%, 0.05%, 0.1% or Off.", "落后时改价只能是 0.02%、0.05%、0.1% 或关闭。"],
   ["Use 12 slices", "改用 12 片"],  ["The app restarted in the middle of a slice. The two perps are not the same size yet. Press Resume to finish the slice.", "应用在一片执行中途重启。两条永续合约的规模还不一致。请点击恢复以完成这一片。"],
   ["Gate still wants more margin after 3 Converts in this run. Add margin, then Resume.", "本次运行已 Convert 3 次，Gate 仍要求更多保证金。请补充保证金，然后点击恢复。"],
+  ["ETH 26 Dec has an isolated position or orders on Boros. Close them on Boros first.", "ETH 26 Dec 在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
+  ["accountId must be 0: the app reads and trades only the main Boros account", "账户 ID 必须为 0：应用只读取并交易 Boros 主账户"],
+  ["BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.", "BOROS_ACCOUNT_ID 必须为 0。应用只读取并交易 Boros 主账户。"],
 ];
 
 const UNKNOWN = [

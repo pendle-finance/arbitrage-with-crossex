@@ -222,6 +222,10 @@ export function borosAgentRoutes(deps: AppDeps) {
       if (!Number.isInteger(accountId) || accountId < 0) {
         throw new CoreError('accountId must be a non-negative integer');
       }
+      // Same rule as readBorosAgentConfig: the reads only cover account 0.
+      if (accountId !== 0) {
+        throw new CoreError('accountId must be 0: the app reads and trades only the main Boros account');
+      }
 
       // Optional: without it the PUT only installs the key, as it did before
       // the server sent approvals. Scripts that approve elsewhere rely on that.
