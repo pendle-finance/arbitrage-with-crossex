@@ -93,6 +93,7 @@ import {
   twapLockText,
 } from '../rebalanceJob';
 import { applyFix, BOROS_OTHER_WALLET_TEXT, cancelRestingLead, creditGapChild, endHaltedChildren, receivedOf, runJob, sameBorosWallet, settleAddBack, STEPS, transferRow, type QueuedFix, type RunnerDeps } from '../rebalanceRunner';
+import { BOROS_LOGIN_CHANGED } from '../borosClose';
 import { configuredRoot, createBorosCloseDeps, createPairPricer } from './borosPair';
 
 const BOROS_GAS_PAGES = 3;
@@ -803,9 +804,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };
     };
 
-    const borosLegsOf = async (request: DeleverRequest, fresh: boolean): Promise<(DeleverInput['boros'][number] & { name: string })[]> => {
+    const borosLegsOf = async (request: DeleverRequest, fresh: boolean, address: string | null): Promise<(DeleverInput['boros'][number] & { name: string })[]> => {
       if (request.boros.length === 0) return [];
-      const address = configuredRoot();
       if (!address) throw new CoreError(NO_BOROS_WALLET);
       const [markets, account] = await Promise.all([pricer.loadMarkets(fresh), pricer.loadAccount(address, fresh)]);
       const prices = resolveCollateralPricesUsd(markets);
@@ -857,13 +857,15 @@ export function rebalanceRoutes(deps: AppDeps) {
     };
 
     const loadDelever = async (request: DeleverRequest, fresh: boolean) => {
+      // Read once: the job saves the wallet these rows were sized from.
+      const borosRoot = request.boros.length > 0 ? configuredRoot() : null;
       const [account, positions, rules, fees, books, boros] = await Promise.all([
         readAccount(fresh),
         readPositions(fresh),
         readRules(),
         readFees(),
         perpBooks(request.perps.map((leg) => leg.symbol)),
-        borosLegsOf(request, fresh),
+        borosLegsOf(request, fresh, borosRoot),
       ]);
       const input: DeleverInput = {
         request,
@@ -875,7 +877,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         account: account.value,
       };
       const names = new Map(boros.map((row) => [row.marketId, row.name]));
-      return { input, names, plan: planDelever(input), userId: account.value.userId ? String(account.value.userId) : null, account: account.value, perps: positions.value ?? [] };
+      return { input, names, plan: planDelever(input), userId: account.value.userId ? String(account.value.userId) : null, account: account.value, perps: positions.value ?? [], borosRoot };
     };
 
     const loadInTransit = async (job: Job): Promise<ReturnType<typeof inTransitOf>> => {
@@ -1285,7 +1287,10 @@ export function rebalanceRoutes(deps: AppDeps) {
         now(),
       );
       job.imUsedEnd = plan.imUsed.map((row) => ({ account: row.account, pct: row.after }));
-      if (job.delever) job.delever.borosRoot = configuredRoot();
+      if (job.delever && job.delever.boros.length > 0) {
+        if (configuredRoot() !== loaded.borosRoot) return conflict(reply, BOROS_LOGIN_CHANGED);
+        job.delever.borosRoot = loaded.borosRoot;
+      }
       store.write(job);
       start(store);
       return reply.code(202).ok({ id: job.id });
@@ -1402,7 +1407,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
-      if (!sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
+      if (action === 'boros-retry' && !sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
       if (fixing) return reply.ok(await fixing);
       const run =
         job.status === 'running' && inflight

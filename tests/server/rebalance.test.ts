@@ -1402,6 +1402,8 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const job = h.file();
     expect(job.kind).toBe('delever');
     for (const leg of job.delever!.legs) expect(leg.before - leg.after).toBeLessThanOrEqual(66);
+    // A perp-only Delever is tied to no Boros wallet.
+    expect(job.delever!.borosRoot).toBeUndefined();
     expect(job.imUsedStart).toEqual([{ account: 'CROSSEX', pct: plan.imUsed[0].before }]);
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
@@ -1950,11 +1952,14 @@ describe('POST /api/rebalance with a close and reopen', () => {
 
       const resume = await h.post(`/api/rebalance/${job.id}/resume`);
       const retry = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'boros-retry' });
+      const unwind = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'unwind' });
 
       expect(resume.statusCode).toBe(409);
       expect(resume.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
       expect(retry.statusCode).toBe(409);
       expect(retry.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
+      // A perp-only fix is not the Boros wallet's business.
+      expect(unwind.json().error?.message).not.toBe(BOROS_OTHER_WALLET_TEXT);
       expect(vi.mocked(closeBorosLegs)).not.toHaveBeenCalled();
       expect(h.file()).toMatchObject({ status: 'halted', haltReason: 'stopped' });
     });
