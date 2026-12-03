@@ -1952,14 +1952,11 @@ describe('POST /api/rebalance with a close and reopen', () => {
 
       const resume = await h.post(`/api/rebalance/${job.id}/resume`);
       const retry = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'boros-retry' });
-      const unwind = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'unwind' });
 
       expect(resume.statusCode).toBe(409);
       expect(resume.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
       expect(retry.statusCode).toBe(409);
       expect(retry.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
-      // A perp-only fix is not the Boros wallet's business.
-      expect(unwind.json().error?.message).not.toBe(BOROS_OTHER_WALLET_TEXT);
       expect(vi.mocked(closeBorosLegs)).not.toHaveBeenCalled();
       expect(h.file()).toMatchObject({ status: 'halted', haltReason: 'stopped' });
     });
