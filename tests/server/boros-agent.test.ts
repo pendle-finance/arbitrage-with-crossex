@@ -74,6 +74,14 @@ describe('PUT /api/boros/agent', () => {
     expect(res.json().data).toMatchObject({ configured: true, root: ROOT, accountId: 0 });
   });
 
+  it('reports a sub-account login from .env as not configured, so the page offers a new login', async () => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = '1';
+    const res = await app!.inject({ method: 'GET', url: '/api/boros/agent', headers: HOST });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ configured: false, root: null });
+  });
+
   it('refuses a root PRIVATE key outright', async () => {
     const res = await put({ ...good, root: `0x${'b'.repeat(64)}` });
     expect(res.statusCode).toBe(400);
@@ -105,6 +113,7 @@ describe('PUT /api/boros/agent', () => {
     ['a bad root address', { root: '0xnope' }],
     ['a missing key', { agentPrivateKey: undefined }],
     ['a negative accountId', { accountId: -1 }],
+    ['a sub-account', { accountId: 3 }],
   ])('rejects %s', async (_label, over) => {
     const res = await put({ ...good, ...over });
     expect(res.statusCode).toBe(400);
@@ -281,11 +290,11 @@ describe('keep the previous login until the new one is approved', () => {
   const envFile = () => fs.readFileSync(envPath, 'utf8');
 
   it('PUT stashes the login it replaces, and the reply carries no key', async () => {
-    await put({ ...good, accountId: 3, expiry: EXPIRY_A });
+    await put({ ...good, expiry: EXPIRY_A });
     const res = await put({ root: ROOT_B, accountId: 0, agentPrivateKey: KEY_B });
     expect(res.statusCode).toBe(200);
     expect(envFile()).toContain(`BOROS_PREV_ROOT_ADDRESS=${ROOT}`);
-    expect(envFile()).toContain('BOROS_PREV_ACCOUNT_ID=3');
+    expect(envFile()).toContain('BOROS_PREV_ACCOUNT_ID=0');
     expect(envFile()).toContain(`BOROS_PREV_AGENT_PRIVATE_KEY=${AGENT_KEY}`);
     expect(envFile()).toContain(`BOROS_PREV_AGENT_EXPIRY=${EXPIRY_A}`);
     expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBe(AGENT_KEY);
@@ -405,6 +414,18 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     expect(res.payload).not.toContain(KEY_B);
   });
 
+  it('drops a stashed sub-account login instead of putting it back', async () => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = '1';
+    answer = { status: 422, body: { message: 'transaction rejected' } };
+    const res = await login();
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).not.toMatch(/still logged in/);
+    expect(process.env.BOROS_AGENT_PRIVATE_KEY).toBe(KEY_B);
+    expect(process.env.BOROS_ACCOUNT_ID).toBe('0');
+    expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBeUndefined();
+  });
+
   it('keeps the new key when Boros says success with an error it could not decode', async () => {
     await put(good);
     answer = { status: 201, body: { approveAgentResult: { status: 'success', error: '[EXECUTE] decode mismatch' } } };
@@ -422,7 +443,7 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     ['a 5xx', { status: 503, body: null }],
     ['no answer at all', new Error('socket hang up')],
   ])('on %s, puts the replaced login back and says so', async (_name, failure) => {
-    await put({ ...good, accountId: 3 });
+    await put(good);
     const before = installed;
     answer = failure;
     const res = await login();
@@ -430,7 +451,7 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     expect(res.json().error.message).toMatch(/^Boros .*\. 0x1111…1111 is still logged in\.$/);
     expect(res.json().error.retryable).toBe(false);
     expect(process.env.BOROS_AGENT_PRIVATE_KEY).toBe(AGENT_KEY);
-    expect(process.env.BOROS_ACCOUNT_ID).toBe('3');
+    expect(process.env.BOROS_ACCOUNT_ID).toBe('0');
     expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBeUndefined();
     expect(installed).not.toBe(before);
     expect(fs.readFileSync(envPath, 'utf8')).not.toContain(KEY_B);
