@@ -127,8 +127,10 @@ export function borosAgentRoutes(deps: AppDeps) {
     app.get('/boros/agent', async (req, reply) => {
       const root = process.env.BOROS_ROOT_ADDRESS;
       const agentPrivateKey = process.env.BOROS_AGENT_PRIVATE_KEY;
-      const configured = Boolean(root && agentPrivateKey);
       const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
+      // Start-up refuses a sub-account login, so the page must offer a new
+      // login instead of showing one that cannot trade.
+      const configured = Boolean(root && agentPrivateKey) && accountId === 0;
       const rawExpiry = Number(process.env.BOROS_AGENT_EXPIRY);
       const askedExpiry = configured && Number.isFinite(rawExpiry) && rawExpiry > 0 ? rawExpiry : null;
       const nowSec = Math.floor(Date.now() / 1000);
@@ -222,6 +224,10 @@ export function borosAgentRoutes(deps: AppDeps) {
       if (!Number.isInteger(accountId) || accountId < 0) {
         throw new CoreError('accountId must be a non-negative integer');
       }
+      // Same rule as readBorosAgentConfig: the reads only cover account 0.
+      if (accountId !== 0) {
+        throw new CoreError('accountId must be 0: the app reads and trades only the main Boros account');
+      }
 
       // Optional: without it the PUT only installs the key, as it did before
       // the server sent approvals. Scripts that approve elsewhere rely on that.
@@ -271,9 +277,14 @@ export function borosAgentRoutes(deps: AppDeps) {
       let message = outcome.message.replace(/\.?$/, '.');
       if (process.env.BOROS_AGENT_PRIVATE_KEY === agentPrivateKey && hasPrev()) {
         const prev = readPrev();
-        install(svc, prev, PREV_CLEARED);
-        const back = await readAgentApproval(resolveBorosFetch(deps.borosFetch), prev, { fresh: true });
-        if (back.state === 'approved') message += ` ${maskAddress(prev.root)} is still logged in.`;
+        // A stashed sub-account login would sign for an account the reads
+        // never cover, so it is dropped rather than put back.
+        if (prev.accountId !== 0) clearPrev(svc);
+        else {
+          install(svc, prev, PREV_CLEARED);
+          const back = await readAgentApproval(resolveBorosFetch(deps.borosFetch), prev, { fresh: true });
+          if (back.state === 'approved') message += ` ${maskAddress(prev.root)} is still logged in.`;
+        }
       }
       throw new CoreError(message, outcome.rateLimited ? 'rate-limited' : 'venue-rejected');
     });
