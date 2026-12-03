@@ -19,7 +19,8 @@ import { gateVenue } from '../../src/engine/venueGate';
 import { GATE_HISTORY_FLOOR_MS } from '../../src/server/interestLedger';
 import { InterestFile } from '../../src/server/interestLedger';
 import { asRealize, convertSteps, gapsLeftBy, HALT_TEXT, JobFile, newJob, newTransferJob, TransferFile, type Job } from '../../src/server/rebalanceJob';
-import { LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
+import { BOROS_OTHER_WALLET_TEXT, LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
+import type { BorosOrderClient } from '../../src/core/boros/orders';
 import { coinsChanged, isShownRealize, marginGrew } from '../../src/server/routes/rebalance';
 import { gate, HOST, makeTestApp, mockGateGet, orderBody, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
@@ -145,7 +146,7 @@ const RELOAD_TEXT = 'This page is out of date. Reload it and check the plan befo
 
 const mockView = (opts: ViewOpts = {}): void => mockCrossexView({ now: t, ...opts });
 
-function boot(over: { job?: unknown; borosFetch?: ReturnType<typeof borosStub> } = {}) {
+function boot(over: { job?: unknown; borosFetch?: ReturnType<typeof borosStub>; borosOrders?: BorosOrderClient } = {}) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-'));
   if (over.job) writeFileSync(path.join(dataDir, 'rebalance.json'), JSON.stringify(over.job));
   const getClients = () => makeClients({ key: TEST_KEY, secret: TEST_SECRET });
@@ -158,6 +159,7 @@ function boot(over: { job?: unknown; borosFetch?: ReturnType<typeof borosStub> }
     transfer: { jobs: transfers },
     engine: { store, venue: gateVenue(getClients), clock: { now: () => t } },
     ...(over.borosFetch ? { borosFetch: over.borosFetch } : {}),
+    ...(over.borosOrders ? { getBorosOrders: () => over.borosOrders } : {}),
   });
   apps.push(app);
   return {
@@ -1919,6 +1921,42 @@ describe('POST /api/rebalance with a close and reopen', () => {
       const share = (10 * 0.01) / 33;
       expect(h.file().delever?.boros[0].closed).toBeCloseTo(closes ? share : 0, 9);
       expect(share * 2400).toBeLessThan(10);
+    });
+
+    it('a Delever start saves the Boros wallet its rows were read from', async () => {
+      mockAccount(ownerAccount());
+      mockGateEthBook();
+      const orders = { root: process.env.BOROS_ROOT_ADDRESS } as unknown as BorosOrderClient;
+      const h = boot({ borosFetch: borosStub(heldBoros({ estimatedOrderGasCostUsd: 0.004 })), borosOrders: orders });
+      const ask = { ...DELEVER_ASK, boros: [{ marketId: 7, size: 10 }] };
+      const plan = (await h.post('/api/rebalance/delever/plan', ask)).json().data;
+
+      const res = await h.post('/api/rebalance', { kind: 'delever', exec: 'maker', costUsd: plan.estimates.maker.totalUsd, delever: ask });
+
+      expect(res.statusCode, res.body).toBe(202);
+      expect(h.file().delever?.borosRoot).toBe('0x00000000000000000000000000000000000000a1');
+      await waitFor(() => h.file().status !== 'running', 'the job to stop');
+    });
+
+    it('resume and Boros retry refuse a Delever saved on another Boros wallet, before any close', async () => {
+      mockView();
+      const h = boot({ borosFetch: borosStub(marketsBody([ETH_MARKET])) });
+      await h.ready();
+      const job = twapJob(0.01, { status: 'halted', haltReason: 'stopped', pauseRequested: true });
+      job.delever!.borosRoot = `0x${'b2'.repeat(20)}`;
+      job.borosLeftYu = 0.003;
+      doneChild(h.store, job.steps[0].lead!.text, 0.01);
+      h.jobs.write(job);
+
+      const resume = await h.post(`/api/rebalance/${job.id}/resume`);
+      const retry = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'boros-retry' });
+
+      expect(resume.statusCode).toBe(409);
+      expect(resume.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
+      expect(retry.statusCode).toBe(409);
+      expect(retry.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
+      expect(vi.mocked(closeBorosLegs)).not.toHaveBeenCalled();
+      expect(h.file()).toMatchObject({ status: 'halted', haltReason: 'stopped' });
     });
 
     it('GET /rebalance returns the TWAP view for a Delever job with a TWAP, and none without', async () => {

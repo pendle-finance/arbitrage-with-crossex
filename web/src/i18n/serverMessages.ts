@@ -234,6 +234,8 @@ const RULES: readonly Rule[] = [
   [/^This rebalance is no longer halted$/, 'rebalanceNoLongerHalted'],
   [/^rebalance (\S+) is (running|halted|done|abandoned)$/, 'rebalanceStatus', ['id', 'statusWord']],
   [/^This rebalance was started on another Gate account\. Abandon it\.$/, 'rebalanceOtherAccount'],
+  [/^This rebalance was started on another Boros wallet\. Log in with that wallet, or abandon it\.$/, 'rebalanceOtherBorosWallet'],
+  [/^The Boros login changed while this order was being priced\. Check the position, then try again\.$/, 'borosLoginChanged'],
   [/^unknown goal (.*)$/, 'unknownGoal', ['goal']],
   [/^unknown route (.*)$/, 'unknownRoute', ['route']],
   [/^This page is out of date\. Reload it and check the plan before you rebalance\.$/, 'pageOutOfDate'],

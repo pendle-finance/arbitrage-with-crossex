@@ -128,9 +128,12 @@ export function borosAgentRoutes(deps: AppDeps) {
     };
   };
 
-  // A running job reads the login at each step: a Delever that closed a perp
-  // slice would then fail its Boros close, or close on another account.
-  const jobRuns = (): boolean => deps.rebalance?.jobs.read()?.status === 'running';
+  // A running Delever closes its Boros rows after a perp slice: a login change
+  // then halts it with the book unhedged.
+  const jobRuns = (): boolean => {
+    const job = deps.rebalance?.jobs.read();
+    return job?.status === 'running' && (job.delever?.boros.length ?? 0) > 0;
+  };
 
   return async function plugin(app: FastifyInstance): Promise<void> {
     app.get('/boros/agent', async (req, reply) => {

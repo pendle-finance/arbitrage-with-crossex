@@ -206,16 +206,20 @@ describe('DELETE /api/boros/agent', () => {
   });
 });
 
-describe('the login stays put while a rebalance runs', () => {
+describe('the login stays put while a Delever with Boros rows runs', () => {
   let status: string | null = 'running';
+  let borosRows = 1;
   beforeEach(async () => {
     await app?.close();
     // Null at boot: boot halts a running job it finds, as after a crash.
     status = null;
+    borosRows = 1;
     app = makeTestApp({
       borosFetch: borosStub({ '/apis/v1/markets': { results: [] } }),
       getBorosOrders: () => installed,
-      rebalance: { jobs: { read: () => (status === null ? null : { status }), haltIfRunning: () => false } } as unknown as AppDeps['rebalance'],
+      rebalance: {
+        jobs: { read: () => (status === null ? null : { status, delever: { boros: Array.from({ length: borosRows }, () => ({})) } }), haltIfRunning: () => false },
+      } as unknown as AppDeps['rebalance'],
       borosAgent: {
         envPath,
         hardenConfigDir: true,
@@ -240,6 +244,13 @@ describe('the login stays put while a rebalance runs', () => {
     expect(del.statusCode).toBe(409);
     expect(installed).toBeDefined();
     expect(fs.readFileSync(envPath, 'utf8')).toBe(before);
+  });
+
+  it('lets a running job with no Boros rows through, such as a Move cash', async () => {
+    status = 'running';
+    borosRows = 0;
+    expect((await put(good)).statusCode).toBe(200);
+    expect((await app!.inject({ method: 'DELETE', url: '/api/boros/agent', headers: HOST })).statusCode).toBe(200);
   });
 
   it('lets a halted job keep its resume path: a new login goes through', async () => {

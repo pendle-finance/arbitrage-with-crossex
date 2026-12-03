@@ -198,6 +198,8 @@ const ENGLISH = [
   "This rebalance is no longer halted",
   "rebalance r-123 is halted",
   "This rebalance was started on another Gate account. Abandon it.",
+  "This rebalance was started on another Boros wallet. Log in with that wallet, or abandon it.",
+  "The Boros login changed while this order was being priced. Check the position, then try again.",
   "unknown goal flat",
   "unknown route undefined",
   "This page is out of date. Reload it and check the plan before you rebalance.",
@@ -706,6 +708,8 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["accountId must be 0: the app reads and trades only the main Boros account", "账户 ID 必须为 0：应用只读取并交易 Boros 主账户"],
   ["This market has an isolated position or orders on Boros. Close them on Boros first.", "该市场在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
   ["A rebalance is running. Wait for it to end, then change the Boros login.", "再平衡正在进行。请等它结束后再更换 Boros 登录。"],
+  ["This rebalance was started on another Boros wallet. Log in with that wallet, or abandon it.", "此再平衡是在另一个 Boros 钱包上发起的。请用该钱包登录，或放弃它。"],
+  ["The Boros login changed while this order was being priced. Check the position, then try again.", "为该订单定价时 Boros 登录已更换。请检查仓位后重试。"],
   ["BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.", "BOROS_ACCOUNT_ID 必须为 0。应用只读取并交易 Boros 主账户。"],
 ];
 

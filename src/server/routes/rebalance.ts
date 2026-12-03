@@ -92,7 +92,7 @@ import {
   type StepName,
   twapLockText,
 } from '../rebalanceJob';
-import { applyFix, cancelRestingLead, creditGapChild, endHaltedChildren, receivedOf, runJob, settleAddBack, STEPS, transferRow, type QueuedFix, type RunnerDeps } from '../rebalanceRunner';
+import { applyFix, BOROS_OTHER_WALLET_TEXT, cancelRestingLead, creditGapChild, endHaltedChildren, receivedOf, runJob, sameBorosWallet, settleAddBack, STEPS, transferRow, type QueuedFix, type RunnerDeps } from '../rebalanceRunner';
 import { configuredRoot, createBorosCloseDeps, createPairPricer } from './borosPair';
 
 const BOROS_GAS_PAGES = 3;
@@ -530,8 +530,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const market = markets.find((m) => m.marketId === input.marketId);
       const price = market ? resolveCollateralPricesUsd(markets).get(market.tokenId) : undefined;
       if (!root || !market || !isPositive(price)) return null;
-      const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
-      const marketAcc = packMarketAcc(root as `0x${string}`, accountId, market.tokenId, CROSS_MARKET_ID);
+      const marketAcc = packMarketAcc(root as `0x${string}`, 0, market.tokenId, CROSS_MARKET_ID);
       const read = await fetchBorosTransactions(borosFetch, marketAcc, input.marketId, { pages: 1 }).catch(() => null);
       const cost = borosCloseCostOf(
         input,
@@ -1286,6 +1285,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         now(),
       );
       job.imUsedEnd = plan.imUsed.map((row) => ({ account: row.account, pct: row.after }));
+      if (job.delever) job.delever.borosRoot = configuredRoot();
       store.write(job);
       start(store);
       return reply.code(202).ok({ id: job.id });
@@ -1402,6 +1402,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
+      if (!sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
       if (fixing) return reply.ok(await fixing);
       const run =
         job.status === 'running' && inflight
@@ -1435,6 +1436,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
+      if (!sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
       const current = store.read();
       if (current?.id !== job.id || current.status !== 'halted') {
         return conflict(reply, 'This rebalance is no longer halted');

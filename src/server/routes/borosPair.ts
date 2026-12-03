@@ -754,7 +754,7 @@ async function assertAgentNotExpired(deps: AppDeps): Promise<void> {
   if (!root || !agentPrivateKey) return;
   const approval = await readAgentApproval(
     resolveBorosFetch(deps.borosFetch),
-    { root, accountId: Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0, agentPrivateKey },
+    { root, accountId: 0, agentPrivateKey },
     { timeoutMs: 2_000 },
   );
   if (approval.state === 'expired') refuseExpired();

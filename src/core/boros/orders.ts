@@ -231,6 +231,8 @@ export interface BorosOrderClient {
   /** Force-close the whole netted position on one market (§6A remediation). */
   closePosition(req: BorosClosePositionRequest): Promise<BorosLegFill>;
   getGasBalance?(): Promise<number | null>;
+  /** The root wallet this client signs for. */
+  readonly root?: string;
 }
 
 export interface PlaceOrdersOptions {
