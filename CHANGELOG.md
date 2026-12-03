@@ -352,6 +352,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Boros pair Est. slippage counts only fills worse than mid:** a leg that filled better than its mid showed as a slippage cost on the pair ticket and the roll-over cards.
 - **A TWAP Delever shows the Boros fee and gas:** a row under Fees with what Boros charged for the closes. A TWAP Delever of 0.04 ETH said Fees $0.05 next to Total cost $0.11, with the $0.03 Boros paid nowhere on the card.
 - **Pair ticket Est. price keeps two decimals:** "1,696.9" next to "1,696.71" now reads "1,696.90".
+- **Fixes from an outside audit:** the API token check follows the route the server matched. An
+  empty isolated Boros row no longer hides a cross position on the same market. Delever refuses a
+  Boros market with an isolated position or orders, and Boros legs with no Boros login, before any
+  perp closes. The Boros login accepts only account 0. The dev server refuses framing.
 
 ## 1.7.10 — 2026-11-27
 
