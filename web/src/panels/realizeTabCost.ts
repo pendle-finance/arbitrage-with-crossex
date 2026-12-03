@@ -4,8 +4,8 @@ export interface Slice {
   count: number;
   qty: number;
   usd: number;
-  impactUsd: number | null;
-  reopenImpactUsd: number | null;
+  impactUsd: number;
+  reopenImpactUsd: number;
   seconds: { maker: number; market: number };
 }
 
@@ -40,7 +40,7 @@ export function costOf(plan: RealizePlan, exec: RealizeExec, slice: Slice | null
   const convertUsd = sum(plan.legs.map((leg) => leg.convert?.feeUsd ?? 0));
   const lead = plan.legs[0];
   const impactUsd =
-    slice?.impactUsd != null && slice.reopenImpactUsd != null && lead
+    slice && lead
       ? Math.max(0, estimate.impactUsd - leadWalkUsd(lead, exec) + slicesWalkUsd(lead, exec, slice, (exec === 'market' ? slice.impactUsd : 0) + slice.reopenImpactUsd))
       : estimate.impactUsd;
   return { feeUsd: estimate.feeUsd - convertUsd, convertUsd, impactUsd, totalUsd: estimate.feeUsd + impactUsd };
