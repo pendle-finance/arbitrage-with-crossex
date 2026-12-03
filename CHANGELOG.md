@@ -363,6 +363,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   each price their own orders, capped at the venue's one-order size. Custom now shows the TWAP
   price impact line. All, when Clear debt has legs, shows a new price impact, net and All
   button amount, because it was priced as one big order before.
+- **Move cash no longer stops after Gate sells all the USDC:** Gate shows the sold USDC in the
+  balance for a second or more. Move cash now waits for the balance to drop before it looks
+  for USDC left to sell, so it no longer stops with "did not sell all".
 
 ## 1.7.10 — 2026-11-27
 
