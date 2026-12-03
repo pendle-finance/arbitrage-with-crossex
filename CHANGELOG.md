@@ -359,6 +359,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **A Delever never closes Boros on another wallet:** it saves the Boros wallet its rows came
   from, and Resume and Retry refuse while another wallet is logged in. The Boros login cannot
   change while a Delever with Boros rows runs.
+- **Realize uPnL prices every amount the way the run sends it:** Clear debt, All and Custom
+  each price their own orders, capped at the venue's one-order size. Custom now shows the TWAP
+  price impact line. All, when Clear debt has legs, shows a new price impact, net and All
+  button amount, because it was priced as one big order before.
 
 ## 1.7.10 — 2026-11-27
 
