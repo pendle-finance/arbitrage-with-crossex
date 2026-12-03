@@ -356,6 +356,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   empty isolated Boros row no longer hides a cross position on the same market. Delever refuses a
   Boros market with an isolated position or orders, and Boros legs with no Boros login, before any
   perp closes. The Boros login accepts only account 0. The dev server refuses framing.
+- **A Delever never closes Boros on another wallet:** it saves the Boros wallet its rows came
+  from, and Resume and Retry refuse while another wallet is logged in. The Boros login cannot
+  change while a Delever with Boros rows runs.
 
 ## 1.7.10 — 2026-11-27
 
