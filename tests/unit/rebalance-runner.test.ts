@@ -67,6 +67,7 @@ import {
   creditGapChild,
   endHaltedChildren,
   BOROS_LATE_SEND_MS,
+  BOROS_OTHER_WALLET_TEXT,
   cancelRestingLead,
   FALLBACK_CONVERT_CAP,
   GAP_EXTRA_CLOSES,
@@ -6284,6 +6285,34 @@ describe('slices: fixes, cost and IM used', () => {
     const job = await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
     expect(borosLegs()).toEqual([[{ marketId: 7, size: 30, keep: 50 }]]);
     expect(job).toMatchObject({ status: 'done', borosLeftYu: 0, delever: { boros: [{ closed: 50 }] } });
+  });
+
+  it('boros retry closes nothing on a Boros wallet other than the one the job saved', async () => {
+    const { h } = atBorosPart(5);
+    withBoros(h);
+    const saved = h.jobs.read()!;
+    saved.delever!.borosRoot = `0x${'b2'.repeat(20)}`;
+    h.jobs.write(saved);
+    const before = vi.mocked(closeBorosLegs).mock.calls.length;
+    await expect(applyFix(h.deps, h.jobs.read()!, 'boros-retry')).rejects.toThrow(BOROS_OTHER_WALLET_TEXT);
+    expect(vi.mocked(closeBorosLegs).mock.calls.length).toBe(before);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', borosLeftYu: 30, delever: { boros: [{ closed: 20 }] } });
+  });
+
+  it('boros retry runs on the wallet the job saved', async () => {
+    borosSpy.calls.length = 0;
+    vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
+      borosSpy.calls.push({ input, gateCalls: 0 });
+      return { filled: [{ marketId: 7, size: 30 }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: 50 }] };
+    });
+    const { h } = atBorosPart(5);
+    withBoros(h);
+    const saved = h.jobs.read()!;
+    saved.delever!.borosRoot = BOROS_A1;
+    h.jobs.write(saved);
+    const job = await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
+    expect(borosLegs()).toEqual([[{ marketId: 7, size: 30, keep: 50 }]]);
+    expect(job).toMatchObject({ status: 'done', borosLeftYu: 0 });
   });
 
   it.each([0.0166, 2_000])('a Boros close that times out and lands later is never sent twice, %d ETH', async (q) => {
