@@ -100,7 +100,7 @@ const HEDGE_LIMIT_UNREAD = 'Could not check the hedge against the perp position 
 
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
-const CLOSE_ISOLATED = 'This position is on isolated margin. Close it on Boros.';
+const CLOSE_ISOLATED = 'This market has an isolated position or orders on Boros. Close them on Boros first.';
 const READS_LIMITED_NOTHING_SENT = 'Boros is limiting requests. Nothing was sent. Try again in a minute.';
 const READS_LIMITED_AFTER_CANCEL =
   'Boros is limiting requests. Your open orders on this market were cancelled. The close was not sent. Try again in a minute.';

@@ -119,7 +119,7 @@
   "mayHaveFilled": "{{inner}}。Boros 没有响应，订单可能已成交。再次发送前请在 Boros 上检查持仓。",
   "closeRunning": "该市场已有平仓正在进行。",
   "orderRunning": "该市场已有订单正在进行。",
-  "closeIsolated": "此仓位使用逐仓保证金，请在 Boros 上平仓。",
+  "closeIsolated": "该市场在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。",
   "deleverIsolated": "{{market}} 在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。",
   "readsLimited": "Boros 正在限制请求，未发送任何订单。请一分钟后重试。",
   "readsLimitedAfterCancel": "Boros 正在限制请求。该市场上的挂单已撤销，平仓单未发送。请一分钟后重试。",

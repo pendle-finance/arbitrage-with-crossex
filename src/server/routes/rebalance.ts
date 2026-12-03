@@ -1228,6 +1228,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       const asked = deleverRequestOf(body.delever);
       if (!asked) throw new CoreError(DELEVER_NEEDS);
       const request: DeleverRequest = { ...asked, exec };
+      // The job closes a perp slice before its first Boros close, so a Boros
+      // leg with no order client would halt the book unhedged.
+      if (request.boros.length > 0 && !deps.getBorosOrders?.()) {
+        throw new CoreError('Boros order placement is not configured on this install.', 'not-configured');
+      }
       const store = requireJobs();
       const locked = findLock();
       if (locked) return conflict(reply, locked);

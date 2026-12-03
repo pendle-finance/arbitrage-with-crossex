@@ -157,7 +157,7 @@ const RULES: readonly Rule[] = [
   [/^(.+) — Boros gave no answer, so the orders may have filled\. Check your positions on Boros before sending again\.$/, 'mayHaveFilled', ['inner']],
   [/^A close on this market is already running\.$/, 'closeRunning'],
   [/^An order on this market is already running\.$/, 'orderRunning'],
-  [/^This position is on isolated margin\. Close it on Boros\.$/, 'closeIsolated'],
+  [/^This market has an isolated position or orders on Boros\. Close them on Boros first\.$/, 'closeIsolated'],
   [/^(.+) has an isolated position or orders on Boros\. Close them on Boros first\.$/, 'deleverIsolated', ['market']],
   [/^Boros is limiting requests\. Nothing was sent\. Try again in a minute\.$/, 'readsLimited'],
   [/^Boros is limiting requests\. Your open orders on this market were cancelled\. The close was not sent\. Try again in a minute\.$/, 'readsLimitedAfterCancel'],

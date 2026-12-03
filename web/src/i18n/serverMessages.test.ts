@@ -133,7 +133,7 @@ const ENGLISH = [
   "HTTP 504 — Boros gave no answer, so the orders may have filled. Check your positions on Boros before sending again.",
   "A close on this market is already running.",
   "An order on this market is already running.",
-  "This position is on isolated margin. Close it on Boros.",
+  "This market has an isolated position or orders on Boros. Close them on Boros first.",
   "ETH 26 Dec has an isolated position or orders on Boros. Close them on Boros first.",
   "Boros is limiting requests. Nothing was sent. Try again in a minute.",
   "Boros is limiting requests. Your open orders on this market were cancelled. The close was not sent. Try again in a minute.",

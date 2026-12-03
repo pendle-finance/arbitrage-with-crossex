@@ -119,7 +119,7 @@
   "mayHaveFilled": "{{inner}} — Boros gave no answer, so the orders may have filled. Check your positions on Boros before sending again.",
   "closeRunning": "A close on this market is already running.",
   "orderRunning": "An order on this market is already running.",
-  "closeIsolated": "This position is on isolated margin. Close it on Boros.",
+  "closeIsolated": "This market has an isolated position or orders on Boros. Close them on Boros first.",
   "deleverIsolated": "{{market}} has an isolated position or orders on Boros. Close them on Boros first.",
   "readsLimited": "Boros is limiting requests. Nothing was sent. Try again in a minute.",
   "readsLimitedAfterCancel": "Boros is limiting requests. Your open orders on this market were cancelled. The close was not sent. Try again in a minute.",

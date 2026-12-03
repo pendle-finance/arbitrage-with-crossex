@@ -74,6 +74,14 @@ describe('PUT /api/boros/agent', () => {
     expect(res.json().data).toMatchObject({ configured: true, root: ROOT, accountId: 0 });
   });
 
+  it('reports a sub-account login from .env as not configured, so the page offers a new login', async () => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = '1';
+    const res = await app!.inject({ method: 'GET', url: '/api/boros/agent', headers: HOST });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ configured: false, root: null });
+  });
+
   it('refuses a root PRIVATE key outright', async () => {
     const res = await put({ ...good, root: `0x${'b'.repeat(64)}` });
     expect(res.statusCode).toBe(400);
@@ -404,6 +412,18 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     // Cleared later, when the chain first shows KEY_B approved.
     expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBe(AGENT_KEY);
     expect(res.payload).not.toContain(KEY_B);
+  });
+
+  it('drops a stashed sub-account login instead of putting it back', async () => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = '1';
+    answer = { status: 422, body: { message: 'transaction rejected' } };
+    const res = await login();
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).not.toMatch(/still logged in/);
+    expect(process.env.BOROS_AGENT_PRIVATE_KEY).toBe(KEY_B);
+    expect(process.env.BOROS_ACCOUNT_ID).toBe('0');
+    expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBeUndefined();
   });
 
   it('keeps the new key when Boros says success with an error it could not decode', async () => {
