@@ -123,6 +123,7 @@ const RULES: readonly Rule[] = [
   [/^accountId must be a non-negative integer$/, 'accountIdInvalid'],
   [/^accountId must be 0: the app reads and trades only the main Boros account$/, 'accountIdNotMain'],
   [/^BOROS_ACCOUNT_ID must be 0\. The app reads and trades only the main Boros account\.$/, 'accountIdEnvNotMain'],
+  [/^A rebalance is running\. Wait for it to end, then change the Boros login\.$/, 'loginWaitsForJob'],
   [/^approveAgentCalldata must be 0x hex$/, 'approveCalldataInvalid'],
   [/^Could not save the login on this machine: (.*)$/, 'loginSaveFailed', ['detail']],
   [/^onlyLeg must be the index of a leg$/, 'onlyLegInvalid'],

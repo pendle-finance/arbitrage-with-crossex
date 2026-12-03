@@ -38,6 +38,7 @@ import { borosInitialMarginUsd, borosTimeToMaturitySec, normalizeUnderlying } fr
 import { isSupportedCoin } from '../../core/coins';
 import { isSpreadMarket, knownRateOf } from '../../core/boros/spread';
 import { normalizeVenue } from '../../core/boros/venue';
+import { isMainBorosAccount } from '../borosAgent';
 import { readAgentApproval } from '../borosAgentApproval';
 import { isUpdating } from '../updater';
 import {
@@ -193,7 +194,7 @@ function parseOnlyLeg(raw: unknown, count: number): number | undefined {
  */
 export function configuredRoot(): string | null {
   const root = process.env.BOROS_ROOT_ADDRESS?.trim();
-  return root && EVM_ADDRESS_RE.test(root) ? root.toLowerCase() : null;
+  return root && EVM_ADDRESS_RE.test(root) && isMainBorosAccount() ? root.toLowerCase() : null;
 }
 
 /**

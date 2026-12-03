@@ -100,6 +100,7 @@ const ENGLISH = [
   "accountId must be a non-negative integer",
   "accountId must be 0: the app reads and trades only the main Boros account",
   "BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.",
+  "A rebalance is running. Wait for it to end, then change the Boros login.",
   "approveAgentCalldata must be 0x hex",
   "Could not save the login on this machine: EACCES",
   "onlyLeg must be the index of a leg",
@@ -703,6 +704,8 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["Gate still wants more margin after 3 Converts in this run. Add margin, then Resume.", "本次运行已 Convert 3 次，Gate 仍要求更多保证金。请补充保证金，然后点击恢复。"],
   ["ETH 26 Dec has an isolated position or orders on Boros. Close them on Boros first.", "ETH 26 Dec 在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
   ["accountId must be 0: the app reads and trades only the main Boros account", "账户 ID 必须为 0：应用只读取并交易 Boros 主账户"],
+  ["This market has an isolated position or orders on Boros. Close them on Boros first.", "该市场在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
+  ["A rebalance is running. Wait for it to end, then change the Boros login.", "再平衡正在进行。请等它结束后再更换 Boros 登录。"],
   ["BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.", "BOROS_ACCOUNT_ID 必须为 0。应用只读取并交易 Boros 主账户。"],
 ];
 

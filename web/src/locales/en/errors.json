@@ -86,6 +86,7 @@
   "accountIdInvalid": "accountId must be a non-negative integer",
   "accountIdNotMain": "accountId must be 0: the app reads and trades only the main Boros account",
   "accountIdEnvNotMain": "BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.",
+  "loginWaitsForJob": "A rebalance is running. Wait for it to end, then change the Boros login.",
   "approveCalldataInvalid": "approveAgentCalldata must be 0x hex",
   "loginSaveFailed": "Could not save the login on this machine: {{detail}}",
   "onlyLegInvalid": "onlyLeg must be the index of a leg",

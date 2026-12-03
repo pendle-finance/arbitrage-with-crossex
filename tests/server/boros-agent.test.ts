@@ -13,7 +13,10 @@ import * as path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BorosOrderClient } from '../../src/core/boros/orders';
+import type { AppDeps } from '../../src/server/app';
 import { readAgentApproval, resetAgentApprovalCache } from '../../src/server/borosAgentApproval';
+import { currentRebateClient, loggedInRoot } from '../../src/server/borosRebate';
+import { configuredRoot } from '../../src/server/routes/borosPair';
 import { borosStub } from '../helpers/boros-stub';
 import { HOST, makeTestApp } from './helpers/gate-nock';
 
@@ -80,6 +83,26 @@ describe('PUT /api/boros/agent', () => {
     const res = await app!.inject({ method: 'GET', url: '/api/boros/agent', headers: HOST });
     expect(res.statusCode).toBe(200);
     expect(res.json().data).toMatchObject({ configured: false, root: null });
+  });
+
+  it.each(['abc', '1.5', '2'])('treats BOROS_ACCOUNT_ID=%s as logged out everywhere, as start-up does', async (raw) => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = raw;
+    const res = await app!.inject({ method: 'GET', url: '/api/boros/agent', headers: HOST });
+    expect(res.json().data).toMatchObject({ configured: false, root: null, accountId: null });
+    expect(configuredRoot()).toBeNull();
+    expect(loggedInRoot()).toBeNull();
+    expect(currentRebateClient({} as AppDeps)).toBeNull();
+  });
+
+  it('reads an empty or 0 BOROS_ACCOUNT_ID as the main account', async () => {
+    await put(good);
+    for (const raw of ['', '0']) {
+      process.env.BOROS_ACCOUNT_ID = raw;
+      expect(configuredRoot()).toBe(ROOT.toLowerCase());
+      expect(loggedInRoot()).toBe(ROOT.toLowerCase());
+      expect(currentRebateClient({} as AppDeps)).not.toBeNull();
+    }
   });
 
   it('refuses a root PRIVATE key outright', async () => {
@@ -180,6 +203,49 @@ describe('DELETE /api/boros/agent', () => {
     expect(fs.readFileSync(envPath, 'utf8')).not.toContain(AGENT_KEY);
     // Implying this revoked the approval would be a dangerous overstatement.
     expect(res.json().data.note).toMatch(/still live until you revoke it/i);
+  });
+});
+
+describe('the login stays put while a rebalance runs', () => {
+  let status: string | null = 'running';
+  beforeEach(async () => {
+    await app?.close();
+    // Null at boot: boot halts a running job it finds, as after a crash.
+    status = null;
+    app = makeTestApp({
+      borosFetch: borosStub({ '/apis/v1/markets': { results: [] } }),
+      getBorosOrders: () => installed,
+      rebalance: { jobs: { read: () => (status === null ? null : { status }), haltIfRunning: () => false } } as unknown as AppDeps['rebalance'],
+      borosAgent: {
+        envPath,
+        hardenConfigDir: true,
+        setOrderClient: (c) => {
+          installed = c;
+        },
+      },
+    });
+    await app.ready();
+  });
+
+  it('refuses PUT and DELETE while a job is running, and changes nothing', async () => {
+    status = null;
+    await put(good);
+    const before = fs.readFileSync(envPath, 'utf8');
+    status = 'running';
+
+    const other = await put({ ...good, root: `0x${'2'.repeat(40)}` });
+    expect(other.statusCode).toBe(409);
+    expect(other.json().error.message).toBe('A rebalance is running. Wait for it to end, then change the Boros login.');
+    const del = await app!.inject({ method: 'DELETE', url: '/api/boros/agent', headers: HOST });
+    expect(del.statusCode).toBe(409);
+    expect(installed).toBeDefined();
+    expect(fs.readFileSync(envPath, 'utf8')).toBe(before);
+  });
+
+  it('lets a halted job keep its resume path: a new login goes through', async () => {
+    status = 'halted';
+    expect((await put(good)).statusCode).toBe(200);
+    expect((await app!.inject({ method: 'DELETE', url: '/api/boros/agent', headers: HOST })).statusCode).toBe(200);
   });
 });
 

@@ -86,6 +86,7 @@
   "accountIdInvalid": "账户 ID 必须是非负整数",
   "accountIdNotMain": "账户 ID 必须为 0：应用只读取并交易 Boros 主账户",
   "accountIdEnvNotMain": "BOROS_ACCOUNT_ID 必须为 0。应用只读取并交易 Boros 主账户。",
+  "loginWaitsForJob": "再平衡正在进行。请等它结束后再更换 Boros 登录。",
   "approveCalldataInvalid": "授权调用数据必须是 0x 十六进制",
   "loginSaveFailed": "无法在本机保存登录信息：{{detail}}",
   "onlyLegInvalid": "onlyLeg 必须是某条腿的序号",
