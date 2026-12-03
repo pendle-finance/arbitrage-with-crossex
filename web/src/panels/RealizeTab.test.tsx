@@ -142,9 +142,8 @@ describe('RealizeTab TWAP', () => {
       const lead: RealizeLeg = { ...owner.realize!.clearDebt!.legs[0]!, closeImpactUsd: 15, reopenImpactUsd: 25 };
       const estimates = { maker: { feeUsd: 5, impactUsd: 25, totalUsd: 30 }, market: { feeUsd: 5, impactUsd: 40, totalUsd: 45 } };
       const view = withLegs(owner, [lead]);
-      const whole = view.realize!.sliceOptions.find((o) => o.whole)!;
-      const options = view.realize!.sliceOptions.map((o) => (o.whole ? { ...whole, impactUsd: 15, reopenImpactUsd: 25, pastBook } : o));
-      return { ...view, realize: { ...view.realize!, sliceOptions: options, clearDebt: { ...view.realize!.clearDebt!, estimates }, all: { ...view.realize!.all!, estimates } } };
+      const whole = { ...view.realize!.slices.clearDebt!, impactUsd: 15, reopenImpactUsd: 25, pastBook };
+      return { ...view, realize: { ...view.realize!, slices: { ...view.realize!.slices, clearDebt: whole, all: whole }, clearDebt: { ...view.realize!.clearDebt!, estimates }, all: { ...view.realize!.all!, estimates } } };
     };
 
     it('shows the one-order and the sliced figure for Limit + hedge and for Market', async () => {
@@ -163,6 +162,44 @@ describe('RealizeTab TWAP', () => {
       render(view, () => twapOf(view.realize!.clearDebt!.legs, [12], 40));
       await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
       expect(await screen.findByText('Book too thin to price')).toBeInTheDocument();
+    });
+
+    const renderOwn = (pastBook: boolean) => {
+      const view = impactView(false);
+      const tab = view.realize!;
+      const impact = twapOf(tab.clearDebt!.legs, [12], 40);
+      server.use(
+        transferHandler(transferViews.spotZero),
+        accountHandler(accountBodies.accountA),
+        http.get('/api/positions', () => HttpResponse.json(env({ positions: [], exposure: [] }))),
+        http.get('/api/rebalance', ({ request }) => {
+          const usd = Number(new URL(request.url).searchParams.get('realizeUsd') ?? 0);
+          const custom = usd > 0 ? { ...tab.clearDebt! } : null;
+          const slices = { ...tab.slices, all: { ...tab.slices.all!, reopenImpactUsd: 77 }, custom: custom ? { ...tab.slices.clearDebt!, reopenImpactUsd: 66, pastBook } : null };
+          return HttpResponse.json(env({ ...view, realize: { ...tab, custom, slices }, realizeTwap: null, realizeImpact: { clearDebt: null, all: impact, custom: custom ? impact : null } }));
+        }),
+      );
+      renderWithClient(<RealizeTab view={view} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
+    };
+
+    it('Custom shows the one-order figure from its own orders and the sliced figure', async () => {
+      renderOwn(false);
+      await typeCustom('100');
+      await waitFor(() => expect(impactRow()).toHaveTextContent('$66'), { timeout: 3000 });
+      expect(impactRow()).toHaveTextContent('$8');
+    });
+
+    it('All shows the one-order figure from its own orders while Debt has legs', async () => {
+      renderOwn(false);
+      await userEvent.click(await screen.findByRole('radio', { name: /^All/ }));
+      await waitFor(() => expect(impactRow()).toHaveTextContent('$77'), { timeout: 3000 });
+      expect(impactRow()).toHaveTextContent('$8');
+    });
+
+    it('Custom says the book is too thin when one order runs past it', async () => {
+      renderOwn(true);
+      await typeCustom('100');
+      expect(await screen.findByText('Book too thin to price', {}, { timeout: 3000 })).toBeInTheDocument();
     });
   });
 

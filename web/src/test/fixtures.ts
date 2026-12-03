@@ -2412,7 +2412,7 @@ function acctLeg(realized: number, sliceUsd: number | null): RealizeLeg {
     reopenImpactUsd: r2(realized * 0.00045), impactBp: 0.9,
   };
   const maker = makerEstimateOf(leg);
-  const impactUsd = sliceUsd === null ? maker.impactUsd : sliceRow(qty * ACCT_MID, ACCT_MID, sliceUsd, false).impactUsd;
+  const impactUsd = sliceUsd === null ? maker.impactUsd : sliceRow(qty * ACCT_MID, ACCT_MID, sliceUsd).impactUsd;
   return { ...leg, realizedUsd: r2(realized + maker.feeUsd + impactUsd) };
 }
 
@@ -2436,22 +2436,20 @@ function acctRealize(realized: number, refused: RealizeRefusal | null = null, sl
   };
 }
 
-function sliceRow(totalUsd: number, mid: number, sizeUsd: number, custom: boolean, whole = false): SliceOption {
+function sliceRow(totalUsd: number, mid: number, sizeUsd: number, whole = false): SliceOption {
   const count = Math.ceil(totalUsd / sizeUsd);
   const lead = Math.min(sizeUsd, totalUsd);
   const impactBp = r2((0.9 * lead) / totalUsd);
   return {
-    sizeUsd, custom, whole, count, impactBp, impactUsd: r2((totalUsd * impactBp) / 10_000), reopenImpactUsd: r2((totalUsd * impactBp) / 10_000), pastBook: false, notHedgedMaxQty: r2(lead / mid),
+    sizeUsd, custom: false, whole, count, impactBp, impactUsd: r2((totalUsd * impactBp) / 10_000), reopenImpactUsd: r2((totalUsd * impactBp) / 10_000), pastBook: false, notHedgedMaxQty: r2(lead / mid),
     notHedgedMaxUsd: lead, seconds: { maker: count * 300, market: count * 2 },
   };
 }
 
 const SLICE_SIZES = [25_000, 50_000, 100_000, 250_000];
 
-function sliceRowsOf(totalUsd: number, mid: number, custom: number | null = null): SliceOption[] {
-  const rows = SLICE_SIZES.map((size) => sliceRow(totalUsd, mid, size, false));
-  const whole = sliceRow(totalUsd, mid, 1e12, false, true);
-  return custom === null ? [...rows, whole] : [...rows, sliceRow(totalUsd, mid, custom, true), whole];
+function sliceRowsOf(totalUsd: number, mid: number): SliceOption[] {
+  return [...SLICE_SIZES.map((size) => sliceRow(totalUsd, mid, size)), sliceRow(totalUsd, mid, 1e12, true)];
 }
 
 export const TWAP_OFF: TwapDefault = { on: false, maker: { durationSec: 3_600, intervalSec: 300 }, market: { durationSec: 720, intervalSec: 60 } };
@@ -2461,11 +2459,10 @@ const TWAP_OFF_TARGETS ={ clearDebt: TWAP_OFF, all: TWAP_OFF, custom: TWAP_OFF }
 function acctTab(b: BorrowBook, refused: RealizeRefusal | null, custom: number | null): RealizeTab {
   const clearDebt = b.realized > 0 ? acctRealize(b.realized, refused, custom ?? 25_000) : null;
   const all = b.upnl > 0 ? acctRealize(b.upnl, refused, clearDebt ? null : (custom ?? 25_000)) : null;
-  const lead = clearDebt ?? all;
+  const wholeOf = (plan: RealizePlan | null): SliceOption | null => (plan?.legs[0] ? sliceRow(plan.legs[0].qty * b.mid, b.mid, 1e12, true) : null);
   return {
     pool: 'HYPERLIQUID', pools: ['HYPERLIQUID'], clearDebt, all, custom: null,
-    sliceOptions: lead === null ? [] : sliceRowsOf(lead.legs[0]!.qty * b.mid, b.mid, custom),
-    defaultSliceUsd: custom ?? 25_000,
+    slices: { clearDebt: wholeOf(clearDebt), all: wholeOf(all), custom: null },
     twapDefault: TWAP_OFF_TARGETS,
   };
 }
@@ -3196,7 +3193,7 @@ export const whaleRebalanceViews = {
   ownerAccount: acctView(WHALE_ACCOUNT, null, WHALE_SLICE_USD),
   realizeRunning: withJob(acctView(WHALE_ACCOUNT, null, WHALE_SLICE_USD), WHALE_JOBS.running),
   deleverRunning: withJob(acctView(WHALE_ACCOUNT, null, WHALE_SLICE_USD), WHALE_DELEVER_JOBS.running),
-  realizeWhale: { ...WHALE_VIEW, realize: { ...acctTab(WHALE_ACCOUNT, null, null), defaultSliceUsd: 50_000 }, job: null },
+  realizeWhale: { ...WHALE_VIEW, realize: acctTab(WHALE_ACCOUNT, null, null), job: null },
 } satisfies Record<string, RebalanceView>;
 
 interface TwapLegFixture {
