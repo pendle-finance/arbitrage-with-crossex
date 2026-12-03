@@ -28,92 +28,62 @@ import { useTranslation } from 'react-i18next';
 import { fmtUsd } from '../../lib/fmt';
 import type { AssetTotals } from './assetModel';
 
+export type PnlPartKey = 'fixedFunding' | 'trade' | 'tradeFee' | 'perpFees' | 'basis' | 'rebate';
+
+export interface PnlPart {
+  key: PnlPartKey;
+  usd: number;
+}
+
+export function pnlParts(totals: AssetTotals): PnlPart[] {
+  const b = totals.breakdown;
+  const parts: PnlPart[] = [
+    { key: 'fixedFunding', usd: b.borosSettleUsd + totals.perpFundingAllUsd },
+    { key: 'trade', usd: b.borosTradePnlUsd + b.borosTradeFeeUsd },
+    { key: 'tradeFee', usd: -b.borosTradeFeeUsd },
+    { key: 'perpFees', usd: -totals.perpFeesAllUsd },
+    { key: 'basis', usd: totals.priceResidualUsd },
+    { key: 'rebate', usd: b.borosRebateUsd },
+  ];
+  return parts.filter((part) => part.usd !== 0);
+}
+
+/** Fees are always a cost, so they keep one colour whichever way the
+ * arithmetic signs them. A signed income keeps the loss colour when negative:
+ * the colour is the first thing read, before the label. */
+const BAR_CLASS: Record<PnlPartKey, { up: string; down: string }> = {
+  fixedFunding: { up: 'bg-emerald-500/85', down: 'bg-rose-500/70' },
+  trade: { up: 'bg-cyan-400/70', down: 'bg-rose-500/70' },
+  tradeFee: { up: 'bg-amber-500/80', down: 'bg-amber-500/80' },
+  perpFees: { up: 'bg-amber-500', down: 'bg-amber-500' },
+  basis: { up: 'bg-cyan-400/50', down: 'bg-rose-500/70' },
+  rebate: { up: 'bg-emerald-400/70', down: 'bg-rose-500/70' },
+};
+
 export function AssetBars({ totals }: { totals: AssetTotals }) {
   const { t } = useTranslation();
   const b = totals.breakdown;
-  const tradeGross = b.borosTradePnlUsd + b.borosTradeFeeUsd;
+  const titleOf = (key: PnlPartKey, amount: string): string =>
+    key === 'fixedFunding'
+      ? t('assets.bars.fixedFundingTitle', { settle: fmtUsd(b.borosSettleUsd), funding: fmtUsd(totals.perpFundingAllUsd), amount })
+      : t(`assets.bars.${key}Title`, { amount });
 
   const steps: Step[] = [];
   let level = 0;
-  /**
-   * `className` is the colour for a POSITIVE step; `negClassName` for a
-   * negative one. A signed income (negative funding, a settlement that went
-   * against the position) must not wear the gain colour — the colour is the
-   * first thing read, before the label.
-   */
-  const bar = (
-    key: string,
-    usd: number,
-    className: string,
-    title: (amount: string) => string,
-    axisLabel: string,
-    negClassName = 'bg-rose-500/70',
-  ) => {
-    if (usd === 0) return;
+  for (const part of pnlParts(totals)) {
     const from = level;
-    level += usd;
+    level += part.usd;
     steps.push({
-      key,
+      key: part.key,
       kind: 'income',
-      dir: usd >= 0 ? 'up' : 'down',
+      dir: part.usd >= 0 ? 'up' : 'down',
       from,
       to: level,
-      className: usd >= 0 ? className : negClassName,
-      title: title(fmtUsd(usd)),
-      axisLabel,
+      className: part.usd >= 0 ? BAR_CLASS[part.key].up : BAR_CLASS[part.key].down,
+      title: titleOf(part.key, fmtUsd(part.usd)),
+      axisLabel: t(`assets.bars.${part.key}`),
     });
-  };
-
-  // 1 — the carry being harvested, Boros and perp sides together: the one
-  // number every funding/settled row on the card adds up to.
-  bar(
-    'fixed-funding',
-    b.borosSettleUsd + totals.perpFundingAllUsd,
-    'bg-emerald-500/85',
-    (amount) =>
-      t('assets.bars.fixedFundingTitle', {
-        settle: fmtUsd(b.borosSettleUsd),
-        funding: fmtUsd(totals.perpFundingAllUsd),
-        amount,
-      }),
-    t('assets.bars.fixedFunding'),
-  );
-  // Small signed adjustments and the costs. Fees are always a cost, so they
-  // keep one colour whichever way the arithmetic signs them.
-  bar('trade', tradeGross, 'bg-cyan-400/70', (amount) => t('assets.bars.tradeTitle', { amount }), t('assets.bars.trade'));
-  bar(
-    'trade-fee',
-    -b.borosTradeFeeUsd,
-    'bg-amber-500/80',
-    (amount) => t('assets.bars.tradeFeeTitle', { amount }),
-    t('assets.bars.tradeFee'),
-    'bg-amber-500/80',
-  );
-  bar(
-    'perp-fees',
-    -totals.perpFeesAllUsd,
-    'bg-amber-500',
-    (amount) => t('assets.bars.perpFeesTitle', { amount }),
-    t('assets.bars.perpFees'),
-    'bg-amber-500',
-  );
-  bar(
-    'slippage',
-    totals.priceResidualUsd,
-    'bg-cyan-400/50',
-    (amount) => t('assets.bars.basisTitle', { amount }),
-    t('assets.bars.basis'),
-  );
-  // The settlement-fee rebate credited back — a favorable step just before the
-  // total (pnlUsd already includes it, so the end bar still lands exactly).
-  // Skipped at 0, so a non-rebated book is unchanged.
-  bar(
-    'rebate',
-    b.borosRebateUsd,
-    'bg-emerald-400/70',
-    (amount) => t('assets.bars.rebateTitle', { amount }),
-    t('assets.bars.rebate'),
-  );
+  }
   steps.push({
     key: 'pnl',
     kind: 'total',

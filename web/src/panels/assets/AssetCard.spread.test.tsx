@@ -166,7 +166,7 @@ describe('AssetCard with a spread leg', () => {
 
   it('tab reads Pairs', () => {
     renderCard(book([spreadLeg]));
-    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs \(\d+\)$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs\s*\d+$/ })).toBeInTheDocument();
     expect(screen.queryByText(/4 Leg Pairs/)).toBeNull();
   });
 
@@ -283,7 +283,7 @@ describe('AssetCard with a spread leg', () => {
     renderCard({ ...book([spreadLeg]), perpOpen: [perp('HYPERLIQUID', 'SHORT', 0.555)] });
     await showBundles(user);
     expect(screen.getByRole('button', { name: /^Gate Perp leg missing 1 active$/ })).toBeInTheDocument();
-    expect(screen.getAllByRole('tab', { name: 'Funding Bundles (2)' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('tab', { name: /^Funding Bundles\s*2$/ }).length).toBeGreaterThan(0);
     expect(screen.queryByText('Closed funding bundles')).not.toBeInTheDocument();
   });
 
@@ -361,7 +361,7 @@ describe('AssetCard with a spread leg', () => {
       perpOpen: [perp('HYPERLIQUID', 'SHORT', 0.855), perp('GATE', 'LONG', 0.855)],
     };
     renderCard(g);
-    expect(screen.getByRole('tab', { name: 'Fixed Rate Pairs (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs\s*2$/ })).toBeInTheDocument();
     await showPairs(user);
     const rows = screen.getAllByRole('button', { name: /^Gate\s*LONG/ });
     expect(rows).toHaveLength(2);
@@ -375,7 +375,10 @@ describe('AssetCard with a spread leg', () => {
       const closes = await screen.findAllByRole('button', { name: 'Close Boros' });
       await user.click(closes[closes.length - 1]);
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getAllByText('Boros')).toHaveLength(legs);
+      expect(within(dialog).queryByText(/^mark \d/)).not.toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: /Show steps/ }));
+      expect(within(dialog).getAllByText(/^mark \d/)).toHaveLength(legs);
+      expect(within(dialog).queryByText(/ fixed · mark /)).not.toBeInTheDocument();
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       await user.click(screen.getAllByRole('button', { name: /^Gate\s*LONG/ })[i]);

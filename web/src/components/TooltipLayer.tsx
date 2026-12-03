@@ -4,11 +4,11 @@
  *
  * The browser's own tooltip cannot be styled, arrives late, and renders a long
  * explanation as one grey run-on line. Rather than rewrite ~300 call sites to a
- * component, this layer listens at the document: on hover/focus it lifts the
- * element's `title` into `data-tip` (which also stops the native one from
- * appearing) and shows the text in a single portaled node. React only rewrites
- * an attribute whose prop changed, so the lift survives re-renders, and a
- * changed `title` simply wins again on the next hover.
+ * component, this layer listens at the document: on hover/focus it parks the
+ * element's `title` (which stops the native one from appearing) and shows the
+ * text in a single portaled node. The parked title leaves no `[title]` to
+ * find, so a pointer moving across the element's own children must keep the
+ * tip rather than read as leaving it.
  *
  * The text is plain, with three conventions so a BREAKDOWN can read as one:
  *   "Label\tvalue"  → a row: label left, value right-aligned in tabular figures
@@ -103,6 +103,11 @@ export function TooltipLayer() {
 
   useEffect(() => {
     const show = (e: Event) => {
+      const cur = current.current;
+      if (cur && e.target instanceof Element && cur.contains(e.target)) {
+        const inner = e.target.closest('[title], [data-tip]');
+        if (!inner || inner === cur || !cur.contains(inner)) return;
+      }
       const found = tipTarget(e.target);
       if ((found?.el ?? null) === current.current) return;
       restore.current();

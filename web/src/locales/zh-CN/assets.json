@@ -1,8 +1,8 @@
 {
   "spreadVenue": "Spread {{platform}}",
   "bars": {
-    "fixedFundingTitle": "固定资金费：Boros 结算 {{settle}}（已扣结算手续费）+ 永续资金费 {{funding}}，含持有中和已完成的仓位，合计 {{amount}}",
-    "fixedFunding": "固定资金费",
+    "fixedFundingTitle": "资金费：Boros 结算 {{settle}}（已扣结算手续费）+ 永续资金费 {{funding}}，含持有中和已完成的仓位，合计 {{amount}}",
+    "fixedFunding": "资金费",
     "tradeTitle": "Boros 交易盈亏（未扣交易手续费）{{amount}}",
     "trade": "Boros 交易",
     "tradeFeeTitle": "Boros 交易手续费 {{amount}}",
@@ -14,7 +14,7 @@
     "rebateTitle": "已到账的 Boros 结算手续费返佣 {{amount}}",
     "rebate": "结算返佣",
     "netTitle": "净盈亏 {{amount}}",
-    "caption": "固定资金费即锁定的利差。其后是 Boros 交易盈亏、交易手续费、永续手续费和永续价格盈亏。"
+    "caption": "资金费即 Boros 结算加永续资金费。其后是 Boros 交易盈亏、交易手续费、永续手续费和永续价格盈亏。"
   },
   "home": {
     "headingTitle": "所有仓位按标的资产分组。",
@@ -28,11 +28,15 @@
     "legacyFailed": "无法将此浏览器保存的排除设置迁移到终端，下次加载时会重试。",
     "viewOnly": "正在查看 <addr>{{address}}</addr>（未登录）。永续仓位来自您的 Gate 账户。登录 <owner>{{root}}</owner> 后可交易并获得手续费返佣。",
     "totalPnlTitleWithInterest": "扣除借款利息后的实际收益。",
-    "totalPnlTitleNoInterest": "各卡片之和。无法读取借款利息，因此未扣除。",
+    "totalPnlTitleNoInterest": "无法读取借款利息，因此未扣除。",
+    "totalPnlTitleWithConvert": "兑换损耗已扣除。",
+    "totalPnlTitleNoConvert": "无法读取兑换损耗，因此未扣除。",
     "totalPnl": "账户总盈亏",
-    "interestPaid": "已付借款利息",
-    "interestTotal": "合计",
-    "afterInterest": "已扣 {{amount}} 借款利息",
+    "interestPaid": "借款利息",
+    "breakdown": "盈亏明细",
+    "total": "合计",
+    "convertLossCount_other": "兑换损耗（{{count}} 次兑换）",
+    "convertGainCount_other": "兑换收益（{{count}} 次兑换）",
     "aprTitle": "至今盈亏 ÷（本金 × 时间），年化。为估算值：本金按当前所需计算。",
     "apr": "已实现 APR ≈",
     "capital": "总占用本金",

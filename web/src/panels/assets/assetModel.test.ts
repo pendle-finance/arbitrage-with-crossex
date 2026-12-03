@@ -16,6 +16,8 @@ import {
   keptSlice,
   pairBorosCloseLegs,
   pairLockedSpread,
+  perpBookedSince,
+  closedRowSeveralCloses,
   pairPerpCloseLegs,
   pairRollDue,
   perpKey,
@@ -737,6 +739,37 @@ describe('closing from a pair row', () => {
       { symbol: 'GATE_HYPE', qty: 100, venue: 'GATE', partial: false },
       { symbol: 'HL_HYPE', qty: 100, venue: 'HYPERLIQUID', partial: false },
     ]);
+  });
+
+  it('booked earlier reads each leg from its own held window, and the date is the earliest of the legs and the Boros open', () => {
+    const d = deriveAsset(hype, {}, 0, NOW);
+    const legs = pairPerpCloseLegs(d.pairs[0]);
+    const open = (gate: number, hl: number) => ({
+      perpOpen: [
+        perp({ symbol: 'GATE_HYPE', openedAt: 9_000, held: { sinceSec: 5_000, bookedUsd: gate } }),
+        perp({ symbol: 'HL_HYPE', openedAt: 9_000, held: { sinceSec: 7_000, bookedUsd: hl } }),
+        perp({ symbol: 'BYBIT_HYPE', openedAt: 100, held: { sinceSec: 100, bookedUsd: 40_000 } }),
+      ],
+    });
+    expect(perpBookedSince(legs, open(-100, 29_447.48))).toEqual({ sinceSec: 5_000, shared: false, bySymbol: { GATE_HYPE: -100, HL_HYPE: 29_447.48 } });
+    expect(perpBookedSince(legs, open(0, 0), 1_000)?.sinceSec).toBe(1_000);
+    expect(perpBookedSince(legs, open(0, 0), 8_000)?.sinceSec).toBe(5_000);
+    expect(perpBookedSince(legs.map((l) => ({ ...l, partial: true })), open(0, 0))?.shared).toBe(true);
+    expect(perpBookedSince(legs, { perpOpen: [perp({ symbol: 'GATE_HYPE', held: null }), perp({ symbol: 'HL_HYPE' })] }, 2_000)).toBeNull();
+    for (const n of [50, 6_000_000]) {
+      const b = perpBookedSince(legs, open(-n / 3, n));
+      expect(b?.bySymbol.HL_HYPE).toBe(n);
+      expect(b?.bySymbol.GATE_HYPE).toBeCloseTo(-n / 3, 9);
+    }
+  });
+
+  it('several closes: a near-breakeven single close at size is not flagged, a moved entry average is, at $50 and $6M', () => {
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 3_000, closePx: 3_000, priceUsd: 4 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 3_000, closePx: 2_990, priceUsd: 20_000 + 30 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 2_021.36, closePx: 1_823.92, priceUsd: 2 * 394_880 })).toBe(true);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 2_000, priceUsd: 0.004 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 1_990, priceUsd: 0.25 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 1_990, priceUsd: 0.5 })).toBe(true);
   });
 
   it('Boros close legs carry the collateral-token size and the same slice in dollars', () => {

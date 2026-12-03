@@ -106,6 +106,34 @@ export function pairPerpCloseLegs(pair: Pick<PairEstimate, 'legs'>): PerpCloseLe
     .map((l) => ({ symbol: l.symbol as string, qty: l.sizeToken, venue: l.venue, partial: !sameSize(l.share, 1) }));
 }
 
+export function closedRowSeveralCloses(row: { qty: number; openPx: number; closePx: number; priceUsd: number }): boolean {
+  const rebuilt = Math.abs(row.openPx - row.closePx) * row.qty;
+  const tolerance = Math.abs(row.priceUsd) * 0.01 + 0.01 + row.qty * Math.max(row.openPx, row.closePx) * 1e-4;
+  return Math.abs(rebuilt - Math.abs(row.priceUsd)) > tolerance;
+}
+
+export interface PerpBookedBefore {
+  sinceSec: number;
+  shared: boolean;
+  bySymbol: Record<string, number>;
+}
+
+export function perpBookedSince(
+  legs: readonly PerpCloseLeg[],
+  group: Pick<AssetGroup, 'perpOpen'>,
+  borosOpenedSec: number | null = null,
+): PerpBookedBefore | null {
+  const bySymbol: Record<string, number> = {};
+  let sinceSec = borosOpenedSec ?? Number.POSITIVE_INFINITY;
+  for (const leg of legs) {
+    const held = group.perpOpen.find((o) => o.symbol === leg.symbol)?.held;
+    if (!held) continue;
+    bySymbol[leg.symbol] = held.bookedUsd;
+    sinceSec = Math.min(sinceSec, held.sinceSec);
+  }
+  return Object.keys(bySymbol).length > 0 ? { sinceSec, shared: legs.some((l) => l.partial), bySymbol } : null;
+}
+
 /** The Boros legs of a pair as the close form's StrategyLeg rows: the
  * pair's attributed slice (a shared leg closes only its share), in the
  * collateral token, with the venue leg's own rates and maturity. A market

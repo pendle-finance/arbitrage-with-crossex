@@ -13,7 +13,10 @@ import * as path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BorosOrderClient } from '../../src/core/boros/orders';
+import type { AppDeps } from '../../src/server/app';
 import { readAgentApproval, resetAgentApprovalCache } from '../../src/server/borosAgentApproval';
+import { currentRebateClient, loggedInRoot } from '../../src/server/borosRebate';
+import { configuredRoot } from '../../src/server/routes/borosPair';
 import { borosStub } from '../helpers/boros-stub';
 import { HOST, makeTestApp } from './helpers/gate-nock';
 
@@ -74,6 +77,34 @@ describe('PUT /api/boros/agent', () => {
     expect(res.json().data).toMatchObject({ configured: true, root: ROOT, accountId: 0 });
   });
 
+  it('reports a sub-account login from .env as not configured, so the page offers a new login', async () => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = '1';
+    const res = await app!.inject({ method: 'GET', url: '/api/boros/agent', headers: HOST });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ configured: false, root: null });
+  });
+
+  it.each(['abc', '1.5', '2'])('treats BOROS_ACCOUNT_ID=%s as logged out everywhere, as start-up does', async (raw) => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = raw;
+    const res = await app!.inject({ method: 'GET', url: '/api/boros/agent', headers: HOST });
+    expect(res.json().data).toMatchObject({ configured: false, root: null, accountId: null });
+    expect(configuredRoot()).toBeNull();
+    expect(loggedInRoot()).toBeNull();
+    expect(currentRebateClient({} as AppDeps)).toBeNull();
+  });
+
+  it('reads an empty or 0 BOROS_ACCOUNT_ID as the main account', async () => {
+    await put(good);
+    for (const raw of ['', '0']) {
+      process.env.BOROS_ACCOUNT_ID = raw;
+      expect(configuredRoot()).toBe(ROOT.toLowerCase());
+      expect(loggedInRoot()).toBe(ROOT.toLowerCase());
+      expect(currentRebateClient({} as AppDeps)).not.toBeNull();
+    }
+  });
+
   it('refuses a root PRIVATE key outright', async () => {
     const res = await put({ ...good, root: `0x${'b'.repeat(64)}` });
     expect(res.statusCode).toBe(400);
@@ -105,6 +136,7 @@ describe('PUT /api/boros/agent', () => {
     ['a bad root address', { root: '0xnope' }],
     ['a missing key', { agentPrivateKey: undefined }],
     ['a negative accountId', { accountId: -1 }],
+    ['a sub-account', { accountId: 3 }],
   ])('rejects %s', async (_label, over) => {
     const res = await put({ ...good, ...over });
     expect(res.statusCode).toBe(400);
@@ -171,6 +203,60 @@ describe('DELETE /api/boros/agent', () => {
     expect(fs.readFileSync(envPath, 'utf8')).not.toContain(AGENT_KEY);
     // Implying this revoked the approval would be a dangerous overstatement.
     expect(res.json().data.note).toMatch(/still live until you revoke it/i);
+  });
+});
+
+describe('the login stays put while a Delever with Boros rows runs', () => {
+  let status: string | null = 'running';
+  let borosRows = 1;
+  beforeEach(async () => {
+    await app?.close();
+    // Null at boot: boot halts a running job it finds, as after a crash.
+    status = null;
+    borosRows = 1;
+    app = makeTestApp({
+      borosFetch: borosStub({ '/apis/v1/markets': { results: [] } }),
+      getBorosOrders: () => installed,
+      rebalance: {
+        jobs: { read: () => (status === null ? null : { status, delever: { boros: Array.from({ length: borosRows }, () => ({})) } }), haltIfRunning: () => false },
+      } as unknown as AppDeps['rebalance'],
+      borosAgent: {
+        envPath,
+        hardenConfigDir: true,
+        setOrderClient: (c) => {
+          installed = c;
+        },
+      },
+    });
+    await app.ready();
+  });
+
+  it('refuses PUT and DELETE while a job is running, and changes nothing', async () => {
+    status = null;
+    await put(good);
+    const before = fs.readFileSync(envPath, 'utf8');
+    status = 'running';
+
+    const other = await put({ ...good, root: `0x${'2'.repeat(40)}` });
+    expect(other.statusCode).toBe(409);
+    expect(other.json().error.message).toBe('A rebalance is running. Wait for it to end, then change the Boros login.');
+    const del = await app!.inject({ method: 'DELETE', url: '/api/boros/agent', headers: HOST });
+    expect(del.statusCode).toBe(409);
+    expect(installed).toBeDefined();
+    expect(fs.readFileSync(envPath, 'utf8')).toBe(before);
+  });
+
+  it('lets a running job with no Boros rows through, such as a Move cash', async () => {
+    status = 'running';
+    borosRows = 0;
+    expect((await put(good)).statusCode).toBe(200);
+    expect((await app!.inject({ method: 'DELETE', url: '/api/boros/agent', headers: HOST })).statusCode).toBe(200);
+  });
+
+  it('lets a halted job keep its resume path: a new login goes through', async () => {
+    status = 'halted';
+    expect((await put(good)).statusCode).toBe(200);
+    expect((await app!.inject({ method: 'DELETE', url: '/api/boros/agent', headers: HOST })).statusCode).toBe(200);
   });
 });
 
@@ -281,11 +367,11 @@ describe('keep the previous login until the new one is approved', () => {
   const envFile = () => fs.readFileSync(envPath, 'utf8');
 
   it('PUT stashes the login it replaces, and the reply carries no key', async () => {
-    await put({ ...good, accountId: 3, expiry: EXPIRY_A });
+    await put({ ...good, expiry: EXPIRY_A });
     const res = await put({ root: ROOT_B, accountId: 0, agentPrivateKey: KEY_B });
     expect(res.statusCode).toBe(200);
     expect(envFile()).toContain(`BOROS_PREV_ROOT_ADDRESS=${ROOT}`);
-    expect(envFile()).toContain('BOROS_PREV_ACCOUNT_ID=3');
+    expect(envFile()).toContain('BOROS_PREV_ACCOUNT_ID=0');
     expect(envFile()).toContain(`BOROS_PREV_AGENT_PRIVATE_KEY=${AGENT_KEY}`);
     expect(envFile()).toContain(`BOROS_PREV_AGENT_EXPIRY=${EXPIRY_A}`);
     expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBe(AGENT_KEY);
@@ -405,6 +491,18 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     expect(res.payload).not.toContain(KEY_B);
   });
 
+  it('drops a stashed sub-account login instead of putting it back', async () => {
+    await put(good);
+    process.env.BOROS_ACCOUNT_ID = '1';
+    answer = { status: 422, body: { message: 'transaction rejected' } };
+    const res = await login();
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).not.toMatch(/still logged in/);
+    expect(process.env.BOROS_AGENT_PRIVATE_KEY).toBe(KEY_B);
+    expect(process.env.BOROS_ACCOUNT_ID).toBe('0');
+    expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBeUndefined();
+  });
+
   it('keeps the new key when Boros says success with an error it could not decode', async () => {
     await put(good);
     answer = { status: 201, body: { approveAgentResult: { status: 'success', error: '[EXECUTE] decode mismatch' } } };
@@ -422,7 +520,7 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     ['a 5xx', { status: 503, body: null }],
     ['no answer at all', new Error('socket hang up')],
   ])('on %s, puts the replaced login back and says so', async (_name, failure) => {
-    await put({ ...good, accountId: 3 });
+    await put(good);
     const before = installed;
     answer = failure;
     const res = await login();
@@ -430,7 +528,7 @@ describe('PUT with the signed approval: the server sends it to Boros', () => {
     expect(res.json().error.message).toMatch(/^Boros .*\. 0x1111…1111 is still logged in\.$/);
     expect(res.json().error.retryable).toBe(false);
     expect(process.env.BOROS_AGENT_PRIVATE_KEY).toBe(AGENT_KEY);
-    expect(process.env.BOROS_ACCOUNT_ID).toBe('3');
+    expect(process.env.BOROS_ACCOUNT_ID).toBe('0');
     expect(process.env.BOROS_PREV_AGENT_PRIVATE_KEY).toBeUndefined();
     expect(installed).not.toBe(before);
     expect(fs.readFileSync(envPath, 'utf8')).not.toContain(KEY_B);

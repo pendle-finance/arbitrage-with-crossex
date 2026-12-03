@@ -39,6 +39,14 @@ export default defineConfig(() => ({
     // while this UI kept driving the INSTALLED app on 6688 — i.e. your real
     // money, from a dev build. One variable keeps the two ends together.
     port: Number(process.env.WEB_PORT ?? 8711),
+    // The proxy below adds the real token, so a site that frames this page
+    // could click Convert now or Stop. The installed server refuses framing
+    // the same way. Only frame-ancestors: the full production CSP would block
+    // Vite's inline scripts and hot reload.
+    headers: {
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
+    },
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${process.env.PORT ?? 6688}`,

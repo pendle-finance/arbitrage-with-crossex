@@ -5,7 +5,7 @@ import { TokenIcon, VenueIcon } from './AssetIcon';
 import { Chip } from './Chip';
 
 /** USDT-quoted perp venues get the cyan house tone; USD/USDC venues stay neutral. */
-const USDT_PERP_VENUES = new Set(['BINANCE', 'BYBIT', 'GATE', 'OKX']);
+const USDT_PERP_VENUES = new Set(['ASTER', 'BINANCE', 'BYBIT', 'GATE', 'OKX']);
 
 /** Quote currency note for non-USDT venues (Gate CrossEx conventions). */
 export const VENUE_QUOTE_NOTE: Record<string, string> = {
@@ -47,9 +47,9 @@ export function VenueChip({ exchange, crossex }: { exchange: string; crossex?: b
   );
 }
 
-/** Venue chip + base coin (+ dim non-USDT quote) for a full CrossEx symbol. */
+/** Venue chip + base coin (+ dim quote, except USDT on a perp) for a full CrossEx symbol. */
 export function SymbolCell({ symbol }: { symbol: string }) {
-  const { exchange, base, quote } = parseSymbol(symbol);
+  const { exchange, business, base, quote } = parseSymbol(symbol);
   return (
     <span className="inline-flex items-center gap-2">
       <VenueChip exchange={exchange} />
@@ -57,7 +57,7 @@ export function SymbolCell({ symbol }: { symbol: string }) {
         <TokenIcon symbol={base} size={14} />
         {base || symbol}
       </span>
-      {quote && quote !== 'USDT' && <span className="text-[10px] text-ink-400">{quote}</span>}
+      {base && quote && (quote !== 'USDT' || business !== 'FUTURE') && <span className="text-[10px] text-ink-400">{quote}</span>}
     </span>
   );
 }
