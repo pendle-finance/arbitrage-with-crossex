@@ -399,6 +399,13 @@ function setBorosGap(job: Job): void {
 }
 
 const BOROS_MISSING_TEXT = 'The app has no Boros wallet to close the Boros share with.';
+export const BOROS_OTHER_WALLET_TEXT = 'This rebalance was started on another Boros wallet. Log in with that wallet, or abandon it.';
+
+/** False when the job saved a Boros wallet and `address` is another one. */
+export function sameBorosWallet(job: Pick<Job, 'delever'>, address: string | null): boolean {
+  const saved = job.delever?.borosRoot;
+  return !saved || (address !== null && saved === address.toLowerCase());
+}
 const BOROS_DUST_YU = 1e-9;
 export const BOROS_LATE_SEND_MS = 10 * 60_000;
 
@@ -455,6 +462,7 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       if (usdPerYu !== null && rest * (usdPerYu.get(row.marketId) ?? Number.POSITIVE_INFINITY) <= BOROS_MIN_USD) continue;
       const boros = deps.boros;
       if (!boros) throw new Error(BOROS_MISSING_TEXT);
+      if (!sameBorosWallet(job, boros.address)) throw new Error(BOROS_OTHER_WALLET_TEXT);
       const waitMs = row.sent ? row.sent.sentAt + BOROS_LATE_SEND_MS - deps.now() : 0;
       if (waitMs > 0) throw new BorosWaitError(borosWaitText(waitMs), 'validation');
       const earlier = row.pending?.length ? row.pending : row.sent ? [row.sent] : [];

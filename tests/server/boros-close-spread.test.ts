@@ -4,7 +4,7 @@ import { halfCapSeedPct } from '../../src/core/boros/rollProbe';
 import type { BorosLegFill, BorosMarketOrderRequest, BorosOrderClient } from '../../src/core/boros/orders';
 import type { AppDeps } from '../../src/server/app';
 import { TtlCache } from '../../src/server/cache';
-import { closeBorosLegs, forgetBorosExecutions, MAY_HAVE_FILLED, type BorosCloseDeps } from '../../src/server/borosClose';
+import { BOROS_LOGIN_CHANGED, closeBorosLegs, forgetBorosExecutions, MAY_HAVE_FILLED, type BorosCloseDeps } from '../../src/server/borosClose';
 import { createPairPricer } from '../../src/server/routes/borosPair';
 import { marketAcc, raw } from '../helpers/boros-fixtures';
 import { borosStub } from '../helpers/boros-stub';
@@ -197,6 +197,24 @@ describe('closeBorosLegs on a spread market', () => {
     ).rejects.toThrow(MAY_HAVE_FILLED);
     expect(events).toEqual(['onSend', 'submit']);
     expect(row.sent).toEqual({ size: share });
+  });
+
+  it('refuses before any order when the client signs for another wallet than the sizes were read from', async () => {
+    const { deps, placed } = setup(0.3, 1);
+    const client = deps.getBorosOrders!()!;
+    deps.getBorosOrders = () => ({ ...client, root: `0x${'2'.repeat(40)}` });
+    await expect(
+      closeBorosLegs(deps, { address: ADDRESS, legs: [{ marketId: SPREAD, size: 0.1, keep: 0 }], slippagePct: 1, clientOrderId: 'dl-other' }),
+    ).rejects.toThrow(BOROS_LOGIN_CHANGED);
+    expect(placed).toEqual([]);
+  });
+
+  it('sends when the client signs for the same wallet in another letter case', async () => {
+    const { deps, placed } = setup(0.3, 1);
+    const client = deps.getBorosOrders!()!;
+    deps.getBorosOrders = () => ({ ...client, root: ADDRESS.toUpperCase().replace('0X', '0x') });
+    await closeBorosLegs(deps, { address: ADDRESS, legs: [{ marketId: SPREAD, size: 0.1, keep: 0 }], slippagePct: 1, clientOrderId: 'dl-same' });
+    expect(placed).toHaveLength(1);
   });
 
   it('a leg that comes back unknown without an error rejects the close', async () => {

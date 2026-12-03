@@ -38,6 +38,7 @@ import { borosInitialMarginUsd, borosTimeToMaturitySec, normalizeUnderlying } fr
 import { isSupportedCoin } from '../../core/coins';
 import { isSpreadMarket, knownRateOf } from '../../core/boros/spread';
 import { normalizeVenue } from '../../core/boros/venue';
+import { isMainBorosAccount } from '../borosAgent';
 import { readAgentApproval } from '../borosAgentApproval';
 import { isUpdating } from '../updater';
 import {
@@ -193,7 +194,7 @@ function parseOnlyLeg(raw: unknown, count: number): number | undefined {
  */
 export function configuredRoot(): string | null {
   const root = process.env.BOROS_ROOT_ADDRESS?.trim();
-  return root && EVM_ADDRESS_RE.test(root) ? root.toLowerCase() : null;
+  return root && EVM_ADDRESS_RE.test(root) && isMainBorosAccount() ? root.toLowerCase() : null;
 }
 
 /**
@@ -753,7 +754,7 @@ async function assertAgentNotExpired(deps: AppDeps): Promise<void> {
   if (!root || !agentPrivateKey) return;
   const approval = await readAgentApproval(
     resolveBorosFetch(deps.borosFetch),
-    { root, accountId: Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0, agentPrivateKey },
+    { root, accountId: 0, agentPrivateKey },
     { timeoutMs: 2_000 },
   );
   if (approval.state === 'expired') refuseExpired();
