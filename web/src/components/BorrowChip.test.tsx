@@ -38,10 +38,10 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.accountA));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 147.05 USDC');
-    expect(factLines(card, 'Borrowing')).toEqual(['147.05 USDC', 'USDC · Hyperliquid']);
+    const card = await hoverPill('Debt 147.05 USDC');
+    expect(factLines(card, 'Debt')).toEqual(['147.05 USDC', 'USDC · Hyperliquid']);
     expect(within(card).queryByText('Held against the borrow')).toBeNull();
-    expect(labels(card)).toEqual(['Borrowing']);
+    expect(labels(card)).toEqual(['Debt']);
     expect(within(card).queryByText('Lent by Gate')).toBeNull();
   });
 
@@ -50,7 +50,7 @@ describe('BorrowChip', () => {
     const onOpen = vi.fn();
     renderWithClient(<BorrowChip onOpen={onOpen} />);
 
-    const card = await hoverPill('Borrowing 147.05 USDC');
+    const card = await hoverPill('Debt 147.05 USDC');
     const link = within(card).getByRole('button', { name: 'Rebalance on Accounts' });
     await userEvent.click(link);
     expect(onOpen).toHaveBeenCalledTimes(1);
@@ -60,7 +60,7 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.accountA));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const pill = await screen.findByRole('button', { name: 'Borrowing 147.05 USDC' });
+    const pill = await screen.findByRole('button', { name: 'Debt 147.05 USDC' });
     pill.focus();
     await userEvent.keyboard('{Enter}');
 
@@ -72,9 +72,9 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.exampleE));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 612.35 USDT');
-    expect(factLines(card, 'Borrowing')).toEqual(['612.35 USDT', 'USDT · CrossEx']);
-    expect(labels(card)).toEqual(['Borrowing']);
+    const card = await hoverPill('Debt 612.35 USDT');
+    expect(factLines(card, 'Debt')).toEqual(['612.35 USDT', 'USDT · CrossEx']);
+    expect(labels(card)).toEqual(['Debt']);
   });
 
   it('Lighter borrow names the Lighter wallet', async () => {
@@ -83,9 +83,9 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler({ ...view, buckets: [...view.buckets, lighter] }));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 500.00 USDC');
-    expect(factLines(card, 'Borrowing')).toEqual(['500.00 USDC', 'USDC · Lighter']);
-    expect(labels(card)).toEqual(['Borrowing']);
+    const card = await hoverPill('Debt 500.00 USDC');
+    expect(factLines(card, 'Debt')).toEqual(['500.00 USDC', 'USDC · Lighter']);
+    expect(labels(card)).toEqual(['Debt']);
     expect(within(card).queryByText('Held against the borrow')).toBeNull();
   });
 
@@ -94,7 +94,7 @@ describe('BorrowChip', () => {
     const onOpen = vi.fn();
     renderWithClient(<BorrowChip onOpen={onOpen} />);
 
-    const pill = await screen.findByText('Borrowing 147.05 USDC');
+    const pill = await screen.findByText('Debt 147.05 USDC');
     await userEvent.click(pill);
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
@@ -103,7 +103,7 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.accountA));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const pill = await screen.findByRole('button', { name: 'Borrowing 147.05 USDC' });
+    const pill = await screen.findByRole('button', { name: 'Debt 147.05 USDC' });
     expect(pill.getAttribute('title') ?? '').toBe('');
     expect(pill.querySelector('[aria-hidden="true"]')).toBeNull();
   });
@@ -112,9 +112,9 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.twoBorrows));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 244.00 USDC');
-    expect(factLines(card, 'Borrowing')).toEqual(['244.00 USDC']);
-    expect(factRows(card, 'Borrowing')).toEqual([
+    const card = await hoverPill('Debt 244.00 USDC');
+    expect(factLines(card, 'Debt')).toEqual(['244.00 USDC']);
+    expect(factRows(card, 'Debt')).toEqual([
       { name: 'Lighter', value: '132.00' },
       { name: 'Hyperliquid', value: '112.00' },
     ]);
@@ -126,9 +126,9 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.twoBorrows));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 244.00 USDC');
-    expect(factRows(card, 'Borrowing').map((row) => row.name)).toEqual(['Lighter', 'Hyperliquid']);
-    expect(labels(card)).toEqual(['Borrowing']);
+    const card = await hoverPill('Debt 244.00 USDC');
+    expect(factRows(card, 'Debt').map((row) => row.name)).toEqual(['Lighter', 'Hyperliquid']);
+    expect(labels(card)).toEqual(['Debt']);
     expect(within(card).queryByText(/legs$/)).toBeNull();
   });
 
@@ -138,9 +138,9 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler({ ...view, buckets: [...view.buckets, lighter] }));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing $812.35');
-    expect(factLines(card, 'Borrowing')).toEqual(['$812.35']);
-    expect(factRows(card, 'Borrowing')).toEqual([
+    const card = await hoverPill('Debt $812.35');
+    expect(factLines(card, 'Debt')).toEqual(['$812.35']);
+    expect(factRows(card, 'Debt')).toEqual([
       { name: 'CrossEx', value: '$612.35' },
       { name: 'Lighter', value: '$200.00' },
     ]);
@@ -150,8 +150,8 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.oneBorrow));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 132.00 USDC');
-    expect(factLines(card, 'Borrowing')).toEqual(['132.00 USDC', 'USDC · Lighter']);
+    const card = await hoverPill('Debt 132.00 USDC');
+    expect(factLines(card, 'Debt')).toEqual(['132.00 USDC', 'USDC · Lighter']);
     expect(within(card).queryByText('Held against the borrow')).toBeNull();
     expect(within(card).queryByRole('table')).toBeNull();
   });
@@ -167,9 +167,9 @@ describe('BorrowChip', () => {
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
     const cardTotal = num(borrowTotalUsd(buckets), 2);
-    const card = await hoverPill(`Borrowing ${cardTotal} USDC`);
-    expect(factLines(card, 'Borrowing')).toEqual(['132.40 USDC']);
-    expect(factRows(card, 'Borrowing')).toEqual([
+    const card = await hoverPill(`Debt ${cardTotal} USDC`);
+    expect(factLines(card, 'Debt')).toEqual(['132.40 USDC']);
+    expect(factRows(card, 'Debt')).toEqual([
       { name: 'Lighter', value: '132.00' },
       { name: 'Hyperliquid', value: '0.40' },
     ]);
@@ -179,8 +179,8 @@ describe('BorrowChip', () => {
     server.use(rebalanceHandler(rebalanceViews.borrowUnderOne));
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
-    const card = await hoverPill('Borrowing 0.40 USDC');
-    expect(factLines(card, 'Borrowing')).toEqual(['0.40 USDC', 'USDC · Hyperliquid']);
+    const card = await hoverPill('Debt 0.40 USDC');
+    expect(factLines(card, 'Debt')).toEqual(['0.40 USDC', 'USDC · Hyperliquid']);
   });
 
   it('no pill without a borrow', async () => {
@@ -188,6 +188,6 @@ describe('BorrowChip', () => {
     renderWithClient(<BorrowChip onOpen={vi.fn()} />);
 
     await new Promise((r) => setTimeout(r, 50));
-    expect(screen.queryByRole('button', { name: /^Borrowing/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Debt/ })).toBeNull();
   });
 });

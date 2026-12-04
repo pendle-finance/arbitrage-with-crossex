@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { usePositions, useRebalance, useTransfer } from '../api/queries';
+import { liveTwapsOf, usePositions, useRebalance, useTransfer, useTwaps } from '../api/queries';
 import type { FullPlan, RebalanceJob, RebalanceView } from '../api/types';
 import { Chip } from '../components/Chip';
 import { FreshnessButton } from '../components/FreshnessIndicator';
@@ -13,25 +13,31 @@ import { useSettledError } from '../lib/useSettledError';
 import { VerdictAlert } from './RebalanceBits';
 import { jobSeconds, jobSecondsLeft } from './rebalanceStepRows';
 import { abandonedGapText, hasLeftGap } from './rebalanceCardGap';
-import { CARD_LABEL, realizeBlockedReason, sizeText, verdictRateUnknown, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
+import { inTransferPart, routePartOf } from './rebalanceJobSteps';
+import { CARD_LABEL, realizeBlockedReason, sizeText, twapHoldsClearDebt, verdictRateUnknown, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
 import { borrowFacts, daysText, DUST, Facts, hasUnknownRate, HYPERLIQUID_INTEREST_FREE_USDC, isFreeBorrow, WORTH_IT_DAYS, type VerdictTone } from './RebalanceHovers';
-import { RebalanceInfo, roundCountOf, roundOf } from './RebalanceHovers';
+import { RebalanceInfo, roundCountOf, roundOf, ROUTE_LABEL } from './RebalanceHovers';
 import { crossexImFull } from './rebalanceImStop';
 import { useRebalanceOpener } from './rebalanceOpener';
+import { useTradeFlowOptional } from '../trade/TradeFlow';
 
 const timeLeft = (seconds: number): string =>
   fmtAbout(seconds)
     .replace(/(\d+) ?h\b/, (_all, n: string) => t('accounts.rebalanceSection.hours', { count: Number(n), n }))
     .replace(/(\d+(?:\.\d+)?) ?(?:min|m)\b/, (_all, n: string) => t('accounts.rebalanceSection.minutes', { count: Number(n), n }));
 
-const isSliced = (job: RebalanceJob): boolean => job.kind === 'realize' || job.kind === 'delever' || job.kind === 'twap';
+const isSliced = (job: RebalanceJob): boolean => job.kind === 'realize' || job.kind === 'delever';
 
 function jobWhat(job: RebalanceJob): string {
-  if (job.kind === 'twap') return t('trade.twap.area.title');
   return job.kind === 'realize' || job.kind === 'delever' ? t(`accounts.rebalanceTabs.${job.kind}` as 'accounts.rebalanceTabs.move') : CARD_LABEL[job.goal];
 }
 
 function jobVerdict(job: RebalanceJob, now: number): string {
+  // A Realize done and handing on to its transfer reads as that transfer.
+  if (inTransferPart(job)) {
+    if (job.status === 'halted') return t(job.paused ? 'accounts.rebalanceSection.transferPaused' : 'accounts.rebalanceSection.transferStopped');
+    return t('accounts.rebalanceSection.transferRunning', { route: ROUTE_LABEL[job.then?.route ?? job.route] });
+  }
   const round = roundOf(job);
   const what = jobWhat(job);
   if (isSliced(job) && job.status === 'halted') {
@@ -49,6 +55,11 @@ function jobVerdict(job: RebalanceJob, now: number): string {
 }
 
 function jobButton(job: RebalanceJob): string {
+  if (inTransferPart(job)) {
+    if (job.status === 'halted') return t(job.paused ? 'accounts.rebalanceSection.pausedOpen' : 'accounts.rebalanceSection.stoppedOpen');
+    // Planning has no steps yet; once started, the transfer counts its rounds.
+    return job.then?.state === 'planning' ? t('common.running') : jobButton(routePartOf(job));
+  }
   if (isSliced(job) && job.status === 'halted' && job.paused) return t('accounts.rebalanceSection.pausedOpen');
   if (isSliced(job) && job.status === 'running') return t('common.running');
   if (job.status === 'halted') return t('accounts.rebalanceSection.stoppedOpen');
@@ -80,17 +91,19 @@ function borrowVerdict(view: RebalanceView, onDelever: () => void): CardVerdict 
         </button>
       </>
     );
-    return { tone: 'warn', text, sub: null, primary: false };
+    // Margin too full to even realize: only a delever frees it — urgent.
+    return { tone: 'act', text, sub: null, primary: false };
   }
   if (!plan?.clearsBorrow || plan.days === null) return null;
   const days = daysText(plan.days);
   const cost = fmtUsd(plan.costUsd);
   if (plan.days <= WORTH_IT_DAYS) {
+    // The house scheme: worth doing now = amber, not worth it yet = blue.
     return { tone: 'recommend', text: t('accounts.borrowCard.recommended', { cost, days }), sub: planLine(plan), primary: true };
   }
   return {
-    tone: 'warn',
-    text: t('accounts.borrowCard.notRecommended', { cost, days, limit: num(WORTH_IT_DAYS, 0) }),
+    tone: 'info',
+    text: t('accounts.borrowCard.notRecommended', { cost, days }),
     sub: t('accounts.borrowCard.needs', { line: planLine(plan) }),
     primary: false,
   };
@@ -115,12 +128,15 @@ export function RebalanceSection({
   const transfer = useTransfer().data;
   const now = useNow();
   const openRebalance = useRebalanceOpener();
+  const flow = useTradeFlowOptional();
+  const liveTwaps = liveTwapsOf(useTwaps().data);
   const [openedWith] = useState(query.dataUpdatedAt);
   const loadError = useSettledError(query.status, query.error);
   const view = query.data;
   const positions = usePositions(view?.job ? hasLeftGap(view.job) : false).data?.positions;
   const title = (
-    <h2 className="text-[14px] font-semibold text-ink-50">
+    // The title is the info hover's trigger, which brings its own colour.
+    <h2 className="text-[16px] font-semibold leading-5 text-ink-50 [&_[role=button]]:text-ink-50">
       <RebalanceInfo />
     </h2>
   );
@@ -177,7 +193,10 @@ export function RebalanceSection({
     if (job) label = jobButton(job);
     else if (moving) label = waitsForTransfer();
     else if (dealWorking) label = waitsForDeal();
-    const disabled = !job && (moving || dealWorking);
+    // A live TWAP holds Clear debt and a manual transfer alike: one line
+    // under both buttons says why. A live Delever still opens its run.
+    const twapHold = twapHoldsClearDebt(liveTwaps);
+    const disabled = !job && (moving || dealWorking || twapHold !== null);
     const primary = !job && verdict?.primary === true;
 
     header = (
@@ -197,7 +216,7 @@ export function RebalanceSection({
         </div>
       </div>
     );
-    facts = <Facts items={borrowFacts(buckets)} />;
+    facts = <Facts items={borrowFacts(buckets)} className="flex flex-wrap gap-x-10 gap-y-2" />;
     if (verdict !== null) line = <VerdictAlert tone={verdict.tone} text={verdict.text} sub={verdict.sub} />;
     if (muted !== null) line = <p className="num text-xs text-ink-400">{muted}</p>;
     if (borosGap > 0) {
@@ -216,6 +235,22 @@ export function RebalanceSection({
         </>
       );
     }
+    if (twapHold !== null) {
+      const twap = liveTwaps.find((run) => run.status === 'running') ?? liveTwaps[0];
+      line = (
+        <>
+          {line}
+          <p role="status" className="flex flex-wrap items-baseline gap-x-2 text-xs text-ink-400">
+            {twapHold}
+            {flow && (
+              <button type="button" className="btn-link" onClick={() => flow.openRun({ kind: 'twap', jobId: twap.id })}>
+                {t('trade.recovery.view')}
+              </button>
+            )}
+          </p>
+        </>
+      );
+    }
     main = (
       <button type="button" className={primary ? 'btn btn-primary num' : 'btn num'} disabled={disabled} onClick={() => openRebalance(!job && !hasBorrow ? { tab: 'move' } : undefined)}>
         {label}
@@ -224,7 +259,8 @@ export function RebalanceSection({
   }
 
   return (
-    <section aria-label={t('accounts.borrowCard.title')} className="flex flex-col gap-3 border-t border-ink-800 pt-4">
+    // Its own card on the page, so no rule above it.
+    <section aria-label={t('accounts.borrowCard.title')} className="flex flex-col gap-4">
       {header}
       {facts}
       {line}

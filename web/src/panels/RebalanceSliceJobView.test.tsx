@@ -177,6 +177,98 @@ describe('SliceJobView, a done Realize', () => {
   });
 });
 
+describe('SliceJobView, a Realize that hands on to its transfer', () => {
+  const routeStep = (over: Partial<RebalanceJob['steps'][number]>): RebalanceJob['steps'][number] => ({
+    name: 'Convert',
+    text: null,
+    quoteId: null,
+    venueId: null,
+    qty: null,
+    attempt: 0,
+    status: 'pending',
+    startedAt: null,
+    doneAt: null,
+    round: null,
+    planned: 500,
+    arrives: null,
+    borrowLeft: null,
+    from: 'HYPERLIQUID',
+    to: 'CROSSEX',
+    phase: 'route',
+    ...over,
+  });
+  const realized = rebalanceViews.ownerRealizeDone;
+  const withRoute = (step: Partial<RebalanceJob['steps'][number]>, over: Partial<RebalanceJob> = {}): Partial<RebalanceJob> => {
+    const job = realized.job!;
+    return {
+      steps: [...job.steps.map((row) => ({ ...row, phase: 'realize' as const })), routeStep(step)],
+      stepIndex: job.steps.length,
+      then: { goal: 'repay', route: 'convert', shownCostUsd: 1, state: 'started', costUsd: 1, amount: 500 },
+      routeCostUsd: 0,
+      ...over,
+    };
+  };
+
+  it('shows the Realize result, then the transfer running under it', () => {
+    show(realized, withRoute({ status: 'running', startedAt: REBALANCE_NOW - 5_000 }, { status: 'running' }));
+    expect(screen.getByText(/^Realized [\d,]+ /)).toBeInTheDocument();
+    expect(screen.getByText('Move cash · Clear debt')).toBeInTheDocument();
+  });
+
+  it('shows the transfer stopped with Resume when it halts', () => {
+    show(realized, withRoute({ status: 'running', startedAt: REBALANCE_NOW - 5_000 }, { status: 'halted', haltReason: 'quote refused' }));
+    expect(screen.getByText(/^Realized [\d,]+ /)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeInTheDocument();
+  });
+
+  it('says why the transfer did not start, and keeps Next while a borrow is left', () => {
+    show(realized, { then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The transfer now costs 1.51 USD, more than the 0.50 USD shown.' } });
+    expect(screen.getByText(/did not start\.$/)).toBeInTheDocument();
+    expect(screen.getByText('The transfer now costs 1.51 USD, more than the 0.50 USD shown.')).toBeInTheDocument();
+    expect(screen.getByText('Check the new route, then press Next.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next: Move cash' })).toBeInTheDocument();
+  });
+
+  it('a route that changed says so once, then what to do, with no sentence twice', () => {
+    show(realized, { then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The route changed.' } });
+    const lines = ['The transfer (Convert) did not start.', 'The route changed.', 'Check the new route, then press Next.'];
+    for (const text of lines) expect(screen.getAllByText(text)).toHaveLength(1);
+  });
+
+  it('running while it plans the transfer: says it starts on its own, nothing to press', () => {
+    const job = realized.job!;
+    show(realized, {
+      status: 'running',
+      steps: job.steps.map((row) => ({ ...row, phase: 'realize' as const })),
+      then: { goal: 'repay', route: 'convert', shownCostUsd: 1, state: 'planning', costUsd: 1, amount: 500 },
+    });
+    expect(screen.getByText('Realize done. The transfer (Convert) starts on its own; nothing to do here. You can close this window.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resume|Next/ })).toBeNull();
+  });
+
+  it('halted while it plans the transfer: the Realize result and the planning line, with Resume and Abandon', () => {
+    const job = realized.job!;
+    show(realized, {
+      status: 'halted',
+      haltReason: 'quote refused',
+      steps: job.steps.map((row) => ({ ...row, phase: 'realize' as const })),
+      then: { goal: 'repay', route: 'convert', shownCostUsd: 1, state: 'planning', costUsd: 1, amount: 500 },
+    });
+    expect(screen.getByText(/^Realized [\d,]+ /)).toBeInTheDocument();
+    expect(screen.getByText('Realize done. Planning the transfer (Convert)…')).toBeInTheDocument();
+    expect(screen.getByText('quote refused')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hold to abandon' })).toBeInTheDocument();
+    expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();
+    expect(screen.queryByText('Not hedged now')).toBeNull();
+  });
+
+  it('says nothing was moved when the debt was already clear', () => {
+    show(realized, { then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'nothing' } });
+    expect(screen.getByText('The debt is already clear. Nothing was moved.')).toBeInTheDocument();
+  });
+});
+
 describe('SliceJobView, a stopped Realize of a perp with no hedge', () => {
   const stopped = (hedge: string | null): Partial<RebalanceJob> => {
     const job = rebalanceViews.ownerRealizeRunning.job!;

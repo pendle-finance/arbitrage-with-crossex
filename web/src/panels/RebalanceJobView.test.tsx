@@ -81,16 +81,6 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByRole('button', { name: 'Abandon' })).toBeInTheDocument();
   });
 
-  it('missed follow shows holds', async () => {
-    const { posts } = show(rebalanceViews.realizeFollowMissed);
-    expect(within(screen.getByRole('alert')).getByText('3.9 ETH not hedged · reopen not filled yet')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Hold to reopen at limit $3,192.00' })).toBeInTheDocument();
-    hold('Hold to reopen Hyperliquid Short 3.9 ETH at market');
-    await waitFor(() => expect(posts).toEqual([{ path: 'acct0001/fix', body: { action: 'market' } }]));
-    hold('Hold to reopen at limit $3,192.00');
-    await waitFor(() => expect(posts[1]).toEqual({ path: 'acct0001/fix', body: { action: 'limit' } }));
-  });
-
   it('margin halt while not hedged shows the holds, Resume and abandon', async () => {
     const { posts } = show(rebalanceViews.realizeStoppedMargin);
     const box = screen.getByRole('alert');
@@ -203,9 +193,8 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByRole('button', { name: 'Pause after this step' })).toBeInTheDocument();
   });
 
-  it('a TWAP job renders the run view with its slice', () => {
+  it('a Delever TWAP job renders the run view with its slice', () => {
     show(rebalanceViews.deleverRunning, {
-      kind: 'twap',
       twap: { slice: 3, of: 12, nextAt: REBALANCE_NOW + 130_000, durationSec: 3600, intervalSec: 300, startedAt: REBALANCE_NOW - 600_000, carryQty: '0', behindQty: '0', makerLeg: 'a', repegBehindBp: 5, takerAfterSec: 240 },
     });
     expect(screen.getByText('Slice 3 of 12')).toBeInTheDocument();
@@ -422,19 +411,6 @@ describe('RebalanceJobView, sliced runs', () => {
   it('delever im used now starts at the start reading', () => {
     show(rebalanceViews.deleverRunning, { imUsedNow: null });
     expect(screen.getByText('91.2% now · 74.2% at end')).toBeInTheDocument();
-  });
-
-  it('delever missed follow says close', async () => {
-    const { job, posts } = show(rebalanceViews.deleverRunning, { followMisses: 3 });
-    const follow = job.follow!;
-    const followLeg = job.delever!.legs.find((l) => l.exchange === follow.exchange)!;
-    const venue = follow.exchange === 'GATE' ? 'Gate' : 'Hyperliquid';
-    const side = followLeg.side === 'LONG' ? 'Long' : 'Short';
-    expect(within(screen.getByRole('alert')).getByText(/^[\d.,]+ BTC not hedged · close not filled yet$/)).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /^Hold to close at limit \$[\d,.]+$/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /reopen/ })).not.toBeInTheDocument();
-    hold(new RegExp(`^Hold to close ${venue} ${side} [\\d.,]+ BTC at market$`));
-    await waitFor(() => expect(posts).toEqual([{ path: 'delv0001/fix', body: { action: 'market' } }]));
   });
 
   it.each([

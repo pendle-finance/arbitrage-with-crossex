@@ -1,12 +1,14 @@
 import { ArrowRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import type { PriceImpactPreview, TwapDefault, TwapPlanPreview, TwapPlanView, TwapRefusalView } from '../api/types';
 import { HoverCard } from '../components/HoverCard';
 import { Switch } from '../components/Switch';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtUsd, qtyGrouped } from '../lib/fmt';
-import { parseSpan, spanText } from '../lib/span';
+import { spanText } from '../lib/span';
+import { ListPicker } from '../components/ListPicker';
 import { sectionHeadClass } from './FoldRow';
 import type { ExecMode } from './PairTicketBits';
 import { ViolationList } from './previewBits';
@@ -45,19 +47,6 @@ function slicesAt(durationSec: number, intervalSec: number): number {
 function parseCount(raw: string): number | null {
   const text = raw.trim();
   return /^\d+$/.test(text) && Number(text) > 0 ? Number(text) : null;
-}
-
-function isParsed(box: Box, raw: string): boolean {
-  return (box === 'slices' ? parseCount(raw) : parseSpan(raw)) !== null;
-}
-
-function typedEntry(box: Box, raw: string): TwapInput | null {
-  if (box === 'slices') {
-    const count = parseCount(raw);
-    return count === null ? null : { slices: count };
-  }
-  const sec = parseSpan(raw);
-  return sec === null ? null : { durationSec: sec };
 }
 
 function patchOf(input: TwapInput, patch: TwapInput): TwapInput {
@@ -121,29 +110,39 @@ function impactUsd(value: number): string {
   return fmtUsd(value, Math.abs(value) < 100 ? 2 : 0);
 }
 
-export function ImpactRow({
-  impact,
-  off = false,
-}: {
-  impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>;
-  off?: boolean;
-}) {
-  const { t } = useTranslation();
-  const label = t('trade.twap.area.priceImpact');
-  return (
-    <div className={`ml-auto flex min-w-0 items-center gap-2 whitespace-nowrap text-[11px] text-ink-400 ${off ? 'opacity-60' : ''}`}>
-      <span className="min-w-0 truncate">
-        <HoverCard label={label} widthPx={260}>
-          {t('trade.twap.area.priceImpactTitle')}
+/** Under this, slicing saves too little to be worth the wait. */
+const LITTLE_GAIN_USD = 5;
+
+/**
+ * Whether to slice, in two lines: what it saves on the right, and what
+ * slicing does with the price of waiting under it (the book's impact at once
+ * against over all slices sits behind the hover).
+ */
+function twapWhy(t: TFunction, impact: Pick<PriceImpactPreview, 'whole' | 'sliced'>, on: boolean) {
+  const saving = impact.whole === null ? null : impact.whole - impact.sliced;
+  const worth = saving === null || saving >= LITTLE_GAIN_USD;
+  return {
+    head: (
+      <span className={`num ml-auto shrink-0 text-[12px] ${worth ? 'text-grass' : 'text-ink-400'} ${on ? '' : 'opacity-80'}`}>
+        {saving === null ? t('trade.twap.area.tooThin') : worth ? t('trade.twap.area.saves', { usd: impactUsd(saving) }) : t('trade.twap.area.littleGain')}
+      </span>
+    ),
+    line: (
+      <span className="text-[11px] text-ink-400">
+        <HoverCard label={t('trade.twap.area.splits')} widthPx={260}>
+          <span className="flex flex-col gap-1">
+            <span>{t('trade.twap.area.priceImpactTitle')}</span>
+            <span className="num text-ink-50">
+              {impact.whole === null ? '—' : impactUsd(impact.whole)}
+              <ArrowRight size={11} aria-hidden className="mx-1 inline align-[-1px]" />
+              {impactUsd(impact.sliced)}
+            </span>
+          </span>
         </HoverCard>
+        {worth && ` · ${t('trade.twap.area.tradeOff')}`}
       </span>
-      <span className="flex shrink-0 items-center gap-1.5">
-        <span className="num text-ink-200">{impact.whole === null ? t('trade.twap.area.tooThin') : impactUsd(impact.whole)}</span>
-        <ArrowRight size={12} aria-hidden />
-        <span className="num text-grass">{impactUsd(impact.sliced)}</span>
-      </span>
-    </div>
-  );
+    ),
+  };
 }
 
 function RefusalLine({
@@ -190,6 +189,7 @@ export function TwapArea({
   impact,
   coin,
   waiting = false,
+  legs = [],
 }: {
   on: boolean;
   onToggle: (on: boolean) => void;
@@ -199,84 +199,87 @@ export function TwapArea({
   impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null;
   coin: string;
   waiting?: boolean;
+  /** Per-leg slice counts, when the legs split differently. */
+  legs?: { key: string; label: string; value: string }[];
 }) {
   const { t } = useTranslation();
-  const [drafts, setDrafts] = useState<Partial<Record<Box, string>>>({});
+  // The slice count as typed, until the box loses focus. Duration is its own
+  // DurationField.
+  const [draft, setDraft] = useState<string | undefined>(undefined);
   const plan = preview?.plan ?? null;
   const refusal = preview?.refusal ?? null;
+  const why = impact ? twapWhy(t, impact, on) : null;
 
-  const shown = (box: Box): string => {
-    const draft = drafts[box];
-    if (draft !== undefined) return draft;
-    if (box === 'slices') return String(input.slices ?? plan?.slices ?? '');
-    const sec = input.durationSec ?? plan?.durationSec;
-    return sec === undefined ? '' : spanText(sec);
-  };
+  const shown = draft ?? String(input.slices ?? plan?.slices ?? '');
 
-  const type = (box: Box, raw: string) => {
-    setDrafts((current) => ({ ...current, [box]: raw }));
-    const own = typedEntry(box, raw);
-    if (own === null) {
-      if (raw.trim() === '' && input[box] !== undefined) {
-        const { [box]: _cleared, ...rest } = input;
+  const type = (raw: string) => {
+    setDraft(raw);
+    const count = parseCount(raw);
+    if (count === null) {
+      if (raw.trim() === '' && input.slices !== undefined) {
+        const { slices: _cleared, ...rest } = input;
         onInput(rest);
       }
       return;
     }
-    onInput({ ...input, ...own });
+    onInput({ ...input, slices: count });
   };
 
-  const settle = (box: Box) =>
-    setDrafts((current) => {
-      const next = { ...current };
-      delete next[box];
-      return next;
-    });
-
   const applyFix = (patch: TwapInput) => {
-    setDrafts({});
+    setDraft(undefined);
     if (Object.keys(patch).length === 0) onToggle(false);
     else onInput(patchOf(input, patch));
   };
 
-  const isBad = (box: Box): boolean => {
-    const draft = drafts[box];
-    if (refusal !== null && BOX_OF_FIELD[refusal.field] === box) return true;
-    return draft !== undefined && draft.trim() !== '' && !isParsed(box, draft);
-  };
+  const bad = (refusal !== null && BOX_OF_FIELD[refusal.field] === 'slices') || (draft !== undefined && draft.trim() !== '' && parseCount(draft) === null);
 
-  const field = (box: Box, label: string) => (
+  const slicesField = (label: string) => (
     <label className="flex min-w-0 flex-col gap-1 text-[11px] text-ink-400">
       {label}
       <input
         aria-label={label}
-        className={`input num text-ink-50 ${isBad(box) ? '!border-rose-500/60' : ''}`}
-        inputMode={box === 'slices' ? 'numeric' : 'text'}
-        aria-invalid={isBad(box) || undefined}
-        value={shown(box)}
-        onChange={(e) => type(box, e.target.value)}
-        onBlur={() => settle(box)}
+        className={`input num text-ink-50 ${bad ? '!border-rose-500/60' : ''}`}
+        inputMode="numeric"
+        aria-invalid={bad || undefined}
+        value={shown}
+        onChange={(e) => type(e.target.value)}
+        onBlur={() => setDraft(undefined)}
       />
     </label>
   );
 
   return (
     <div className="flex flex-col rounded-md border border-ink-700">
-      <div className={`flex items-center gap-3 ${sectionHeadClass(on)}`}>
-        <HoverCard underline={false} wrapsControl widthPx={260} label={<Switch on={on} onChange={onToggle} label={t('trade.twap.area.title')} heading />}>
-          {t('trade.twap.area.hover')}
-        </HoverCard>
-        {waiting ? (
-          <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span>
-        ) : (
-          impact && <ImpactRow impact={impact} off={!on} />
-        )}
+      <div className={`flex flex-col gap-1 ${sectionHeadClass(on)}`}>
+        <div className="flex items-center gap-3">
+          <HoverCard underline={false} wrapsControl widthPx={260} label={<Switch on={on} onChange={onToggle} label={t('trade.twap.area.title')} heading />}>
+            {t('trade.twap.area.hover')}
+          </HoverCard>
+          {waiting ? <span className="ml-auto text-[11px] text-ink-400">{t('trade.twap.area.readingBook')}</span> : why?.head}
+        </div>
+        {!waiting && why?.line}
       </div>
       {on && (
         <div className="flex flex-col gap-2.5 border-t border-ink-700 px-3 py-2.5">
-          <div className="grid grid-cols-2 gap-2">
-            {field('durationSec', t('trade.twap.area.duration'))}
-            {field('slices', t('trade.twap.area.sliceCount'))}
+          {/* Duration (a count and a unit picker) needs the wider share; on a
+              narrow ticket it wraps to a full row above Slices. */}
+          <div className="flex flex-wrap gap-2">
+            <div className="flex min-w-[13rem] flex-[2_1_0%] flex-col gap-1 text-[11px] text-ink-400">
+              {t('trade.twap.area.duration')}
+              <DurationField
+                label={t('trade.twap.area.duration')}
+                value={input.durationSec ?? plan?.durationSec}
+                bad={refusal !== null && BOX_OF_FIELD[refusal.field] === 'durationSec'}
+                onChange={(durationSec) => {
+                  if (durationSec !== undefined) onInput({ ...input, durationSec });
+                  else {
+                    const { durationSec: _cleared, ...rest } = input;
+                    onInput(rest);
+                  }
+                }}
+              />
+            </div>
+            <div className="min-w-[6rem] flex-[1_1_0%]">{slicesField(t('trade.twap.area.sliceCount'))}</div>
           </div>
           {refusal && <RefusalLine refusal={refusal} onFix={applyFix} durationSec={input.durationSec ?? plan?.durationSec} />}
           {!isComplete(input) && (
@@ -294,8 +297,77 @@ export function TwapArea({
                   })}
             </span>
           )}
+          {legs.map((row) => (
+            <div key={row.key} className="flex justify-between gap-3 text-[11px] text-ink-300">
+              <span>{row.label}</span>
+              <span className="num">{row.value}</span>
+            </div>
+          ))}
         </div>
       )}
     </div>
+  );
+}
+
+type DurationUnit = 'm' | 'h';
+const UNIT_SEC: Record<DurationUnit, number> = { m: 60, h: 3_600 };
+
+/** A whole number of hours reads in hours; anything else in minutes. */
+const unitFor = (sec: number): DurationUnit => (sec > 0 && sec % 3_600 === 0 ? 'h' : 'm');
+
+/**
+ * The duration as a number and a unit (minutes or hours, the server's span
+ * being 5 min – 24 h), the way an expiry is picked: type the count, pick the
+ * unit. Changing the unit keeps the count, so 3 minutes becomes 3 hours.
+ * The unit is read off the value until the trader types; from then on only
+ * the picker changes it.
+ */
+function DurationField({ label, value, bad, onChange }: { label: string; value: number | undefined; bad: boolean; onChange: (sec: number | undefined) => void }) {
+  const { t } = useTranslation();
+  const [unit, setUnit] = useState<DurationUnit | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const shownUnit = unit ?? (value === undefined ? 'm' : unitFor(value));
+  const count = (sec: number, u: DurationUnit) => String(+(sec / UNIT_SEC[u]).toFixed(2));
+  const text = draft ?? (value === undefined ? '' : count(value, shownUnit));
+  const parsed = (raw: string): number | null => {
+    const n = Number(raw.trim());
+    return raw.trim() !== '' && Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const typedBad = draft !== null && draft.trim() !== '' && parsed(draft) === null;
+  return (
+    <span className="flex min-w-0 gap-2">
+      <input
+        aria-label={label}
+        className={`input num min-w-0 flex-1 text-ink-50 ${bad || typedBad ? '!border-rose-500/60' : ''}`}
+        inputMode="decimal"
+        aria-invalid={bad || typedBad || undefined}
+        value={text}
+        onChange={(e) => {
+          // Freeze the unit on the first keystroke: 2 h read as "2" hours, and
+          // typing "2.25" must stay hours, not flip to minutes mid-word.
+          if (unit === null) setUnit(shownUnit);
+          setDraft(e.target.value);
+          const n = parsed(e.target.value);
+          if (n !== null) onChange(Math.round(n * UNIT_SEC[shownUnit]));
+          else if (e.target.value.trim() === '') onChange(undefined);
+        }}
+        onBlur={() => setDraft(null)}
+      />
+      <span className="w-28 shrink-0">
+        <ListPicker<DurationUnit>
+          label={t('trade.twap.area.durationUnit')}
+          value={shownUnit}
+          onChange={(next) => {
+            setUnit(next);
+            const n = parsed(text);
+            if (n !== null) onChange(Math.round(n * UNIT_SEC[next]));
+          }}
+          rows={[
+            { key: 'm', name: t('trade.twap.area.minutes') },
+            { key: 'h', name: t('trade.twap.area.hours') },
+          ]}
+        />
+      </span>
+    </span>
   );
 }

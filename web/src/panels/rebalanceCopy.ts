@@ -1,4 +1,4 @@
-import type { GoalKind, PerpSide, Pool, RealizeExec, RealizeLeg, RealizeRefusal } from '../api/types';
+import type { GoalKind, PerpSide, Pool, RealizeExec, RealizeLeg, RealizeRefusal, TwapRunView } from '../api/types';
 import { t } from '../i18n';
 import { fmtUsd, num, sigGrouped, WALLET_SHORT } from '../lib/fmt';
 
@@ -203,6 +203,13 @@ export const waitsForTransfer = () => t('accounts.rebalance.waits.transfer');
 export const waitsForDeal = () => t('accounts.rebalance.waits.deal');
 export const waitsForRebalance = () => t('accounts.rebalance.waits.rebalance');
 export const waitsForStoppedRebalance = () => t('accounts.rebalance.waits.stoppedRebalance');
+
+/** Why Clear debt and a manual transfer wait: a live TWAP, as the server
+ * refuses Clear debt while one runs, is paused or is halted. Null with none. */
+export function twapHoldsClearDebt(liveTwaps: readonly Pick<TwapRunView, 'status'>[]): string | null {
+  if (liveTwaps.length === 0) return null;
+  return liveTwaps.some((job) => job.status === 'running') ? t('accounts.borrowCard.twapRunning') : t('accounts.borrowCard.twapHalted');
+}
 
 export const transferCta = () => t('accounts.rebalance.transferCta');
 

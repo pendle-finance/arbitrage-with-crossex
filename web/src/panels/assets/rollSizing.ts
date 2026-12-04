@@ -377,6 +377,14 @@ export interface RollFigures {
   netByMaturityUsd: number | null;
   grossByMaturityUsd: number | null;
   totalCostUsd: number | null;
+  /** Everything between the carry and the profit: the Boros trade fees, the
+   * perps' exit at maturity (when the settings close them), less the exit
+   * PnL. Est. profit = carry to maturity (after settlement fees) − this.
+   * Slippage is not in it: the exec rates behind the spread and the exit
+   * PnL already carry it. */
+  allInCostUsd: number | null;
+  /** The perps' exit at maturity, this roll's share. */
+  perpExitUsd: number | null;
   exitCostUsd: number | null;
   entryCostUsd: number | null;
   exitPnlUsd: number | null;
@@ -435,10 +443,8 @@ export function rollFigures({
         ? rateOnCapital - dragApr + exitPnlApr
         : rateOnCapital;
   const grossByMaturityUsd = carryPerYearUsd !== null ? carryPerYearUsd * termYears : null;
-  const netByMaturityUsd =
-    grossByMaturityUsd !== null && allCostUsd !== null && exitPnlUsd !== null
-      ? grossByMaturityUsd - allCostUsd + exitPnlUsd
-      : null;
+  const allInCostUsd = allCostUsd !== null && exitPnlUsd !== null ? allCostUsd - exitPnlUsd : null;
+  const netByMaturityUsd = grossByMaturityUsd !== null && allInCostUsd !== null ? grossByMaturityUsd - allInCostUsd : null;
 
   return {
     netRate,
@@ -446,6 +452,8 @@ export function rollFigures({
     netByMaturityUsd,
     grossByMaturityUsd,
     totalCostUsd,
+    allInCostUsd,
+    perpExitUsd,
     exitCostUsd,
     entryCostUsd,
     exitPnlUsd,

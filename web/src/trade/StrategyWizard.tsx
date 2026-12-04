@@ -22,12 +22,13 @@
  * because the Positions page derives "rate locked, unhedged" from live legs
  * (the asset card's missing-perp cue) and re-enters here at step 2.
  */
-import { ArrowRight, Check, ChevronRight } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Check, ChevronRight } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BorosLegFill, BorosLegSizing, BorosPairResult, BorosPairSimulation } from '../api/types';
 import { useBorosPairContext } from '../api/queries';
 import { Modal } from '../components/Modal';
+import { StepStrip } from '../components/StepStrip';
 import { isUsdCollateral } from '../lib/boros';
 import { prettyVenue, sig } from '../lib/fmt';
 import { useActiveWallet } from '../panels/trackedAddress';
@@ -36,7 +37,7 @@ import { PairResultReport, legSubmitted, marketName } from './BorosPairBits';
 import { PairTicket } from './PairTicket';
 import { useTradeFlow, type StrategyWizardIntent, type TradeFlowApi } from './TradeFlow';
 
-export function StrategyWizard({ onViewPositions }: { onViewPositions?: () => void }) {
+export function StrategyWizard() {
   const flow = useTradeFlow();
   const w = flow.wizard;
   if (!w) return null;
@@ -52,12 +53,11 @@ export function StrategyWizard({ onViewPositions }: { onViewPositions?: () => vo
       key={`${w.base}|${w.borosLongVenue}|${w.borosShortVenue}|${w.maturity ?? ''}|${w.initialStep ?? 1}`}
       w={w}
       flow={flow}
-      onViewPositions={onViewPositions}
     />
   );
 }
 
-type Step = 1 | 2 | 'done';
+type Step = 1 | 2;
 
 /**
  * One leg slot of the wizard's step-1 book. `size` is SIGNED — +long / −short,
@@ -146,11 +146,9 @@ const EPS = 1e-9;
 function WizardBody({
   w,
   flow,
-  onViewPositions,
 }: {
   w: StrategyWizardIntent;
   flow: TradeFlowApi;
-  onViewPositions?: () => void;
 }) {
   const { t } = useTranslation();
   const resuming = (w.initialStep ?? 1) === 2;
@@ -163,6 +161,9 @@ function WizardBody({
   const [lastArmedHedge, setLastArmedHedge] = useState<number | null>(null);
   /** Mirrors TradeRail's borosSeen: a visited step stays mounted, hidden. */
   const [perpSeen, setPerpSeen] = useState(w.initialStep === 2);
+  /** The hedge went out (the perp run shows in step 2), and when it ended. */
+  const [hedgeSent, setHedgeSent] = useState(false);
+  const [hedgeDone, setHedgeDone] = useState(false);
   /** Two-click close while leaving would strand a naked rate position. */
   const [leaveArmed, setLeaveArmed] = useState(false);
   /** A Boros execution is in flight — the modal must not be closable: the
@@ -202,7 +203,6 @@ function WizardBody({
       shortVenue: w.crossexShortVenue,
       notionalUsd,
       ...(sizeBase !== undefined && sizeBase > 0 ? { sizeUnit: 'base' as const, sizeBase } : {}),
-      ...(w.perpMode ? { mode: w.perpMode } : {}),
     });
 
   /** Fold one accepted execution into the book. Replays never reach this —
@@ -316,7 +316,7 @@ function WizardBody({
     // and backdrop clicks do nothing, because a held key's auto-repeat or a
     // double-click would otherwise arm and close in one perceived gesture.
     // Only the banner's explicit Leave button closes from here.
-    if (unhedgedRateOn && step !== 'done') {
+    if (unhedgedRateOn && !hedgeSent) {
       setLeaveArmed(true);
       return;
     }
@@ -338,12 +338,12 @@ function WizardBody({
     .filter((p): p is string => p !== null)
     .join(' / ');
   const title = (
-    <span className="flex items-baseline gap-2">
+    <span className="flex flex-col gap-1">
       {/* A resume is FINISHING a position that already exists — calling that
           "Open this strategy" tells the user they are starting something they
           are half-way through. */}
       <span>{resuming ? t('trade.wizard.finishTitle') : t('trade.wizard.openTitle')}</span>
-      <span className="num text-[12px] font-normal text-ink-400">
+      <span className="num text-[12px] font-normal leading-4 text-ink-400">
         {w.base}
         {venuePair && ` · ${venuePair}`}
       </span>
@@ -351,30 +351,30 @@ function WizardBody({
   );
 
   return (
-    // Wide enough for the ticket's two columns: a single column ran past the
-    // fold, so the confirm button and the spread it confirms could not be
-    // read at once. Capped to the viewport so a narrow window still stacks.
+    // The Boros P2P offer dialog: the form, then a 460px summary column
+    // beside it, so the confirm button and the spread it confirms read at
+    // once. Capped to the viewport so a narrow window still stacks.
     <Modal
       title={title}
+      aside={<WizardSteps step={step} locked={stepOneDone} hedged={hedgeDone} />}
+      roomy
       locked={executing}
       onClose={requestClose}
-      widthClass="w-[900px] max-w-[calc(100vw-32px)]"
+      widthClass="w-[1000px] max-w-[calc(100vw-32px)]"
     >
-      <div className="flex flex-col gap-4">
-        <StepStrip step={step} locked={stepOneDone} />
-
-        {leaveArmed && step !== 'done' && (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/[0.08] px-3 py-2 text-[12px] leading-relaxed text-amber-100">
+      <div className="flex flex-col gap-6">
+        {leaveArmed && !hedgeSent && (
+          <div className="wiz-alert flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <span>
               {t('trade.wizard.leaveWarning')}
             </span>
             <span className="flex shrink-0 gap-2">
-              <button type="button" className="btn !py-1 text-[11px]" onClick={closeWizard}>
+              <button type="button" className="btn" onClick={closeWizard}>
                 {t('trade.wizard.leave')}
               </button>
               <button
                 type="button"
-                className="btn btn-primary !py-1 text-[11px]"
+                className="btn btn-primary"
                 onClick={() => setLeaveArmed(false)}
               >
                 {t('trade.wizard.stay')}
@@ -402,7 +402,7 @@ function WizardBody({
            * the rate was locked.
            */}
           {stepOneDone ? (
-            <div className="flex flex-col gap-3">
+            <div className="mx-auto flex w-full max-w-[560px] flex-col gap-4">
               <StepOneReceipt book={book} hedged={hedged} />
               <button type="button" className="btn btn-primary w-full" onClick={continueToHedge}>
                 {t('trade.wizard.rateLocked')}
@@ -422,8 +422,8 @@ function WizardBody({
                 onExecuted={recordExecution}
               />
               {lopsided && (
-                <div className="mt-3 flex flex-col gap-2">
-                  <p className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                <div className="mt-4 flex flex-col gap-2 lg:ml-auto lg:w-[460px]">
+                  <p className="wiz-alert">
                     {/* Deliberately does not say "the report above": that
                         report can be dismissed, and copy pointing at something
                         no longer on screen reads as a bug. The fact that
@@ -444,7 +444,7 @@ function WizardBody({
                    Continue: with no shared size there is nothing to hedge,
                    and arming the intent size here was exactly the bug where
                    a one-leg book got a full-size "hedge". */
-                <p className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                <p className="wiz-alert mt-4 lg:ml-auto lg:w-[460px]">
                   {t('trade.wizard.oneSided')}
                 </p>
               )}
@@ -464,15 +464,17 @@ function WizardBody({
                 // clicked has landed and moved the book. Re-arming here would
                 // wipe the user's edits — the exact bug the lastArmedHedge
                 // gate fixes — so say it instead and let them re-continue.
-                <p className="mb-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                <p className="wiz-alert mb-4">
                   {t('trade.wizard.rateChanged')}
                 </p>
               )}
-            <PairTicket allowTwap={false} onExecuted={() => setStep('done')} />
-            {step === 2 && !resuming && (
+            {/* After Execute the ticket turns into the hedge's run, and
+                its confirmation is the wizard's last screen. */}
+            <PairTicket twoColumn onExecuted={() => setHedgeSent(true)} onRunEnded={() => setHedgeDone(true)} onExit={closeWizard} />
+            {step === 2 && !resuming && !hedgeSent && (
               <button
                 type="button"
-                className="mt-3 text-[11px] text-ink-400 underline decoration-dotted hover:text-ink-200"
+                className="mt-4 text-[12px] text-ink-300 transition-colors hover:text-ink-50"
                 onClick={() => setStep(1)}
               >
                 {t('trade.wizard.back')}
@@ -481,33 +483,6 @@ function WizardBody({
           </div>
         )}
 
-        {/* --- Done: hand off to Positions -------------------------------- */}
-        {step === 'done' && (
-          <div className="flex flex-col gap-3">
-            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.05] px-3 py-2.5 text-[12.5px] leading-relaxed text-ink-100">
-              <span className="mr-2 inline-flex items-center gap-1 font-semibold text-emerald-400"><Check size={14} aria-hidden />{t('trade.wizard.submitted')}</span>
-              {t('trade.wizard.done')}
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary w-full"
-              onClick={() => {
-                closeWizard();
-                onViewPositions?.();
-              }}
-            >
-              {t('trade.wizard.viewPosition')}
-              <ArrowRight size={14} aria-hidden />
-            </button>
-            <button
-              type="button"
-              className="self-center text-[11px] text-ink-400 underline decoration-dotted hover:text-ink-200"
-              onClick={closeWizard}
-            >
-              {t('trade.wizard.close')}
-            </button>
-          </div>
-        )}
       </div>
     </Modal>
   );
@@ -569,67 +544,16 @@ function StepOneReceipt({ book, hedged }: { book: StepOneBook; hedged: number })
 }
 
 /** 1 ── 2 ── ✓, with the active step lit and finished steps checked. */
-function StepStrip({ step, locked }: { step: Step; locked: boolean }) {
+function WizardSteps({ step, locked, hedged }: { step: Step; locked: boolean; hedged: boolean }) {
   const { t } = useTranslation();
-  const items: { n: 1 | 2; label: string; venue: string; done: boolean; active: boolean }[] = [
-    {
-      n: 1,
-      label: t('trade.wizard.lockRate'),
-      venue: 'Boros',
-      done: locked || step === 2 || step === 'done',
-      active: step === 1,
-    },
-    {
-      n: 2,
-      label: t('trade.wizard.hedgePerps'),
-      venue: 'Gate CrossEx',
-      done: step === 'done',
-      active: step === 2,
-    },
-  ];
+  // The current step's venue stays loud: two traders took step 1's Gate and
+  // Hyperliquid markets for perps.
   return (
-    /* The strip is the wizard's spine — it is what says the two executions are
-       ORDERED rather than alternatives, which is the whole reason this surface
-       exists. At 11px with 20px bullets it read as a caption and got skipped;
-       it now carries the weight of a heading, sitting on its own banded row so
-       it separates from the ticket below instead of floating above it. */
-    <ol className="flex items-center gap-3 rounded-lg border border-ink-800 bg-ink-900/40 px-3 py-2.5 text-[13px]">
-      {items.map((it, i) => (
-        <Fragment key={it.n}>
-          {/* The connector is a SIBLING of the steps, not nested inside the
-              second one: as a child it could only ever fill that item's own
-              half of the strip, which left a gap between step 1's label and
-              the start of the line. Here it takes whatever space the two
-              content-sized steps leave. */}
-          {i > 0 && <span aria-hidden className="h-px min-w-[20px] flex-1 bg-ink-700" />}
-        <li className="flex min-w-0 shrink-0 items-center gap-2.5">
-          <span
-            className={`num flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[12px] font-semibold ${
-              it.done
-                ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
-                : it.active
-                  ? 'border-cyan-400/70 bg-cyan-500/15 text-cyan-300'
-                  : 'border-ink-700 bg-ink-900 text-ink-500'
-            }`}
-          >
-            {it.done ? <Check size={12} aria-hidden /> : it.n}
-          </span>
-          <span className="flex min-w-0 flex-col leading-tight">
-            <span
-              className={`truncate ${it.active ? 'font-semibold text-ink-100' : it.done ? 'text-ink-200' : 'text-ink-500'}`}
-            >
-              {it.label}
-            </span>
-            {/* The venue is the part that tells you WHICH book each step
-                touches. The current step's reads as loud as its verb: two
-                traders took step 1's Gate and Hyperliquid markets for perps. */}
-            <span className={`truncate ${it.active ? 'text-[12px] font-semibold text-cyan-300' : 'text-[10.5px] text-ink-500'}`}>
-              {t('trade.wizard.onVenue', { venue: it.venue })}
-            </span>
-          </span>
-        </li>
-        </Fragment>
-      ))}
-    </ol>
+    <StepStrip
+      items={[
+        { label: t('trade.wizard.lockRate'), sub: t('trade.wizard.onVenue', { venue: 'Boros' }), done: locked || step === 2, active: step === 1 },
+        { label: t('trade.wizard.hedgePerps'), sub: t('trade.wizard.onVenue', { venue: 'Gate CrossEx' }), done: hedged, active: step === 2 && !hedged },
+      ]}
+    />
   );
 }

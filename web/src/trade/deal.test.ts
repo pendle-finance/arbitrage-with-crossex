@@ -194,7 +194,6 @@ describe('twapStartFrom', () => {
     const plan = { slices: 12, sliceQty: '57.803', lastQty: '57.807', intervalSec: 300, durationSec: 3600, takerAfterSec: 240 };
     const deal = { id: 'c1', a: { symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY' as const }, qty: '693.64', execution: 'maker' as const };
     expect(twapStartFrom(deal, plan, 'client-1')).toEqual({
-      kind: 'twap',
       clientId: 'client-1',
       deal: { a: { symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY' }, qty: '693.64', execution: 'maker' },
       durationSec: 3600,

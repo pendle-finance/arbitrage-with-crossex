@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { ActionInput, DealRequest, PreviewResponse, SymbolRule, TwapStartBody } from '../api/types';
 import { baseHandlers, ETH_GATE, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
+import { resultRow } from '../test/resultGrid';
 import { renderWithClient } from '../test/utils';
 import { ClosePairForm } from './PerpOnlyBox';
 
@@ -92,12 +93,25 @@ function heldPreviewHandler(held: Record<string, string>, bodies: Array<{ action
 }
 
 async function afterCard(): Promise<HTMLElement> {
-  return screen.findByRole('region', { name: 'Cost' });
+  return screen.findByRole('region', { name: 'Summary' });
+}
+
+/** Opens the summary's "Leg details" fold, where the leg table and each leg's size after live. */
+async function legDetails(): Promise<HTMLElement> {
+  const cost = await afterCard();
+  const fold = await within(cost).findByRole('button', { name: 'Leg details' });
+  if (fold.getAttribute('aria-expanded') !== 'true') await userEvent.click(fold);
+  return cost;
+}
+
+/** The Est. PnL row: the close's result, always shown once the summary renders. */
+async function pnlTile(): Promise<HTMLElement> {
+  return within(await afterCard()).findByRole('row', { name: /^Est\. PnL/ });
 }
 
 async function afterRow(qty: string): Promise<string> {
   const tail = new RegExp(`^(.* → )?${qty.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
-  const cell = await within(await afterCard()).findByText(tail, {}, { timeout: 4000 });
+  const cell = await within(await legDetails()).findByText(tail, {}, { timeout: 4000 });
   return cell.parentElement?.textContent ?? '';
 }
 
@@ -114,14 +128,14 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     const starts: TwapStartBody[] = [];
     server.use(
       heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.4', HYPERLIQUID_FUTURE_BTC_USDT: '4.03' }, bodies),
-      http.post('/api/rebalance', async ({ request }) => {
+      http.post('/api/twap', async ({ request }) => {
         starts.push((await request.json()) as TwapStartBody);
         return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
       }),
     );
     renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.4, 4.03)} allowTwap />);
     await twapOn();
-    expect(await afterRow('0.37 BTC')).toMatch(/^LONG.*Gate/);
+    expect(await afterRow('0.37 BTC')).toMatch(/^LONGGate/);
     const btn = await screen.findByRole('button', { name: /Start TWAP close/ });
     await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
     const last = bodies[bodies.length - 1];
@@ -137,7 +151,7 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     const starts: TwapStartBody[] = [];
     server.use(
       heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '8', HYPERLIQUID_FUTURE_BTC_USDT: '4.03' }, bodies),
-      http.post('/api/rebalance', async ({ request }) => {
+      http.post('/api/twap', async ({ request }) => {
         starts.push((await request.json()) as TwapStartBody);
         return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
       }),
@@ -153,7 +167,7 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
       />,
     );
     await twapOn();
-    expect(await afterRow('0.37 BTC')).toMatch(/^LONG.*Gate/);
+    expect(await afterRow('0.37 BTC')).toMatch(/^LONGGate/);
     expect((await afterCard()).textContent).not.toMatch(/not in this pair|3\.6 BTC/);
     const btn = await screen.findByRole('button', { name: /Start TWAP close/ });
     await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
@@ -197,7 +211,7 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
       />,
     );
     await twapOn();
-    expect(await afterRow('0.37 ETH')).toMatch(/^LONG.*Gate/);
+    expect(await afterRow('0.37 ETH')).toMatch(/^LONGGate/);
     await waitFor(() => expect(screen.getByRole('button', { name: /Start TWAP close/ })).toBeEnabled(), { timeout: 4000 });
     expect(bodies[bodies.length - 1].actions[0]).toMatchObject({ qty: '1000' });
   });
@@ -207,12 +221,12 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     server.use(heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.4', HYPERLIQUID_FUTURE_BTC_USDT: '4.03157' }, bodies));
     renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.4, 4.03157)} allowTwap />);
     await twapOn();
-    expect(await afterRow('0.3685 BTC')).toMatch(/^LONG.*Gate/);
-    expect(await afterRow('0.00007 BTC')).toMatch(/^SHORT.*Hyperliquid/);
+    expect(await afterRow('0.3685 BTC')).toMatch(/^LONGGate/);
+    expect(await afterRow('0.00007 BTC')).toMatch(/^SHORTHyperliquid/);
     await waitFor(() => expect(bodies[bodies.length - 1].actions.map((a) => ('qty' in a ? a.qty : undefined))).toEqual(['4.0315', '4.0315']));
   });
 
-  it('Limit + hedge at 100% with 4.030 against 4.026 BTC closes 4.026 on both, names the 0.004 left and sends one deal', async () => {
+  it('Maker + taker at 100% with 4.030 against 4.026 BTC closes 4.026 on both, names the 0.004 left and sends one deal', async () => {
     const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
     const deals: DealRequest[] = [];
     server.use(
@@ -223,8 +237,8 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
       }),
     );
     renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.03, 4.026)} allowTwap />);
-    expect(await screen.findByRole('radio', { name: /Limit \+ hedge/ })).toHaveAttribute('aria-checked', 'true');
-    expect(await afterRow('0.004 BTC')).toMatch(/^LONG.*Gate/);
+    expect(await screen.findByRole('radio', { name: /^Maker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
+    expect(await afterRow('0.004 BTC')).toMatch(/^LONGGate/);
     const btn = await screen.findByRole('button', { name: /Close both/ });
     await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
     expect(bodies[bodies.length - 1].actions[0]).toMatchObject({ symbol: 'GATE_FUTURE_BTC_USDT', qty: '4.026' });
@@ -235,7 +249,7 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     expect(deals[0]).toMatchObject({ qty: '4.026', execution: 'maker', a: { reduceOnly: true }, b: { reduceOnly: true } });
   });
 
-  it('Limit + hedge keeps the hold off until both lot sizes are known', async () => {
+  it('Maker + taker keeps the hold off until both lot sizes are known', async () => {
     let release: () => void = () => {};
     const lotGate = new Promise<void>((resolve) => {
       release = resolve;
@@ -250,21 +264,23 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     );
     renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.03, 4.03)} allowTwap />);
     const btn = await screen.findByRole('button', { name: /Close both/ });
-    await screen.findByText('Realized price PnL');
+    await pnlTile();
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(btn).toBeDisabled();
     release();
     await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
   });
 
-  it('at market, unequal legs keep the whole close of each leg and show no rest', async () => {
+  it('at taker + taker, unequal legs keep the whole close of each leg and show no rest', async () => {
     const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
     server.use(heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.4', HYPERLIQUID_FUTURE_BTC_USDT: '4.03' }, bodies));
     renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.4, 4.03)} allowTwap />);
-    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
-    expect(await screen.findByText('Realized price PnL')).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    expect(await pnlTile()).toBeInTheDocument();
     await waitFor(() => expect(bodies.at(-1)?.actions.every((a) => !('qty' in a))).toBe(true), { timeout: 4000 });
-    await waitFor(() => expect(within(screen.getByRole('region', { name: 'Cost' })).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0), { timeout: 4000 });
+    const details = await legDetails();
+    await waitFor(() => expect(within(details).getAllByText(/ → 0 BTC$/)).toHaveLength(2), { timeout: 4000 });
+    expect(within(details).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0);
   });
 
   it('with twap off, 25% of a 0.07 ETH pair floors both legs to the coarser lot, never one leg alone', async () => {
@@ -297,7 +313,9 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     await twapOn();
     await waitFor(() => expect(screen.getByRole('button', { name: /Start TWAP close/ })).toBeEnabled(), { timeout: 4000 });
     expect(bodies[bodies.length - 1].actions.every((a) => !('qty' in a))).toBe(true);
-    expect(within(await afterCard()).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0);
+    const details = await legDetails();
+    await waitFor(() => expect(within(details).getAllByText(/ → 0 BTC$/)).toHaveLength(2), { timeout: 4000 });
+    expect(within(details).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0);
   });
 });
 
@@ -308,7 +326,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
     server.use(...baseHandlers(), previewHandler());
     renderPlain();
     expect(await screen.findByRole('switch', { name: 'TWAP' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Maker settings/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Order settings/ })).toBeInTheDocument();
     await twapOn();
     expect(await screen.findByText('Duration')).toBeInTheDocument();
   });
@@ -318,8 +336,8 @@ describe('ClosePairForm, close perps with TWAP', () => {
     server.use(...baseHandlers(), previewHandler(bodies));
     renderPlain();
     await twapOn();
-    expect(await screen.findByText('Realized price PnL')).toBeInTheDocument();
-    expect(await screen.findByText('Realized as each slice fills')).toBeInTheDocument();
+    expect(await pnlTile()).toBeInTheDocument();
+    expect(await screen.findByText('Totals for the whole TWAP.')).toBeInTheDocument();
     await waitFor(() => expect(bodies.some((b) => b.twap !== undefined)).toBe(true), { timeout: 4000 });
   });
 
@@ -332,10 +350,10 @@ describe('ClosePairForm, close perps with TWAP', () => {
     expect(screen.queryByText(/Reduce-only/)).not.toBeInTheDocument();
   });
 
-  it('shows the fee saved against two taker orders in maker settings', async () => {
+  it('shows the fee saved against two taker orders in order settings', async () => {
     server.use(...baseHandlers(), previewHandler([], FEES));
     renderPlain();
-    await userEvent.click(await screen.findByRole('button', { name: /Maker settings/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Order settings/ }));
     expect(await screen.findByText(/Saves ≈ 62.28 USDT/)).toBeInTheDocument();
     expect(screen.getByText(/vs 2 taker orders/)).toBeInTheDocument();
   });
@@ -344,25 +362,29 @@ describe('ClosePairForm, close perps with TWAP', () => {
     server.use(...baseHandlers(), previewHandler([], FEES));
     renderPlain();
     await twapOn();
-    await userEvent.click(await screen.findByRole('button', { name: /Maker settings/ }));
-    await screen.findByText('Realized price PnL');
+    await userEvent.click(await screen.findByRole('button', { name: /Order settings/ }));
+    await pnlTile();
     expect(screen.queryByText(/vs 2 taker orders/)).toBeNull();
   });
 
   it('fixed rate pair has no switch', async () => {
     server.use(...baseHandlers(), previewHandler());
     renderWithClient(<ClosePairForm base="ETH" legs={LEGS} />);
-    expect(await screen.findByRole('button', { name: /Maker settings/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Order settings/ })).toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
   });
 
-  it('market slippage in maker settings', async () => {
+  it('max slippage sits in the order settings on the maker way, and nowhere in the summary', async () => {
     server.use(...baseHandlers(), previewHandler());
     renderPlain();
-    await userEvent.click(await screen.findByRole('button', { name: /Maker settings/ }));
-    expect(screen.getByRole('radiogroup', { name: 'Market slippage' })).toBeInTheDocument();
-    expect(await screen.findByText('Realized price PnL')).toBeInTheDocument();
-    expect(screen.queryByText(/Max slippage/)).toBeNull();
+    const fold = await screen.findByRole('button', { name: /Order settings/ });
+    expect(fold).toHaveTextContent('slippage 0.5%');
+    await userEvent.click(fold);
+    const slip = screen.getByRole('radiogroup', { name: 'Max slippage' });
+    expect(within(slip).getAllByRole('radio').map((r) => r.textContent)).toEqual(['0.2%', '0.5%', '1%', '2%']);
+    expect(within(slip).getByRole('radio', { name: '0.5%' })).toHaveAttribute('aria-checked', 'true');
+    expect(await pnlTile()).toBeInTheDocument();
+    expect(within(await afterCard()).queryByText(/Max slippage|Max 0\.5%/)).toBeNull();
   });
 
   it('size presets fill 50% and 100% of the closable size and show the percent', async () => {
@@ -380,18 +402,34 @@ describe('ClosePairForm, close perps with TWAP', () => {
     expect(screen.queryByRole('button', { name: /^Max/ })).toBeNull();
   });
 
-  it('market slippage row with market', async () => {
+  it('taker + taker: the order settings hold only the max slippage', async () => {
     server.use(...baseHandlers(), previewHandler());
     renderPlain();
-    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
-    const cost = await screen.findByRole('region', { name: 'Cost' });
-    await userEvent.click(within(cost).getByTitle('Change max slippage'));
-    expect(within(cost).getByRole('textbox', { name: 'Market slippage' })).toHaveValue('0.5');
+    await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    const fold = screen.getByRole('button', { name: /Order settings/ });
+    expect(fold).toHaveTextContent('Max slippage 0.5%');
+    await userEvent.click(fold);
+    expect(within(screen.getByRole('radiogroup', { name: 'Max slippage' })).getByRole('radio', { name: '0.5%' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('radiogroup', { name: 'Maker leg' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Taker after' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
   });
 
-  function fillHandler(slips: Array<number | null>) {
+  it('a picked max slippage goes on both legs in either way', async () => {
+    const bodies: Array<{ actions: ActionInput[] }> = [];
+    server.use(...baseHandlers(), previewHandler(bodies as Array<{ twap?: unknown }>));
+    renderPlain();
+    const slipOf = () => bodies.at(-1)?.actions.map((a) => (a.kind === 'close-position' ? a.slippagePct : undefined));
+    await waitFor(() => expect(slipOf()).toEqual([0.5, 0.5]), { timeout: 4000 });
+    await userEvent.click(await screen.findByRole('button', { name: /Order settings/ }));
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Max slippage' })).getByRole('radio', { name: '1%' }));
+    await waitFor(() => expect(slipOf()).toEqual([1, 1]), { timeout: 4000 });
+    await userEvent.click(screen.getByRole('radio', { name: /^Taker \+ taker/ }));
+    expect(within(screen.getByRole('radiogroup', { name: 'Max slippage' })).getByRole('radio', { name: '1%' })).toHaveAttribute('aria-checked', 'true');
+    await waitFor(() => expect(slipOf()).toEqual([1, 1]), { timeout: 4000 });
+  });
+
+  function fillHandler(slips: Array<number | null>, fees?: typeof FEES) {
     return http.post('/api/preview', async ({ request }) => {
       const body = (await request.json()) as { actions: ActionInput[] };
       return HttpResponse.json(
@@ -408,6 +446,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
               price: '1730',
               estNotional: 100_000,
               closing: { positionQty: '50', upnl: '0', mark: 2000 },
+              ...(fees ? { fees } : {}),
               ...(slip === null || slip === undefined
                 ? {}
                 : { fillEstimate: { qty: '50', avgPrice: 2000, worstPrice: 2000, midPrice: 2000, slippagePct: slip, source: 'venue-orderbook', confidence: 'high', venue: 'GATE' } }),
@@ -418,33 +457,14 @@ describe('ClosePairForm, close perps with TWAP', () => {
     });
   }
 
-  it('market slippage percent covers both legs, weighted by notional, beside the summed dollars', async () => {
-    server.use(...baseHandlers(), fillHandler([0.1, 0.3]));
+  it("taker + taker: each leg's slippage dollars sit in its Slippage cell and in Total cost", async () => {
+    server.use(...baseHandlers(), fillHandler([0.1, 0.3], FEES));
     renderPlain();
-    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
-    const cost = await screen.findByRole('region', { name: 'Cost' });
-    expect(await within(cost).findByText(/Est 0\.2%/)).toBeInTheDocument();
-    expect(within(cost).getByTitle('Change max slippage')).toHaveTextContent(/^Max 0\.5%$/);
-    expect(within(cost).getByTitle('Change max slippage').closest('.justify-between')!.lastElementChild).toHaveTextContent(/^\$400$/);
-  });
-
-  it('market slippage shows no percent and no dollars when one leg has no fill estimate', async () => {
-    server.use(...baseHandlers(), fillHandler([0.1, null]));
-    renderPlain();
-    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
-    const cost = await screen.findByRole('region', { name: 'Cost' });
-    expect(await within(cost).findByText(/Est —/)).toBeInTheDocument();
-    expect(within(cost).getByTitle('Change max slippage').closest('.justify-between')!.lastElementChild).toHaveTextContent(/^—$/);
-  });
-
-  it('a cleared slippage box reads Max —', async () => {
-    server.use(...baseHandlers(), fillHandler([0.1, 0.3]));
-    renderPlain();
-    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
-    const cost = await screen.findByRole('region', { name: 'Cost' });
-    await userEvent.click(within(cost).getByTitle('Change max slippage'));
-    await userEvent.clear(within(cost).getByRole('textbox', { name: 'Market slippage' }));
-    expect(within(cost).getByText(/Max —/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    const cost = await screen.findByRole('region', { name: 'Summary' });
+    // 50 ETH at a $2,000 mid: 0.1% and 0.3% of $100,000, on top of a 51.9 taker fee a leg.
+    await waitFor(() => expect(resultRow('Slippage', cost)).toMatchObject({ legs: ['$100', '$300'], total: '$400' }));
+    expect(resultRow('Total cost', cost)).toMatchObject({ legs: ['$152', '$352'], total: '$504' });
   });
 
   it('market slippage goes as clipBandPct', async () => {
@@ -452,7 +472,7 @@ describe('ClosePairForm, close perps with TWAP', () => {
     server.use(
       ...baseHandlers(),
       previewHandler(),
-      http.post('/api/rebalance', async ({ request }) => {
+      http.post('/api/twap', async ({ request }) => {
         starts.push((await request.json()) as TwapStartBody);
         return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
       }),
@@ -463,8 +483,8 @@ describe('ClosePairForm, close perps with TWAP', () => {
     await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
     fireEvent.pointerDown(btn);
     await waitFor(() => expect(starts).toHaveLength(1), { timeout: 4000 });
+    expect(starts[0]).not.toHaveProperty('kind');
     expect(starts[0]).toMatchObject({
-      kind: 'twap',
       durationSec: 3_600,
       slices: 12,
       deal: {
@@ -478,17 +498,17 @@ describe('ClosePairForm, close perps with TWAP', () => {
     });
   });
 
-  it('limit and hedge: Cost lists each leg in the ticket format, the maker leg at its maker fee, with no Book button', async () => {
+  it('maker + taker: the result lists each leg, the maker leg at its maker fee, with no Book button', async () => {
     server.use(...baseHandlers(), previewHandler([], FEES));
     renderPlain();
-    expect(await screen.findByText('≈ 93.42 USDT')).toBeInTheDocument();
-    const cost = screen.getByRole('region', { name: 'Cost' });
-    expect(within(cost).getByText('Total cost')).toBeInTheDocument();
+    const cost = await afterCard();
+    await waitFor(() => expect(resultRow('Total cost', cost).total).toBe('$93.42'));
+    // The resting Gate leg at the 0.02% maker fee on $207,600; Hyperliquid hedges at its 51.9 taker fee.
+    expect(resultRow('Fee', cost)).toMatchObject({ legs: ['$41.52', '$51.90'], total: '$93.42' });
+    expect(resultRow('Slippage', cost)).toMatchObject({ legs: ['$0.00', '$0.00'], total: '$0.00' });
+    await legDetails();
     expect(within(cost).getByText('Maker')).toBeInTheDocument();
-    expect(within(cost).getByText('Rests')).toBeInTheDocument();
-    expect(within(cost).getByText('41.52')).toBeInTheDocument();
-    expect(within(cost).getByText('51.9')).toBeInTheDocument();
-    expect(within(cost).getByText('Realized price PnL')).toBeInTheDocument();
+    expect(within(cost).getByRole('row', { name: /^Est\. PnL/ })).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'After' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
     expect(screen.queryByText('Limit price')).toBeNull();
@@ -497,20 +517,23 @@ describe('ClosePairForm, close perps with TWAP', () => {
     expect(screen.getAllByText('LONG').length).toBeGreaterThan(0);
   });
 
-  it('market: the trade cost is two taker fees and no plan line shows', async () => {
+  it('taker + taker: the trade cost is two taker fees and no plan line shows', async () => {
     server.use(...baseHandlers(), previewHandler([], FEES));
     renderPlain();
-    await userEvent.click(await screen.findByRole('radio', { name: /^Market/ }));
-    expect(await screen.findByText('≈ 103.80 USDT')).toBeInTheDocument();
-    expect(screen.queryByText('Rests')).toBeNull();
+    await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    const cost = await afterCard();
+    // Two taker fees of 51.9 = $103.80, shown in whole dollars above $100.
+    await waitFor(() => expect(resultRow('Total cost', cost)).toMatchObject({ legs: ['$51.90', '$51.90'], total: '$104' }));
+    expect(resultRow('Fee', cost)).toMatchObject({ legs: ['$51.90', '$51.90'], total: '$104' });
+    expect(resultRow('Slippage', cost).total).toBe('$0.00');
+    await legDetails();
     expect(screen.queryByText('Maker')).toBeNull();
-    expect(screen.getAllByText('51.9')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
   });
 });
 
 describe('ClosePairForm, a lot size that does not load', () => {
-  it('says why the limit and hedge hold stays off', async () => {
+  it('says why the maker + taker hold stays off', async () => {
     server.use(
       http.get('/api/symbols/HYPERLIQUID_FUTURE_ETH_USDT', () => HttpResponse.json({ error: 'down' }, { status: 500 })),
       ...baseHandlers(),

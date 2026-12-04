@@ -7,9 +7,9 @@ import { parseSymbol } from '../core/numbers';
 import { CONVERT_MAX, CONVERT_RATE, CONVERT_TO, floorCents, PAIR_CONVERT_MAX, POOLS, poolWallet, spotArrivalFor, walletKey } from '../core/rebalance/plan';
 import type { Bucket, GateAccount, GoalKind, PlannedStep, Pool, RouteName, TransferCoin, Venue, WalletAfter } from '../core/rebalance/plan';
 import type { PerpSide, RealizeEstimate, RealizeExec, RealizeLeg, RealizeMargin, RealizePlan } from '../core/rebalance/realize';
-import type { TwapLegRule, TwapPlan } from '../core/twap';
+import type { TwapLegRule } from '../core/twap';
 import type { DealRequest } from '../engine/create';
-import { restrictToOwner } from './secretFile';
+import { RecordFile, writePrivateJson } from './recordFile';
 
 export type { Pool, RouteName };
 export type JobStatus = 'running' | 'halted' | 'done' | 'abandoned';
@@ -20,7 +20,6 @@ export type JobKind = 'move' | 'realize' | 'delever' | 'twap';
 export type FixAction = 'market' | 'limit' | 'boros-retry' | 'add-back' | 'unwind';
 
 export const RETRY_CONVERT_CAP = 3;
-export const FOLLOW_MISSES_RED = 3;
 export const MAKER_REST_MS = 300_000;
 export const MAKER_REPEG_MS = 5_000;
 
@@ -219,6 +218,7 @@ const HALT_KINDS = [
   'capped-rest',
 ] as const;
 export type HaltKind = (typeof HALT_KINDS)[number];
+export const isHaltKind = (value: unknown): value is HaltKind => (HALT_KINDS as readonly unknown[]).includes(value);
 
 export type TwapDealTemplate = Omit<
   DealRequest,
@@ -295,7 +295,6 @@ export interface Job {
   exec: RealizeExec;
   slice: JobSlice | null;
   notHedgedQty: number;
-  followMisses: number;
   follow: JobFollow | null;
   borosGapYu: number;
   borosLeftYu: number;
@@ -329,6 +328,50 @@ export interface Job {
   maker?: MakerOpts | null;
   sleptFrom?: number | null;
   sleptTo?: number | null;
+  then?: JobThen | null;
+  routeCostUsd?: number;
+}
+
+/** The transfer a Realize hands on to once it is done (Clear debt, realize
+ * first): the route the trader picked and the route-only cost the form
+ * showed. `planning` while the runner re-plans the route on fresh reads;
+ * `started` once its steps are on the job; `refused` or `nothing` when the
+ * job ended without them. */
+export interface JobThen {
+  goal: 'repay';
+  route: RouteName;
+  shownCostUsd: number | null;
+  state: 'pending' | 'planning' | 'started' | 'refused' | 'nothing';
+  reason?: string | null;
+  since?: number;
+  tries?: number;
+  costUsd?: number;
+  amount?: number;
+}
+
+const THEN_STATES: readonly string[] = ['pending', 'planning', 'started', 'refused', 'nothing'];
+const THEN_ROUTES: readonly string[] = ['mix', 'loop', 'convert'];
+
+function isJobThen(value: unknown): value is JobThen {
+  const then = value as Partial<JobThen> | null | undefined;
+  return (
+    typeof then === 'object' &&
+    then !== null &&
+    then.goal === 'repay' &&
+    THEN_ROUTES.includes(String(then.route)) &&
+    (then.shownCostUsd === null || (typeof then.shownCostUsd === 'number' && Number.isFinite(then.shownCostUsd))) &&
+    THEN_STATES.includes(String(then.state))
+  );
+}
+
+const THEN_NUMBERS = ['since', 'tries', 'costUsd', 'amount'] as const;
+
+/** A saved hand-on with any number it carries that is not finite left out:
+ * a planning window starts again, and a cost or amount is not shown. */
+function finiteThen(then: JobThen): JobThen {
+  const kept = { ...then };
+  for (const key of THEN_NUMBERS) if (kept[key] !== undefined && !(typeof kept[key] === 'number' && Number.isFinite(kept[key]))) delete kept[key];
+  return kept;
 }
 
 export interface MakerOpts {
@@ -540,7 +583,7 @@ export const REOPEN_HALT = {
   noCash: (pool: Pool): string =>
     `Not enough margin, and no cash left to convert. Move ${poolWallet(pool).coin} into ${walletName(pool)}, then Resume.`,
   noBorrow: (pool: Pool): string =>
-    `Not enough margin. ${walletName(CONVERT_TO[pool])} has no borrow for a Convert to repay. Add margin, then Resume.`,
+    `Not enough margin. ${walletName(CONVERT_TO[pool])} has no debt for a Convert to repay. Add margin, then Resume.`,
   poorQuoteLegOpen: (leg: OpenLeg, open: number): string =>
     `${HALT_TEXT.poorQuote} The ${legGapText(leg, open)} Resume to try again${orCloseOther(leg, open)}.`,
   marginLow: 'Not enough free margin for the next slice. Nothing is open. Add margin, then Resume.',
@@ -579,13 +622,10 @@ export const LOCK_TEXT = {
   deal: 'Transfers wait until the deal ends.',
   moving: 'A transfer is still moving.',
   rebalanceWaits: 'Rebalance waits until the transfer ends.',
-  twapRunning: 'A TWAP is running. Orders and transfers wait until it ends.',
-  twapPaused: 'A TWAP is paused. Orders wait until it ends.',
-  twapError: 'A TWAP stopped on an error. Orders and transfers wait until you resume or stop it.',
-  twapErrorOrders: 'A TWAP stopped on an error. Orders wait until you resume or stop it.',
+  twapWaits: 'The TWAP waits until the transfer ends.',
 } as const;
 
-export type TransferLock = 'rebalance' | 'halted' | 'deal' | 'twapRunning' | 'twapError';
+export type TransferLock = 'rebalance' | 'halted' | 'deal' | 'twapRunning' | 'twapError' | 'twapPaused';
 
 export interface TransferJob {
   id: string;
@@ -640,6 +680,9 @@ export function convertSteps(from: Pool, to: Pool, amount: number): Step[] {
     pendingStep('Convert to USDC', { ...move, planned: floorCents(planned * (1 - CONVERT_RATE)) }),
   ]);
 }
+
+/** The steps of a planned transfer route, in the route phase. */
+export const routeStepsOf = (planned: PlannedStep[]): Step[] => planned.flatMap(stepsFor);
 
 function stepsFor(step: PlannedStep): Step[] {
   const { from, to, round } = step;
@@ -782,6 +825,7 @@ export function newJob(
     twap?: DeleverTwap | null;
     maker?: MakerOpts | null;
     idleSaleUsd?: number;
+    then?: JobThen | null;
   },
   now: number,
 ): Job {
@@ -803,7 +847,6 @@ export function newJob(
         }
       : null,
     notHedgedQty: 0,
-    followMisses: 0,
     follow: null,
     borosGapYu: 0,
     borosLeftYu: 0,
@@ -845,6 +888,7 @@ export function newJob(
     ...(input.routeImpactUsd === undefined ? {} : { routeImpactUsd: input.routeImpactUsd }),
     ...(input.openGaps?.length ? { openGaps: input.openGaps } : {}),
     ...(input.idleSaleUsd && input.idleSaleUsd > 0 ? { idleSaleUsd: input.idleSaleUsd } : {}),
+    ...(input.then && kind === 'realize' ? { then: input.then } : {}),
   };
 }
 
@@ -953,14 +997,27 @@ export function gapsLeftBy(job: Job | null, live: JobPerp[]): OpenGap[] {
   return [...left, ...(job.openGaps ?? [])].filter((gap) => isGapOpen(gap, live));
 }
 
+/** The realized cash of a Realize whose transfer has started, as the halt
+ * banner of that transfer says it. */
+function realizeDoneText(job: Job): string {
+  const legs = job.realize?.legs ?? [];
+  const usd = legs.reduce((total, leg) => total + leg.realizedUsd, 0);
+  return `Realized ${formatMoney(usd)} ${poolWallet(legs[0]?.pool ?? 'CROSSEX').coin}.`;
+}
+
 export function bannerFor(job: Job): string {
   const step = job.steps[job.stepIndex];
   if (!step) return 'Rebalance stopped.';
   const openLeg = openLegOf(job);
   if (openLeg) return `Rebalance stopped. ${legGapText(openLeg.leg, openLeg.open)}`;
+  // Halted while it planned the transfer: the realize is done, no transfer step ran.
+  if (job.kind === 'realize' && job.then?.state === 'planning') return `${realizeDoneText(job)} The transfer stopped before it started.`;
+  // A Realize whose transfer stopped says the realize is done first.
+  const routeHalt = job.kind === 'realize' && job.then?.state === 'started' && step.phase === 'route';
+  const what = routeHalt ? `${realizeDoneText(job)} The transfer stopped` : 'Rebalance stopped';
   const { round } = step;
-  if (round === null) return `Rebalance stopped at ${step.name}.`;
-  const stopped = `Rebalance stopped in round ${round}.`;
+  if (round === null) return `${what} at ${step.name}.`;
+  const stopped = `${what} in round ${round}.`;
   const inTransit = inTransitOf(job);
   if (!inTransit) return stopped;
   const amount = `${formatMoney(inTransit.qty)} ${inTransit.coin}`;
@@ -968,13 +1025,9 @@ export function bannerFor(job: Job): string {
   return `${stopped} ${amount} is on the way to ${MOVES_TO[step.name]}.`;
 }
 
-const TWAP_ERROR_KINDS: readonly (HaltKind | null | undefined)[] = ['error', 'hedge-margin'];
-
-export function transferLockFor(input: { rebalance: Job | null; dealWorking: boolean; childLive?: boolean }): TransferLock | null {
-  const job = input.rebalance;
-  if (job?.kind === 'twap' && job.status === 'running') return 'twapRunning';
-  if (job?.kind === 'twap' && job.status === 'halted' && (input.childLive ?? input.dealWorking)) return 'twapError';
-  if (job?.kind === 'twap') return input.dealWorking ? 'deal' : null;
+/** The rebalance job's lock on a manual transfer. A TWAP's lock is in
+ * runLocks, which reads both stores. */
+export function transferLockFor(input: { rebalance: Job | null; dealWorking: boolean }): TransferLock | null {
   if (input.rebalance?.status === 'halted') return 'halted';
   if (input.rebalance?.status === 'running') return 'rebalance';
   return input.dealWorking ? 'deal' : null;
@@ -982,103 +1035,8 @@ export function transferLockFor(input: { rebalance: Job | null; dealWorking: boo
 
 export type MoneyLock = { kind: TransferLock; id: string } | { kind: 'moving' };
 
-export function moneyLockFor(input: {
-  rebalance: Job | null;
-  transfer: TransferJob | null;
-  dealId: string | null;
-  childLive?: boolean;
-}): MoneyLock | null {
-  const { rebalance, transfer, dealId, childLive } = input;
-  const lock = transferLockFor({ rebalance, dealWorking: dealId !== null, childLive });
-  if (lock === 'deal' && dealId !== null) return { kind: lock, id: dealId };
-  if (lock !== null && rebalance !== null) return { kind: lock, id: rebalance.id };
-  return transfer?.status === 'moving' ? { kind: 'moving' } : null;
-}
-
-export function twapLockText(job: Job | null, childLive = true): string | null {
-  if (job?.kind !== 'twap' || (job.status !== 'running' && job.status !== 'halted')) return null;
-  if (job.status === 'running') return LOCK_TEXT.twapRunning;
-  if (!TWAP_ERROR_KINDS.includes(job.haltKind)) return LOCK_TEXT.twapPaused;
-  return childLive ? LOCK_TEXT.twapError : LOCK_TEXT.twapErrorOrders;
-}
-
-export function dealLockFor(input: { rebalance: Job | null; dealId: string; childLive?: boolean }): string | null {
-  const job = input.rebalance;
-  if (job === null || isChildOf(job.id, input.dealId)) return null;
-  return twapLockText(job, input.childLive);
-}
-
-export function newTwapJob(
-  input: {
-    userId: string | null;
-    deal: TwapDealTemplate;
-    plan: TwapPlan;
-    makerLeg: 'a' | 'b';
-    repegBehindBp: JobTwap['repegBehindBp'];
-    takerAfterSec: number | null;
-    clientId: string;
-  },
-  now: number,
-): Job {
-  const { plan } = input;
-  return {
-    id: now.toString(36),
-    userId: input.userId,
-    goal: 'even',
-    route: 'mix',
-    amount: Number(input.deal.totalQty),
-    costUsd: null,
-    target: null,
-    status: 'running',
-    stepIndex: 0,
-    steps: [],
-    fundsAt: 'CROSSEX',
-    haltReason: null,
-    tagCount: 0,
-    createdAt: now,
-    updatedAt: now,
-    realize: null,
-    kind: 'twap',
-    exec: 'maker',
-    slice: null,
-    notHedgedQty: 0,
-    followMisses: 0,
-    follow: null,
-    borosGapYu: 0,
-    borosLeftYu: 0,
-    feeSoFarUsd: 0,
-    estimate: null,
-    pauseRequested: false,
-    paused: false,
-    delever: null,
-    imUsedNow: null,
-    imUsedEnd: null,
-    imUsedStart: null,
-    totalCostUsd: null,
-    retryConverts: 0,
-    haltKind: null,
-    sleptFrom: null,
-    sleptTo: null,
-    twap: {
-      deal: input.deal,
-      durationSec: plan.durationSec,
-      intervalSec: plan.intervalSec,
-      slices: plan.slices,
-      sliceQty: plan.sliceQty,
-      sliceIndex: 0,
-      nextAt: now,
-      carryQty: '0',
-      behindQty: '0',
-      replan: false,
-      makerLeg: input.makerLeg,
-      repegBehindBp: input.repegBehindBp,
-      takerAfterSec: input.takerAfterSec,
-      clientId: input.clientId,
-      startedAt: now,
-    },
-  };
-}
-
+/** `twap` is read only from a job file an older build wrote: the boot moves
+ * such a TWAP to twaps.json, and no rebalance job is a TWAP after that. */
 const JOB_KINDS: readonly string[] = ['move', 'realize', 'delever', 'twap'];
 const EXECS: readonly string[] = ['maker', 'market'];
 const finiteOr = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
@@ -1089,7 +1047,8 @@ function applyDefaults(job: Partial<Job>): void {
   if (!EXECS.includes(String(job.exec))) job.exec = 'market';
   if (typeof job.slice !== 'object') job.slice = null;
   job.notHedgedQty = finiteOr(job.notHedgedQty, 0);
-  job.followMisses = finiteOr(job.followMisses, 0);
+  // An older build kept a count of missed follows; nothing reads it now.
+  delete (job as { followMisses?: unknown }).followMisses;
   if (typeof job.follow !== 'object') job.follow = null;
   job.borosGapYu = finiteOr(job.borosGapYu, 0);
   job.borosLeftYu = finiteOr(job.borosLeftYu, 0);
@@ -1116,6 +1075,9 @@ function applyDefaults(job: Partial<Job>): void {
   if (!isMakerOpts(job.maker)) job.maker = null;
   job.sleptFrom = typeof job.sleptFrom === 'number' && Number.isFinite(job.sleptFrom) ? job.sleptFrom : null;
   job.sleptTo = typeof job.sleptTo === 'number' && Number.isFinite(job.sleptTo) ? job.sleptTo : null;
+  if (job.kind !== 'realize' || !isJobThen(job.then)) job.then = null;
+  else job.then = finiteThen(job.then);
+  if (job.routeCostUsd !== undefined && !Number.isFinite(job.routeCostUsd)) delete job.routeCostUsd;
 }
 
 function isMakerOpts(value: unknown): value is MakerOpts {
@@ -1222,41 +1184,6 @@ function parseTransfer(value: unknown): TransferJob | null {
   if (typeof transfer.amount !== 'number' || !Number.isFinite(transfer.amount)) return null;
   if (!TRANSFER_STATUSES.includes(String(transfer.status))) return null;
   return transfer as TransferJob;
-}
-
-class RecordFile<T extends { updatedAt: number }> {
-  private record: T | null | undefined;
-
-  constructor(
-    private readonly file: string,
-    private readonly parse: (value: unknown) => T | null,
-    private readonly now: () => number,
-  ) {}
-
-  read(): T | null {
-    if (this.record !== undefined) return this.record;
-    this.record = null;
-    if (!fs.existsSync(this.file)) return null;
-    try {
-      this.record = this.parse(JSON.parse(fs.readFileSync(this.file, 'utf8')));
-    } catch {}
-    if (this.record === null) console.error(`${path.basename(this.file)} at ${this.file} is unreadable; treating as no job`);
-    return this.record;
-  }
-
-  write(record: T): void {
-    record.updatedAt = this.now();
-    writePrivateJson(this.file, record, 2);
-    this.record = record;
-  }
-}
-
-function writePrivateJson(file: string, value: unknown, space?: number): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, space), { mode: 0o600 });
-  fs.renameSync(tmp, file);
-  restrictToOwner(file);
 }
 
 export const CONVERT_QUOTES_PER_DAY = 100;

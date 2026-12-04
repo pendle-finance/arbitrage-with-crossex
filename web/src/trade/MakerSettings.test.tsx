@@ -41,8 +41,18 @@ const fees: VenueFees[] = [
 describe('MakerSettings', () => {
   it('groups thousands in the Saves line', () => {
     render(<MakerSettings {...base} saving={1800} />);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     expect(screen.getByText('Saves ≈ 1,800 USDT')).toBeInTheDocument();
+  });
+
+  it('on the taker + taker way shows only the slippage cap', () => {
+    render(<MakerSettings {...base} market marketSlippage={{ value: 0.5, onChange: () => {} }} />);
+    const fold = screen.getByRole('button', { name: /Order settings/ });
+    expect(fold).toHaveTextContent('Max slippage 0.5%');
+    fireEvent.click(fold);
+    expect(screen.getByRole('radiogroup', { name: 'Max slippage' })).toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup', { name: 'Maker leg' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Taker after' })).toBeNull();
   });
 
   it.each([
@@ -51,14 +61,14 @@ describe('MakerSettings', () => {
     ['1h30m', '= 1h 30m'],
   ])('shows how it reads a custom taker-after of %s', (typed, reads) => {
     render(<MakerSettings {...base} takerAfter={{ kind: 'custom', sec: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.change(screen.getByLabelText('Taker after, custom time'), { target: { value: typed } });
     expect(screen.getByText(reads)).toBeInTheDocument();
   });
 
   it('puts the Maker leg label above its toggle', () => {
     render(<MakerSettings {...base} />);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     const label = screen.getByText('Maker leg', { selector: 'span' });
     const toggle = screen.getByRole('radiogroup', { name: 'Maker leg' });
     expect(label.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -66,7 +76,7 @@ describe('MakerSettings', () => {
 
   it('adds nothing beside a custom taker-after already written in full', () => {
     render(<MakerSettings {...base} takerAfter={{ kind: 'custom', sec: null }} />);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.change(screen.getByLabelText('Taker after, custom time'), { target: { value: '30s' } });
     expect(screen.queryByText(/^= /)).not.toBeInTheDocument();
   });
@@ -75,7 +85,7 @@ describe('MakerSettings', () => {
     server.use(http.get('/api/fees', () => HttpResponse.json(env(fees))));
     const user = userEvent.setup();
     renderWithClient(<MakerSettings {...base} symbols={['GATE_FUTURE_ETH_USDT', 'BINANCE_FUTURE_ETH_USDT']} />);
-    await user.click(screen.getByRole('button', { name: /Maker settings/ }));
+    await user.click(screen.getByRole('button', { name: /Order settings/ }));
     await user.hover(screen.getByText('Maker leg', { selector: 'span' }));
     const legCard = await screen.findByRole('tooltip');
     expect(await within(legCard).findByText('Rests the limit order · maker fee 1.5 bps (0.015%)')).toBeInTheDocument();
@@ -90,7 +100,7 @@ describe('MakerSettings', () => {
     server.use(http.get('/api/fees', () => HttpResponse.json(env(fees))));
     const user = userEvent.setup();
     renderWithClient(<MakerSettings {...base} legs={null} symbols={['GATE_FUTURE_ETH_USDT', 'BINANCE_FUTURE_BTC_USDT']} />);
-    await user.click(screen.getByRole('button', { name: /Maker settings/ }));
+    await user.click(screen.getByRole('button', { name: /Order settings/ }));
     await user.hover(screen.getByText('Taker after', { selector: 'span' }));
     const card = await screen.findByRole('tooltip');
     expect(await within(card).findByText('What is still unfilled then goes as a market order (4–5 bps, 0.04–0.05%, taker fee).')).toBeInTheDocument();
@@ -100,7 +110,7 @@ describe('MakerSettings', () => {
     server.use(http.get('/api/fees', () => HttpResponse.json(env(fees))));
     const user = userEvent.setup();
     renderWithClient(<MakerSettings {...base} legs={null} symbols={['LIGHTER_FUTURE_ETH_USDC']} />);
-    await user.click(screen.getByRole('button', { name: /Maker settings/ }));
+    await user.click(screen.getByRole('button', { name: /Order settings/ }));
     await user.hover(screen.getByText('Taker after', { selector: 'span' }));
     const card = await screen.findByRole('tooltip');
     expect(await within(card).findByText('What is still unfilled then goes as a market order, at the taker fee.')).toBeInTheDocument();

@@ -14,6 +14,7 @@
  * `notionalYears`: gross x NT − impact x NT − Σcosts = estProfitUsd. Capital:
  * the four margins sum to capitalUsd. A dev-only warning fires on any drift.
  */
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OpportunityPair } from '../api/types';
 import { t } from '../i18n';
@@ -21,8 +22,6 @@ import {
   applyValueLabels,
   computeWaterfallScale,
   costText,
-  dashedAmber,
-  dashedEmerald,
   WaterfallPlot,
   type WaterfallStep,
 } from '../components/Waterfall';
@@ -30,6 +29,15 @@ import { fmtPct, fmtUsd, prettyVenue } from '../lib/fmt';
 import { spreadName } from '../lib/spread';
 
 const SECONDS_IN_YEAR = 365 * 86_400;
+
+/** The Boros app's chart colours (its arbitrage charts): the spread and the
+ * profit in grass, costs in one quiet water grey — solid once locked in,
+ * dashed while still to come (pattern, not colour alone) — and capital in
+ * info blue, its total the strongest. A loss takes guava. */
+const PAID = 'bg-[#415981]';
+const FUTURE = 'border border-dashed border-[#5B749D]';
+const GAIN_PAID = 'bg-grass/45';
+const GAIN_FUTURE = 'border border-dashed border-grass/60';
 
 /** The profit chart needs the whole chain from the locked spread to the
  * profit; any missing link leaves the text ledger to explain itself. */
@@ -45,15 +53,15 @@ export function canChartCapital(pair: OpportunityPair): boolean {
 }
 
 /** [key, usd, className, axisLabel, title] — the profit chart's decrements, in
- * the order they are incurred. At-entry costs are solid amber; costs paid over
- * the life or at maturity are dashed amber (pattern, not colour alone). */
+ * the order they are incurred. At-entry costs are solid; costs paid over the
+ * life or at maturity are dashed (pattern, not colour alone). */
 function costRows(pair: OpportunityPair): Array<[string, number | null, string, string, string]> {
   const c = pair.costs;
   return [
     [
       'opp-boros-taker',
       c.borosTakerFeeUsd,
-      'bg-amber-500/75',
+      PAID,
       t('opportunities.waterfall.borosTaker'),
       t(pair.borosLegs.length > 1 ? 'opportunities.waterfall.borosTakerTitleBoth' : 'opportunities.waterfall.borosTakerTitle', {
         cost: costText(c.borosTakerFeeUsd),
@@ -62,19 +70,19 @@ function costRows(pair: OpportunityPair): Array<[string, number | null, string, 
     [
       'opp-boros-settle',
       c.borosSettleFeeUsd,
-      dashedAmber,
+      FUTURE,
       t('opportunities.waterfall.borosSettle'),
       t('opportunities.waterfall.borosSettleTitle', { cost: costText(c.borosSettleFeeUsd, true) }),
     ],
     // A favorable (negative) cost right after the settlement fee it rebates —
-    // present only when `applyRebate` credited it (toggle on). A dashedAmber
-    // marker draws as dashed emerald because the amount is negative.
+    // present only when `applyRebate` credited it (toggle on). A FUTURE marker
+    // draws as a dashed gain because the amount is negative.
     ...((c.borosSettleRebateUsd ?? 0) > 0
       ? ([
           [
             'opp-boros-settle-rebate',
             -(c.borosSettleRebateUsd as number),
-            dashedAmber,
+            FUTURE,
             t('opportunities.waterfall.settleRebate'),
             t('opportunities.waterfall.settleRebateTitle', {
               cost: costText(-(c.borosSettleRebateUsd as number), true),
@@ -85,21 +93,21 @@ function costRows(pair: OpportunityPair): Array<[string, number | null, string, 
     [
       'opp-perp-entry-fees',
       c.perpEntryFeesUsd,
-      'bg-amber-500/55',
+      PAID,
       t('opportunities.waterfall.perpEntryFees'),
       t('opportunities.waterfall.perpEntryFeesTitle', { cost: costText(c.perpEntryFeesUsd ?? 0) }),
     ],
     [
       'opp-entry-slip',
       c.perpEntrySlippageUsd,
-      'bg-amber-500/40',
+      PAID,
       t('opportunities.waterfall.entrySlip'),
       t('opportunities.waterfall.entrySlipTitle', { cost: costText(c.perpEntrySlippageUsd ?? 0) }),
     ],
     [
       'opp-exit-fees',
       c.perpExitFeesUsd,
-      dashedAmber,
+      FUTURE,
       t('opportunities.waterfall.perpExitFees'),
       (c.perpExitFeesUsd ?? 0) === 0
         ? t('opportunities.waterfall.noExitFee')
@@ -108,7 +116,7 @@ function costRows(pair: OpportunityPair): Array<[string, number | null, string, 
     [
       'opp-exit-slip',
       c.perpExitSlippageUsd,
-      dashedAmber,
+      FUTURE,
       t('opportunities.waterfall.exitSlip'),
       // NOT "assumed = entry" — that is the strategy view's estimate. Here the
       // server crosses back out of today's books to price it.
@@ -138,11 +146,11 @@ function buildProfitSteps(pair: OpportunityPair, notionalUsd: number): Waterfall
       // exactly as it does on the strategy card.
       key: 'spread',
       kind: 'total',
-      // A negative locked spread must not read as an upward emerald gain.
+      // A negative locked spread must not read as an upward green gain.
       dir: grossUsd >= 0 ? 'up' : 'down',
       from: 0,
       to: grossUsd,
-      className: grossUsd >= 0 ? 'bg-emerald-500' : 'bg-rose-500',
+      className: grossUsd >= 0 ? 'bg-grass/45' : 'bg-guava/45',
       title: t('opportunities.waterfall.spreadTitle', {
         usd: fmtUsd(grossUsd),
         apr: fmtPct(pair.execSpreadApr as number),
@@ -160,14 +168,14 @@ function buildProfitSteps(pair: OpportunityPair, notionalUsd: number): Waterfall
     if (usd === null || usd === 0) continue;
     const from = level;
     level -= usd; // signed: a favorable (negative) cost raises the level
-    const isFuture = cls === dashedAmber;
+    const isFuture = cls === FUTURE;
     steps.push({
       key,
       kind: isFuture ? 'cost-future' : 'cost-paid',
       dir: usd > 0 ? 'down' : 'up',
       from,
       to: level,
-      className: usd > 0 ? cls : isFuture ? dashedEmerald : 'bg-emerald-500/80',
+      className: usd > 0 ? cls : isFuture ? GAIN_FUTURE : GAIN_PAID,
       title,
       axisLabel,
     });
@@ -179,7 +187,7 @@ function buildProfitSteps(pair: OpportunityPair, notionalUsd: number): Waterfall
     dir: profitUsd >= 0 ? 'up' : 'down',
     from: 0,
     to: profitUsd,
-    className: profitUsd >= 0 ? 'bg-emerald-500' : 'bg-rose-500',
+    className: profitUsd >= 0 ? 'bg-grass/90' : 'bg-guava/90',
     title: t('opportunities.waterfall.profitTitle', { usd: fmtUsd(profitUsd) }),
     axisLabel: t('opportunities.waterfall.estProfit'),
   });
@@ -197,8 +205,7 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
     max === null || !Number.isFinite(max) ? '' : ` @ ${max}x`;
 
   // Capital is neither income nor cost, so it is drawn in `info` blue rather
-  // than the green/gold the profit chart uses for gains and costs — the
-  // register, on an alpha ramp in stacking order.
+  // than the grass/grey the profit chart uses for gains and costs.
   const borosRows = pair.borosLegs.map((leg): [string, number | null, string, string, string] => {
     const imUsd = cap.borosIms.find((im) => im.marketId === leg.marketId)?.imUsd ?? null;
     const side = leg.side === 'SHORT' ? 'short' : 'long';
@@ -207,7 +214,7 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
       ? [
           `cap-boros-${leg.marketId}`,
           imUsd,
-          'bg-info/45',
+          'bg-info/35',
           t('opportunities.waterfall.borosSpreadIm'),
           t(side === 'short' ? 'opportunities.waterfall.borosImTitleShort' : 'opportunities.waterfall.borosImTitleLong', {
             name: spreadName(pair.base, leg.spreadVenues),
@@ -217,7 +224,7 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
       : [
           `cap-boros-${side}`,
           imUsd,
-          'bg-info/45',
+          'bg-info/35',
           t(side === 'short' ? 'opportunities.waterfall.borosShortIm' : 'opportunities.waterfall.borosLongIm'),
           t(side === 'short' ? 'opportunities.waterfall.borosImTitleShort' : 'opportunities.waterfall.borosImTitleLong', {
             name: prettyVenue(leg.venue),
@@ -230,7 +237,7 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
     [
       'cap-perp-short',
       cap.perpShortImUsd,
-      'bg-ink-300/30',
+      'bg-info/35',
       t('opportunities.waterfall.perpShortIm', { lev: lev(cap.shortLeverageMax) }),
       t('opportunities.waterfall.perpImTitleShort', {
         venue: prettyVenue(pair.shortLeg.venue),
@@ -241,7 +248,7 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
     [
       'cap-perp-long',
       cap.perpLongImUsd,
-      'bg-ink-300/30',
+      'bg-info/35',
       t('opportunities.waterfall.perpLongIm', { lev: lev(cap.longLeverageMax) }),
       t('opportunities.waterfall.perpImTitleLong', {
         venue: prettyVenue(pair.longLeg.venue),
@@ -265,7 +272,7 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
     dir: 'up',
     from: 0,
     to: total,
-    className: 'bg-info',
+    className: 'bg-info/85',
     title: t(pair.borosLegs.length === 1 ? 'opportunities.waterfall.capitalTitleThree' : 'opportunities.waterfall.capitalTitleFour', {
       usd: fmtUsd(total),
     }),
@@ -278,21 +285,40 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
   return steps;
 }
 
-/** Spells out the profit chart's amber convention: solid = cost already locked
+/** Spells out the profit chart's cost convention: solid = cost already locked
  * in, dashed = cost still to be incurred (pattern, not colour alone). */
 function ProfitLegend() {
   const { t } = useTranslation();
   return (
-    <>
-      <span aria-hidden className="flex cursor-help items-center gap-1.5 text-[9.5px] text-ink-400" title={t('opportunities.waterfall.lockedInTitle')}>
-        <span className="h-2 w-2.5 shrink-0 rounded-sm bg-amber-500/85" />
+    <span aria-hidden className="flex items-center gap-x-2.5 text-[10px] text-ink-500">
+      <span className="flex cursor-help items-center gap-1" title={t('opportunities.waterfall.lockedInTitle')}>
+        <span className={`inline-block size-2 ${PAID}`} />
         {t('opportunities.waterfall.lockedIn')}
       </span>
-      <span aria-hidden className="flex cursor-help items-center gap-1.5 text-[9.5px] text-ink-400" title={t('opportunities.waterfall.futureTitle')}>
-        <span className="box-border h-2 w-2.5 shrink-0 rounded-sm border border-dashed border-amber-500/70 bg-amber-500/10" />
+      <span className="flex cursor-help items-center gap-1" title={t('opportunities.waterfall.futureTitle')}>
+        <span className={`box-border inline-block size-2 ${FUTURE}`} />
         {t('opportunities.waterfall.future')}
       </span>
-    </>
+    </span>
+  );
+}
+
+/** One chart's pane: a quiet surface, its title in small caps, a legend on
+ * the title's line. The bars' own labels carry the totals. */
+function Pane({ title, tip, legend, children }: { title: string; tip?: string; legend?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-4 rounded-lg bg-wash/[0.04] px-4 pb-3 pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <span
+          className={`text-[10px] uppercase leading-3 tracking-[0.12em] text-ink-500 ${tip ? 'tip-label cursor-help' : ''}`}
+          title={tip}
+        >
+          {title}
+        </span>
+        {legend}
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -335,69 +361,44 @@ export function OpportunityWaterfall({
     .join('; ');
 
   return (
-    <div>
-      <div data-waterfall role="img" aria-label={t('opportunities.waterfall.aria', { label })} className="relative pt-3">
-        {/* Side by side the two plots split a phone's width into ~20px columns,
-            narrower than the value labels themselves, so adjacent labels
-            overlapped into a smear and spilled out of the card. */}
-        {/* Each plot sits in its own bordered pane with a titled header and a
-            summary row that names the number the bars build to — the mock's
-            shape. Auto-fit rather than a plain row: on a phone the two plots
-            would split into ~20px columns, narrower than the value labels,
-            which smeared them into each other. */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(280px,1fr))]">
-          {showProfit && (
-            <div className="flex min-w-0 flex-col gap-3 rounded border border-wash/10 px-4 py-3.5">
-              <span className="text-[14px] font-semibold text-ink-50">{t('opportunities.waterfall.profitByMaturity')}</span>
-              <WaterfallPlot
-                steps={profitSteps!}
-                y={left.y}
-                span={left.span}
-                domainMin={left.domainMin}
-                caption={t('opportunities.waterfall.profitCaption')}
-                showCaption={false}
-                legend={<ProfitLegend />}
-              />
-              <span className="flex items-baseline justify-between gap-3 border-t border-ink-700 pt-[9px]">
-                <span className="text-[11.5px] text-ink-200">{t('opportunities.waterfall.estProfit')}</span>
-                <span
-                  className={`num whitespace-nowrap text-sm font-semibold ${
-                    (pair.estProfitUsd ?? 0) < 0 ? 'text-guava' : 'text-grass'
-                  }`}
-                >
-                  {fmtUsd(pair.estProfitUsd ?? 0, 0)}
-                </span>
-              </span>
-            </div>
-          )}
-          {showCapital && (
-            <div className="flex min-w-0 flex-col gap-3 rounded border border-wash/10 px-4 py-3.5">
-              <span className="tip-label self-start text-[14px] font-semibold text-ink-50" title={t('opportunities.waterfall.capitalModelledTitle')}>
-                {t('opportunities.waterfall.capitalModelled')}
-              </span>
-              <WaterfallPlot
-                steps={capitalSteps!}
-                y={right.y}
-                span={right.span}
-                domainMin={right.domainMin}
-                caption={t('opportunities.waterfall.capitalCaption')}
-                showCaption={false}
-              />
-              <span className="flex items-baseline justify-between gap-3 border-t border-ink-700 pt-[9px]">
-                <span className="text-[11.5px] text-ink-200">{t('opportunities.waterfall.totalCapital')}</span>
-                <span className="num whitespace-nowrap text-sm font-semibold text-ink-50">
-                  {fmtUsd(pair.capitalUsd ?? 0, 0)}
-                </span>
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* No prose under the charts. The mock carries none, and each line here
-          either repeated a number the panes already state or explained a
-          convention the axis labels carry. The maker-leg and rolling facts
-          survive as titles on the segments they qualify. */}
+    <div
+      data-waterfall
+      role="img"
+      aria-label={t('opportunities.waterfall.aria', { label })}
+      // Side by side from lg, the profit pane a little wider; stacked below
+      // that, where two plots would split into columns narrower than their
+      // value labels and smear them into each other.
+      className="grid grid-cols-1 gap-3 lg:grid-cols-[1.2fr_1fr]"
+    >
+      {showProfit && (
+        <Pane
+          title={t('opportunities.waterfall.profitByMaturity')}
+          legend={profitSteps!.some((s) => s.kind === 'cost-future') ? <ProfitLegend /> : undefined}
+        >
+          <WaterfallPlot
+            steps={profitSteps!}
+            y={left.y}
+            span={left.span}
+            domainMin={left.domainMin}
+            caption={t('opportunities.waterfall.profitCaption')}
+            showCaption={false}
+            roomy
+          />
+        </Pane>
+      )}
+      {showCapital && (
+        <Pane title={t('opportunities.waterfall.capitalModelled')} tip={t('opportunities.waterfall.capitalModelledTitle')}>
+          <WaterfallPlot
+            steps={capitalSteps!}
+            y={right.y}
+            span={right.span}
+            domainMin={right.domainMin}
+            caption={t('opportunities.waterfall.capitalCaption')}
+            showCaption={false}
+            roomy
+          />
+        </Pane>
+      )}
     </div>
   );
 }

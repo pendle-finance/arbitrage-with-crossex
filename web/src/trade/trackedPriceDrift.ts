@@ -2,7 +2,7 @@
  * Does a preview still describe the order, when the only thing that moved is
  * the maker price the ticket auto-tracks from the book?
  *
- * In Limit + hedge mode the maker price follows the touch that each preview
+ * In Maker + taker mode the maker price follows the touch that each preview
  * reports, so every preview can change the actions and key a new one. Treating
  * each tick as a new order left Execute disabled for as long as the book moved
  * (measured: 63% of 30 s on a live ETH pair). A tracked price is not the order's

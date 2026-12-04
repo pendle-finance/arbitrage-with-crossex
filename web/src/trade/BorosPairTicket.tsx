@@ -47,7 +47,7 @@ import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { legLetter, OpposingAcknowledgement, type SoloLeg } from './BorosPairBits';
 import { pairFundVerdict } from './pairFund';
-import { AffixedInput, AvailableMarginRows, CanFundCard, EstimateAge, LegHeader, ShareSlider, SlippageLine, SummaryCard } from './PairTicketBits';
+import { AffixedInput, BeforeConfirm, CanFundCard, EstimateAge, LegHeader, NoticeLine, ShareSlider, SlippageLine, SummaryRule } from './PairTicketBits';
 import { QueryError } from '../components/QueryError';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SpreadIcon } from '../components/AssetIcon';
@@ -59,13 +59,13 @@ import { fieldValue, fmtDateLocal, fmtDateShort, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { uuid } from '../lib/uuid';
 import { useActiveWallet } from '../panels/trackedAddress';
+import { RunDoneActions, RunDoneHead } from './RunPanel';
 import { BorosAgentSetup, BorosLogInButton } from './BorosAgentSetup';
 import { maxOpenSize } from './borosMaxSize';
 import { CoinCombobox, FieldLabel, PickChip } from './SymbolCombobox';
 import { SwapButton } from '../components/SwapButton';
 import {
   AvailableMarginLines,
-  borosMarginChanges,
   BlockerList,
   borosFundShort,
   blockerButtonReason,
@@ -77,13 +77,11 @@ import {
   marketName,
   MarginUsageRow,
   PairResultReport,
+  GuidedMarket,
   PositionArithmetic,
   SpreadReadout,
   SuggestedTopUpLines,
   TradeFeeRow,
-  aprCost,
-  TotalCostRow,
-  amountText,
 } from './BorosPairBits';
 import { localizeServerText } from '../i18n/serverMessages';
 
@@ -172,8 +170,15 @@ export function BorosPairTicket({
   hedge,
   mode: modeProp,
   onModeChange,
+  onExit,
+  onConfirmed,
 }: {
   active?: boolean;
+  /** Closes the host from the confirmation of a fully filled order. Without
+   * it (the wizard keeps its own receipt) the report stays under the form. */
+  onExit?: () => void;
+  /** Whether the ticket is showing that confirmation. */
+  onConfirmed?: (shown: boolean) => void;
   mode?: 'pair' | 'single';
   onModeChange?: (mode: 'pair' | 'single') => void;
   /**
@@ -865,10 +870,6 @@ export function BorosPairTicket({
     // slippage, not a negative one.
     return lone.estSlippageApr == null ? null : Math.max(0, lone.estSlippageApr);
   })();
-  const slipEst =
-    simulation && estSlippageApr !== null
-      ? aprCost(simulation, [{ apr: estSlippageApr, size: loneLeg === null ? simulation.hedgedSize : Math.abs(simulation.legs[loneLeg]?.sizing.deltaSize ?? 0) }])
-      : null;
   const gate = sim.data?.gate ?? null;
   const liqWarn = liqWarnOf(gate?.funding);
   const fundingName = (marketId: number | null): string =>
@@ -1021,6 +1022,69 @@ export function BorosPairTicket({
     );
   };
 
+  const warningLines = [...overlapWarnings, ...(gate?.warnings ?? []).map(localizeServerText)];
+  const fundCard = (embedded: boolean) => (
+    <CanFundCard
+      embedded={embedded}
+      ok={canFundOk}
+      short={simulation && gate?.funding ? borosFundShort(simulation, gate.funding, fundingName) : null}
+    >
+      {simulation && <MarginUsageRow sim={simulation} singleLeg={activeLeg} />}
+      <AvailableMarginLines
+        sim={simulation}
+        funding={gate?.funding}
+        nameOf={fundingName}
+        fallback={freeCollateral}
+        unit={simulation?.collateral || rowA?.collateral || ''}
+      />
+    </CanFundCard>
+  );
+  const slippageLine = () => (
+        <SlippageLine
+          unit="apr"
+          est={estSlippageApr}
+          max={loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB}
+          title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
+          open={slipOpen}
+          onToggle={() => setSlipOpen((v) => !v)}
+          value={slipStrShared}
+          onChange={setSharedSlip}
+          invalid={slipInvalid}
+          inputInvalid={false}
+          invalidText={t('pairTicket.boros.slipInvalid', { max: MAX_SLIP_PCT })}
+          inputAriaLabel={t('pairTicket.boros.slipAria')}
+          hint={t('trade.close.bandHint')}
+        >
+          {!guided && mode === 'pair' && onlyLeg === null && !isSpread && (
+            <>
+              <button
+                type="button"
+                className="self-start text-[10.5px] text-ink-400 underline decoration-dotted hover:text-ink-200"
+                onClick={() => {
+                  setPerLeg((v) => !v);
+                  setSlipA(slipStrShared);
+                  setSlipB(slipStrShared);
+                }}
+              >
+                {perLeg ? t('pairTicket.boros.oneValue') : t('pairTicket.boros.eachLeg')}
+              </button>
+              {perLeg && (
+                <div className="grid grid-cols-2 gap-2">
+                  <SlipInput id="boros-slip-a" label={t('pairTicket.boros.legPct', { letter: 'A' })} value={slipStrA} onChange={setSlipA} />
+                  <SlipInput id="boros-slip-b" label={t('pairTicket.boros.legPct', { letter: 'B' })} value={slipStrB} onChange={setSlipB} />
+                </div>
+              )}
+            </>
+          )}
+        </SlippageLine>
+  );
+
+  const confirmed = onExit !== undefined && report !== null && !report.partial;
+  useEffect(() => {
+    onConfirmed?.(confirmed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmed]);
+
   if (!address) {
     return (
       <div className="flex flex-col gap-3">
@@ -1029,11 +1093,36 @@ export function BorosPairTicket({
     );
   }
 
+  // Filled in full: the ticket becomes the confirmation, as a perp order's run
+  // does. A short or refused fill keeps the form, for Complete and Retry.
+  if (confirmed && report) {
+    return (
+      <div className="flex flex-col gap-4">
+        <RunDoneHead />
+        {reportReplayed && (
+          <p className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+            {t('pairTicket.boros.replayed')}
+          </p>
+        )}
+        {/* Complete and Retry only show on a short fill, which never lands here. */}
+        <PairResultReport
+          result={report}
+          collateral={simulation?.collateral ?? ''}
+          legName={legName}
+          fee={simulation?.costToCrossSize ?? null}
+          onComplete={() => undefined}
+          onRetry={() => undefined}
+        />
+        <RunDoneActions onExit={onExit} />
+      </div>
+    );
+  }
+
   return (
     <div
       className={
         twoColumn
-          ? 'grid grid-cols-1 items-start gap-x-5 gap-y-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] [&>*]:min-w-0'
+          ? 'grid grid-cols-1 items-start gap-x-10 gap-y-4 lg:grid-cols-[minmax(0,1fr)_460px] [&>*]:min-w-0'
           : 'flex flex-col gap-3'
       }
     >
@@ -1041,7 +1130,7 @@ export function BorosPairTicket({
           terminal cannot send only after pricing a pair wastes the quote. */}
       <BorosAgentSetup className={twoColumn ? 'lg:col-span-2' : undefined} />
 
-      <div className={twoColumn ? 'flex flex-col gap-3' : 'contents'}>
+      <div className={twoColumn ? 'flex flex-col gap-4' : 'contents'}>
       {onlyLeg !== null && (
         // The ticket looks like a two-leg pair but will send ONE order; saying
         // so is the difference between completing a hedge and opening a new
@@ -1090,9 +1179,25 @@ export function BorosPairTicket({
           then a maturity they share (below the legs). The wizard fixes both
           markets, so it has nothing to choose. */}
       {!guided && <CoinCombobox value={coin} coins={coins} onSelect={pickCoin} />}
-      {isSpread && !behind ? (
+      {/* The wizard trades exactly one market when a spread covers the pair:
+          that one row, with its side and position, and nothing else. */}
+      {isSpread && (!behind || guided) ? (
         <div className="flex min-w-0 flex-col gap-1.5">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+            {guided ? (
+              <GuidedMarket
+                stack
+                row={rowA}
+                side={dirA}
+                sim={simulation ?? null}
+                nowSec={Math.floor(now / 1000)}
+                badge={rowA?.closeOnly && (
+              <Chip tone="amber" sm className="w-fit" title={t('pairTicket.boros.closeOnlyHint')}>
+                {rowA.paused ? t('pairTicket.boros.paused') : t('pairTicket.boros.closeOnly')}
+              </Chip>
+            )}
+              />
+            ) : (
             <div className="relative min-w-0">
               <MarketCard label={t('common.market')} row={rowA} side={dirA} locked>
                 {null}
@@ -1108,15 +1213,42 @@ export function BorosPairTicket({
                 </Chip>
               )}
             </div>
+            )}
             {!guided && (
               <SwapButton label={t('pairTicket.boros.swapSides')} title={t('pairTicket.boros.swapSidesHint')} onClick={swapSpread} className="mb-[2px]" />
             )}
           </div>
         </div>
       ) : mode === 'pair' ? (
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2">
+        // The wizard stacks its two fixed markets, one tile each; the free
+        // ticket keeps them side by side with the swap between.
+        <div className={guided ? 'flex flex-col gap-2' : 'grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2'}>
+          {guided ? (
+            <GuidedMarket
+              row={slotA}
+              side={slotDirA}
+              sim={simulation ?? null}
+              nowSec={Math.floor(now / 1000)}
+              badge={slotA?.closeOnly && (
+              <Chip tone="amber" sm className="w-fit" title={t('pairTicket.boros.closeOnlyHint')}>
+                {slotA.paused ? t('pairTicket.boros.paused') : t('pairTicket.boros.closeOnly')}
+              </Chip>
+            )}
+            >
+              <MarketSelect
+                id="boros-leg-a"
+                label=""
+                ariaLabel={t('pairTicket.borosBits.legLetter', { letter: 'A' })}
+                value={slotA?.marketId ?? null}
+                markets={legOptions(slotA, slotB)}
+                reasonFor={() => null}
+                onPick={pickLeg('A')}
+                disabled={context.isPending}
+              />
+            </GuidedMarket>
+          ) : (
           <div className="relative min-w-0">
-            <MarketCard label={t(guided ? 'pairTicket.boros.borosMarketLetter' : 'pairTicket.boros.marketLetter', { letter: 'A' })} row={slotA} side={slotDirA} locked={guided}>
+            <MarketCard label={t('pairTicket.boros.marketLetter', { letter: 'A' })} row={slotA} side={slotDirA}>
               <MarketSelect
                 id="boros-leg-a"
                 label=""
@@ -1139,12 +1271,11 @@ export function BorosPairTicket({
               </Chip>
             )}
           </div>
+          )}
           {/* Which leg is which is chosen by which market goes in which
               slot — the swap moves the markets, and each slot's side stays
               put. The wizard fixes both, so it has nothing to swap. */}
-          {guided ? (
-            <span aria-hidden className="w-2" />
-          ) : (
+          {guided ? null : (
           <SwapButton
             label={t('pairTicket.boros.swapMarkets')}
             title={t('pairTicket.boros.swapMarketsHint')}
@@ -1156,8 +1287,32 @@ export function BorosPairTicket({
             }}
           />
           )}
+          {guided ? (
+            <GuidedMarket
+              row={slotB}
+              side={slotDirA === 'short' ? 'long' : 'short'}
+              sim={simulation ?? null}
+              nowSec={Math.floor(now / 1000)}
+              badge={slotB?.closeOnly && (
+              <Chip tone="amber" sm className="w-fit" title={t('pairTicket.boros.closeOnlyHint')}>
+                {slotB.paused ? t('pairTicket.boros.paused') : t('pairTicket.boros.closeOnly')}
+              </Chip>
+            )}
+            >
+              <MarketSelect
+                id="boros-leg-b"
+                label=""
+                ariaLabel={t('pairTicket.borosBits.legLetter', { letter: 'B' })}
+                value={slotB?.marketId ?? null}
+                markets={legOptions(slotB, slotA)}
+                reasonFor={() => null}
+                onPick={pickLeg('B')}
+                disabled={context.isPending}
+              />
+            </GuidedMarket>
+          ) : (
           <div className="relative min-w-0">
-            <MarketCard label={t(guided ? 'pairTicket.boros.borosMarketLetter' : 'pairTicket.boros.marketLetter', { letter: 'B' })} row={slotB} side={slotDirA === 'short' ? 'long' : 'short'} locked={guided}>
+            <MarketCard label={t('pairTicket.boros.marketLetter', { letter: 'B' })} row={slotB} side={slotDirA === 'short' ? 'long' : 'short'}>
               <MarketSelect
                 id="boros-leg-b"
                 label=""
@@ -1180,6 +1335,7 @@ export function BorosPairTicket({
               </Chip>
             )}
           </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -1225,7 +1381,7 @@ export function BorosPairTicket({
       )}
       {/* The pickers show the pair; this names the one market the order goes
           to when a spread covers it. Stated, not chosen. */}
-      {isSpread && behind && rowA?.spreadVenues && (
+      {isSpread && behind && !guided && rowA?.spreadVenues && (
         <div className="flex flex-col gap-2">
           <FieldLabel>{t('pairTicket.boros.tradeOn')}</FieldLabel>
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-ink-50">
@@ -1271,13 +1427,22 @@ export function BorosPairTicket({
       )}
 
       <div className="flex flex-col gap-1.5">
+        {/* The wizard labels the field above it, as the Boros dialog's
+            fields are; the free ticket keeps the label inside. */}
+        {guided && (
+          <label htmlFor="boros-size" className="text-[12px] leading-[18px] text-ink-300">
+            {oneMarket ? t('common.size') : t('pairTicket.boros.sizePerMarket')}
+          </label>
+        )}
         <div className="relative">
+          {!guided && (
           <label
             htmlFor="boros-size"
             className="pointer-events-none absolute inset-y-0 left-3 z-10 flex items-center text-[12px] text-ink-300"
           >
             {oneMarket ? t('common.size') : t('pairTicket.boros.sizePerMarket')}
           </label>
+          )}
           <AffixedInput affix={rowA ? <span>{simulation?.collateral || rowA.collateral || ''}</span> : null}>
             <input
               id="boros-size"
@@ -1290,7 +1455,7 @@ export function BorosPairTicket({
                     ? t('common.size')
                     : t('pairTicket.boros.sizePerMarket')
               }
-              className={`input num pl-28 pr-12 text-right ${sizeErr ? '!border-rose-500/60' : ''}`}
+              className={`input num pr-12 ${guided ? '' : 'pl-28 text-right'} ${sizeErr ? '!border-rose-500/60' : ''}`}
               inputMode="decimal"
               placeholder="0"
               aria-invalid={sizeErr ? true : undefined}
@@ -1343,111 +1508,76 @@ export function BorosPairTicket({
       <div className={twoColumn ? 'flex flex-col gap-3' : 'contents'}>
       {sim.isError && <QueryError title={t('pairTicket.boros.priceFailed')} error={sim.error} onRetry={() => sim.refetch()} />}
       {simulation && (
-        <>
-        <SummaryCard
-          title={t('accounts.moveCash.cost')}
-          aside={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />}
-        >
-            <SlippageLine
-              unit="apr"
-              est={estSlippageApr}
-              max={loneLeg === 0 ? aprA : loneLeg === 1 ? aprB : aprA + aprB}
-              cost={amountText(simulation, slipEst)}
-              title={loneLeg === null ? t('pairTicket.boros.changeTolerancePair', { slip: slipStrShared }) : undefined}
-              open={slipOpen}
-              onToggle={() => setSlipOpen((v) => !v)}
-              value={slipStrShared}
-              onChange={setSharedSlip}
-              invalid={slipInvalid}
-              inputInvalid={false}
-              invalidText={t('pairTicket.boros.slipInvalid', { max: MAX_SLIP_PCT })}
-              inputAriaLabel={t('pairTicket.boros.slipAria')}
-              hint={t('trade.close.bandHint')}
-            >
-              {!guided && mode === 'pair' && onlyLeg === null && !isSpread && (
-                <>
-                  <button
-                    type="button"
-                    className="self-start text-[10.5px] text-ink-400 underline decoration-dotted hover:text-ink-200"
-                    onClick={() => {
-                      setPerLeg((v) => !v);
-                      setSlipA(slipStrShared);
-                      setSlipB(slipStrShared);
-                    }}
-                  >
-                    {perLeg ? t('pairTicket.boros.oneValue') : t('pairTicket.boros.eachLeg')}
-                  </button>
-                  {perLeg && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <SlipInput id="boros-slip-a" label={t('pairTicket.boros.legPct', { letter: 'A' })} value={slipStrA} onChange={setSlipA} />
-                      <SlipInput id="boros-slip-b" label={t('pairTicket.boros.legPct', { letter: 'B' })} value={slipStrB} onChange={setSlipB} />
-                    </div>
-                  )}
-                </>
-              )}
-            </SlippageLine>
-            <TradeFeeRow sim={simulation} singleLeg={activeLeg} />
-            {simulation && (
-              <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-                <TotalCostRow sim={simulation} slippage={slipEst} />
-              </div>
-            )}
-        </SummaryCard>
-        <SummaryCard title={t('accounts.moveCash.after')}>
-          <PositionArithmetic sim={simulation} singleLeg={activeLeg} spreadVenues={rowA?.spreadVenues} base={rowA?.base} inline />
-          <SpreadReadout sim={simulation} singleLeg={activeLeg} />
+        // The summary, the wizard's and the free ticket's alike: the spread
+        // as the headline, then the margin it takes, then what it costs,
+        // ruled apart.
+        <section aria-label={t('pairTicket.bits.summary')} className="card flex flex-col p-4">
+          <SpreadReadout
+            sim={simulation}
+            singleLeg={activeLeg}
+            hero={<EstimateAge dataUpdatedAt={sim.dataUpdatedAt} estimating={sim.isPlaceholderData} isError={sim.isError} />}
+          />
+          {/* The wizard's market tile carries the position; the free ticket
+              has no tile, so it says it here. */}
+          {!guided && (
+            <div className="mt-3">
+              <PositionArithmetic sim={simulation} singleLeg={activeLeg} spreadVenues={rowA?.spreadVenues} base={rowA?.base} inline />
+            </div>
+          )}
+          <SummaryRule />
+          {/* The margin part: where it liquidates, what it takes and
+              leaves (or how much is short), and the top-up that would move
+              the liquidation further out. Never empty: the liquidation and
+              margin rows are always there, the top-up only when suggested. */}
           <div className="flex flex-col gap-1.5">
             <LiquidationLines sim={simulation} singleLeg={activeLeg} warn={liqWarn} />
+            {intent !== 'close' && fundCard(true)}
             {intent !== 'close' && gate?.funding && (
-              <>
-                {canFundOk === true && <AvailableMarginRows rows={borosMarginChanges(simulation, gate.funding, fundingName)} />}
-                <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />
-              </>
+              <SuggestedTopUpLines sim={simulation} funding={gate.funding} nameOf={fundingName} />
             )}
           </div>
-          {simulation.reasons.length ? (
-            <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
-              {simulation.reasons.map((r) => (
-                <li key={r}>· {localizeServerText(r)}</li>
-              ))}
-            </ul>
-          ) : null}
-        </SummaryCard>
-        </>
+          <SummaryRule />
+          <div className="flex flex-col gap-1.5">
+            {slippageLine()}
+            <TradeFeeRow sim={simulation} singleLeg={activeLeg} />
+          </div>
+        </section>
       )}
-      {intent !== 'close' && (simulation || freeCollateral !== null) && (
-        <CanFundCard ok={canFundOk} short={simulation && gate?.funding ? borosFundShort(simulation, gate.funding, fundingName) : null}>
-          {simulation && <MarginUsageRow sim={simulation} singleLeg={activeLeg} />}
-          <AvailableMarginLines
-            sim={simulation}
-            funding={gate?.funding}
-            nameOf={fundingName}
-            fallback={freeCollateral}
-            unit={simulation?.collateral || rowA?.collateral || ''}
-          />
-        </CanFundCard>
-      )}
-      {/* --- §4 acknowledgement ------------------------------------------- */}
-      {gate?.requiresAcknowledgement && simulation && (
-        <OpposingAcknowledgement sim={simulation} checked={acknowledged} onChange={setAcknowledged} nameOf={legName} />
-      )}
-
-      {/* --- §7 warnings + blockers --------------------------------------- */}
-      {[...overlapWarnings, ...(gate?.warnings ?? []).map(localizeServerText)].map((w) => (
-        <p
-          key={w}
-          className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200"
-        >
-          {w}
-        </p>
-      ))}
-      {/* Fill-or-kill: a size the book or the bound cannot fill whole is
-          blocked, with the largest that fills one click away. */}
-      <BlockerList
-        blockers={blockers}
-        onUseSize={(size) => setSizeStr(fieldValue(size))}
-        unit={simulation?.collateral || rowA?.collateral || ''}
-      />
+      {/* The summary carries it once quoted; before that it is a card of its
+          own, on what the account holds. */}
+      {intent !== 'close' && !simulation && freeCollateral !== null && fundCard(false)}
+      {/* Gone once orders are sent: it is about this quote. */}
+      {!report &&
+        (blockers.length > 0 ||
+          warningLines.length > 0 ||
+          (gate?.requiresAcknowledgement && simulation) ||
+          (simulation?.reasons.length ?? 0) > 0) && (
+          <BeforeConfirm blocked={blockers.length > 0}>
+            {/* Fill-or-kill: a size the book or the bound cannot fill whole
+                is blocked, with the largest that fills one click away. */}
+            <BlockerList
+              plain
+              blockers={blockers}
+              onUseSize={(size) => setSizeStr(fieldValue(size))}
+              unit={simulation?.collateral || rowA?.collateral || ''}
+            />
+            {warningLines.map((w) => (
+              <NoticeLine key={w} tone="warn">
+                {w}
+              </NoticeLine>
+            ))}
+            {simulation?.reasons.map((r) => (
+              <NoticeLine key={r} tone="info">
+                {localizeServerText(r)}
+              </NoticeLine>
+            ))}
+            {gate?.requiresAcknowledgement && simulation && (
+              <div className="border-t border-ink-700/60 pt-2.5">
+                <OpposingAcknowledgement plain sim={simulation} checked={acknowledged} onChange={setAcknowledged} nameOf={legName} />
+              </div>
+            )}
+          </BeforeConfirm>
+        )}
 
       {execute.isError && <QueryError title={t('pairTicket.boros.notSent')} error={execute.error} />}
 

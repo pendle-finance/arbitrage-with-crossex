@@ -384,6 +384,34 @@ describe('planRealize leg order', () => {
     expect(fullOf(twoLegs())).toMatchObject({ clearsBorrow: true, needsRealize: true, refused: null });
   });
 
+  it.each([
+    ['owner', ownerBook()],
+    ['two legs', twoLegs()],
+    ['bb43', bookBb43()],
+    ['c0df', bookC0df()],
+  ] as const)('the debt plan realizes in one cash wallet only, as one realize run does: %s', (_, book) => {
+    const plan = planFor(book.buckets, book.account, book.inputs, REPAY_GOAL);
+    expect(new Set((plan.realize?.legs ?? []).map((leg) => leg.pool)).size).toBeLessThanOrEqual(1);
+    const tab = tabOf(book);
+    if (plan.realize && tab?.clearDebt) expect(tab.clearDebt.legs.map((leg) => leg.symbol)).toEqual(plan.realize.legs.map((leg) => leg.symbol));
+  });
+
+  it.each([
+    ['owner', ownerBook()],
+    ['two legs', twoLegs()],
+  ] as const)('the debt plan the transfer after a Realize reads plans the route alone, on the cash there is now: %s', (_, book) => {
+    const plan = planFor(book.buckets, book.account, book.inputs, REPAY_GOAL);
+    expect(plan.realize ?? null).toBeNull();
+    expect(plan.balanced).toBe(false);
+  });
+
+  it('prices the realize with each route on its own', () => {
+    const full = fullOf(twoLegs())!;
+    expect(full.routes.convert).toBeDefined();
+    for (const each of Object.values(full.routes)) expect(each!.costUsd).toBeGreaterThanOrEqual(full.realizeCostUsd);
+    expect(Object.values(full.routes).some((each) => each!.costUsd === full.costUsd && each!.clearsBorrow === full.clearsBorrow)).toBe(true);
+  });
+
   it('switches leg when the first cannot fund its convert', () => {
     const realize = clearDebtOf(bookBb43());
     expect(realize.legs[0].base).toBe('BTC');
@@ -821,6 +849,21 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     if (!tab?.clearDebt || !full) throw new Error('no plan');
     expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: true, market: true });
     expect(full.realizeCostUsd).toBeLessThan(realizeTabEstimateOf(tab, 'clearDebt', tab.clearDebt, 'maker').totalUsd / 10);
+  });
+
+  it.each([
+    ['one order on the owner book', ownerBook(), null],
+    ['3 slices at $6M', realizeBookOf(6_000_000, 45_000), 3],
+  ] as const)('the debt plan prices the realize form\'s own default run: %s', (_, book, slices) => {
+    const tab = tabOf(book);
+    if (!tab?.clearDebt) throw new Error('no plan');
+    expect(tab.clearDebtSlices).toBe(slices);
+    expect(tab.twapDefault.clearDebt.on).toBe(slices !== null);
+    if (slices !== null) expect(slicesOf(tab.twapDefault.clearDebt.maker)).toBe(slices);
+    const full = fullPlanOf(book.buckets, book.account, book.inputs, undefined, tab.clearDebtSlices)!;
+    if (slices === null) expect(full.realizeCostUsd).toBeCloseTo(realizeTabEstimateOf(tab, 'clearDebt', tab.clearDebt, 'maker').totalUsd, 2);
+    expect(full.clearsBorrow).toBe(true);
+    expect(full.routes[full.route]).toEqual({ costUsd: full.costUsd, clearsBorrow: full.clearsBorrow });
   });
 
   it('a shorter slice interval costs less time, so Market slices at least as finely as Limit', () => {

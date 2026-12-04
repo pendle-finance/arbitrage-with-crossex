@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import type {
   ActionInput,
   TwapDefault,
+  TwapRunView,
   DeleverEstimate,
   DeleverPlan,
   FullPlan,
@@ -284,6 +285,7 @@ export function baseHandlers() {
     ),
     http.get('/api/deals', () => HttpResponse.json(env([]))),
     rebalanceHandler(),
+    ...twapHandler(),
     transferHandler(),
     http.get('/api/alerts', () => HttpResponse.json(env([]))),
     http.get('/api/telegram', () => HttpResponse.json(env(telegramInfo()))),
@@ -705,6 +707,20 @@ export function opportunitiesHandler(
         )
       : HttpResponse.json(env(data));
   });
+}
+
+/** GET /api/twap and /api/twap/:id over these TWAPs (none by default). */
+export function twapHandler(jobs: TwapRunView[] | (() => TwapRunView[]) = []) {
+  const list = (): TwapRunView[] => (typeof jobs === 'function' ? jobs() : jobs);
+  return [
+    http.get('/api/twap', () => HttpResponse.json(env({ jobs: list() }))),
+    http.get('/api/twap/:id', ({ params }) => {
+      const job = list().find((row) => row.id === params.id);
+      return job
+        ? HttpResponse.json(env(job))
+        : HttpResponse.json({ ok: false, error: { category: 'validation', message: `unknown TWAP ${String(params.id)}` } }, { status: 400 });
+    }),
+  ];
 }
 
 /** GET /api/rebalance with nothing to move; pass `buckets` for a borrow. */
@@ -2477,6 +2493,8 @@ function acctFull(b: BorrowBook, refused: RealizeRefusal | null): FullPlan {
     costUsd, days: cleared ? Math.ceil(costUsd / perDayOf(b)) : null, clearsBorrow: cleared,
     needsRealize: b.borrow > b.cash && b.realized > 0, moveCostUsd, realizeCostUsd,
     interestPerMonthUsd: r2(perDayOf(b) * 30), refused,
+    // The fixture plans hold the convert route only.
+    routes: { convert: { costUsd, clearsBorrow: cleared } },
   };
 }
 
@@ -2566,7 +2584,7 @@ function acctJob(
         { symbol: GATE_ETH, exchange: 'GATE', side: 'LONG', qty: leg.positionQty },
       ],
     },
-    kind: 'realize', exec: 'maker', slice: null, notHedgedQty: 0, followMisses: 0, follow: null, borosGapYu: 0, borosLeftYu: 0,
+    kind: 'realize', exec: 'maker', slice: null, notHedgedQty: 0, follow: null, borosGapYu: 0, borosLeftYu: 0,
     feeSoFarUsd: 0, estimate: plan.estimates!.maker, pauseRequested: false, paused: false, delever: null, imUsedNow: null,
     imUsedEnd: null, imUsedStart: null, totalCostUsd: null, haltKind: null, ...over,
   };
@@ -2580,20 +2598,19 @@ function acctJobs(b: BorrowBook, sliceUsd: number) {
   const feeSoFarUsd = r2((leg.closeFeeUsd * 0.4 * filled) / leg.qty);
   const running = acctJob(b, ['running', 'pending'], filled, { slice, notHedgedQty: filled, feeSoFarUsd, totalCostUsd: feeSoFarUsd });
   const followed = acctJob(b, ['running', 'pending'], filled, {
-    slice, notHedgedQty: filled, feeSoFarUsd, totalCostUsd: feeSoFarUsd, followMisses: 3,
+    slice, notHedgedQty: filled, feeSoFarUsd, totalCostUsd: feeSoFarUsd,
     follow: { symbol: HL_ETH, exchange: 'HYPERLIQUID', side: 'SELL', qty: filled, reduceOnly: false },
   });
   return {
     running,
     pausing: { ...running, pauseRequested: true },
     paused: { ...running, status: 'halted', paused: true, notHedgedQty: 0 } satisfies RebalanceJob,
-    followMissed: followed,
     stoppedNotHedged: {
       ...followed, status: 'halted', haltKind: 'not-hedged',
       haltReason: `Gate CrossEx takes no new orders on this contract. Resume when it does, or close ${filled} ETH of the Gate long in Positions.`,
     } satisfies RebalanceJob,
     stoppedMargin: {
-      ...followed, status: 'halted', followMisses: 1, haltKind: 'margin',
+      ...followed, status: 'halted', haltKind: 'margin',
       haltReason: 'Not enough margin, and no cash left to convert. Move USDT into USDT · CrossEx, then Resume.',
     } satisfies RebalanceJob,
     done: acctJob(b, ['done', 'done'], leg.qty, {
@@ -2810,7 +2827,6 @@ function deleverJobs(size: number, sliceUsd: number, b: BorrowBook) {
     pausing: { ...running, pauseRequested: true } satisfies RebalanceJob,
     haltedGap,
     abandonedGap: { ...haltedGap, status: 'abandoned' } satisfies RebalanceJob,
-    followMissed: { ...running, followMisses: 3 } satisfies RebalanceJob,
     pausedGap: {
       ...running, slice: { index: doneSlices, count, sizeUsd: sliceUsd }, status: 'halted', paused: true, notHedgedQty: 0, follow: null,
       borosGapYu: r6(doneSlices * sliceQty),
@@ -3106,7 +3122,6 @@ export const rebalanceViews = {
   ownerRealizeRunning: withJob(acctView(OWNER_ACCOUNT), OWNER_JOBS.running),
   realizePausing: withJob(acctView(OWNER_ACCOUNT), OWNER_JOBS.pausing),
   realizePaused: withJob(acctView(OWNER_ACCOUNT), OWNER_JOBS.paused),
-  realizeFollowMissed: withJob(acctView(OWNER_ACCOUNT), OWNER_JOBS.followMissed),
   realizeStoppedNotHedged: withJob(acctView(OWNER_ACCOUNT), OWNER_JOBS.stoppedNotHedged),
   realizeStoppedMargin: withJob(acctView(OWNER_ACCOUNT), OWNER_JOBS.stoppedMargin),
   ownerRealizeDone: {
@@ -3138,11 +3153,9 @@ export const extraRebalanceViews = {
   deleverAbandonedGap: withJob(acctView(OWNER_ACCOUNT), DELEVER_JOBS.abandonedGap),
   deleverPartAddBack: withJob(acctView(OWNER_ACCOUNT), DELEVER_JOBS.partAddBack),
   deleverAbandonedAddBack: withJob(acctView(OWNER_ACCOUNT), DELEVER_JOBS.abandonedAddBack),
-  deleverFollowMissed: withJob(acctView(OWNER_ACCOUNT), DELEVER_JOBS.followMissed),
   deleverDoneNoBorrow: withJob(
     { ...acctView(OWNER_ACCOUNT), buckets: acctBuckets(borrowBook(0, 55.98, 9400, 0.0596)) }, DELEVER_JOBS.done,
   ),
-  realizeFollowMissed2: withJob(acctView(OWNER_ACCOUNT), { ...OWNER_JOBS.followMissed, followMisses: 2 }),
   ownerAccountLong: ownerAccountLongView,
   refusedNoFeeRate: acctView(OWNER_ACCOUNT, { reason: 'no-fee-rate', bp: null }),
   refusedOverCap: acctView(WHALE_ACCOUNT, { reason: 'over-cap', bp: null, capUsd: 5_000_000 }, WHALE_SLICE_USD),
@@ -3227,7 +3240,7 @@ interface TwapRunState {
   total?: number;
   avg?: number;
   never?: boolean;
-  over?: Partial<RebalanceJob>;
+  over?: Partial<TwapRunView>;
 }
 
 interface TwapDealState {
@@ -3299,7 +3312,7 @@ function twapOrdersOf(run: TwapRunFixture, s: TwapRunState, startedAt: number): 
   return rows.reverse();
 }
 
-function twapJobOf(run: TwapRunFixture, s: TwapRunState): RebalanceJob {
+function twapJobOf(run: TwapRunFixture, s: TwapRunState): TwapRunView {
   const [a, b] = run.legs;
   const intervalMs = run.intervalSec * 1000;
   const startedAt = REBALANCE_NOW - TWAP_SLICE_AGO_MS - (s.slice - 1) * intervalMs;
@@ -3315,8 +3328,7 @@ function twapJobOf(run: TwapRunFixture, s: TwapRunState): RebalanceJob {
   const [longAvg, shortAvg] = a.side === 'LONG' ? [makerAvg, b.avg] : [b.avg, makerAvg];
   const edge = (shortAvg - longAvg) * (run.reduceOnly ? -1 : 1);
   return {
-    id: run.id, goal: 'even', route: 'mix', amount: total, costUsd: null, target: null, status: 'running', stepIndex: 0, steps: [],
-    fundsAt: 'CROSSEX', haltReason: null, createdAt: startedAt, updatedAt: REBALANCE_NOW, inTransit: null, kind: 'twap',
+    id: run.id, status: 'running', haltReason: null, createdAt: startedAt, updatedAt: REBALANCE_NOW, kind: 'twap',
     haltKind: null, pauseRequested: false, paused: false,
     twap: {
       slice: s.slice, of: run.slices, nextAt: s.live ? REBALANCE_NOW - TWAP_SLICE_AGO_MS + intervalMs : null,
@@ -3392,7 +3404,7 @@ const twapChildOf = (run: TwapRunFixture, s: TwapRunState): DealView | null =>
       })
     : null;
 
-function twapDeleverOf(f: TwapDeleverFixture, view: RebalanceView, refused: boolean): { rebalance: RebalanceView; child: DealView | null } {
+function twapDeleverOf(f: TwapDeleverFixture, view: RebalanceView, refused: boolean): TwapFixtureWorld {
   const qty = f.run.sliceQty;
   const state: TwapRunState = refused
     ? { slice: TWAP_DELEVER_SLICE, maker: qty, hedge: qty, live: false }
@@ -3410,7 +3422,7 @@ function twapDeleverOf(f: TwapDeleverFixture, view: RebalanceView, refused: bool
       nowYu: r2(f.borosBefore - closedYu),
     },
   };
-  return { rebalance: withJob(view, job), child: twapChildOf(f.run, state) };
+  return { rebalance: withJob(view, job), twap: null, child: twapChildOf(f.run, state) };
 }
 
 const twapCloseOf = (run: TwapRunFixture): TwapRunFixture => ({ ...run, reduceOnly: true, best: r2(run.rest - 0.35) });
@@ -3421,17 +3433,27 @@ const twapShortOf = (run: TwapRunFixture): TwapRunFixture => ({
 
 const twapHyperliquidMakerOf = (run: TwapRunFixture): TwapRunFixture => ({ ...run, legs: twapEthLegs('LONG', run.rest, run.legs[1].avg, true) });
 
-const twapWithTwap = (job: RebalanceJob, over: Partial<NonNullable<RebalanceJob['twap']>>): RebalanceJob => ({
+const twapWithTwap = (job: TwapRunView, over: Partial<NonNullable<TwapRunView['twap']>>): TwapRunView => ({
   ...job, twap: job.twap ? { ...job.twap, ...over } : job.twap,
 });
 
-function twapFixturesOf(book: TwapFixtureBook): Record<TwapFixtureState, { rebalance: RebalanceView; child: DealView | null }> {
+/** A fixture world: the rebalance view, the TWAP list's one run (a TWAP
+ * lives in /api/twap, not in the rebalance view), and the live child. */
+export interface TwapFixtureWorld {
+  rebalance: RebalanceView;
+  twap: TwapRunView | null;
+  child: DealView | null;
+}
+
+function twapFixturesOf(book: TwapFixtureBook): Record<TwapFixtureState, TwapFixtureWorld> {
   const { run, part, view, scale } = book;
-  const atRun = (r: TwapRunFixture, s: TwapRunState) => ({ rebalance: withJob(view, twapJobOf(r, s)), child: twapChildOf(r, s) });
+  const idle: RebalanceView = { ...view, job: null };
+  const twapWorld = (twap: TwapRunView, child: DealView | null): TwapFixtureWorld => ({ rebalance: idle, twap, child });
+  const atRun = (r: TwapRunFixture, s: TwapRunState) => twapWorld(twapJobOf(r, s), twapChildOf(r, s));
   const at = (s: TwapRunState) => atRun(run, s);
   const closeRun = twapCloseOf(run);
   const closeRunning: TwapRunState = { slice: 3, maker: part[0], hedge: part[1], live: true };
-  const closeHalt = (haltKind: NonNullable<RebalanceJob['haltKind']>, haltReason: string, s: TwapRunState) =>
+  const closeHalt = (haltKind: NonNullable<TwapRunView['haltKind']>, haltReason: string, s: TwapRunState) =>
     atRun(closeRun, { ...s, live: false, over: { status: 'halted', haltKind, haltReason } });
   const repegRun = twapHyperliquidMakerOf(run);
   const repegJob = twapJobOf(repegRun, closeRunning);
@@ -3443,16 +3465,16 @@ function twapFixturesOf(book: TwapFixtureBook): Record<TwapFixtureState, { rebal
   const running: TwapRunState = { slice: 3, maker: part[0], hedge: part[1], live: true };
   const held = book.pausedPart ?? part[0];
   const paused: TwapRunState = { slice: 3, maker: held, hedge: held, live: false, avg: book.pausedAvg, over: { status: 'halted', paused: true } };
-  const halt = (over: Partial<RebalanceJob>) => at({ ...paused, over: { status: 'halted', ...over } });
+  const halt = (over: Partial<TwapRunView>) => at({ ...paused, over: { status: 'halted', ...over } });
   const pausingJob = twapJobOf(run, running);
   const pausingChild = twapChildOf(run, running);
   const firstSlices = run.slices - 1;
   return {
     running: at(running),
-    pausing: {
-      rebalance: withJob(view, { ...pausingJob, pauseRequested: true, child: pausingJob.child ? { ...pausingJob.child, mode: 'STOPPING' } : null }),
-      child: pausingChild ? { ...pausingChild, pair: { ...pausingChild.pair, mode: 'STOPPING' } } : null,
-    },
+    pausing: twapWorld(
+      { ...pausingJob, pauseRequested: true, child: pausingJob.child ? { ...pausingJob.child, mode: 'STOPPING' } : null },
+      pausingChild ? { ...pausingChild, pair: { ...pausingChild.pair, mode: 'STOPPING' } } : null,
+    ),
     paused: at(paused),
     restart: halt({ haltKind: 'restart', haltReason: 'The app restarted during the run. Nothing failed. Press Resume.', updatedAt: REBALANCE_NOW - 420_000 }),
     sleep: halt({
@@ -3497,17 +3519,17 @@ function twapFixturesOf(book: TwapFixtureBook): Record<TwapFixtureState, { rebal
       'capped-rest', `${cappedLeft} ETH not closed`,
       { slice: run.slices, maker: r6(run.lastQty - cappedLeft), hedge: r6(run.lastQty - cappedLeft), live: false },
     ),
-    repegRefused: {
-      rebalance: withJob(view, {
+    repegRefused: twapWorld(
+      {
         ...repegJob,
         child: repegJob.child ? { ...repegJob.child, repegRefused: { kind: 'order-allowance', at: REBALANCE_NOW - 20_000 } } : null,
-      }),
-      child: repegChild,
-    },
-    neverBehind: {
-      rebalance: withJob(view, twapWithTwap(neverJob, { behindQty: String(r2(21.4 * scale)), carryQty: String(r2(21.4 * scale)) })),
-      child: twapChildOf(run, { slice: 5, maker: book.neverPart, hedge: book.neverPart, live: true, never: true }),
-    },
+      },
+      repegChild,
+    ),
+    neverBehind: twapWorld(
+      twapWithTwap(neverJob, { behindQty: String(r2(21.4 * scale)), carryQty: String(r2(21.4 * scale)) }),
+      twapChildOf(run, { slice: 5, maker: book.neverPart, hedge: book.neverPart, live: true, never: true }),
+    ),
     doneGap: at({ slice: run.slices, maker: run.lastQty, hedge: r6(run.lastQty - 0.04), live: false, over: { status: 'done' } }),
     stoppedGap: at({ slice: 3, maker: part[0], hedge: r6(part[0] - 0.04), live: false, over: { status: 'abandoned' } }),
     runningFeeEst: at({
@@ -3517,13 +3539,13 @@ function twapFixturesOf(book: TwapFixtureBook): Record<TwapFixtureState, { rebal
       haltKind: 'sleep', haltReason: 'This Mac slept during the TWAP. Nothing was sent while it slept. Press Resume.',
       sleptFrom: REBALANCE_NOW - 2 * 86_400_000 - 300_000, sleptTo: REBALANCE_NOW - TWAP_SLICE_AGO_MS,
     }),
-    waitingChild: {
-      rebalance: withJob(view, {
+    waitingChild: twapWorld(
+      {
         ...twapWithTwap(waitJob, { nextAt: null }),
         child: waitJob.child ? { ...waitJob.child, mode: 'CONVERTING' } : null,
-      }),
-      child: waitChild ? { ...waitChild, pair: { ...waitChild.pair, mode: 'CONVERTING' } } : null,
-    },
+      },
+      waitChild ? { ...waitChild, pair: { ...waitChild.pair, mode: 'CONVERTING' } } : null,
+    ),
   };
 }
 
@@ -4730,3 +4752,32 @@ export function makeSpreadWhaleBook(): AssetViewResponse {
   return spreadBook(spreadBookPerps(SPREAD_WHALE_QTY), [spreadBookLeg('SHORT', SPREAD_WHALE_QTY)], 999_999.995);
 }
 
+
+/**
+ * A Realize (Clear debt, realize first) that is done and has handed on to its
+ * transfer: `planning` has no route steps yet; `started` runs a two-round Spot
+ * loop, on round 1. `status` is the job's own state.
+ */
+export function realizeThenTransferView(state: 'planning' | 'started', status: 'running' | 'halted' | 'paused' = 'running'): RebalanceView {
+  const view = rebalanceViews.ownerRealizeDone;
+  const job = view.job!;
+  const realized = job.steps.map((step) => ({ ...step, phase: 'realize' as const }));
+  const route = (round: number): RebalanceStep[] =>
+    ['Buy USDC', 'To Hyperliquid'].map((name) => jobStep({ name, round, planned: 250, phase: 'route' }));
+  const steps = state === 'started' ? [...realized, ...route(1), ...route(2)] : realized;
+  return {
+    ...view,
+    job: {
+      ...job,
+      // A paused transfer step halts with no reason of its own.
+      status: status === 'paused' ? 'halted' : status,
+      paused: status === 'paused',
+      haltKind: status === 'halted' ? 'error' : null,
+      haltReason: status === 'halted' ? 'quote refused' : null,
+      steps: steps.map((step, i) => (i === realized.length ? { ...step, status: 'running', startedAt: REBALANCE_NOW - 5_000 } : step)),
+      stepIndex: state === 'started' ? realized.length : Math.max(0, realized.length - 1),
+      then: { goal: 'repay', route: 'loop', shownCostUsd: 1, state, costUsd: 1, amount: 500 },
+      routeCostUsd: 0,
+    },
+  };
+}

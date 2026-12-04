@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../api/client';
 import { useCustomPlan, useStartRebalance, useTransfer, type CustomMove } from '../api/queries';
@@ -16,17 +16,24 @@ import { RebalanceBeforeAfter, walletChanges } from './RebalanceBeforeAfter';
 import { VerdictAlert } from './RebalanceBits';
 import { bucketOf, flowOf, unique } from './moveCashPlan';
 import { MoveCashWallets, type MovedCoin } from './MoveCashWallets';
-import { realizeText, StepsFold, stepsHoverOf, TotalCost, walletOf, type CostRow } from './RebalancePlanBits';
+import { realizeText, StepsFold, stepsHoverOf, walletOf } from './RebalancePlanBits';
 import { planRows } from './rebalanceStepRows';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
-import { HOLD_LABEL, HOVER, modalFeeLabel, nothingToMove, PAYS_BACK, poolCoin, poolKey, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
+import { HOLD_LABEL, HOVER, nothingToMove, PAYS_BACK, poolCoin, poolKey, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
 import { crossexImFull } from './rebalanceImStop';
 import { daysText, defaultGoal, DUST, fmtCoinOrUsd, isCashLimitedEven, keyOf, movesOf, paybackDays, pickedRoute } from './RebalanceHovers';
 import { costPartsUsd, planSteps, receivingBorrow, receivingHeld, ROUTE_NAME_CELL, RouteRow, sharedCoin, SpotLines } from './RebalanceHovers';
-import { Term, worthLine } from './RebalanceHovers';
+import { adviceTone, Term, worthLine } from './RebalanceHovers';
 import { acceptedOf, cashLimitedText, CUSTOM_DEBOUNCE_MS, initialGoal, isStale, parsedAmount, PLAN_CHANGED_LABEL, plainOf, presetOffText, shownOrder } from './rebalanceModalPlan';
 import type { Accepted } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
+import { bestDebtPick, DebtOptions } from './RebalanceMethods';
+
+/** The route the plan moves the cash by after realizing first. */
+function bestRealizeRoute(view: RebalanceView): RouteName {
+  const pick = bestDebtPick(view, view.plans.repay);
+  return pick?.realize ? pick.route : (view.fullPlan?.route ?? 'convert');
+}
 
 const POOLS: readonly Pool[] = ['CROSSEX', 'HYPERLIQUID', 'LIGHTER'];
 
@@ -37,6 +44,10 @@ export function MoveCashTab({
   onTab,
   onStarted,
   onTransfer,
+  onGoal,
+  realizing = false,
+  realizeBody,
+  startRoute,
 }: {
   view: RebalanceView;
   holdMs?: number;
@@ -44,6 +55,14 @@ export function MoveCashTab({
   onTab: (tab: RebalanceTab) => void;
   onStarted: () => void;
   onTransfer?: (coin: TransferCoin, wallet: GateAccount) => void;
+  /** The goal as picked, for the dialog's title. */
+  onGoal?: (goal: GoalKind) => void;
+  /** Clearing debt by realizing uPnL first: the realize form stands in for
+   * the transfer one, and the picked route is the transfer after it. */
+  realizing?: boolean;
+  realizeBody?: (route: RouteName) => ReactNode;
+  /** The route picked before a realize, for the transfer after it. */
+  startRoute?: RouteName;
 }) {
   const { t } = useTranslation();
   const transfer = useTransfer().data;
@@ -51,11 +70,21 @@ export function MoveCashTab({
   const toast = useToast();
   const { job, buckets } = view;
   const [goal, setGoal] = useState<GoalKind>(() => initialGoal(view));
+  useEffect(() => onGoal?.(goal), [goal]);
   const [customText, setCustomText] = useState('');
   const [customFrom, setCustomFrom] = useState<Pool>('HYPERLIQUID');
   const [customTo, setCustomTo] = useState<Pool>('CROSSEX');
   const [acceptNext, setAcceptNext] = useState(false);
-  const [pick, setPick] = useState<RouteName | null>(null);
+  const [pick, setPick] = useState<RouteName | null>(() => (startRoute && view.plans.repay.routes[startRoute]?.available ? startRoute : null));
+  const [realizeRoute, setRealizeRoute] = useState<RouteName>(() => bestRealizeRoute(view));
+  // A poll that finds the debt no longer needs a Realize turns its rows off:
+  // fall back to the plain transfer rather than keep an off row picked.
+  const needsRealize = view.fullPlan?.needsRealize === true;
+  const neededRealize = useRef(needsRealize);
+  useEffect(() => {
+    if (realizing && neededRealize.current && !needsRealize) onTab('move');
+    neededRealize.current = needsRealize;
+  }, [realizing, needsRealize]);
 
   const moveOf = (text: string): CustomMove | null => {
     const amount = parsedAmount(text);
@@ -71,7 +100,7 @@ export function MoveCashTab({
   const active: EvenPlan | null = goal === 'custom' ? customPlan : view.plans[goal];
   const plan = plainOf(active ?? view.plans[defaultGoal(view)]);
   const customPending = goal === 'custom' && active === null;
-  const [accepted, setAccepted] = useState<Accepted | null>(() => acceptedOf(plan, pickedRoute(plan, null).name));
+  const [accepted, setAccepted] = useState<Accepted | null>(() => acceptedOf(plan, pickedRoute(plan, pick).name));
 
   useEffect(() => {
     if (!acceptNext || active === null || !quotes(active, typedMove)) return;
@@ -178,31 +207,28 @@ export function MoveCashTab({
     );
   } else {
     const parts = costPartsUsd(plan, route);
-    const costRows: CostRow[] =
-      chosen === null
-        ? []
-        : [
-            { label: chosen === 'convert' ? t('accounts.moveCash.convertFee') : modalFeeLabel(), usd: parts.feeUsd },
-            { label: t('accounts.moveCash.priceImpact'), usd: parts.impactUsd, hover: HOVER.priceImpact },
-            { label: t('accounts.moveCash.totalCost'), usd: parts.totalUsd, strong: true },
-          ];
     body = (
       <>
         <div className="flex flex-col gap-2">
-          <div className={`relative flex items-center gap-3 px-3 ${microLabelClass}`}>
-            <span className="absolute left-0">
-              <Term label={t('accounts.rebalanceModal.route')} text={HOVER.route} />
-            </span>
-            <span className="w-3.5 shrink-0" />
-            <span className={ROUTE_NAME_CELL} />
-            <span className="flex-1">{t('accounts.rebalanceModal.time')}</span>
-            <span className="text-right">{t('accounts.moveCash.feeHead')}</span>
-          </div>
-          <div role="radiogroup" aria-label={t('accounts.rebalanceModal.route')} className="flex flex-col gap-1.5">
-            {shownOrder(plan, accepted).map((name) => (
-              <RouteRow key={name} route={name} plan={plan} checked={chosen === name} onPick={() => choose(name)} />
-            ))}
-          </div>
+          {/* Clearing debt picks the route in the choices above. */}
+          {goal !== 'repay' && (
+            <>
+              <div className={`relative flex items-center gap-3 px-3 ${microLabelClass}`}>
+                <span className="absolute left-0">
+                  <Term label={t('accounts.rebalanceModal.route')} text={HOVER.route} />
+                </span>
+                <span className="w-3.5 shrink-0" />
+                <span className={ROUTE_NAME_CELL} />
+                <span className="flex-1">{t('accounts.rebalanceModal.time')}</span>
+                <span className="text-right">{t('accounts.moveCash.feeHead')}</span>
+              </div>
+              <div role="radiogroup" aria-label={t('accounts.rebalanceModal.route')} className="flex flex-col gap-1.5">
+                {shownOrder(plan, accepted).map((name) => (
+                  <RouteRow key={name} route={name} plan={plan} checked={chosen === name} onPick={() => choose(name)} />
+                ))}
+              </div>
+            </>
+          )}
           {route.steps.length > 0 && (
             <StepsFold
               hover={stepsHoverOf(route.rounds, receivingHeld(buckets, planSteps(plan)))}
@@ -210,18 +236,17 @@ export function MoveCashTab({
             />
           )}
         </div>
-        {costRows.length > 0 && <TotalCost rows={costRows} />}
+        {/* No separate Cost box: the picked route's row already reads its total,
+            fee and price impact. */}
         <RebalanceBeforeAfter
           rows={walletChanges(view, plan, route)}
           mode="after"
           footer={days !== null && days > 0 ? { label: t('accounts.moveCash.paysBackLabel'), value: daysText(days), hover: PAYS_BACK(daysText(days)) } : null}
         />
         {cashShort && (
-          <VerdictAlert
-            tone="info"
-            text={<span className="num">{t('accounts.moveCash.cashShort', { left: num(flow.left), coin: flow.borrowCoin, wallet: fromPools.map(walletOf).join(' + ') })}</span>}
-            action={{ label: t('accounts.moveCash.cashShortLink'), onClick: () => onTab('realize') }}
-          />
+          <p className="num text-xs text-ink-300">
+            {t('accounts.moveCash.cashShort', { left: num(flow.left), coin: flow.borrowCoin, wallet: fromPools.map(walletOf).join(' + ') })}
+          </p>
         )}
         <SpotLines transfer={transfer} job={job} onTransfer={onTransfer} />
         {imStop ? (
@@ -234,7 +259,7 @@ export function MoveCashTab({
           <RebalanceModalFooter
             rows={[]}
             holdLabel={HOLD_LABEL.custom}
-            verdict={worth?.tone === 'warn' ? <VerdictAlert tone="warn" text={worth.text} /> : undefined}
+            verdict={worth?.tone === 'warn' ? <VerdictAlert tone={adviceTone(worth)} text={worth.text} /> : undefined}
             optional={worth !== null && worth.tone !== 'act'}
             stale={stale}
             lock={waits}
@@ -269,6 +294,20 @@ export function MoveCashTab({
           onChange={(next) => (next === 'custom' ? enterCustom() : pickGoal(next))}
         />
       </div>
+      {goal === 'repay' && !plan.balanced && (
+        <DebtOptions
+          view={view}
+          plan={view.plans.repay}
+          value={realizing ? { realize: true, route: realizeRoute } : { realize: false, route: chosen ?? 'convert' }}
+          onChange={(next) => {
+            if (next.realize) setRealizeRoute(next.route);
+            else choose(next.route);
+            onTab(next.realize ? 'realize' : 'move');
+          }}
+        />
+      )}
+      {goal === 'repay' && realizing && realizeBody ? realizeBody(realizeRoute) : (
+        <>
       <MoveCashWallets
         custom={goal === 'custom'}
         sent={fromPools}
@@ -285,6 +324,8 @@ export function MoveCashTab({
         onText={(text) => editCustom(() => setCustomText(text))}
       />
       {body}
+        </>
+      )}
     </div>
   );
 }

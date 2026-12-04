@@ -41,6 +41,7 @@ const LOCK_LINE: Readonly<Record<TransferLock, string>> = {
   get deal() { return t('accounts.transfer.lock.deal'); },
   get twapRunning() { return t('trade.twap.lock.running'); },
   get twapError() { return t('trade.twap.lock.error'); },
+  get twapPaused() { return t('errors.twapPausedLive'); },
 };
 
 export interface TransferPick {

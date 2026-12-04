@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fmtUsd } from '../lib/fmt';
-import { AvailableMarginRows, BeforeAfter, CanFundCard, fundAmountText, LegTable, perpMarginChange, PnlRow, SlippageCostHead, VenueRows } from './PairTicketBits';
+import { AvailableMarginRows, BeforeAfter, CanFundCard, fundAmountText, LegTable, PnlRow, SlippageCostHead, VenueRows } from './PairTicketBits';
 
 const rowOf = (label: string) => screen.getByText(label).closest('.justify-between')!;
 
@@ -76,9 +76,26 @@ describe('PnlRow and BeforeAfter', () => {
 });
 
 describe('CanFundCard', () => {
-  it('is hidden when the action can fund', () => {
-    render(<CanFundCard ok short={[]} />);
-    expect(screen.queryByRole('region')).toBeNull();
+  it('stays on screen when the action can fund, with a tick', () => {
+    render(
+      <CanFundCard ok short={[]}>
+        <span>margin rows</span>
+      </CanFundCard>,
+    );
+    const card = screen.getByRole('region', { name: 'Can it fund?' });
+    expect(card.querySelector('[aria-label="Enough margin"]')).toHaveClass('text-grass');
+    expect(card).toHaveTextContent('margin rows');
+  });
+
+  it('still asking: no mark, the rows it has', () => {
+    render(
+      <CanFundCard ok={null}>
+        <span>margin rows</span>
+      </CanFundCard>,
+    );
+    const card = screen.getByRole('region', { name: 'Can it fund?' });
+    expect(card.querySelector('[role="img"]')).toBeNull();
+    expect(card).toHaveTextContent('margin rows');
   });
 
   it.each([
@@ -182,14 +199,9 @@ describe('AvailableMarginRows', () => {
   });
 
   it('a perp row is in dollars: available less the Gate margin the order needs', () => {
-    render(<AvailableMarginRows rows={[perpMarginChange(1030, 1070)!]} />);
+    render(<AvailableMarginRows rows={[{ account: '', before: 1030, after: -40, coin: null, usdPerCoin: null }]} />);
     const row = rowOf('Available margin');
     expect(row.textContent).toBe('Available margin$1,030.00→-$40.00');
     expect(row.querySelector('.text-guava')).not.toBeNull();
-  });
-
-  it('a perp row with no account figure and no quote is no row', () => {
-    expect(perpMarginChange(null, null)).toBeNull();
-    expect(perpMarginChange(500, null)).toMatchObject({ before: 500, after: null });
   });
 });

@@ -23,6 +23,8 @@
   },
   "bits": {
     "canFund": "保证金够吗？",
+    "canFundYes": "保证金充足",
+    "summary": "摘要",
     "canFundNo": "保证金不足",
     "bookUnavailable": "≈ 估算（订单簿不可用）",
     "bookUnavailableHint": "订单簿不可用。价格为跨交易所中间价估算，执行前请核对。",
@@ -32,6 +34,8 @@
     "slippage": "滑点",
     "slipHead": "{{name}}（预估 {{est}}，<m>上限 {{max}}</m>）",
     "slipHeadApr": "{{name}}（预估 {{est}}，<m>上限 {{max}}</m> APR）",
+    "slipTail": "预估 <v>{{est}}</v> / 上限 <m>{{max}}</m>",
+    "slipTailApr": "预估 <v>{{est}}</v> / 上限 <m>{{max}}</m> APR",
     "thisTradeOnly": "仅用于本笔交易。",
     "changeTolerance": "修改最大滑点",
     "venueMax": "交易所上限",
@@ -82,8 +86,7 @@
     "sizeAria": "平仓规模，适用于所有仓位",
     "sizeInvalid": "必须大于 0 且不超过 {{max}} {{unit}}",
     "sharedLabel": "此组合的份额",
-    "sharedOpen": "共用部分继续持有",
-    "perpsUnhedged": "{{qty}} {{coin}} · 未对冲，资金费率浮动",
+    "perpsLeftOpen": "{{qty}} {{coin}} 永续仓位仍持有，未对冲，资金费率浮动。",
     "quoteFailed": "无法为此平仓报价",
     "estPnl": "预估盈亏",
     "beforeFee": "未扣手续费",
@@ -97,7 +100,8 @@
     "slipAria": "平仓最大滑点，APR 百分比",
     "closing": "平仓中…",
     "closeLegs_other": "平仓 {{count}} 个仓位",
-    "unquoted": "此市场暂无报价。平仓仍会发出，价格限定在中间价 {{slip}}% 以内。"
+    "unquoted": "此市场暂无报价。平仓仍会发出，价格限定在中间价 {{slip}}% 以内。",
+    "otherPairsPart": "（其余不属于此组合）"
   },
   "pair": {
     "sizePerLeg": "每腿规模",
@@ -128,7 +132,6 @@
     "marginFreedHint": "这些仓位平仓后释放的初始保证金。",
     "marginLegHint": "此仓位占用的初始保证金",
     "totalMarginHint": "两个市场相加，不相互抵消：每个市场所在账户各自承担保证金。",
-    "bucketMarginHint": "此市场所在账户需承担的初始保证金",
     "tradeFee": "交易手续费",
     "totalCost": "总成本",
     "tradeFeeLegs": "交易手续费 · {{n}} 个市场",
@@ -169,7 +172,8 @@
     "useMaxFundedTitle": "将规模设为可用保证金能支持的最大值。",
     "nothingFills": "在当前滑点下无法完整成交。请提高最大滑点。",
     "nothingFillsBand": "Boros 目前在此市场无法成交，请稍后再试。",
-    "marginUsage": "保证金占用"
+    "marginUsage": "保证金占用",
+    "rate": "利率"
   },
   "failure": {
     "label": {
@@ -210,7 +214,6 @@
     "swapSides": "互换方向",
     "swapSidesHint": "互换利差的多头与空头",
     "marketLetter": "市场 {{letter}}",
-    "borosMarketLetter": "Boros 市场 {{letter}}",
     "swapMarkets": "互换市场",
     "swapMarketsHint": "互换两个位置上的市场",
     "marketPayFixed": "市场 · 支付固定",
@@ -236,6 +239,7 @@
     "eachLeg": "分别设置每个市场",
     "legPct": "市场 {{letter}} %",
     "notSent": "组合未发送",
+    "beforeConfirm": "确认前请留意",
     "replayed": "已发送。未发出新订单；这是之前的结果。",
     "atomicHint": "两个市场一起发送：两个都被接受才会交易。每个仍可能部分成交。",
     "marketPaused": "市场已暂停。",
@@ -249,7 +253,7 @@
     "shareOfMax": "占最大规模比例"
   },
   "makerSettings": {
-    "title": "挂单设置",
+    "title": "订单设置",
     "foldValue": "{{leg}} 挂单 · 吃单 {{taker}} · 改价 {{repeg}}",
     "foldValuePinned": "{{leg}} 挂单 {{price}} · 吃单 {{taker}}",
     "foldValueSingle": "吃单 {{taker}} · 改价 {{repeg}}",
@@ -282,7 +286,9 @@
     "customReads": "= {{span}}",
     "repeg": "落后时改价",
     "repegChoiceOff": "关",
-    "repegHover": "落后到这个幅度时，把限价移到最优价。最多每 5 秒一次。"
+    "repegHover": "落后到这个幅度时，把限价移到最优价。最多每 5 秒一次。",
+    "slipValue": "滑点 {{pct}}",
+    "slipOnly": "最大滑点 {{pct}}"
   },
   "limitPrice": {
     "label": "限价",
@@ -299,11 +305,34 @@
   },
   "orderType": {
     "label": "订单",
-    "limitHedge": "限价 + 对冲",
-    "market": "市价",
+    "market": "Taker + Taker",
     "limit": "限价",
     "hoverMaker": "一条腿以只做 Maker 的限价单挂单，按 Maker 费率。每次成交后，另一条腿按市价对冲。费用更低，速度更慢。超过 Taker 等待时间后，剩余部分按市价成交。",
-    "hoverMarket": "两条腿同时按市价成交，按 Taker 费率。几秒内完成。",
-    "hoverFigures": "每个选项显示其预估成本和时间。"
+    "hoverMarket": "两条腿同时按市价成交，按 Taker 费率。几秒内完成。"
+  },
+  "fill": {
+    "label": "成交方式",
+    "maker": "Maker + Taker",
+    "market": "Taker + Taker",
+    "cheaper": "更省",
+    "perSlice": "每片 {{time}}",
+    "estCost": "预估成本",
+    "time": "耗时"
+  },
+  "result": {
+    "estPnl": "预估盈亏",
+    "estPnlHover": "每条腿的价格盈亏，未扣手续费和滑点。",
+    "totalCost": "总成本",
+    "marginFreed": "释放保证金",
+    "marginRequired": "所需保证金",
+    "available": "可用",
+    "leverage": "杠杆",
+    "details": "各腿明细",
+    "wholeRun": "整个 TWAP 的合计。",
+    "shortMargin": "保证金不足：含缓冲需 {{usd}}。",
+    "fee": "手续费",
+    "slippage": "滑点",
+    "colTotal": "合计",
+    "availableOf": "可用 {{usd}}"
   }
 }

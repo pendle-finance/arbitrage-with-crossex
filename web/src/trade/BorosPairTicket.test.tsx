@@ -584,15 +584,20 @@ describe('BorosPairTicket', () => {
     expect(await screen.findByRole('region', { name: 'Can it fund?' })).toBeInTheDocument();
   });
 
-  it('Can it fund? hides when the trade can fund; the suggested top-up sits in After', async () => {
+  it('Can it fund? stays when the trade can fund: a tick and available margin before → after, the top-up beside it in the summary', async () => {
     const user = userEvent.setup();
     server.use(...handlers({ gate: { funding: [{ marketId: null, availableBefore: 5_000, availableAfter: 3_680, suggestedTopUp: 200 }] } }));
     renderWithClient(<BorosPairTicket />);
     await fillTicket(user);
-    const after = await screen.findByRole('region', { name: 'After' });
+    const after = await screen.findByRole('region', { name: 'Summary' });
     await waitFor(() => expect(after).toHaveTextContent(/Suggested top-up amount\s*\+200/));
-    expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
-    expect(after).toHaveTextContent(/Available margin\s*5,000\s*→\s*3,680 USDT/);
+    const card = screen.getByRole('region', { name: 'Can it fund?' });
+    await waitFor(() => expect(within(card).getByRole('img', { name: 'Enough margin' })).toHaveClass('text-grass'));
+    expect(card).toHaveTextContent(/Available margin\s*5,000\s*→\s*3,680 USDT/);
+    expect(after).toContainElement(card);
+    // Slippage is already in the est. spread: no dollar figure, no total.
+    expect(after).toHaveTextContent(/SlippageEst\. (—|\d[\d.]*%) \/ Max \d[\d.]*% APRTrade fee/);
+    expect(after).not.toHaveTextContent('Total cost');
   });
 
   it('Can it fund? when short shows a red cross, the available margin now and the top-up with its account', async () => {
@@ -605,9 +610,9 @@ describe('BorosPairTicket', () => {
     expect(card).toHaveTextContent(/Available margin\s*1,000 USDT/);
     expect(card).not.toHaveTextContent('→');
     expect(within(card).getByRole('img', { name: /./ })).toHaveClass('text-guava');
-    const after = screen.getByRole('region', { name: 'After' });
+    const after = screen.getByRole('region', { name: 'Summary' });
     expect(after).toHaveTextContent(/Suggested top-up amount\s*\+500/);
-    expect(within(after).queryByText('Available margin')).toBeNull();
+    expect(after).toContainElement(card);
   });
 
   it('blocks confirm behind the acknowledgement, and retracts it when the trade changes', async () => {
@@ -1994,12 +1999,14 @@ describe('BorosPairTicket — spread ticket', () => {
     );
     await user.click(screen.getByRole('button', { name: 'fire' }));
 
-    // The same layout as a hand-picked pair: the singles in the slots, and
-    // "Trade on" naming the one spread market the order goes to.
-    expect(await screen.findByText('ETH Spread HL-GATE')).toBeInTheDocument();
-    expect(screen.getByText('Boros market A')).toBeInTheDocument();
-    expect(screen.getByLabelText('Market A')).toHaveAttribute('data-value', '211');
-    expect(screen.getByLabelText('Market B')).toHaveAttribute('data-value', '209');
+    // The wizard shows the one spread market row with its side, and nothing
+    // else: no single-market slots and no "Trade on" line.
+    const market = await screen.findByTitle('ETH Spread HL-GATE 27 Nov 2026');
+    expect(market).toHaveTextContent('ETH Spread HL-GATE');
+    expect(market).toHaveTextContent('SHORT');
+    expect(screen.queryByLabelText('Market A')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Market B')).not.toBeInTheDocument();
+    expect(screen.queryByText('Trade on')).not.toBeInTheDocument();
     expect(screen.getByLabelText(/^Size \(ETH\)/)).toHaveValue('0.121');
 
     expect(await screen.findByText('Liquidation APR')).toBeInTheDocument();
@@ -2064,7 +2071,7 @@ describe('BorosPairTicket — spread ticket', () => {
       />,
     );
     await user.click(screen.getByRole('button', { name: 'fire' }));
-    await screen.findByText('ETH Spread HL-GATE');
+    expect(await screen.findByTitle('ETH Spread HL-GATE 27 Nov 2026')).toHaveTextContent('ETH Spread HL-GATE');
     expect(screen.getByLabelText(/^Size \(ETH\)/)).toHaveValue(String(SIZE));
 
     const confirm = await screen.findByRole('button', { name: /Confirm · 1 Boros market order/ });
@@ -2073,8 +2080,14 @@ describe('BorosPairTicket — spread ticket', () => {
     await waitFor(() => expect(screen.queryByRole('status')).toBeInTheDocument(), { timeout: 3_000 });
 
     const report = within(screen.getByRole('status'));
+    /** A report row's value, read off its label. */
+    const rowValue = (r: typeof report, label: string) => r.getByText(label).nextElementSibling?.textContent;
     expect(report.getByText('Partly filled')).toBeInTheDocument();
-    expect(report.getByText(/^ETH Spread HL-GATE 27 Nov 2026 · short/)).toBeInTheDocument();
+    // The head line is the market alone; side, size and rate are rows under it.
+    expect(report.getByText('ETH Spread HL-GATE 27 Nov 2026')).toBeInTheDocument();
+    expect(rowValue(report, 'Side')).toBe('Short');
+    expect(rowValue(report, 'Size')).toBe('1,399.8 ETH');
+    expect(rowValue(report, 'Rate')).toBe('2.85%');
     expect(report.queryByText('Fee')).not.toBeInTheDocument();
     expect(report.queryByRole('button', { name: 'Complete now at market' })).not.toBeInTheDocument();
     await user.click(report.getByRole('button', { name: 'Retry the rest' }));
@@ -2092,7 +2105,9 @@ describe('BorosPairTicket — spread ticket', () => {
 
     const receipt = within(await screen.findByRole('status'));
     expect(await receipt.findByText('Filled')).toBeInTheDocument();
-    expect(receipt.getByText(/^ETH Spread HL-GATE 27 Nov 2026 · short/)).toBeInTheDocument();
+    expect(receipt.getByText('ETH Spread HL-GATE 27 Nov 2026')).toBeInTheDocument();
+    expect(rowValue(receipt, 'Side')).toBe('Short');
+    expect(rowValue(receipt, 'Size')).toBe('933.2 ETH');
     expect(receipt.getByText('Fee')).toBeInTheDocument();
     expect(receipt.getByText('0.000017 ETH')).toBeInTheDocument();
   });
@@ -2116,6 +2131,8 @@ describe('BorosPairTicket — spread ticket', () => {
 
     // One layout either way: the pickers keep the singles, and "Trade on" says the spread takes the order.
     await waitFor(() => expect(tradeOn()).toBeInTheDocument());
+    expect(screen.getByText('Trade on')).toBeInTheDocument();
+    expect(tradeOn()?.closest('a')).toHaveAttribute('href', expect.stringContaining(String(SPREAD_OPP_MARKET_ID)));
     expect(screen.getByLabelText('Market A')).toHaveAttribute('data-value', '211');
     expect(screen.getByLabelText('Market B')).toHaveAttribute('data-value', '209');
     expect(screen.getByRole('group', { name: 'Maturity' })).toBeInTheDocument();
@@ -2466,5 +2483,71 @@ describe('BorosPairTicket — spread ticket', () => {
     await waitFor(() =>
       expect((bodies[bodies.length - 1] as SimBody).legs.map((l) => l.marketId)).toEqual([221, 219]),
     );
+  });
+});
+
+describe('BorosPairTicket, a full fill with onExit', () => {
+  const fullExecute = () =>
+    HttpResponse.json(
+      env({
+        result: {
+          legs: [
+            { marketId: HL, direction: 'short', filledSize: 100_000, shortfallSize: 0, execApr: 0.089, feeSize: 2, failure: null },
+            { marketId: BN, direction: 'long', filledSize: 100_000, shortfallSize: 0, execApr: 0.042, feeSize: 4, failure: null },
+          ],
+          hedgedSize: 100_000,
+          unhedgedSize: 0,
+          unhedgedLeg: null,
+          realisedSpreadApr: 0.047,
+          partial: false,
+          allLegsSubmitted: true,
+        },
+        estimate: simulation(),
+        warnings: [],
+      }),
+    );
+
+  async function send(user: ReturnType<typeof userEvent.setup>) {
+    await fillTicket(user);
+    const confirm = await screen.findByRole('button', { name: /2 Boros market orders/i });
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+  }
+
+  it('replaces the whole ticket with the confirmation: Done head, the fill report, Done and View position', async () => {
+    const user = userEvent.setup();
+    server.use(...handlers({ execute: fullExecute }));
+    const onExit = vi.fn();
+    const onConfirmed = vi.fn();
+    renderWithClient(<BorosPairTicket onExit={onExit} onConfirmed={onConfirmed} />);
+    await send(user);
+
+    const viewPosition = await screen.findByRole('button', { name: 'View position' }, { timeout: 3_000 });
+    expect(viewPosition).toBeInTheDocument();
+    expect(screen.getByRole('status')).toBeInTheDocument(); // the fill report
+    expect(screen.queryByRole('button', { name: /2 Boros market orders/i })).toBeNull();
+    expect(onConfirmed).toHaveBeenLastCalledWith(true);
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it('without onExit the report stays under the form', async () => {
+    const user = userEvent.setup();
+    server.use(...handlers({ execute: fullExecute }));
+    renderWithClient(<BorosPairTicket />);
+    await send(user);
+    await waitFor(() => expect(screen.queryByRole('status')).toBeInTheDocument(), { timeout: 3_000 });
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+  });
+
+  it('a partial fill keeps the form, for Complete and Retry, even with onExit', async () => {
+    const user = userEvent.setup();
+    server.use(...handlers({ execute: partialExecute }));
+    renderWithClient(<BorosPairTicket onExit={vi.fn()} />);
+    await send(user);
+    await waitFor(() => expect(screen.queryByRole('status')).toBeInTheDocument(), { timeout: 3_000 });
+    expect(within(screen.getByRole('status')).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
   });
 });
