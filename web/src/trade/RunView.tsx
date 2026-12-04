@@ -321,9 +321,6 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     );
   }
   if (!pair && (running || halted)) lines.push(t('trade.single.notHedged'));
-  // A cash transfer holds the TWAP: no slice starts until it ends.
-  const heldBy = running && job.kind === 'twap' ? (job.waiting ?? null) : null;
-  if (heldBy) lines.push(<span className="text-amber-300">{localizeServerText(heldBy)}</span>);
   // Taker + taker (a taker wait of 0) never rests a limit order: no book fold.
   const canRest = twap?.takerAfterSec !== 0;
 

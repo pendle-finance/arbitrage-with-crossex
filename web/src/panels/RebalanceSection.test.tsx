@@ -25,6 +25,7 @@ import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RebalanceOpenerProvider, useRebalanceOpenState } from './rebalanceOpener';
 import { RebalanceSection } from './RebalanceSection';
+import { TransferSection } from './TransferSection';
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -434,6 +435,49 @@ describe('RebalanceSection verdict', () => {
     expect(button).toBeDisabled();
     expect(within(region()).getAllByText('Deal running')).toEqual([button]);
     expect(cardButtons().map((el) => el.textContent)).toEqual(['Deal running']);
+  });
+});
+
+describe('RebalanceSection while a TWAP is live', () => {
+  const clearDebtButton = () => cardButtons().find((el) => el.textContent === 'Clear debt')!;
+  const twap = (status: 'running' | 'halted') => ({ id: 'tw1', kind: 'twap', status, paused: status === 'halted' }) as never;
+
+  async function showWithTransfer(status: 'running' | 'halted', transfer: TransferView = transferViews.accountB) {
+    serve(rebalanceViews.twoBorrows, transfer);
+    server.use(...twapHandler([twap(status)]));
+    renderWithClient(withOpener(<RebalanceSection actions={<TransferSection />} />));
+    await screen.findByRole('region', { name: 'Clear debt' });
+  }
+
+  it.each([
+    ['running', 'A TWAP is running. Clear debt and transfers wait until it ends.'],
+    ['halted', 'A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.'],
+  ] as const)('a %s TWAP disables Clear debt and Manual transfer, with one reason line under them', async (status, text) => {
+    await showWithTransfer(status);
+    await waitFor(() => expect(clearDebtButton()).toBeDisabled());
+    await waitFor(() => expect(within(region()).getByRole('button', { name: 'Manual transfer' })).toBeDisabled());
+    expect(within(region()).getAllByText(text)).toHaveLength(1);
+    expect(within(region()).queryByText(/^TWAP (running|paused|stopped)$/)).toBeNull();
+    // The reason sits above the button row, not between the buttons.
+    const reason = within(region()).getByText(text);
+    const row = clearDebtButton().parentElement!;
+    expect(row.contains(reason)).toBe(false);
+  });
+
+  it('a server TWAP lock on the transfer reads the same single line', async () => {
+    await showWithTransfer('running', { ...transferViews.lockRebalance, lock: 'twapRunning' });
+    await waitFor(() => expect(within(region()).getByRole('button', { name: 'Manual transfer' })).toBeDisabled());
+    expect(await within(region()).findAllByText('A TWAP is running. Clear debt and transfers wait until it ends.')).toHaveLength(1);
+  });
+
+  it('with no live TWAP both buttons are enabled and there is no reason line', async () => {
+    serve(rebalanceViews.twoBorrows, transferViews.accountB);
+    server.use(...twapHandler([{ id: 'tw1', kind: 'twap', status: 'done' } as never]));
+    renderWithClient(withOpener(<RebalanceSection actions={<TransferSection />} />));
+    await screen.findByRole('region', { name: 'Clear debt' });
+    await waitFor(() => expect(within(region()).getByRole('button', { name: 'Manual transfer' })).toBeEnabled());
+    expect(clearDebtButton()).toBeEnabled();
+    expect(within(region()).queryByText(/A TWAP is/)).toBeNull();
   });
 });
 

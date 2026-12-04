@@ -676,8 +676,6 @@ export interface TwapRunView extends SliceRunView {
   unwindTarget?: RebalanceJob['unwindTarget'];
   sleptFrom?: number | null;
   sleptTo?: number | null;
-  /** Why a running TWAP starts no slice now (a cash transfer holds it), or null. */
-  waiting?: string | null;
   /** What a TWAP that ended done left unfilled (under one lot), or null. */
   endNote?: string | null;
   createdAt: number;
@@ -725,8 +723,6 @@ export interface RebalanceView {
   realizeImpact?: RealizeTwapTargets | null;
   fullPlan?: FullPlan | null;
   imUsed?: ImUsedRow[];
-  /** Contracts a live TWAP trades: the plans leave them out. */
-  busySymbols?: string[];
   job: RebalanceJob | null;
 }
 

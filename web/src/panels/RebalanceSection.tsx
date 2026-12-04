@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { usePositions, useRebalance, useTransfer } from '../api/queries';
+import { liveTwapsOf, usePositions, useRebalance, useTransfer, useTwaps } from '../api/queries';
 import type { FullPlan, RebalanceJob, RebalanceView } from '../api/types';
 import { Chip } from '../components/Chip';
 import { FreshnessButton } from '../components/FreshnessIndicator';
@@ -14,11 +14,12 @@ import { VerdictAlert } from './RebalanceBits';
 import { jobSeconds, jobSecondsLeft } from './rebalanceStepRows';
 import { abandonedGapText, hasLeftGap } from './rebalanceCardGap';
 import { inTransferPart, routePartOf } from './rebalanceJobSteps';
-import { CARD_LABEL, realizeBlockedReason, sizeText, verdictRateUnknown, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
+import { CARD_LABEL, realizeBlockedReason, sizeText, twapHoldsClearDebt, verdictRateUnknown, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
 import { borrowFacts, daysText, DUST, Facts, hasUnknownRate, HYPERLIQUID_INTEREST_FREE_USDC, isFreeBorrow, WORTH_IT_DAYS, type VerdictTone } from './RebalanceHovers';
 import { RebalanceInfo, roundCountOf, roundOf, ROUTE_LABEL } from './RebalanceHovers';
 import { crossexImFull } from './rebalanceImStop';
 import { useRebalanceOpener } from './rebalanceOpener';
+import { useTradeFlowOptional } from '../trade/TradeFlow';
 
 const timeLeft = (seconds: number): string =>
   fmtAbout(seconds)
@@ -127,6 +128,8 @@ export function RebalanceSection({
   const transfer = useTransfer().data;
   const now = useNow();
   const openRebalance = useRebalanceOpener();
+  const flow = useTradeFlowOptional();
+  const liveTwaps = liveTwapsOf(useTwaps().data);
   const [openedWith] = useState(query.dataUpdatedAt);
   const loadError = useSettledError(query.status, query.error);
   const view = query.data;
@@ -190,7 +193,10 @@ export function RebalanceSection({
     if (job) label = jobButton(job);
     else if (moving) label = waitsForTransfer();
     else if (dealWorking) label = waitsForDeal();
-    const disabled = !job && (moving || dealWorking);
+    // A live TWAP holds Clear debt and a manual transfer alike: one line
+    // under both buttons says why. A live Delever still opens its run.
+    const twapHold = twapHoldsClearDebt(liveTwaps);
+    const disabled = !job && (moving || dealWorking || twapHold !== null);
     const primary = !job && verdict?.primary === true;
 
     header = (
@@ -226,6 +232,22 @@ export function RebalanceSection({
         <>
           {line}
           <p className="num text-xs text-guava">{leftOpen}</p>
+        </>
+      );
+    }
+    if (twapHold !== null) {
+      const twap = liveTwaps.find((run) => run.status === 'running') ?? liveTwaps[0];
+      line = (
+        <>
+          {line}
+          <p role="status" className="flex flex-wrap items-baseline gap-x-2 text-xs text-ink-400">
+            {twapHold}
+            {flow && (
+              <button type="button" className="btn-link" onClick={() => flow.openRun({ kind: 'twap', jobId: twap.id })}>
+                {t('trade.recovery.view')}
+              </button>
+            )}
+          </p>
         </>
       );
     }

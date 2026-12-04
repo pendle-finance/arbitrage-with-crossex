@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useRebalance, useRebalanceCommand, useTransfer } from '../api/queries';
+import { liveTwapsOf, useRebalance, useRebalanceCommand, useTransfer, useTwaps } from '../api/queries';
 import type { GateAccount, GoalKind, RebalanceJob, RebalanceView, TransferCoin } from '../api/types';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
@@ -14,6 +14,7 @@ import { isTwapRun, JobChip, RebalanceJobView } from './RebalanceJobView';
 import { profitStopped } from './RebalanceSliceJobView';
 import { RunDoneActions, RunDoneHead } from '../trade/RunPanel';
 import { useRebalanceOpenState, useTransferPick, type RebalanceTab } from './rebalanceOpener';
+import { twapHoldsClearDebt } from './rebalanceCopy';
 
 export function initialTab(view: RebalanceView): RebalanceTab {
   return view.fullPlan?.needsRealize ? 'realize' : 'move';
@@ -45,6 +46,7 @@ export function RebalanceModal({
 }) {
   const { t } = useTranslation();
   const transfer = useTransfer().data;
+  const liveTwaps = liveTwapsOf(useTwaps().data);
   const resume = useRebalanceCommand('resume');
   const abandon = useRebalanceCommand('abandon');
   const toast = useToast();
@@ -71,6 +73,9 @@ export function RebalanceModal({
     if (shown && twapRun && ended) writeJson(RESULT_SEEN_KEY, job.id);
   }, [shown, twapRun, ended, job?.id]);
   const lock = isLive(view.job) ? t('accounts.rebalanceTabs.wait') : null;
+  // Clear debt (a Move or a Realize) also waits for any live TWAP, even one
+  // that starts while this form is open; a Delever only for a TWAP on its pair.
+  const clearDebtLock = lock ?? twapHoldsClearDebt(liveTwaps);
   const onStarted = () => setStarted(true);
 
   const onError = (error: Error) => toast.push('error', apiErrorText(error));
@@ -111,13 +116,13 @@ export function RebalanceModal({
       <MoveCashTab
         view={view}
         holdMs={holdMs}
-        lock={lock}
+        lock={clearDebtLock}
         onTab={setTab}
         onStarted={onStarted}
         onTransfer={onTransfer}
         onGoal={setGoal}
         realizing={tab === 'realize'}
-        realizeBody={(route) => <RealizeTab view={view} holdMs={holdMs} lock={lock} onTab={setTab} onStarted={onStarted} route={route} />}
+        realizeBody={(route) => <RealizeTab view={view} holdMs={holdMs} lock={clearDebtLock} onTab={setTab} onStarted={onStarted} route={route} />}
         startRoute={job?.kind === 'realize' && job.status === 'done' ? job.then?.route : undefined}
       />
     );

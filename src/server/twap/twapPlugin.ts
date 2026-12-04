@@ -21,18 +21,7 @@ import type { TwapJob, TwapStore } from './twapJob';
 export interface TwapEngineDeps extends SliceEngine {
   jobs: TwapStore;
   watch: SleepWatch;
-  /** The rebalance job's status while it has money on its way out of
-   * CrossEx margin, or null: a slice start waits, so the hedge is never
-   * short of margin. */
-  moneyBusy?: () => 'running' | 'halted' | null;
 }
-
-/** Why a running TWAP starts no slice while a transfer takes cash out of
- * CrossEx margin. */
-export const TWAP_WAIT_TEXT = {
-  running: 'Waiting for the cash transfer to finish.',
-  halted: 'Waiting: the transfer stopped. Resume or abandon it in Clear debt.',
-} as const;
 
 /** The rest a TWAP leaves when it is under one lot every leg can trade. */
 export const restBelowLotText = (rest: string, coin: string, legs: number): string =>
@@ -79,7 +68,6 @@ export function haltTwap(deps: TwapEngineDeps, job: TwapJob, kind: HaltKind | nu
   job.haltKind = kind;
   job.haltReason = reason;
   job.sizeRefusal = sizeRefusal;
-  job.waiting = null;
   job.twap.nextAt = null;
   job.twap.replan = true;
   replanOf(deps, job);
@@ -104,7 +92,6 @@ function finishTwap(deps: TwapEngineDeps, job: TwapJob): void {
   job.haltKind = null;
   job.haltReason = null;
   job.sizeRefusal = null;
-  job.waiting = null;
   job.endNote = rest > FX_ZERO ? restBelowLotText(fxStr(rest), job.twap.deal.coin, job.twap.deal.b ? 2 : 1) : null;
   job.twap.nextAt = null;
   job.twap.carryQty = '0';
@@ -274,13 +261,6 @@ export function twapPluginOf(deps: TwapEngineDeps, job: TwapJob): SlicePlugin {
     pause: () => pauseTwap(deps, job),
     next: async (now) => {
       if (twap.nextAt !== null && now < twap.nextAt) return;
-      const busy = deps.moneyBusy?.() ?? null;
-      const waiting = busy ? TWAP_WAIT_TEXT[busy] : null;
-      if (job.waiting !== waiting) {
-        job.waiting = waiting;
-        deps.jobs.write(job);
-      }
-      if (busy) return;
       await startSlice(deps, job, now);
     },
   };

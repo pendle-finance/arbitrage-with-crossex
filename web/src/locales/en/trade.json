@@ -290,6 +290,8 @@
       "clashRealize": "A Realize is trading {{pair}} on {{venue}}. Wait for it to end, or abandon it.",
       "clashDelever": "A Delever is trading {{pair}} on {{venue}}. Wait for it to end, or abandon it.",
       "clashMove": "A rebalance is trading {{pair}} on {{venue}}. Wait for it to end, or abandon it.",
+      "clearDebt": "Clear debt is running. Start the TWAP once it ends, or abandon it.",
+      "clearDebtHalted": "Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.",
       "tooMany": "Up to {{max}} TWAPs can run at once. Wait for one to end, or stop one."
     },
     "strip": {

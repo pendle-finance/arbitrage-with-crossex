@@ -930,12 +930,13 @@ describe('TWAP lock', { timeout: 30_000 }, () => {
     expect(w.store.getPair(`${running.id}-x`)).toBeNull();
   });
 
-  it('paused lets transfers through', async () => {
+  it('paused holds transfers', async () => {
     const w = boot();
     w.gate.account = transferAccount;
     writeTwap(w, 'halted', { paused: true });
     const res = await post(w, 'transfer', HL_OUT);
-    expect(res.statusCode, res.body).toBe(202);
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toBe('A TWAP is paused. Transfers wait until you resume or stop it.');
   });
 
   it('paused refuses deals', async () => {

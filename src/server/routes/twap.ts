@@ -10,7 +10,7 @@ import { autoMakerLeg, createChildFor, fxOrZero, repegOf, runViewFor, sliceEngin
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { catchRateLimit, refuse, sendError } from '../errorReply';
 import { haltReasonFor, isChildOf, jobIdOf } from '../rebalanceJob';
-import { marginOutSent, resumeLock, startLock } from '../runLocks';
+import { resumeLock, startLock } from '../runLocks';
 import { isDealLegInput, newTwapJob, type TwapJob, type TwapStore } from '../twap/twapJob';
 import { fixTwap, runTwapLoop, SleepWatch, type TwapEngineDeps, type TwapFixAction, type TwapFixDeps } from '../twap/twapRunner';
 import { ENGINE_MISSING, stopLiveChild } from '../slices/child';
@@ -81,7 +81,8 @@ function twapServiceOf(deps: AppDeps): TwapService {
     return twaps;
   };
   // Each slice or fix order counts as on its way from the call, before its
-  // first await, so a money step that checks now sees it.
+  // first await, so a halted TWAP whose order is still on its way holds a
+  // manual transfer.
   const baseCreate = deps.engine ? createChildFor(deps) : null;
   const countedCreate = (req: DealRequest): Promise<void> => {
     const id = jobIdOf(req.id) ?? req.id;
@@ -94,7 +95,6 @@ function twapServiceOf(deps: AppDeps): TwapService {
         jobs: twaps as TwapStore,
         // One watch with the boot's sleep halt, so a halt it forgets is gone here too.
         watch: deps.twaps?.watch ?? new SleepWatch(),
-        moneyBusy: () => marginOutSent(deps),
         sleep: deps.twaps?.sleep ?? sleep,
       }
     : (null as unknown as TwapService['engine']);
@@ -123,7 +123,6 @@ function twapServiceOf(deps: AppDeps): TwapService {
     job.status = 'halted';
     job.haltKind = 'error';
     job.haltReason = reason;
-    job.waiting = null;
     job.twap.nextAt = null;
     twaps?.write(job);
   };

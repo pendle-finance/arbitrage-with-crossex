@@ -64,7 +64,8 @@ const ERROR_HALTS: readonly (TwapRunView['haltKind'] | undefined)[] = ['error', 
 type RunLock =
   | { kind: 'twap'; key: TwapLockKey; job: TwapRunView }
   | { kind: 'clash'; symbol: string; job: TwapRunView }
-  | { kind: 'clashRun'; symbol: string; job: RebalanceJob };
+  | { kind: 'clashRun'; symbol: string; job: RebalanceJob }
+  | { kind: 'clearDebt'; job: RebalanceJob };
 
 function twapLockKeyOf(job: TwapRunView): TwapLockKey {
   const childLive = job.child != null && job.child.mode !== 'DONE';
@@ -83,25 +84,28 @@ const rebalanceSymbolsOf = (job: RebalanceJob): string[] =>
 
 /**
  * A plain order waits for any live TWAP, as the server refuses it. A TWAP
- * start waits only for a live run on one of its own contracts: TWAPs on other
- * contracts run side by side.
+ * start waits for a live Clear debt run (a Move or a Realize), whatever it
+ * trades, and for a live run on one of its own contracts: TWAPs and a
+ * Delever on other contracts run side by side.
  */
 export function runLockOf(twaps: readonly TwapRunView[], rebalance: RebalanceJob | null, startSymbols: readonly string[] | null): RunLock | null {
   if (startSymbols === null) {
     const job = twaps[0];
     return job ? { kind: 'twap', key: twapLockKeyOf(job), job } : null;
   }
+  const run = liveRunJob(rebalance);
+  if (run && (run.kind === 'move' || run.kind === 'realize' || run.kind === undefined)) return { kind: 'clearDebt', job: run };
   for (const job of twaps) {
     const symbol = twapSymbolsOf(job).find((candidate) => startSymbols.includes(candidate));
     if (symbol) return { kind: 'clash', symbol, job };
   }
-  const run = liveRunJob(rebalance);
   const symbol = run ? rebalanceSymbolsOf(run).find((candidate) => startSymbols.includes(candidate)) : undefined;
   return run && symbol ? { kind: 'clashRun', symbol, job: run } : null;
 }
 
 function lockTextOf(lock: RunLock): string {
   if (lock.kind === 'twap') return i18nT(LOCK_TEXT[lock.key]);
+  if (lock.kind === 'clearDebt') return i18nT(lock.job.status === 'halted' ? 'trade.twap.lock.clearDebtHalted' : 'trade.twap.lock.clearDebt');
   const { pair, exchange } = parseSymbol(lock.symbol);
   const values = { pair, venue: prettyVenue(exchange) };
   if (lock.kind === 'clash') return i18nT('trade.twap.lock.clash', values);
@@ -454,7 +458,7 @@ export function ExecuteControl({
           <button
             type="button"
             className="btn-link"
-            onClick={() => (lock.kind === 'clashRun' ? openRebalance() : flow.openRun({ kind: 'twap', jobId: lock.job.id }))}
+            onClick={() => (lock.kind === 'clashRun' || lock.kind === 'clearDebt' ? openRebalance() : flow.openRun({ kind: 'twap', jobId: lock.job.id }))}
           >
             {t('trade.recovery.view')}
           </button>

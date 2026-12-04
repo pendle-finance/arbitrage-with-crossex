@@ -214,11 +214,6 @@ describe('RecoveryBanner', () => {
     expect(screen.queryByText(/deal is still working/i)).toBeNull();
   });
 
-  it('a TWAP held by a cash transfer says so on its strip', async () => {
-    renderTwap(twapJob({ waiting: 'Waiting for the cash transfer to finish.' }));
-    expect(await findBand()).toHaveTextContent('TWAP · ETH pair open · slice 3/12Waiting for the cash transfer to finish.');
-  });
-
   it('paused band', async () => {
     renderTwap(twapJob({ paused: true }));
     expect(await findBand()).toHaveTextContent('TWAP paused · ETH pair open · slice 3/12');

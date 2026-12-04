@@ -155,10 +155,7 @@
       "transfer": "Transfer running",
       "deal": "Deal running",
       "rebalance": "Rebalance running",
-      "stoppedRebalance": "Rebalance stopped",
-      "twapRunning": "TWAP running",
-      "twapError": "TWAP stopped",
-      "twapPaused": "TWAP paused"
+      "stoppedRebalance": "Rebalance stopped"
     },
     "transferCta": "Manual transfer",
     "rateUnknown": "Rate unknown",
@@ -386,6 +383,8 @@
     "reasonOverCap": "above the {{cap}} market-order cap",
     "imUsed": "IM used {{pct}}%",
     "deleverLink": "Delever a pair",
+    "twapRunning": "A TWAP is running. Clear debt and transfers wait until it ends.",
+    "twapHalted": "A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.",
     "infoBorrow": "A wallet below zero is in debt to CrossEx and pays interest on it.",
     "infoReduce": "Clear debt lists every way to clear it and what each costs. If cash is short, it picks Realize uPnL, then a transfer.",
     "infoRealize": "Realize uPnL closes and reopens a leg in profit. Its uPnL becomes cash. Size and pair PnL unchanged, except fees.",

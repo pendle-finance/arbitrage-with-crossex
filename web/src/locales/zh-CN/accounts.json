@@ -154,10 +154,7 @@
       "transfer": "划转进行中",
       "deal": "交易任务进行中",
       "rebalance": "再平衡进行中",
-      "stoppedRebalance": "再平衡已停止",
-      "twapRunning": "TWAP 进行中",
-      "twapError": "TWAP 已停止",
-      "twapPaused": "TWAP 已暂停"
+      "stoppedRebalance": "再平衡已停止"
     },
     "transferCta": "手动划转",
     "rateUnknown": "利率未知",
@@ -380,6 +377,8 @@
     "reasonOverCap": "超过 {{cap}} 的市价单上限",
     "imUsed": "初始保证金占用 {{pct}}%",
     "deleverLink": "为一个组合降规模",
+    "twapRunning": "TWAP 正在运行。还清借款和划转须等它结束。",
+    "twapHalted": "TWAP 已暂停或停止。还清借款和划转须等它结束。请恢复或停止它。",
     "infoBorrow": "余额低于零的钱包会向 CrossEx 借款并支付利息。",
     "infoReduce": "还清借款会列出所有还款方式及其成本。现金不足时，会选择先兑现未实现盈亏，再划转。",
     "infoRealize": "“兑现未实现盈亏”会平掉并重开一条盈利的腿，其未实现盈亏变为现金。规模和组合盈亏不变，手续费除外。",

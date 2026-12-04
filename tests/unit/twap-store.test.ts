@@ -113,6 +113,12 @@ describe('twap job', () => {
     expect(parsed?.follow).toBeNull();
   });
 
+  it('parse reads a TWAP saved with the old waiting note, and leaves the note out', () => {
+    const parsed = parseTwapJob({ ...made(T0), waiting: 'Waiting for the cash transfer to finish.', endNote: null });
+    expect(parsed).toMatchObject({ id: made(T0).id, status: 'running' });
+    expect(parsed).not.toHaveProperty('waiting');
+  });
+
   it('parse refuses a TWAP with no slice state', () => {
     expect(parseTwapJob({ ...made(T0), twap: null })).toBeNull();
     expect(parseTwapJob({ ...made(T0), status: 'lost' })).toBeNull();

@@ -85,7 +85,7 @@ import {
   type MakerOpts,
   type StepName,
 } from '../rebalanceJob';
-import { clashText, type LiveRun, liveRuns, moneyLock, rebalanceSymbolsOf, resumeLock as resumeLockOf, startLock, symbolClash, twapMarginHold } from '../runLocks';
+import { clashText, type LiveRun, moneyLock, rebalanceSymbolsOf, resumeLock as resumeLockOf, startLock, symbolClash, twapClearDebtLock } from '../runLocks';
 import { startTwapFor } from './twap';
 import { applyFix, cancelRestingLead, creditGapChild, endHaltedChildren, type PlanNext, receivedOf, runJob, settleAddBack, STEPS, transferRow, type RunnerDeps } from '../rebalanceRunner';
 import { configuredRoot, createBorosCloseDeps, createPairPricer } from './borosPair';
@@ -359,23 +359,6 @@ export function marginGrew(fresh: RealizeLeg[], shown: unknown, rules: Record<st
   });
 }
 
-/** The contracts the live TWAPs trade. */
-const twapBusySymbols = (deps: AppDeps): string[] => [...new Set(liveRuns(deps).flatMap((run) => (run.store === 'twap' ? run.symbols : [])))];
-
-/** The perps a plan may use: none on a busy contract, and none hedged by a
- * perp on one (a Realize reopens against its hedge). */
-export function withoutBusy(perps: RealizePerp[], busy: readonly string[]): RealizePerp[] {
-  if (busy.length === 0) return perps;
-  const sideOf = (perp: RealizePerp): number => Math.sign(Number(perp.positionQty));
-  const baseOf = (perp: RealizePerp): string => parseSymbol(perp.symbol ?? '').base;
-  const busyPerps = perps.filter((perp) => perp.symbol !== undefined && busy.includes(perp.symbol));
-  return perps.filter(
-    (perp) =>
-      !(perp.symbol !== undefined && busy.includes(perp.symbol)) &&
-      !busyPerps.some((other) => baseOf(other) === baseOf(perp) && sideOf(other) !== sideOf(perp)),
-  );
-}
-
 export function rebalanceRoutes(deps: AppDeps) {
   return async function plugin(app: FastifyInstance): Promise<void> {
     app.setErrorHandler((err, req, reply) => sendError(err, req, reply, classifyPlain));
@@ -452,7 +435,6 @@ export function rebalanceRoutes(deps: AppDeps) {
         pollOnly,
         ...(address ? { boros: { deps: borosCloseDeps, address, slippagePct: borosSlippagePct, collateralUsd: borosCollateralUsd, closeCostUsd: borosCloseCostUsd } } : {}),
         ...(deps.engine ? { twap: twapDeps(store) } : {}),
-        moneyGate: () => twapMarginHold(deps),
         planNext,
       };
     };
@@ -601,11 +583,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       ]);
       const buckets = bucketsFrom(account.value, rates.value, paid.value);
       const perps: RealizePerp[] = positions.value ?? [];
-      // A perp a live TWAP trades, or one hedged by such a perp, is left out of
-      // every plan: a start on it would be refused.
-      const busySymbols = twapBusySymbols(deps);
-      const planPerps = withoutBusy(perps, busySymbols);
-      const books = await perpBooks(planPerps.filter(isInProfit).flatMap((perp) => (perp.symbol ? [perp.symbol] : [])));
+      const books = await perpBooks(perps.filter(isInProfit).flatMap((perp) => (perp.symbol ? [perp.symbol] : [])));
       const perpRules = perpRulesOf(rules.value);
       const gateFees = fees.value.find((f) => f.exchangeType === 'GATE');
       const special = gateFees?.specialFeeList?.find((s) => s.symbol === SPOT_SYMBOL);
@@ -620,7 +598,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         asks: depth.asks,
         bids: depth.bids,
         notional: notionalByWallet(computeExposure(positions.value ?? []).flatMap((group) => group.legs)),
-        perps: planPerps,
+        perps,
         books,
         feeRows: fees.value,
         perpRules,
@@ -640,7 +618,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const fullPlan = fullPlanOf(buckets, account.value, inputs, search, realize?.clearDebtSlices);
       const imUsed = imUsedOf(account.value);
       const stale = [account, positions, rates, paid, coins, rules, fees, tickers].some((r) => r.stale);
-      return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books, busySymbols };
+      return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };
     };
 
     const borosLegsOf = async (request: DeleverRequest, fresh: boolean): Promise<(DeleverInput['boros'][number] & { name: string })[]> => {
@@ -730,6 +708,11 @@ export function rebalanceRoutes(deps: AppDeps) {
 
     const resumeLock = (): string | null => resumeLockOf(deps);
 
+    // A halted Clear debt (a Move or a Realize) resumes only with no TWAP
+    // live, as it starts. A fix still runs: it only closes a gap.
+    const resumeLockFor = (job: Job): string | null =>
+      (job.kind === 'move' || job.kind === 'realize' ? twapClearDebtLock(deps) : null) ?? resumeLock();
+
     const currentUserId = async (): Promise<string | null> => {
       const { value } = await deps.cache.get(
         'account',
@@ -756,7 +739,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const realizePool = poolQueryOf(query.realizePool);
       const twapInput = realizeTwapQueryOf(query.twapDurationSec, query.twapSlices);
       const close = realizeCloseQueryOf(query.realizeExec, query.realizeTakerAfterSec);
-      const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books, busySymbols } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
+      const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
       const twapOf = (plan: RealizePlan | null) => (twapInput ? realizeTwapOf(plan, perps, books, twapInput, false).catch(() => null) : null);
       const realizeTwap = twapInput && realize ? { clearDebt: await twapOf(realize.clearDebt), all: await twapOf(realize.all), custom: await twapOf(realize.custom) } : null;
       const impactOf = (key: 'clearDebt' | 'all' | 'custom', exec: RealizeExec, view: NonNullable<typeof realize>): Promise<RealizeTwap | null> => {
@@ -774,7 +757,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const job = jobs?.read() ?? null;
       const slicedView = job && isSlicedTwap(job) ? await runViewFor(deps, job) : {};
       return reply.ok(
-        { buckets, plans, realize, realizeTwap, realizeImpact, fullPlan, imUsed, busySymbols, job: job ? { ...job, inTransit: await loadInTransit(job), ...slicedView } : null },
+        { buckets, plans, realize, realizeTwap, realizeImpact, fullPlan, imUsed, job: job ? { ...job, inTransit: await loadInTransit(job), ...slicedView } : null },
         { stale },
       );
     });
@@ -1162,8 +1145,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (fixing) return conflict(reply, FIX_RUNNING);
       if (job.steps[job.stepIndex]?.addBack) return conflict(reply, ADD_BACK_FIRST);
       // The same rule as the start: the remaining steps move cash a working
-      // deal may be counting on.
-      const working = resumeLock();
+      // deal or a TWAP may be counting on.
+      const working = resumeLockFor(job);
       if (working) return conflict(reply, working);
       // The steps hold venue ids and amounts of the account they ran on. On
       // another account they would poll ids it does not know, or send from it.
@@ -1174,7 +1157,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (current?.id !== job.id || current.status !== 'halted') {
         return conflict(reply, 'This rebalance is no longer halted');
       }
-      const lockedNow = resumeLock();
+      const lockedNow = resumeLockFor(current);
       if (lockedNow) return conflict(reply, lockedNow);
       current.status = 'running';
       current.haltReason = null;

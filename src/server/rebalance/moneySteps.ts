@@ -44,7 +44,6 @@ import {
   type FundsAt,
   HALT_TEXT,
   haltReasonFor,
-  MARGIN_OUT_STEPS,
   pendingStep,
   type RealizeJobLeg,
   REOPEN_HALT,
@@ -64,13 +63,6 @@ import { type CrossEx, convertCapOf, isRatioLow, type Margins, readAccount, type
 
 export const STEP_TIMEOUT_MS = 600_000;
 
-/** Why a step that takes cash out of CrossEx margin stopped on the money
- * gate: a halted TWAP holds it, or a running one held it past the step's
- * timeout. Nothing of the step was sent. */
-export const GATE_TEXT = {
-  halted: (market: string): string => `A TWAP on ${market} is paused or stopped. Fix or stop it, then resume.`,
-  waited: (market: string): string => `Waiting for the TWAP on ${market} to finish. Resume once it ends.`,
-} as const;
 export const HL_TRANSFER_TIMEOUT_MS = 1_800_000;
 export const CHECK_QUOTE_TRIES = 3;
 export const BALANCE_LAG_MS = 120_000;
@@ -978,10 +970,6 @@ export function moneySteps(ctx: RunCtx) {
     return false;
   };
 
-  // When the money gate first held the step now waiting on it. Kept for
-  // this run only, so a Resume waits a full timeout again.
-  let gateSince: number | null = null;
-
   const runStep = async (step: Step, spec: MoneySpec): Promise<void> => {
   let phase: 'poll' | 'lookup' | 'read' | 'send' = 'poll';
   let amount: number | null = null;
@@ -1025,38 +1013,11 @@ export function moneySteps(ctx: RunCtx) {
       halt(HALT_TEXT.restart, 'restart');
       return;
     }
-    // A step that takes cash out of CrossEx margin waits while a TWAP has an
-    // order live: its hedge counts on that margin. It checks before the
-    // balance read, and again right before the send with no await between,
-    // so a TWAP slice that starts after the second check sees this step as
-    // sent. A halted TWAP will not end on its own, so the step halts at
-    // once; a wait past the step's own timeout halts too. Nothing is sent
-    // either way, so Resume checks again and Abandon is safe.
-    const marginWait = (): boolean => {
-      const hold = MARGIN_OUT_STEPS.includes(step.name) ? (deps.moneyGate?.() ?? null) : null;
-      if (!hold) {
-        gateSince = null;
-        return false;
-      }
-      gateSince ??= deps.now();
-      if (hold.halted) halt(GATE_TEXT.halted(hold.market));
-      else if (deps.now() - gateSince > timeoutFor(spec)) halt(GATE_TEXT.waited(hold.market));
-      else step.startedAt = deps.now();
-      return true;
-    };
-    if (marginWait()) {
-      if (job.status === 'running') await deps.sleep(POLL_MS);
-      return;
-    }
     phase = 'read';
     amount = await prepare(step);
     if (amount === null) return;
     if (spec.kind === 'transfer' && !isSendable(amount)) {
       halt(HALT_TEXT.cashTooLow);
-      return;
-    }
-    if (marginWait()) {
-      if (job.status === 'running') await deps.sleep(POLL_MS);
       return;
     }
     if (step.text === null) {

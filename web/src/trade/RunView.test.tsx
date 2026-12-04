@@ -270,11 +270,6 @@ describe('RunView, TWAP running', () => {
     expect(screen.queryByRole('button', { name: /^Order book/ })).toBeNull();
   });
 
-  it('a TWAP held by a cash transfer says it waits', () => {
-    renderRun(job({ child: null, waiting: 'Waiting for the cash transfer to finish.' } as Partial<RebalanceJob>));
-    expect(screen.getByText('Waiting for the cash transfer to finish.')).toBeInTheDocument();
-  });
-
   it('a done TWAP says what it left under one lot', () => {
     renderRun(job({ status: 'done', child: null, endNote: '0.001 ETH left: below one lot of both markets' } as Partial<RebalanceJob>));
     expect(screen.getByRole('status')).toHaveTextContent('0.001 ETH left: below one lot of both markets');

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useStartTransfer, useTransfer, useTwaps } from '../api/queries';
+import { liveTwapsOf, useStartTransfer, useTransfer, useTwaps } from '../api/queries';
 import type { TransferJob, TransferLock } from '../api/types';
 import { useToast } from '../components/Toast';
 import { t } from '../i18n';
@@ -10,13 +10,15 @@ import { transferCta, waitsForDeal, waitsForRebalance, waitsForStoppedRebalance 
 import { walletName } from './TransferBits';
 import { TransferModal, type TransferPick } from './TransferModal';
 
-const LOCK_SHORT: Readonly<Record<TransferLock, string>> = {
+/** A TWAP's lock says why in one line of the Clear debt card, under both
+ * buttons; the others say it beside this button. */
+const LOCK_SHORT: Readonly<Record<TransferLock, string | null>> = {
   get rebalance() { return waitsForRebalance(); },
   get halted() { return waitsForStoppedRebalance(); },
   get deal() { return waitsForDeal(); },
-  get twapRunning() { return t('accounts.rebalance.waits.twapRunning'); },
-  get twapError() { return t('accounts.rebalance.waits.twapError'); },
-  get twapPaused() { return t('accounts.rebalance.waits.twapPaused'); },
+  twapRunning: null,
+  twapError: null,
+  twapPaused: null,
 };
 
 function doneText(transfer: TransferJob): string {
@@ -37,7 +39,8 @@ export function TransferSection({ holdMs, pick }: { holdMs?: number; pick?: Tran
   const loadError = useSettledError(query.status, query.error);
   const view = query.data;
   const job = view?.transfer ?? null;
-  const twapRunning = (useTwaps().data?.jobs ?? []).some((run) => run.status === 'running');
+  // Any live TWAP holds a transfer here, as it holds Clear debt beside it.
+  const twapLive = liveTwapsOf(useTwaps().data).length > 0;
 
   useEffect(() => {
     if (!pick || pick.nonce === appliedNonce.current) return;
@@ -78,7 +81,7 @@ export function TransferSection({ holdMs, pick }: { holdMs?: number; pick?: Tran
     );
   }
 
-  const lock: TransferLock | null = view.lock ?? (twapRunning ? 'twapRunning' : null);
+  const lock: TransferLock | null = view.lock ?? (twapLive ? 'twapRunning' : null);
   const moving = job?.status === 'moving' ? job : null;
   const failed = job !== null && job.status === 'failed' && job.failText !== null ? job : null;
 
@@ -107,7 +110,8 @@ export function TransferSection({ holdMs, pick }: { holdMs?: number; pick?: Tran
       </button>
     );
   } else {
-    if (lock) note = <span className="text-xs text-ink-500">{LOCK_SHORT[lock]}</span>;
+    const short = lock ? LOCK_SHORT[lock] : null;
+    if (short) note = <span className="text-xs text-ink-500">{short}</span>;
     button = (
       <button type="button" className="btn" disabled={lock !== null} onClick={openModal}>
         {transferCta()}

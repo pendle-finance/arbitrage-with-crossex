@@ -12,7 +12,6 @@ import {
   settle,
   startBody,
   startTwap,
-  step,
   type TwapWorld,
   writeTwap,
 } from './helpers/twapWorld';
@@ -171,35 +170,67 @@ describe('runs that overlap', { timeout: 60_000 }, () => {
   });
 });
 
-describe('money gate', { timeout: 60_000 }, () => {
+describe('Clear debt and a TWAP never overlap', { timeout: 60_000 }, () => {
   /** A Move job whose To spot step is sent and not done. */
-  function sentMove(w: TwapWorld): Job {
+  function sentMove(w: TwapWorld, status: 'running' | 'halted'): Job {
     const toSpot = { ...pendingStep('To spot', { round: 1, planned: 20, arrives: null, borrowLeft: null, from: 'CROSSEX', to: 'HYPERLIQUID' }), status: 'running' as const, startedAt: w.clock.now(), text: 't-rbx1', sentAt: w.clock.now() };
-    const job = { ...newJob({ route: 'mix', steps: [], amount: 20, costUsd: 0, target: [], userId: null }, w.clock.now()), kind: 'move' as const, steps: [toSpot], status: 'halted' as const };
+    const job = { ...newJob({ route: 'mix', steps: [], amount: 20, costUsd: 0, target: [], userId: null }, w.clock.now()), kind: 'move' as const, steps: [toSpot], status };
     w.jobs.write(job);
     return job;
   }
 
-  it('a TWAP slice waits while a route step that takes cash out of margin is on its way, then starts', async () => {
+  it.each([
+    ['running', 'Clear debt is running. Start the TWAP once it ends, or abandon it.'],
+    ['halted', 'Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.'],
+  ] as const)('a TWAP start gets 409 while a Move is %s, and starts once it ends', async (status, text) => {
     const w = bootWithBtc();
     await w.app.ready();
-    const move = sentMove(w);
-    const id = await startTwap(w);
-    for (let i = 0; i < 3; i += 1) await step(w);
-    expect(w.store.getPair(`${id}-s1-1`)).toBeNull();
-    expect(w.twaps.read(id)).toMatchObject({ status: 'running', twap: { sliceIndex: 0 } });
-    move.steps[0].status = 'done';
+    const move = sentMove(w, status);
+    const res = await post(w, 'twap', startBody());
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toBe(text);
+    expect(w.twaps.list()).toEqual([]);
+    move.status = 'done';
     w.jobs.write(move);
-    await step(w);
+    const id = await startTwap(w);
     expect(w.store.getPair(`${id}-s1-1`)).not.toBeNull();
   });
 
-  it('a Convert on its way does not hold a TWAP slice', async () => {
+  it('a TWAP start on other contracts gets 409 while a Realize is halted', async () => {
     const w = bootWithBtc();
     await w.app.ready();
-    const convert = { ...pendingStep('Convert', { round: null, planned: 20, arrives: null, borrowLeft: null, from: 'CROSSEX', to: 'HYPERLIQUID' }), status: 'running' as const, quoteId: 'q1', venueId: 'v1' };
-    w.jobs.write({ ...newJob({ route: 'mix', steps: [], amount: 20, costUsd: 0, target: [], userId: null }, w.clock.now()), kind: 'move', steps: [convert], status: 'halted' });
-    const id = await startTwap(w);
-    expect(w.store.getPair(`${id}-s1-1`)).not.toBeNull();
+    const realize = { ...newJob({ route: 'mix', steps: [], amount: 10, costUsd: 0, target: [], userId: null, kind: 'realize' }, w.clock.now()), status: 'halted' as const };
+    w.jobs.write(realize);
+    const res = await post(w, 'twap', startBody({}, { a: { symbol: GATE_BTC, side: 'BUY' }, b: { symbol: OKX_BTC, side: 'SELL' } }));
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toBe('Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.');
+  });
+
+  it('a halted Move does not resume while a TWAP is live; it passes the lock once the TWAP ends', async () => {
+    const w = bootWithBtc();
+    await w.app.ready();
+    const move = sentMove(w, 'halted');
+    const twap = writeTwap(w, 'halted', { paused: true });
+    const res = await post(w, `rebalance/${move.id}/resume`);
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toBe('A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.');
+    expect(w.jobs.read()).toMatchObject({ id: move.id, status: 'halted' });
+    w.twaps.write({ ...twap, status: 'running' });
+    const running = await post(w, `rebalance/${move.id}/resume`);
+    expect(running.json().error.message).toBe('A TWAP is running. Clear debt and transfers wait until it ends.');
+    w.twaps.write({ ...twap, status: 'abandoned' });
+    const after = await post(w, `rebalance/${move.id}/resume`);
+    expect(after.statusCode, after.body).toBe(200);
+    expect(w.jobs.read()).toMatchObject({ id: move.id, status: 'running' });
+  });
+
+  it('a halted Delever on other contracts resumes beside a live TWAP', async () => {
+    const w = bootWithBtc();
+    await w.app.ready();
+    writeTwap(w, 'running');
+    const delever = deleverOn(w, GATE_BTC, OKX_BTC, { status: 'halted' });
+    const res = await post(w, `rebalance/${delever.id}/resume`);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(w.jobs.read()).toMatchObject({ id: delever.id, status: 'running' });
   });
 });

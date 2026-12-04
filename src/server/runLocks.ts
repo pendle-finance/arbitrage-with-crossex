@@ -11,7 +11,6 @@ import {
   type Job,
   type JobStatus,
   LOCK_TEXT,
-  MARGIN_OUT_STEPS,
   type MoneyLock,
 } from './rebalanceJob';
 import type { TwapJob } from './twap/twapJob';
@@ -26,10 +25,20 @@ import type { TwapJob } from './twap/twapJob';
 export const TWAP_LOCK_TEXT = {
   running: 'A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.',
   paused: 'A TWAP is paused. Orders wait until you resume or stop it.',
-  /** A TWAP a restart or a sleep halted, its slice still ending. */
-  pausedLive: 'A TWAP is paused and its slice is still ending. Transfers wait until it ends.',
+  /** A TWAP paused, or halted by a restart or a sleep. */
+  pausedLive: 'A TWAP is paused. Transfers wait until you resume or stop it.',
   error: 'A TWAP stopped on an error. Orders and transfers wait until you resume or stop it.',
   errorOrders: 'A TWAP stopped on an error. Orders wait until you resume or stop it.',
+} as const;
+
+/** Clear debt (a Move or a Realize) and a TWAP never run at the same time: a
+ * TWAP may be opening the very perp a Realize closes and reopens, and a cash
+ * move takes out the margin a TWAP hedge counts on. */
+export const CLEAR_DEBT_LOCK_TEXT = {
+  twapRunning: 'A TWAP is running. Clear debt and transfers wait until it ends.',
+  twapHalted: 'A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.',
+  running: 'Clear debt is running. Start the TWAP once it ends, or abandon it.',
+  halted: 'Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.',
 } as const;
 
 const TWAP_ERROR_KINDS: readonly (HaltKind | null)[] = ['error', 'hedge-margin'];
@@ -165,19 +174,41 @@ function plainWorkingDeal(deps: AppDeps): string | null {
 
 const transferMoving = (deps: AppDeps): boolean => deps.transfer?.jobs.read()?.status === 'moving';
 
+const isClearDebt = (kind: string): boolean => kind === 'move' || kind === 'realize';
+
+/** Why Clear debt (a Move or a Realize) cannot start or resume: a live TWAP,
+ * running, paused or halted. */
+export function twapClearDebtLock(deps: AppDeps): string | null {
+  const live = twapJobs(deps).filter((job) => isLive(job.status));
+  if (live.length === 0) return null;
+  return live.some((job) => job.status === 'running') ? CLEAR_DEBT_LOCK_TEXT.twapRunning : CLEAR_DEBT_LOCK_TEXT.twapHalted;
+}
+
+/** Why a TWAP cannot start: a live Clear debt run. */
+function clearDebtTwapLock(deps: Pick<AppDeps, 'rebalance'>): string | null {
+  const job = rebalanceJob(deps);
+  if (!job || !isClearDebt(job.kind) || !isLive(job.status)) return null;
+  return job.status === 'halted' ? CLEAR_DEBT_LOCK_TEXT.halted : CLEAR_DEBT_LOCK_TEXT.running;
+}
+
 /**
- * Why a new run cannot start now, or null. A TWAP waits only for a run on
- * one of its contracts; a rebalance keeps its one slot and also waits for a
- * TWAP on one of its contracts. Both wait for a plain deal and a transfer.
+ * Why a new run cannot start now, or null. A TWAP waits for a live Clear
+ * debt run and for a run on one of its contracts; a rebalance keeps its one
+ * slot, Clear debt waits for any live TWAP, and a Delever for a TWAP on one
+ * of its contracts. All wait for a plain deal and a transfer.
  */
 export function startLock(deps: AppDeps, want: { kind: LiveRun['kind']; symbols: string[] }): string | null {
   const clash = symbolClash(deps, want.symbols);
   if (want.kind === 'twap') {
+    const clearDebt = clearDebtTwapLock(deps);
+    if (clearDebt) return clearDebt;
     if (clash) return clashText(clash);
     if (twapJobs(deps).filter((job) => isLive(job.status)).length >= MAX_LIVE_TWAPS) return tooManyTwapsText(MAX_LIVE_TWAPS);
   } else {
     const job = rebalanceJob(deps);
     if (job && job.kind !== 'twap' && isLive(job.status)) return `rebalance ${job.id} is ${job.status === 'halted' ? 'halted' : 'running'}`;
+    const twap = isClearDebt(want.kind) ? twapClearDebtLock(deps) : null;
+    if (twap) return twap;
     if (clash) return clashText(clash);
   }
   if (plainWorkingDeal(deps) !== null) return DEAL_WORKING;
@@ -214,9 +245,9 @@ export function moneyLock(deps: AppDeps): MoneyLock | null {
   const runs = liveRuns(deps);
   const twapRunning = runs.find((run) => run.store === 'twap' && run.status === 'running');
   if (twapRunning) return { kind: 'twapRunning', id: twapRunning.id };
-  // A halted TWAP whose slice is still live holds transfers; only an error
-  // halt says it stopped on an error, as the deal lock does.
-  const twapHalted = runs.find((run) => run.store === 'twap' && run.status === 'halted' && run.childLive);
+  // Any live TWAP holds transfers, paused or stopped too, as it holds Clear
+  // debt; only an error halt says it stopped on an error.
+  const twapHalted = runs.find((run) => run.store === 'twap' && run.status === 'halted');
   if (twapHalted) return { kind: isTwapError(twapHalted) ? 'twapError' : 'twapPaused', id: twapHalted.id };
   const job = runs.find((run) => run.store === 'rebalance');
   if (job) return { kind: job.status === 'halted' ? 'halted' : 'rebalance', id: job.id };
@@ -231,39 +262,6 @@ export function moneyLockText(lock: MoneyLock): string {
   if (lock.kind === 'twapError') return TWAP_LOCK_TEXT.error;
   if (lock.kind === 'twapPaused') return TWAP_LOCK_TEXT.pausedLive;
   return LOCK_TEXT[lock.kind];
-}
-
-/** A TWAP that holds a step taking cash out of CrossEx margin: the market it
- * trades, and whether it is halted, so it will not end on its own. */
-export interface MarginHold {
-  market: string;
-  halted: boolean;
-}
-
-/** Money gate, route side: the TWAP with a slice or fix order live or on its
- * way, so a step that takes cash out of margin waits; a halted one first,
- * since the step cannot wait it out. Null when none holds it. */
-export function twapMarginHold(deps: AppDeps): MarginHold | null {
-  const pairs = activePairs(deps);
-  const holds = twapJobs(deps)
-    .filter((job) => isLive(job.status))
-    .flatMap((job): MarginHold[] => {
-      const children = pairs.filter((pair) => isChildOf(job.id, pair.id));
-      if (children.length === 0 && deps.twaps?.jobs.sending(job.id) !== true) return [];
-      const halted = job.status === 'halted' || children.some((pair) => pair.mode === 'HALTED');
-      return [{ market: parseSymbol(job.twap.deal.a.symbol).pair, halted }];
-    });
-  return holds.find((hold) => hold.halted) ?? holds[0] ?? null;
-}
-
-/** Money gate, TWAP side: the rebalance job has a step that takes cash out of
- * margin sent and not done, so a slice start waits. `halted` when that job
- * is halted, so the wait lasts until the trader resumes or abandons it. */
-export function marginOutSent(deps: Pick<AppDeps, 'rebalance'>): 'running' | 'halted' | null {
-  const job = rebalanceJob(deps);
-  if (job?.status !== 'running' && job?.status !== 'halted') return null;
-  const sent = job.steps.some((step) => MARGIN_OUT_STEPS.includes(step.name) && step.status !== 'done' && (step.venueId !== null || step.sentAt !== undefined));
-  return sent ? job.status : null;
 }
 
 /** The TWAP a deal is a slice or fix child of, any status. */

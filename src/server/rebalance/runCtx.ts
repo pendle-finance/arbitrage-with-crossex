@@ -32,10 +32,6 @@ export interface RunnerDeps {
   book?: (symbol: string) => Promise<NormalizedBook | null>;
   boros?: BorosRunnerDeps;
   twap?: TwapRunDeps;
-  /** The TWAP with a slice or fix order live or on its way, or null: a step
-   * that takes cash out of CrossEx margin waits until none, and halts at
-   * once on a halted one. */
-  moneyGate?: () => { market: string; halted: boolean } | null;
   /** Plans the transfer a Realize hands on to, on fresh reads. Throws when
    * a read fails; the runner tries again for a while. */
   planNext?: (job: Job) => Promise<PlanNext>;

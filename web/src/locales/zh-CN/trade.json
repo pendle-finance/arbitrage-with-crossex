@@ -289,6 +289,8 @@
       "clashRealize": "有一个兑现未实现盈亏任务正在 {{venue}} 交易 {{pair}}。请等它结束，或放弃它。",
       "clashDelever": "有一个降规模任务正在 {{venue}} 交易 {{pair}}。请等它结束，或放弃它。",
       "clashMove": "有一个再平衡任务正在 {{venue}} 交易 {{pair}}。请等它结束，或放弃它。",
+      "clearDebt": "还清借款正在运行。请等它结束后再开始 TWAP，或放弃它。",
+      "clearDebtHalted": "还清借款已暂停或停止。请等它结束后再开始 TWAP，或放弃它。",
       "tooMany": "最多可同时运行 {{max}} 个 TWAP。请等其中一个结束，或停止一个。"
     },
     "strip": {

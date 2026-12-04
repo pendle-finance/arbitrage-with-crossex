@@ -8,6 +8,7 @@ import { Store } from '../../src/engine/db';
 import type { OrderRow } from '../../src/engine/types';
 import { TtlCache } from '../../src/server/cache';
 import { childIdFor, JobFile, newJob, REOPEN_HALT, TransferFile, type TwapDealTemplate } from '../../src/server/rebalanceJob';
+import { CLEAR_DEBT_LOCK_TEXT } from '../../src/server/runLocks';
 import { newTwapJob, type TwapJob, TwapStore } from '../../src/server/twap/twapJob';
 import { readChildFees, type TradePage, type TradeRow } from '../../src/server/routes/rebalance';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
@@ -15,8 +16,6 @@ import { fixture, gate, HOST, makeTestApp } from './helpers/gate-nock';
 
 const API = '/api/v4';
 const BOT_HOST = 'https://boros-bot-notification.pendle.finance';
-const RUNNING_TEXT = 'A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.';
-const PAUSED_TEXT = 'A TWAP is paused. Orders wait until you resume or stop it.';
 const ERROR_TEXT = 'A TWAP stopped on an error. Orders wait until you resume or stop it.';
 const CLASH_TEXT = 'A TWAP is trading ETH_USDC on Hyperliquid. Wait for it to end, or stop it.';
 
@@ -123,13 +122,12 @@ const post = (w: World, payload: Record<string, unknown>) =>
 
 const postTwap = (w: World, payload: Record<string, unknown>) => w.app.inject({ method: 'POST', url: '/api/twap', headers: HOST, payload });
 
-describe('a TWAP that is not done refuses only a start on its contracts', () => {
+describe('a TWAP that is not done refuses a start on its contracts, and every Clear debt start', () => {
   const cases: Array<[string, Partial<TwapJob>]> = [
     ['paused', { status: 'halted', haltKind: null }],
     ['stopped on an error', { status: 'halted', haltKind: 'error' }],
     ['running', { status: 'running' }],
   ];
-  const TWAP_TEXTS = [RUNNING_TEXT, PAUSED_TEXT, ERROR_TEXT, CLASH_TEXT];
   for (const [state, over] of cases) {
     for (const kind of ['delever', 'twap']) {
       it(`${state} TWAP with no live slice refuses a ${kind} start on its contracts and keeps its record`, async () => {
@@ -143,12 +141,14 @@ describe('a TWAP that is not done refuses only a start on its contracts', () => 
       });
     }
     for (const kind of ['move', 'realize']) {
-      it(`${state} TWAP does not lock a ${kind} start that trades none of its contracts`, async () => {
+      it(`${state} TWAP refuses a ${kind} start that trades none of its contracts`, async () => {
         const held = twapJob(over);
         const w = await boot((_store, twaps) => twaps.write(held));
         const res = await post(w, STARTS[kind]);
-        expect(TWAP_TEXTS).not.toContain(res.json().error?.message);
+        expect(res.statusCode, res.body).toBe(409);
+        expect(res.json().error.message).toBe(state === 'running' ? CLEAR_DEBT_LOCK_TEXT.twapRunning : CLEAR_DEBT_LOCK_TEXT.twapHalted);
         expect(w.twaps.list().map((job) => [job.id, job.status])).toEqual([[held.id, held.status]]);
+        expect(w.jobs.read()).toBeNull();
       });
     }
   }

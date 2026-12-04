@@ -133,7 +133,6 @@ function RunStrip({ job }: { job: SliceRunJob }) {
   const tone = STRIP_TONES[stripToneOf(key)];
   const ownAccount = useOwnAccountNote();
   const text = shown?.text ?? stripTextOf(job, key, t);
-  const waiting = job.kind === 'twap' && job.status === 'running' ? (job.waiting ?? null) : null;
   const icon =
     key === 'running' || key === 'pausing' ? (
       <Spinner className="h-3 w-3" />
@@ -151,7 +150,6 @@ function RunStrip({ job }: { job: SliceRunJob }) {
           {icon}
           <span className="num">{text}</span>
         </span>
-        {waiting && <span>{localizeServerText(waiting)}</span>}
         {ownAccount && job.twap && <span>{t('trade.twap.ownAccount')}</span>}
         <button type="button" className={`btn-ghost-xs ${tone.button}`} onClick={view}>
           {t('trade.recovery.view')}

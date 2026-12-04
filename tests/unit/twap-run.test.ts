@@ -332,22 +332,6 @@ describe('twap rest and waits', () => {
     }
     expect(await advance(job, T0 + 60 * MIN)).toMatchObject({ status: 'done', endNote: null });
   });
-
-  it('a slice waits, running, while a transfer takes cash out of margin, and says why', async () => {
-    let busy: 'running' | 'halted' | null = 'running';
-    w.deps.moneyBusy = () => busy;
-    const job = startJob(ethOpen('60'));
-    expect(await pass(job)).toMatchObject({ status: 'running', waiting: 'Waiting for the cash transfer to finish.' });
-    expect(ids()).toHaveLength(0);
-    busy = 'halted';
-    at(T0 + 30_000);
-    expect(await pass(job)).toMatchObject({ status: 'running', waiting: 'Waiting: the transfer stopped. Resume or abandon it in Clear debt.' });
-    expect(ids()).toHaveLength(0);
-    busy = null;
-    at(T0 + 60_000);
-    expect(await pass(job)).toMatchObject({ status: 'running', waiting: null });
-    expect(ids()).toEqual([`${job.id}-s1-1`]);
-  });
 });
 
 describe('twap at size', () => {
@@ -613,11 +597,11 @@ describe('twap locks', () => {
     expect(moneyLock(appDeps())?.kind).toBe('twapRunning');
   });
 
-  it('paused lets transfers through and refuses deals', () => {
+  it('paused holds transfers and refuses deals', () => {
     const job = startJob(ethOpen('60'));
     job.status = 'halted';
     job.paused = true;
-    expect(moneyLock(appDeps())).toBeNull();
+    expect(moneyLock(appDeps())?.kind).toBe('twapPaused');
     expect(dealLock()).toBe('A TWAP is paused. Orders wait until you resume or stop it.');
   });
 

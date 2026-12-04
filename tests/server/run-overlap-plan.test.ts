@@ -8,7 +8,6 @@ import { makeClients } from '../../src/core/clients';
 import { Store } from '../../src/engine/db';
 import { gateVenue } from '../../src/engine/venueGate';
 import { JobFile, TransferFile } from '../../src/server/rebalanceJob';
-import { withoutBusy } from '../../src/server/routes/rebalance';
 import { newTwapJob, TwapStore } from '../../src/server/twap/twapJob';
 import { HOST, makeTestApp, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
 import { mockRealizeAccount, ownerAccount } from './rebalanceWorld';
@@ -16,6 +15,7 @@ import { mockRealizeAccount, ownerAccount } from './rebalanceWorld';
 const HL_ETH = 'HYPERLIQUID_FUTURE_ETH_USDC';
 const GATE_ETH = 'GATE_FUTURE_ETH_USDT';
 const TWAP_GATE_ETH = 'A TWAP is trading ETH_USDT on Gate. Wait for it to end, or stop it.';
+const TWAP_HALTED = 'A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.';
 
 const apps: FastifyInstance[] = [];
 
@@ -60,24 +60,26 @@ function boot(twapOn: string[] | null) {
   };
 }
 
-describe('plans leave out the contracts a live TWAP trades', { timeout: 30_000 }, () => {
+describe('Clear debt and a live TWAP', { timeout: 30_000 }, () => {
   it('with no TWAP the owner book plans a Realize of the Hyperliquid short', async () => {
     const h = boot(null);
     const res = await h.get('/api/rebalance');
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().data.busySymbols).toEqual([]);
     expect(res.json().data.realize.clearDebt.legs.map((leg: { symbol: string }) => leg.symbol)).toEqual([HL_ETH]);
   });
 
-  it("a Realize whose hedge perp is a TWAP's contract is left out, and a start of it gets 409", async () => {
+  it('a paused TWAP leaves the plan as it is, and a Realize or Move start gets 409 with the TWAP lock', async () => {
     const h = boot([GATE_ETH]);
     const res = await h.get('/api/rebalance');
     expect(res.statusCode, res.body).toBe(200);
-    const { busySymbols, realize } = res.json().data;
-    expect(busySymbols).toEqual([GATE_ETH]);
-    expect((realize?.clearDebt?.legs ?? []).map((leg: { symbol: string }) => leg.symbol)).not.toContain(HL_ETH);
-    const start = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: 0 });
-    expect(start.statusCode, start.body).toBe(409);
+    expect(res.json().data.busySymbols).toBeUndefined();
+    expect(res.json().data.realize.clearDebt.legs.map((leg: { symbol: string }) => leg.symbol)).toEqual([HL_ETH]);
+    const realize = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: 0 });
+    expect(realize.statusCode, realize.body).toBe(409);
+    expect(realize.json().error.message).toBe(TWAP_HALTED);
+    const move = await h.post('/api/rebalance', { kind: 'move', goal: 'repay', route: 'mix', costUsd: 0, realizeQty: [] });
+    expect(move.statusCode, move.body).toBe(409);
+    expect(move.json().error.message).toBe(TWAP_HALTED);
   });
 
   it("the Delever plan on a TWAP's contract refuses with the lock text", async () => {
@@ -85,20 +87,5 @@ describe('plans leave out the contracts a live TWAP trades', { timeout: 30_000 }
     const res = await h.post('/api/rebalance/delever/plan', { perps: [{ symbol: GATE_ETH, qty: 1 }], boros: [], exec: 'maker' });
     expect(res.statusCode, res.body).toBe(409);
     expect(res.json().error.message).toBe(TWAP_GATE_ETH);
-  });
-});
-
-describe('withoutBusy', () => {
-  const perp = (symbol: string, positionQty: string) => ({ symbol, positionQty });
-
-  it('drops a busy perp and the perp it hedges, and keeps the rest', () => {
-    const perps = [perp(HL_ETH, '-66'), perp(GATE_ETH, '66'), perp('GATE_FUTURE_BTC_USDT', '1'), perp('BINANCE_FUTURE_BTC_USDT', '-1')];
-    expect(withoutBusy(perps, [GATE_ETH]).map((row) => row.symbol)).toEqual(['GATE_FUTURE_BTC_USDT', 'BINANCE_FUTURE_BTC_USDT']);
-    expect(withoutBusy(perps, [])).toBe(perps);
-  });
-
-  it('keeps a perp on the same coin and the same side as the busy one', () => {
-    const perps = [perp(GATE_ETH, '1'), perp(HL_ETH, '2')];
-    expect(withoutBusy(perps, [GATE_ETH]).map((row) => row.symbol)).toEqual([HL_ETH]);
   });
 });

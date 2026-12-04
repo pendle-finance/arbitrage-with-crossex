@@ -7,10 +7,10 @@ import { Store } from '../../src/engine/db';
 import type { AppDeps } from '../../src/server/app';
 import { type Job, JobFile, LOCK_TEXT, newJob, newTransferJob, pendingStep, TransferFile } from '../../src/server/rebalanceJob';
 import {
+  CLEAR_DEBT_LOCK_TEXT,
   clashText,
   liveRuns,
   MAX_LIVE_TWAPS,
-  marginOutSent,
   moneyLock,
   moneyLockText,
   ownerOf,
@@ -19,7 +19,7 @@ import {
   startLock,
   tooManyTwapsText,
   TWAP_LOCK_TEXT,
-  twapMarginHold,
+  twapClearDebtLock,
 } from '../../src/server/runLocks';
 import { newTwapJob, type TwapJob, TwapStore } from '../../src/server/twap/twapJob';
 
@@ -168,19 +168,31 @@ describe('a live TWAP on ETH', () => {
     ['running', { status: 'running' }],
     ['paused', { status: 'halted', paused: true }],
     ['stopped on an error', { status: 'halted', haltKind: 'error' }],
-  ] as const)('%s refuses a TWAP, a Realize or a Delever on its contracts', (_state, over) => {
+  ] as const)('%s refuses a TWAP or a Delever on its contracts, and Clear debt on any', (state, over) => {
     twap(GATE_ETH, HL_ETH, over);
     expect(twapStart(GATE_ETH, HL_ETH)).toBe(TWAP_ETH);
     expect(twapStart(HL_ETH)).toBe('A TWAP is trading ETH_USDC on Hyperliquid. Wait for it to end, or stop it.');
     expect(startLock(w.deps, { kind: 'delever', symbols: [GATE_ETH] })).toBe(TWAP_ETH);
-    expect(startLock(w.deps, { kind: 'realize', symbols: [BIN_BTC, HL_ETH] })).toContain('A TWAP is trading');
+    const clearDebt = state === 'running' ? CLEAR_DEBT_LOCK_TEXT.twapRunning : CLEAR_DEBT_LOCK_TEXT.twapHalted;
+    expect(startLock(w.deps, { kind: 'realize', symbols: [BIN_BTC, HL_ETH] })).toBe(clearDebt);
+    expect(startLock(w.deps, { kind: 'realize', symbols: [GATE_BTC] })).toBe(clearDebt);
+    expect(startLock(w.deps, { kind: 'move', symbols: [] })).toBe(clearDebt);
+    expect(twapClearDebtLock(w.deps)).toBe(clearDebt);
   });
 
-  it('lets a TWAP on BTC, a Realize on BTC and a Move start', () => {
+  it('lets a TWAP and a Delever on BTC start, and refuses Clear debt', () => {
     twap(GATE_ETH, HL_ETH);
     expect(twapStart(GATE_BTC, BIN_BTC)).toBeNull();
-    expect(startLock(w.deps, { kind: 'realize', symbols: [GATE_BTC] })).toBeNull();
-    expect(startLock(w.deps, { kind: 'move', symbols: [] })).toBeNull();
+    expect(startLock(w.deps, { kind: 'delever', symbols: [GATE_BTC] })).toBeNull();
+    expect(startLock(w.deps, { kind: 'realize', symbols: [GATE_BTC] })).toBe('A TWAP is running. Clear debt and transfers wait until it ends.');
+    expect(startLock(w.deps, { kind: 'move', symbols: [] })).toBe('A TWAP is running. Clear debt and transfers wait until it ends.');
+  });
+
+  it('a running TWAP beside a paused one reads as running', () => {
+    twap(GATE_ETH, HL_ETH, { status: 'halted', paused: true });
+    expect(twapClearDebtLock(w.deps)).toBe('A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.');
+    twap(GATE_BTC, BIN_BTC);
+    expect(twapClearDebtLock(w.deps)).toBe(CLEAR_DEBT_LOCK_TEXT.twapRunning);
   });
 
   it('refuses a plain deal, and its own slice and fix children pass', () => {
@@ -192,9 +204,10 @@ describe('a live TWAP on ETH', () => {
     expect(dealLock(`${job.id}-g1`)).toBe(TWAP_LOCK_TEXT.running);
   });
 
-  it('a paused TWAP lets transfers through and refuses deals', () => {
-    twap(GATE_ETH, HL_ETH, { status: 'halted', paused: true });
-    expect(moneyLock(w.deps)).toBeNull();
+  it('a paused TWAP holds transfers and refuses deals', () => {
+    const job = twap(GATE_ETH, HL_ETH, { status: 'halted', paused: true });
+    expect(moneyLock(w.deps)).toEqual({ kind: 'twapPaused', id: job.id });
+    expect(moneyLockText(moneyLock(w.deps)!)).toBe('A TWAP is paused. Transfers wait until you resume or stop it.');
     expect(dealLock()).toBe(TWAP_LOCK_TEXT.paused);
   });
 
@@ -210,7 +223,7 @@ describe('a live TWAP on ETH', () => {
     const job = twap(GATE_ETH, HL_ETH, { status: 'halted', haltKind });
     pair(`${job.id}-s1-1`, 'STOPPING');
     expect(moneyLock(w.deps)).toEqual({ kind: 'twapPaused', id: job.id });
-    expect(moneyLockText(moneyLock(w.deps)!)).toBe('A TWAP is paused and its slice is still ending. Transfers wait until it ends.');
+    expect(moneyLockText(moneyLock(w.deps)!)).toBe('A TWAP is paused. Transfers wait until you resume or stop it.');
     expect(dealLock()).toBe(TWAP_LOCK_TEXT.paused);
   });
 
@@ -226,12 +239,14 @@ describe('a live TWAP on ETH', () => {
     expect(dealLock()).toBeNull();
     expect(moneyLock(w.deps)).toBeNull();
     expect(liveRuns(w.deps)).toEqual([]);
+    expect(twapClearDebtLock(w.deps)).toBeNull();
+    expect(startLock(w.deps, { kind: 'move', symbols: [] })).toBeNull();
   });
 
   it(`refuses the TWAP after ${MAX_LIVE_TWAPS} live ones`, () => {
     for (let n = 0; n < MAX_LIVE_TWAPS; n += 1) twap(`GATE_FUTURE_C${n}_USDT`, null);
     expect(twapStart(GATE_SOL)).toBe(tooManyTwapsText(MAX_LIVE_TWAPS));
-    expect(startLock(w.deps, { kind: 'move', symbols: [] })).toBeNull();
+    expect(startLock(w.deps, { kind: 'delever', symbols: [GATE_SOL] })).toBeNull();
   });
 });
 
@@ -243,10 +258,16 @@ describe('a live rebalance', () => {
     expect(twapStart(GATE_ETH, HL_ETH)).toBeNull();
   });
 
-  it('a Realize holds its leg and the hedge perp it reopens against', () => {
+  it('a running Realize refuses every TWAP, on its contracts or not', () => {
     realize();
-    expect(twapStart(HL_ETH)).toBe('A Realize is trading ETH_USDC on Hyperliquid. Wait for it to end, or abandon it.');
-    expect(twapStart(GATE_ETH)).toContain('A Realize is trading ETH_USDT');
+    expect(twapStart(HL_ETH)).toBe('Clear debt is running. Start the TWAP once it ends, or abandon it.');
+    expect(twapStart(GATE_BTC)).toBe(CLEAR_DEBT_LOCK_TEXT.running);
+  });
+
+  it('a halted Realize or Move refuses a TWAP until it ends', () => {
+    const job = realize({ status: 'halted' });
+    expect(twapStart(GATE_BTC)).toBe('Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.');
+    job.status = 'abandoned';
     expect(twapStart(GATE_BTC)).toBeNull();
   });
 
@@ -256,8 +277,12 @@ describe('a live rebalance', () => {
     expect(startLock(w.deps, { kind: 'delever', symbols: [GATE_BTC] })).toBe(`rebalance ${job.id} is halted`);
   });
 
-  it('a Move holds no contract, so a TWAP starts beside it', () => {
-    move();
+  it('a Move holds no contract, and still refuses a TWAP', () => {
+    const job = move();
+    expect(twapStart(GATE_ETH, HL_ETH)).toBe(CLEAR_DEBT_LOCK_TEXT.running);
+    job.status = 'halted';
+    expect(twapStart(GATE_ETH, HL_ETH)).toBe(CLEAR_DEBT_LOCK_TEXT.halted);
+    job.status = 'done';
     expect(twapStart(GATE_ETH, HL_ETH)).toBeNull();
   });
 
@@ -337,53 +362,7 @@ describe('ownerOf', () => {
   });
 });
 
-describe('money gate', () => {
-  it('route side: a TWAP holds while it has a child live or a send on its way, named by its market', () => {
-    const job = twap(GATE_ETH, HL_ETH);
-    expect(twapMarginHold(w.deps)).toBeNull();
-    w.twaps.sendStarted(job.id);
-    expect(twapMarginHold(w.deps)).toEqual({ market: 'ETH_USDT', halted: false });
-    w.twaps.sendEnded(job.id);
-    pair(`${job.id}-s1-1`);
-    expect(twapMarginHold(w.deps)).toEqual({ market: 'ETH_USDT', halted: false });
-    w.store.updatePair(`${job.id}-s1-1`, { mode: 'DONE' });
-    expect(twapMarginHold(w.deps)).toBeNull();
-  });
-
-  it('route side: a halted TWAP, or one whose child is halted, holds as halted, ahead of a running one', () => {
-    const running = twap(GATE_BTC, BIN_BTC);
-    pair(`${running.id}-s1-1`);
-    const child = twap(GATE_ETH, HL_ETH);
-    pair(`${child.id}-s1-1`, 'HALTED');
-    expect(twapMarginHold(w.deps)).toEqual({ market: 'ETH_USDT', halted: true });
-    w.store.updatePair(`${child.id}-s1-1`, { mode: 'DONE' });
-    const stopped = twap(GATE_SOL, null, { status: 'halted', haltKind: 'error' });
-    pair(`${stopped.id}-s2-1`, 'STOPPING');
-    expect(twapMarginHold(w.deps)).toEqual({ market: 'SOL_USDT', halted: true });
-  });
-
-  it('route side: a halted TWAP with no child live does not hold', () => {
-    twap(GATE_ETH, HL_ETH, { status: 'halted', haltKind: 'error' });
-    expect(twapMarginHold(w.deps)).toBeNull();
-  });
-
-  it('TWAP side: the job status while a margin-out step is sent and not done', () => {
-    const job = move();
-    expect(marginOutSent(w.deps)).toBeNull();
-    job.steps[0].sentAt = T0;
-    expect(marginOutSent(w.deps)).toBe('running');
-    job.status = 'halted';
-    expect(marginOutSent(w.deps)).toBe('halted');
-    job.steps[0].status = 'done';
-    expect(marginOutSent(w.deps)).toBeNull();
-  });
-
-  it('TWAP side: a Convert is not a margin-out step', () => {
-    const job = move();
-    job.steps[0] = { ...job.steps[0], name: 'Convert', venueId: 'q1' };
-    expect(marginOutSent(w.deps)).toBeNull();
-  });
-
+describe('clashText', () => {
   it('the clash text names the venue and the pair', () => {
     const job = twap(GATE_ETH, HL_ETH);
     const run = liveRuns(w.deps).find((row) => row.id === job.id)!;

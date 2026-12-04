@@ -18,7 +18,7 @@ import {
 import { STRATEGY_STORAGE_KEY } from '../panels/HomeControls';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
-import { ExecuteControl } from './ExecuteControl';
+import { ExecuteControl, runLockOf } from './ExecuteControl';
 
 /** A ticket-like host whose qty-carrying action can be edited via a button. */
 function EditableHost({ debounceMs = 20 }: { debounceMs?: number }) {
@@ -996,6 +996,23 @@ describe('ExecuteControl with TWAP', () => {
     renderTwap();
     expect(await screen.findByText('A Delever is trading ETH_USDT on Gate. Wait for it to end, or abandon it.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Start TWAP' })).toBeNull();
+  });
+
+  it('a TWAP start waits for a running Realize on any contract, with a View', async () => {
+    const realizeOnBtc: RebalanceJob = { ...REALIZE_RUNNING_JOB, kind: 'realize', status: 'running', realize: { ...REALIZE_RUNNING_JOB.realize!, legs: [] } };
+    server.use(rebalanceHandler(makeRebalanceView({ job: realizeOnBtc })), ...baseHandlers(), echoPreviewHandler());
+    renderTwap();
+    expect(await screen.findByText('Clear debt is running. Start the TWAP once it ends, or abandon it.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start TWAP' })).toBeNull();
+  });
+
+  it('a TWAP start waits for a halted Move, and a plain order does not', async () => {
+    const move: RebalanceJob = { ...REALIZE_RUNNING_JOB, kind: 'move', status: 'halted', realize: null };
+    server.use(rebalanceHandler(makeRebalanceView({ job: move })), ...baseHandlers(), echoPreviewHandler());
+    renderTwap();
+    expect(await screen.findByText('Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.')).toBeInTheDocument();
+    expect(runLockOf([], move, null)).toBeNull();
   });
 
   it('a plain order is locked by a live TWAP on other contracts too', async () => {

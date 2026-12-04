@@ -391,9 +391,6 @@ export const TO_USDC_STEPS = ['Buy USDC', 'To spot', TO_VENUE_STEP.HYPERLIQUID] 
 export const TO_USDT_STEPS = [FROM_VENUE_STEP.HYPERLIQUID, 'To Gate', 'Sell USDC'] as const;
 export const CONVERT_STEPS = ['Convert', 'Convert to USDT', 'Convert to USDC'] as const;
 export const SLICE_STEP = 'Slices';
-/** Route steps that take cash out of CrossEx margin. A TWAP hedge counts on
- * that margin, so these steps and TWAP slices never send at the same time. */
-export const MARGIN_OUT_STEPS: readonly string[] = ['Buy USDC', 'To spot', TO_VENUE_STEP.HYPERLIQUID, TO_VENUE_STEP.LIGHTER, FROM_VENUE_STEP.HYPERLIQUID, FROM_VENUE_STEP.LIGHTER];
 export const BOROS_STEP = 'Close Boros';
 export type StepName =
   | 'Buy USDC'

@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PositionsResponse, RebalanceView } from '../api/types';
-import { accountBodies, accountHandler, rebalanceViews, transferHandler, transferViews } from '../test/fixtures';
+import { accountBodies, accountHandler, rebalanceViews, transferHandler, transferViews, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RebalanceModal } from './RebalanceModal';
@@ -100,6 +100,13 @@ describe('RebalanceModalFooter', () => {
     expect(screen.queryByRole('button', { name: 'Hold to move 3,000 USDC' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh quote' }));
     expect(onRefresh).toHaveBeenCalledOnce();
+  });
+
+  it('a live TWAP puts its reason in place of the Clear debt hold', async () => {
+    server.use(...twapHandler([{ id: 'tw1', kind: 'twap', status: 'running' } as never]));
+    show(rebalanceViews.accountA);
+    expect(await screen.findByText('A TWAP is running. Clear debt and transfers wait until it ends.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Hold to/ })).toBeNull();
   });
 
   it('a running job draws the waits line in place of the hold', () => {

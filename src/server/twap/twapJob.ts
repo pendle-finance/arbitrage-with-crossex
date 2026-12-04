@@ -36,8 +36,6 @@ export interface TwapJob {
   createdAt: number;
   updatedAt: number;
   twap: JobTwap;
-  /** Why a running TWAP starts no slice now, or null. */
-  waiting: string | null;
   /** What a TWAP that ended done left unfilled, or null when it filled all. */
   endNote: string | null;
 }
@@ -80,7 +78,6 @@ export function newTwapJob(
     sleptTo: null,
     createdAt: now,
     updatedAt: now,
-    waiting: null,
     endNote: null,
     twap: {
       deal: input.deal,
@@ -157,7 +154,6 @@ export function parseTwapJob(value: unknown): TwapJob | null {
     createdAt,
     updatedAt: finiteOr(raw.updatedAt, createdAt),
     twap: raw.twap,
-    waiting: typeof raw.waiting === 'string' ? raw.waiting : null,
     endNote: typeof raw.endNote === 'string' ? raw.endNote : null,
   };
 }
