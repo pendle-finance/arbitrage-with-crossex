@@ -1,10 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRebalance, useRebalanceCommand, useTransfer } from '../api/queries';
-import type { GateAccount, RebalanceJob, RebalanceView, TransferCoin } from '../api/types';
+import type { GateAccount, GoalKind, RebalanceJob, RebalanceView, TransferCoin } from '../api/types';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
-import { UnderlineTabs } from '../components/UnderlineTabs';
 import { apiErrorText } from '../lib/apiErrorText';
 import { readJson, writeJson } from '../lib/storage';
 import { useNow } from '../lib/useNow';
@@ -12,15 +11,15 @@ import { DeleverTab } from './DeleverTab';
 import { MoveCashTab } from './MoveCashTab';
 import { RealizeTab } from './RealizeTab';
 import { isTwapRun, JobChip, RebalanceJobView } from './RebalanceJobView';
+import { profitStopped } from './RebalanceSliceJobView';
+import { RunDoneActions, RunDoneHead } from '../trade/RunPanel';
 import { useRebalanceOpenState, useTransferPick, type RebalanceTab } from './rebalanceOpener';
-
-const TABS: readonly RebalanceTab[] = ['move', 'realize', 'delever'];
 
 export function initialTab(view: RebalanceView): RebalanceTab {
   return view.fullPlan?.needsRealize ? 'realize' : 'move';
 }
 
-const jobTab = (job: RebalanceJob): RebalanceTab => (job.kind === 'twap' ? 'move' : (job.kind ?? 'move'));
+const jobTab = (job: RebalanceJob): RebalanceTab => job.kind ?? 'move';
 
 const RESULT_SEEN_KEY = 'crossex.twapResultSeen.v1';
 
@@ -50,16 +49,15 @@ export function RebalanceModal({
   const abandon = useRebalanceCommand('abandon');
   const toast = useToast();
   const now = useNow();
-  const { job } = view;
+  const job = view.job;
   const live = isLive(job);
   const twapRun = job !== null && isTwapRun(job);
   const ended = job !== null && (job.status === 'done' || (twapRun && job.status === 'abandoned'));
   const [seenResult] = useState(() => readJson<string | null>(RESULT_SEEN_KEY, null, (v) => (typeof v === 'string' ? v : null)));
   const unseenResult = twapRun && ended && seenResult !== job.id;
-  const ticket = job?.kind === 'twap';
-  const [tab, setTab] = useState<RebalanceTab>(() =>
-    job !== null && (live || (unseenResult && !ticket)) ? jobTab(job) : (openTab ?? initialTab(view)),
-  );
+  const [tab, setTab] = useState<RebalanceTab>(() => (job !== null && (live || unseenResult) ? jobTab(job) : (openTab ?? initialTab(view))));
+  // The goal the transfer form is on, for the title.
+  const [goal, setGoal] = useState<GoalKind | null>(null);
   const [sawRun, setSawRun] = useState(false);
   const [started, setStarted] = useState(false);
 
@@ -72,10 +70,8 @@ export function RebalanceModal({
   useEffect(() => {
     if (shown && twapRun && ended) writeJson(RESULT_SEEN_KEY, job.id);
   }, [shown, twapRun, ended, job?.id]);
-  const lock = live ? t('accounts.rebalanceTabs.wait') : null;
+  const lock = isLive(view.job) ? t('accounts.rebalanceTabs.wait') : null;
   const onStarted = () => setStarted(true);
-  const ticketRun = shown && ticket && !ended;
-  const ticketResult = shown && ticket && ended;
 
   const onError = (error: Error) => toast.push('error', apiErrorText(error));
 
@@ -89,44 +85,67 @@ export function RebalanceModal({
     />
   ) : null;
   let body: ReactNode;
-  if (ticketRun || (shown && !ticket && jobTab(job) === tab)) {
-    body = jobView;
-  } else if (tab === 'move') {
-    body = <MoveCashTab view={view} holdMs={holdMs} lock={lock} onTab={setTab} onStarted={onStarted} onTransfer={onTransfer} />;
-  } else if (tab === 'realize') {
-    body = <RealizeTab view={view} holdMs={holdMs} lock={lock} onTab={setTab} onStarted={onStarted} />;
-  } else {
+  const jobShown = shown && jobTab(job) === tab;
+  if (jobShown) {
+    // A finished run ends on the same confirmation as an order's.
+    body =
+      job.status === 'done' ? (
+        <>
+          {/* A profit stop or a transfer that never started left part of it undone. */}
+          <RunDoneHead outcome={profitStopped(job) || job.then?.state === 'refused' ? 'part' : 'done'} />
+          {jobView}
+          <RunDoneActions onExit={onClose} viewPosition={job.kind === 'realize' || job.kind === 'delever'} />
+        </>
+      ) : (
+        jobView
+      );
+  } else if (tab === 'delever') {
+    // Its own two steps: pick the pair and the size, then run it.
     body = <DeleverTab key={pairKey ?? ''} pairKey={pairKey} holdMs={holdMs} lock={lock} onStarted={onStarted} />;
+  } else {
+    // One form: the goal, then — clearing debt — every way to do it, each
+    // saying whether it clears and what it costs; the realize form stands in
+    // for the transfer one when realizing first is picked. Delever opens on
+    // its own, from the position.
+    body = (
+      <MoveCashTab
+        view={view}
+        holdMs={holdMs}
+        lock={lock}
+        onTab={setTab}
+        onStarted={onStarted}
+        onTransfer={onTransfer}
+        onGoal={setGoal}
+        realizing={tab === 'realize'}
+        realizeBody={(route) => <RealizeTab view={view} holdMs={holdMs} lock={lock} onTab={setTab} onStarted={onStarted} route={route} />}
+        startRoute={job?.kind === 'realize' && job.status === 'done' ? job.then?.route : undefined}
+      />
+    );
   }
+  // A run on show is titled by what it does: a Realize only ever runs to
+  // clear debt, the form's goal is gone once the job is the body.
+  const title = jobShown
+    ? job.kind === 'delever'
+      ? t('accounts.resize.title')
+      : job.kind === 'realize' || job.goal === 'repay'
+        ? t('accounts.moveCash.clearDebt')
+        : t('accounts.rebalanceTabs.move')
+    : tab === 'delever'
+      ? t('accounts.resize.title')
+      : goal === 'repay'
+        ? t('accounts.moveCash.clearDebt')
+        : t('accounts.rebalanceTabs.move');
 
   return (
     <Modal
-      widthClass="w-[680px]"
-      tabbed={!ticketRun}
+      widthClass="w-[720px] max-w-[calc(100vw-32px)]"
+      roomy
       onClose={onClose}
-      title={
-        ticketRun ? null : (
-        <span className="flex h-full items-stretch gap-3">
-          <UnderlineTabs<RebalanceTab>
-            ariaLabel={t('accounts.borrowCard.reduce')}
-            look="glow"
-            className="flex-1"
-            value={tab}
-            onChange={setTab}
-            options={TABS.map((value) => ({
-              value,
-              label: t(`accounts.rebalanceTabs.${value}`),
-              badge: shown && !ticket && jobTab(job) === value ? <JobChip job={job} /> : undefined,
-            }))}
-          />
-        </span>
-        )
-      }
+      title={title}
+      // The run's state on the title line, where the tab chip used to say it.
+      aside={shown ? <JobChip job={job} /> : undefined}
     >
-      <div className="flex flex-col gap-4">
-        {ticketResult && jobView}
-        {body}
-      </div>
+      <div className="flex flex-col gap-4">{body}</div>
     </Modal>
   );
 }

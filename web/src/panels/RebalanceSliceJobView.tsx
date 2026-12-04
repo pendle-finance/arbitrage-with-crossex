@@ -11,6 +11,9 @@ import { RunView } from '../trade/RunView';
 import { sideWord, SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
 import { spanText } from '../lib/span';
 import { markPriceOf, ProgressBar } from './RebalanceBits';
+import { ROUTE_LABEL } from './RebalanceHovers';
+import { MoveJobView } from './RebalanceMoveJobView';
+import { inRoutePart, routePartOf } from './rebalanceJobSteps';
 import { poolCoin, poolKey, sideText, sizeText } from './rebalanceCopy';
 import { Actions, haltLine, StopBox, type JobViewProps } from './RebalanceJobBits';
 import type { RebalanceTab } from './rebalanceOpener';
@@ -19,7 +22,6 @@ import { NotHedgedLine } from './RebalancePlanBits';
 type RunProps = Parameters<typeof RunView>[0];
 const SLICE_SECONDS = { maker: 300, market: 2 } as const;
 const MAX_SLIPPAGE_RATIO = 0.0025;
-const FOLLOW_MISSES_RED = 3;
 
 const sk = (key: string, values?: Record<string, string | number>): string => t(`accounts.sliceRun.${key}` as 'accounts.sliceRun.done', values);
 const dk = (key: string, values?: Record<string, string | number>): string => t(`accounts.deleverTab.${key}` as 'accounts.deleverTab.pair', values);
@@ -80,8 +82,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     ? (delever.legs.find((l) => l.exchange === job.follow?.exchange && l.symbol === job.follow?.symbol) ?? delever.legs.find((l) => l.exchange !== leg?.exchange))
     : leg;
   const followKey = delever
-    ? { missed: 'missedClose', market: 'holdCloseMarket', limit: 'holdCloseLimit' }
-    : { missed: 'missed', market: 'holdReopenMarket', limit: 'holdReopenLimit' };
+    ? { market: 'holdCloseMarket', limit: 'holdCloseLimit' }
+    : { market: 'holdReopenMarket', limit: 'holdReopenLimit' };
   const index = job.slice?.index ?? 1;
   const count = Math.max(1, job.slice?.count ?? 1);
   const mark = followLeg ? markPriceOf(positions, job.follow?.symbol ?? followLeg.symbol) : null;
@@ -97,7 +99,6 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const abandoned = job.status === 'abandoned';
   const paused = halted && job.paused === true;
   const running = job.status === 'running';
-  const missed = running && (job.followMisses ?? 0) >= FOLLOW_MISSES_RED && followQty > 0;
   const borosPart = delever !== null && halted && !paused && slicesDone && (job.borosLeftYu ?? 0) > 0;
   const gapYu = job.borosGapYu ?? 0;
   const borosGap = delever !== null && (halted || abandoned) && !borosPart && gapYu > 0;
@@ -174,7 +175,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     realCost === null ? [] : [{ label: sk('totalCostLabel'), value: sk('totalCost', { real: fmtUsd(realCost), est: fmtUsd(estCost) }) }];
 
   const unwind = job.unwindTarget ?? null;
-  const fixHolds = (undo: boolean) => {
+  const fixHolds = () => {
     const fallback = delever ? (followLeg?.side === 'LONG' ? 'SELL' : 'BUY') : leg?.side === 'SHORT' ? 'SELL' : 'BUY';
     const side = job.follow?.side ?? fallback;
     const limit = mark === null ? null : mark * (side === 'BUY' ? 1 + MAX_SLIPPAGE_RATIO : 1 - MAX_SLIPPAGE_RATIO);
@@ -189,17 +190,17 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
             <span className="num">{sk(followKey.limit, { price: fmtUsd(limit) })}</span>
           </HoldToConfirmButton>
         )}
-        {undo && delever && leg && (
+        {delever && leg && (
           <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
             <span className="num">{sk('holdUndoClose', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short'), qty: sizeText(open), coin })}</span>
           </HoldToConfirmButton>
         )}
-        {undo && !delever && unwind && (
+        {!delever && unwind && (
           <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
             <span className="num">{sk('holdCloseMarket', { venue: prettyVenue(unwind.exchange), side: t(unwind.side === 'SELL' ? 'common.long' : 'common.short'), qty: sizeText(unwind.qty), coin })}</span>
           </HoldToConfirmButton>
         )}
-        {undo && !delever && !unwind && leg?.hedge === null && (
+        {!delever && !unwind && leg?.hedge === null && (
           <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
             <span className="num">{sk('holdKeepSmaller', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short'), qty: sizeText(open), coin })}</span>
           </HoldToConfirmButton>
@@ -216,6 +217,37 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         <ArrowRight size={14} aria-hidden />
       </button>
     ) : null;
+
+  const then = delever ? null : (job.then ?? null);
+  const realizedBox = (lines: ReactNode[] = []) => (
+    <ResultBox
+      tone={profitStopped(job) ? 'part' : 'done'}
+      title={sk(profitStopped(job) ? 'realizedStopped' : 'realized', { amount: num(realized, 0), coin: cashCoin })}
+      lines={[...(job.profitStops ?? []).map((stop) => sk('profitStop', { closed: sizeText(stop.closedQty), planned: sizeText(stop.plannedQty), coin: stop.base })), ...lines]}
+      rows={totalCostRows}
+    />
+  );
+
+  // Realize first (Clear debt): once the Realize is done, the same job moves
+  // the cash by the route picked. Its steps show as a Move under the result.
+  if (then && inRoutePart(job)) {
+    return (
+      <>
+        {realizedBox()}
+        <MoveJobView {...props} job={routePartOf(job)} />
+      </>
+    );
+  }
+  if (then?.state === 'planning' && running) return show({ title: null, firstLine: realizedBox([sk('thenPlanning', { route: ROUTE_LABEL[then.route] })]), busy: true });
+  // Halted or paused while it plans the transfer: the Realize is still done,
+  // so the same result, with why it stopped and Resume / Abandon.
+  if (then?.state === 'planning' && halted) {
+    return show({
+      title: null,
+      firstLine: realizedBox([sk('thenPlanning', { route: ROUTE_LABEL[then.route] }), ...(paused ? [] : haltLine(job.haltReason))]),
+      acts: <Actions {...props} note="" resumeLabel={paused ? sk('resume') : undefined} abandonLabel={paused ? sk('abandon') : undefined} />,
+    });
+  }
 
   if (job.status === 'done') {
     const borrowLeft = view.buckets.some((bucket) => bucket.borrow > 0);
@@ -240,16 +272,17 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         acts: nextMove(borrowLeft),
       });
     }
+    // Why it did not start is the server's ("The route changed."); what to do
+    // is ours. A reason that already says either is not said twice.
+    const thenLines =
+      then?.state === 'refused'
+        ? [...new Set([sk('thenRefused', { route: ROUTE_LABEL[then.route] }), ...(then.reason ? [localizeServerText(then.reason)] : []), sk('thenCheckNext')])]
+        : then?.state === 'nothing'
+          ? [sk('thenNothing')]
+          : [];
     return show({
       title: null,
-      firstLine: (
-        <ResultBox
-          tone={profitStopped(job) ? 'part' : 'done'}
-          title={sk(profitStopped(job) ? 'realizedStopped' : 'realized', { amount: num(realized, 0), coin: cashCoin })}
-          lines={(job.profitStops ?? []).map((stop) => sk('profitStop', { closed: sizeText(stop.closedQty), planned: sizeText(stop.plannedQty), coin: stop.base }))}
-          rows={totalCostRows}
-        />
-      ),
+      firstLine: realizedBox(thenLines),
       acts: nextMove(borrowLeft),
     });
   }
@@ -298,23 +331,16 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       return <NotHedgedLine text={sk(byStep(job) ? 'notHedgedMaxStep' : 'notHedgedMax', { qty: sizeText(qty), coin, usd })} />;
     })()
   ) : null;
-  const progress = <ProgressBar ratio={(index - (running ? 1 : 0)) / count} tone={halted || missed ? 'stopped' : 'running'} />;
+  const progress = <ProgressBar ratio={(index - (running ? 1 : 0)) / count} tone={halted ? 'stopped' : 'running'} />;
   const abandonNote = leg ? sk('abandonNote', { side: sideText(leg.side), qty: sizeText(open), coin }) : '';
 
   if (running) {
     return show({
-      busy: !missed,
-      firstLine: (
-        <>
-          {progress}
-          {missed && <StopBox title={sk(followKey.missed, { qty: sizeText(followQty), coin })} lines={haltLine(job.haltReason)} />}
-        </>
-      ),
+      busy: true,
+      firstLine: progress,
       rows: factRows,
       lines: factLines ? [factLines] : [],
-      acts: missed ? (
-        fixHolds(false)
-      ) : job.pauseRequested ? (
+      acts: job.pauseRequested ? (
         <p className="num text-xs text-ink-300">{sk(byStep(job) ? 'pausingStep' : 'pausing', { i: num(index, 0), n: num(count, 0) })}</p>
       ) : count > 1 ? (
         <>
@@ -394,7 +420,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       rows: borosGap ? [perpsRow, borosRow(sk('borosYu', { amount: sizeText(borosNow) }))] : [],
       acts: (
         <>
-          {fixHolds(true)}
+          {fixHolds()}
           {borosGap && (
             <>
               <StopBox title={dk('borosNoPerp', { amount: sizeText(gapYu) })} lines={[]} />

@@ -6,7 +6,7 @@ import { type MakerLegInput, pickMakerLeg } from '../estimate/makerLeg';
 import { feeRowsForTier } from '../estimate/crossexFeeTiers';
 import { resolveFeeRates, type VenueFeeRow } from '../estimate/fees';
 import { makerInputOf } from '../estimate/fill';
-import { coarsestLot, DEFAULT_STEP, floorToStep, roundToStep } from '../numbers';
+import { commonLotOf, floorToStep, roundToStep } from '../numbers';
 import { type AccountLike, imUsedOf, type Pool } from './plan';
 import { lotOf, marketCapUsd, minQtyOf, type PerpRule, type PerpSide, positiveOf, type RealizeExec } from './realize';
 import { impactOf, oneOrderUsdOf, type SliceOption, sliceOptions, sliceQtys } from './slices';
@@ -215,7 +215,8 @@ export function planDelever(input: DeleverInput, twapQtys?: number[]): DeleverPl
   assertDistinct(request);
   const legs = request.perps.map((asked) => legOf(input, asked));
   if (legs[0].base !== legs[1].base) throw new CoreError('Both perps of a Delever must be on the same coin.');
-  const lot = coarsestLot(legs.map((leg) => leg.lot)) ?? DEFAULT_STEP;
+  // The run slices both perps on the step each can trade, so the plan sizes on it too.
+  const lot = commonLotOf(legs.map((leg) => leg.lot));
   const closeQty = sameSizeOf(legs, lot);
   const makerLeg = pickMakerLeg(closeInputOf(legs[0], closeQty), closeInputOf(legs[1], closeQty)).leg === 'a' ? 0 : 1;
   const lead = legs[makerLeg];

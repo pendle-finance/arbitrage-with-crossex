@@ -510,7 +510,7 @@ describe('totals & APR', () => {
     expect(d.totals.mtmUsd).toBeCloseTo(820, 9); // shown, not added
   });
 
-  it('APR ≈ pnl / capital annualized over the asset clock; null without capital or clock', () => {
+  it('APR ≈ pnl / capital annualized over the asset clock, at any capital; null without capital or clock', () => {
     const g = group({
       earliestSec: NOW - 73 * DAY, // 0.2 years
       perpOpen: [perp({ symbol: 'HL', upnlUsd: 0, fundingUsd: 2000, imUsd: 10_000 })],
@@ -522,14 +522,15 @@ describe('totals & APR', () => {
     const noCapital = deriveAsset(group({ earliestSec: NOW - DAY }), {}, 0, NOW);
     expect(noCapital.aprEst).toBeNull();
 
-    // Dust capital: annualizing $4 of margin prints alarm-sized noise — no APR.
+    // Any capital gets its APR, however small (no floor since 2026-12-04):
+    // −$5 on $4 over a day is −456.25 a year, shown as it is.
     const dust = deriveAsset(
       group({ earliestSec: NOW - DAY, perpOpen: [perp({ symbol: 'HL', fundingUsd: -5, imUsd: 4 })] }),
       {},
       0,
       NOW,
     );
-    expect(dust.aprEst).toBeNull();
+    expect(dust.aprEst).toBeCloseTo(-5 / 4 / (DAY / SECONDS_IN_YEAR), 6);
 
     const noClock = deriveAsset(group({ earliestSec: null }), {}, 0, NOW);
     expect(noClock.aprEst).toBeNull();

@@ -2,7 +2,8 @@
  * controls, the estimate card (per-leg table, costs, leverage, margin) and
  * the shared row/affix primitives the single ticket reuses. Pure/prop-driven —
  * PairTicket owns all state and the preview query. */
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
+import type { TFunction } from 'i18next';
 import { Trans, useTranslation } from 'react-i18next';
 import type { BorosLegDirection, PreviewResult, SymbolRule } from '../api/types';
 import { Chip } from '../components/Chip';
@@ -11,22 +12,12 @@ import { ListPicker } from '../components/ListPicker';
 import { SwapButton } from '../components/SwapButton';
 import { SpreadIcon, VenueIcon } from '../components/AssetIcon';
 import { SignedNumber } from '../components/SignedNumber';
-import { OPPORTUNITIES_STORAGE_KEY, readJson } from '../lib/storage';
-import { bpsOf, fmtAge, fmtPctTrim, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { bpsOf, fmtAge, fmtPct, fmtPctTrim, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
-import { estFeeOf, legNotional, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
-import { fmtTradeCost } from './TicketEstimateBits';
-import { RotateCw, X } from 'lucide-react';
+import { type CostLeg, type CostParts, estFeeOf, legNotional, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
+import { Check, ChevronDown, CircleAlert, Info, RotateCw, TriangleAlert, X } from 'lucide-react';
 
 export type ExecMode = 'market' | 'maker';
-
-/** The ticket starts on the perp entry picked on Opportunities (default:
- * Limit + hedge), so one setting has one default on both screens. */
-export function storedExecMode(): ExecMode {
-  return readJson<ExecMode>(OPPORTUNITIES_STORAGE_KEY, 'maker', (p) =>
-    (p as { entryMode?: unknown } | null)?.entryMode === 'both-market' ? 'market' : 'maker',
-  );
-}
 
 function dedupeByMessage<T extends { message: string }>(list: T[]): T[] {
   return [...new Map(list.map((v) => [v.message, v])).values()];
@@ -131,6 +122,175 @@ export function SummaryCard({
       </div>
       {children}
     </section>
+  );
+}
+
+/** A summary's headline: its label, with the quote's age beside it, over
+ * the figure at 24px. */
+export function SummaryHero({ label, aside, children }: { label: ReactNode; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-2 text-[12px] leading-[18px] text-ink-300">
+        <span>{label}</span>
+        {aside}
+      </div>
+      <span className="num text-[24px] font-semibold leading-7">{children}</span>
+    </div>
+  );
+}
+
+/** A column of the result: one leg. */
+export type ResultLeg = { venue: string; side: 'LONG' | 'SHORT' };
+
+/**
+ * A line of the result: a figure per leg and their total. `strong` lines are
+ * the headline figures; `part` lines break the line above them down.
+ */
+export type ResultRow = {
+  label: string;
+  hover?: ReactNode;
+  legs: ReactNode[];
+  total: ReactNode;
+  strong?: boolean;
+  part?: boolean;
+  bad?: boolean;
+};
+
+/**
+ * The result as one table: a column per leg and their total, a line per
+ * figure, so each line reads across and each leg reads down. Dimmed while
+ * the quote behind it is for an earlier input.
+ */
+export function ResultGrid({ legs, rows, dim = false }: { legs: ResultLeg[]; rows: ResultRow[]; dim?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <div className="overflow-hidden rounded-lg border border-ink-700">
+      <table className={`w-full table-fixed transition-opacity ${dim ? 'opacity-60' : ''}`}>
+        <thead>
+          <tr className="bg-ink-900 text-[11px] text-ink-400">
+            <th className="w-[28%] px-3 py-2 text-left font-normal">
+              <span className="sr-only">{t('pairTicket.bits.summary')}</span>
+            </th>
+            {legs.map((l) => (
+              <th key={`${l.venue}-${l.side}`} className="px-3 py-2 text-right font-normal">
+                <span className="inline-flex items-center gap-1.5">
+                  <VenueIcon venue={l.venue} size={14} />
+                  {prettyVenue(l.venue)}
+                  <span className={`font-semibold ${l.side === 'LONG' ? 'text-grass' : 'text-guava'}`}>
+                    {t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
+                  </span>
+                </span>
+              </th>
+            ))}
+            <th className="px-3 py-2 text-right font-normal text-ink-200">{t('pairTicket.result.colTotal')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label} className={r.part ? 'text-[11.5px] text-ink-400' : 'border-t border-ink-700/60 text-[12.5px] text-ink-100'}>
+              <th scope="row" className={`px-3 text-left font-normal ${r.part ? 'pb-1.5 pl-6' : 'pb-1.5 pt-2'} ${r.strong ? 'text-ink-50' : ''}`}>
+                {r.hover ? (
+                  <HoverCard label={r.label} widthPx={300}>
+                    {r.hover}
+                  </HoverCard>
+                ) : (
+                  r.label
+                )}
+              </th>
+              {r.legs.map((cell, i) => (
+                <td key={i} className={`num px-3 text-right ${r.part ? 'pb-1.5' : 'pb-1.5 pt-2'}`}>
+                  {cell}
+                </td>
+              ))}
+              <td
+                className={`num px-3 text-right ${r.part ? 'pb-1.5' : 'pb-1.5 pt-2'} ${r.strong ? 'text-[14px] font-semibold' : ''} ${
+                  r.bad ? 'text-guava' : r.strong ? 'text-ink-50' : ''
+                }`}
+              >
+                {r.total}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** A result's dollars: cents under $100, whole dollars above. */
+export const tileUsd = (n: number): string => fmtUsd(n, Math.abs(n) < 100 ? 2 : 0);
+
+/** A dollar cell, or a dash while it is unknown. */
+export const usdCell = (n: number | null | undefined): string => (n === null || n === undefined || !Number.isFinite(n) ? '—' : tileUsd(n));
+
+/** Total cost with its fee and slippage under it, per leg and in total. */
+export function costRows(t: TFunction, parts: CostParts | null, symbols: readonly string[]): ResultRow[] {
+  const leg = (sym: string) => parts?.legs.find((l) => l.symbol.toUpperCase() === sym.toUpperCase()) ?? null;
+  const cells = (of: (l: CostLeg) => number) =>
+    symbols.map((sym) => {
+      const l = leg(sym);
+      return l ? tileUsd(of(l)) : '—';
+    });
+  return [
+    { label: t('pairTicket.result.totalCost'), legs: cells((l) => l.fee + l.slip), total: usdCell(parts ? parts.fee + parts.slip : null), strong: true },
+    { label: t('pairTicket.result.fee'), legs: cells((l) => l.fee), total: usdCell(parts?.fee), part: true },
+    { label: t('pairTicket.result.slippage'), legs: cells((l) => l.slip), total: usdCell(parts?.slip), part: true },
+  ];
+}
+
+/** What only a check needs (the legs' prices, fees), folded away. */
+export function DetailsFold({ aside, children }: { aside?: ReactNode; children: ReactNode }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1 text-[12px] text-ink-300 hover:text-ink-100">
+          {t('pairTicket.result.details')}
+          <ChevronDown size={13} aria-hidden className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+        {aside}
+      </div>
+      {open && children}
+    </div>
+  );
+}
+
+/** The rule between a summary's parts. */
+export function SummaryRule() {
+  return <div className="my-4 border-t border-ink-700/60" />;
+}
+
+/**
+ * Everything to read before sending, in ONE box, worst first, each a line
+ * behind its icon. Guava-edged while something blocks the send. No visible
+ * heading (his call): the lines say enough; the name stays for screen readers.
+ */
+export function BeforeConfirm({ blocked, children }: { blocked: boolean; children: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <section
+      aria-label={t('pairTicket.boros.beforeConfirm')}
+      className={`flex flex-col gap-2.5 rounded-lg border p-3 ${blocked ? 'border-guava' : 'border-ink-700'}`}
+    >
+      {children}
+    </section>
+  );
+}
+
+const NOTICE_ICON = {
+  block: <CircleAlert size={14} aria-hidden className="mt-px shrink-0 text-guava" />,
+  warn: <TriangleAlert size={14} aria-hidden className="mt-px shrink-0 text-gold" />,
+  info: <Info size={14} aria-hidden className="mt-px shrink-0 text-pastel-blue" />,
+} as const;
+
+/** One line of the "Before you confirm" box. */
+export function NoticeLine({ tone, children }: { tone: keyof typeof NOTICE_ICON; children: ReactNode }) {
+  return (
+    <p className={`flex items-start gap-2 whitespace-pre-line text-[12px] leading-4 ${tone === 'info' ? 'text-ink-400' : 'text-ink-200'}`}>
+      {NOTICE_ICON[tone]}
+      <span>{children}</span>
+    </p>
   );
 }
 
@@ -271,17 +431,6 @@ export type MarginChange = {
   usdPerCoin: number | null;
 };
 
-export function perpMarginChange(available: number | null, gateRequired: number | null): MarginChange | null {
-  if (available === null && gateRequired === null) return null;
-  return {
-    account: '',
-    before: available,
-    after: available !== null && gateRequired !== null ? available - gateRequired : null,
-    coin: null,
-    usdPerCoin: null,
-  };
-}
-
 export function AvailableMarginRows({ rows }: { rows: readonly MarginChange[] }) {
   const { t } = useTranslation();
   const label = t('pairTicket.borosBits.availableMargin');
@@ -309,21 +458,30 @@ export function AvailableMarginRows({ rows }: { rows: readonly MarginChange[] })
 export function CanFundCard({
   ok,
   short,
+  embedded = false,
   children,
 }: {
   ok: boolean | null;
   short?: readonly FundShort[] | null;
+  /** A part of a larger summary panel (the wizard's) rather than a card of
+   * its own: no frame and no visible title, only the rows (the verdict stays
+   * in the region's name for screen readers; a shortfall still shows its
+   * own rows). */
+  embedded?: boolean;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
-  if (ok === true) return null;
+  // Always on screen: the verdict is the mark beside the title (✓ yes, ✕
+  // short, none while the quote is still out), so the card never comes and
+  // goes as the quote re-prices.
   const title = t('pairTicket.bits.canFund');
   const shortRows = ok === false && short && short.length > 0 ? short : null;
   return (
-    <section aria-label={title} className="card flex flex-col gap-2 px-3.5 py-3">
-      <span className="flex items-center gap-1.5">
+    <section aria-label={title} className={embedded ? 'flex flex-col gap-1.5' : 'card flex flex-col gap-2 px-3.5 py-3'}>
+      <span className={`flex items-center gap-1.5 ${embedded ? 'sr-only' : ''}`}>
         <span className="text-[14px] font-semibold text-ink-50">{title}</span>
         {ok === false && <X role="img" aria-label={t('pairTicket.bits.canFundNo')} className="size-4 text-guava" />}
+        {ok === true && <Check role="img" aria-label={t('pairTicket.bits.canFundYes')} className="size-4 text-grass" />}
       </span>
       {shortRows ? shortRows.map((s) => <FundShortRows key={s.account} short={s} many={shortRows.length > 1} />) : children}
     </section>
@@ -374,9 +532,23 @@ export function PerpCanFundCard({
           value={`≈ ${fmtUsd(gateRequired - required)}`}
         />
       )}
+      {/* Before → after once the margin is known: the one place the account's
+          available margin is shown. */}
       <EstimateRow
         label={t('pairTicket.borosBits.availableMargin')}
-        value={available !== null ? fmtUsd(available) : '—'}
+        value={
+          available === null ? (
+            '—'
+          ) : known ? (
+            <BeforeAfter
+              before={fmtUsd(available)}
+              after={fmtUsd(available - gateRequired)}
+              tone={available - gateRequired < 0 ? 'font-semibold text-guava' : 'font-semibold'}
+            />
+          ) : (
+            fmtUsd(available)
+          )
+        }
       />
     </CanFundCard>
   );
@@ -511,7 +683,9 @@ export function SlippageCostHead({
   name: string;
   est: SlipPct;
   max: SlipPct;
-  cost: string | null;
+  /** Omitted on Boros, where slippage is never a cost of its own: it is
+   * already inside the estimated spread, rate or PnL. */
+  cost?: string | null;
   onToggle: () => void;
   title?: string;
   unit?: 'apr';
@@ -527,6 +701,25 @@ export function SlippageCostHead({
       onClick={onToggle}
     />
   );
+  if (cost === undefined) {
+    // No cost to show, so the figures take the value side: "Est. 0.03% /
+    // Max 1.00% APR", the Max still the control that opens the editor.
+    // Boros rates read at two decimals ("1.00%"); a perp's price slippage at
+    // the precision its head always used, trailing zeros off ("0.5%").
+    const pct = (v: SlipPct, dp: number) => (unit === 'apr' ? (v === null ? '—' : typeof v === 'number' ? fmtPct(v) : v) : slipPctText(v, dp));
+    return (
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-[12px] text-ink-200">{name}</span>
+        <span className="num text-[12px] text-ink-400">
+          <Trans
+            i18nKey={unit === 'apr' ? 'pairTicket.bits.slipTailApr' : 'pairTicket.bits.slipTail'}
+            values={{ est: pct(est, 3), max: pct(max, 3) }}
+            components={{ v: <span className="font-semibold text-ink-50" />, m: maxButton }}
+          />
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-[12px] text-ink-200">
@@ -557,7 +750,8 @@ export function SlippageLine({
   children,
 }: {
   est: SlipPct;
-  cost: string | null;
+  /** See SlippageCostHead: omitted on Boros. */
+  cost?: string | null;
   max: SlipPct;
   unit?: 'apr';
   open: boolean;
@@ -598,7 +792,7 @@ export function SlippageLine({
               </button>
             ))}
             <input
-              className={`input num h-7 flex-1 px-2 py-0.5 text-[12px] ${inputInvalid ? '!border-rose-500/60' : ''}`}
+              className={`input num !h-6 flex-1 !rounded px-2 py-0 !text-[12px] !font-normal ${inputInvalid ? '!border-rose-500/60' : ''}`}
               inputMode="decimal"
               aria-label={inputAriaLabel}
               value={value}
@@ -685,6 +879,7 @@ export function VenueSelect({
   onPick,
   venues,
   loading,
+  header = true,
 }: {
   tone: BorosLegDirection;
   onTone?: (tone: BorosLegDirection) => void;
@@ -693,6 +888,8 @@ export function VenueSelect({
   onPick: (s: string) => void;
   venues: SymbolRule[] | undefined;
   loading: boolean;
+  /** False when the caller draws the side header itself (the joined field). */
+  header?: boolean;
 }) {
   const otherVenue = otherValue ? parseSymbol(otherValue).exchange : null;
   const long = tone === 'long';
@@ -700,11 +897,13 @@ export function VenueSelect({
   const { t } = useTranslation();
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
+      {header && (
       <LegHeader
         dir={tone}
         caption={t(long ? 'pairTicket.bits.paysFunding' : 'pairTicket.bits.receivesFunding')}
         onDir={onTone}
       />
+      )}
       <ListPicker
         label={t(long ? 'pairTicket.bits.longVenue' : 'pairTicket.bits.shortVenue')}
         value={value ?? ''}
@@ -732,6 +931,7 @@ export function PairVenues({
   onLong,
   onShort,
   onSwap,
+  joined = false,
 }: {
   longSym: string | null;
   shortSym: string | null;
@@ -740,8 +940,36 @@ export function PairVenues({
   onLong: (s: string) => void;
   onShort: (s: string) => void;
   onSwap: () => void;
+  /** The Boros dialog's joined field: both pickers in one box, a divider
+   * between them and the swap sitting on it (the wizard). */
+  joined?: boolean;
 }) {
   const { t } = useTranslation();
+  if (joined) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-2 gap-6">
+          <LegHeader dir="long" caption={t('pairTicket.bits.paysFunding')} />
+          <LegHeader dir="short" caption={t('pairTicket.bits.receivesFunding')} />
+        </div>
+        <div className="joined-venues relative grid grid-cols-2 rounded-[5px] border border-ink-700 bg-wash/10">
+          <div className="min-w-0 pr-4">
+            <VenueSelect header={false} tone="long" value={longSym} otherValue={shortSym} onPick={onLong} venues={venues} loading={loading} />
+          </div>
+          <div className="min-w-0 border-l border-ink-700 pl-4">
+            <VenueSelect header={false} tone="short" value={shortSym} otherValue={longSym} onPick={onShort} venues={venues} loading={loading} />
+          </div>
+          <SwapButton
+            label={t('pairTicket.bits.swapVenues')}
+            title={t('pairTicket.bits.swapVenuesHint')}
+            disabled={!longSym && !shortSym}
+            onClick={onSwap}
+            className="absolute left-1/2 top-1/2 z-10 !size-8 -translate-x-1/2 -translate-y-1/2 border-ink-700 bg-ink-950"
+          />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2">
       <VenueSelect tone="long" value={longSym} otherValue={shortSym} onPick={onLong} venues={venues} loading={loading} />
@@ -764,14 +992,14 @@ type LegRowInput = {
   leverage?: string | null;
 };
 
-function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev }: LegRowInput & { withLev: boolean }) {
+function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev, lean }: LegRowInput & { withLev: boolean; lean: boolean }) {
   const { t } = useTranslation();
   const venue = p ? parseSymbol(p.symbol).exchange : fallbackVenue;
   if (venue === undefined) return null;
   const isMaker = rests ?? (p ? isMakerLeg(p) : false);
   return (
     <>
-      <tr className="border-t border-ink-800/80">
+      <tr className="border-t border-ink-700/60">
         <td className="py-1.5">
           <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-50">
             <Chip sm tone={side === 'LONG' ? 'green' : 'red'} className="font-semibold">
@@ -789,18 +1017,22 @@ function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev
         <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
           {p?.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p?.price ? sigGrouped(p.price) : '—'}
         </td>
-        <td className="num py-1.5 text-right text-[12px] text-ink-300">
-          {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
-        </td>
-        <td className="num py-1.5 text-right text-[12px] text-ink-50">
-          {p?.fees ? (
-            <>
-              {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
-            </>
-          ) : (
-            '—'
-          )}
-        </td>
+        {!lean && (
+          <td className="num py-1.5 text-right text-[12px] text-ink-300">
+            {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
+          </td>
+        )}
+        {!lean && (
+          <td className="num py-1.5 text-right text-[12px] text-ink-50">
+            {p?.fees ? (
+              <>
+                {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
+              </>
+            ) : (
+              '—'
+            )}
+          </td>
+        )}
         {withLev && <td className="num py-1.5 text-right text-[12px] text-ink-50">{leverage ?? '—'}</td>}
         {after !== undefined && <td className="num py-1.5 text-right text-[12px] text-ink-50">{after}</td>}
       </tr>
@@ -809,7 +1041,7 @@ function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev
           Said inline, as the single ticket does — a tooltip is not a warning. */}
       {p?.fillEstimate?.partialDepth && (
         <tr>
-          <td colSpan={4 + (withLev ? 1 : 0) + (after === undefined ? 0 : 1)} className="pb-1 text-[10.5px] text-amber-400">
+          <td colSpan={(lean ? 2 : 4) + (withLev ? 1 : 0) + (after === undefined ? 0 : 1)} className="pb-1 text-[10.5px] text-amber-400">
             {t('pairTicket.bits.partialDepth', { venue })}
           </td>
         </tr>
@@ -818,7 +1050,8 @@ function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev
   );
 }
 
-export function LegTable({ rows }: { rows: LegRowInput[] }) {
+/** Each leg's fill price (with its slippage and fee unless `lean`), a row a leg. */
+export function LegTable({ rows, lean = false }: { rows: LegRowInput[]; lean?: boolean }) {
   const { t } = useTranslation();
   const withAfter = rows.some((row) => row.after !== undefined);
   const withLev = rows.some((row) => row.leverage !== undefined);
@@ -828,25 +1061,36 @@ export function LegTable({ rows }: { rows: LegRowInput[] }) {
         <tr className="text-[12px] font-normal text-ink-300">
           <th className="pb-1 text-left font-normal">{t('pairTicket.bits.colLeg')}</th>
           <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colPrice')}</th>
-          <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colSlip')}</th>
-          <th className="pb-1 text-right font-normal">{t('pairTicket.preview.estFee')}</th>
+          {!lean && <th className="pb-1 text-right font-normal">{t('pairTicket.bits.colSlip')}</th>}
+          {!lean && <th className="pb-1 text-right font-normal">{t('pairTicket.preview.estFee')}</th>}
           {withLev && <th className="pb-1 text-right font-normal">{t('pairTicket.bits.leverage')}</th>}
           {withAfter && <th className="pb-1 text-right font-normal">{t('accounts.moveCash.after')}</th>}
         </tr>
       </thead>
       <tbody>
         {rows.map((row) => (
-          <LegRow key={`${row.side}-${row.venue ?? row.p?.symbol ?? ''}`} {...row} withLev={withLev} />
+          <LegRow key={`${row.side}-${row.venue ?? row.p?.symbol ?? ''}`} {...row} withLev={withLev} lean={lean} />
         ))}
       </tbody>
     </table>
   );
 }
 
-/** The pair's estimate card: trade cost headline, the book graph (toggled),
- * the per-leg table, shared qty + lot binding, net entry spread, leverage,
- * margin, and violations/warnings. Derives its summary numbers from the two
- * legs. */
+export type PerpFund = {
+  ok: boolean | null;
+  required: number | null;
+  gateRequired: number | null;
+  available: number | null;
+  /** Each leg's initial margin, by symbol. */
+  legs?: Record<string, number> | null;
+};
+
+/**
+ * The pair's result as a table, a column per leg and their total — the
+ * margin it needs against what is free, what it costs (fee and slippage),
+ * each leg's leverage — with the legs' prices, the spread and lot rounding
+ * folded under it.
+ */
 export function PairEstimate({
   previews,
   isError,
@@ -856,13 +1100,12 @@ export function PairEstimate({
   legLong,
   legShort,
   legLeverage,
-  canFund,
-  margin = null,
+  fund,
   twapOn = false,
   typedQty = null,
-  tradeCost,
+  parts,
 }: {
-  tradeCost: number | null;
+  parts: CostParts | null;
   previews: PreviewResult[] | undefined;
   isError: boolean;
   error: unknown;
@@ -871,8 +1114,7 @@ export function PairEstimate({
   legLong: PreviewResult | undefined;
   legShort: PreviewResult | undefined;
   legLeverage?: { long: string | null; short: string | null };
-  canFund?: ReactNode;
-  margin?: MarginChange | null;
+  fund: PerpFund;
   twapOn?: boolean;
   typedQty?: string | null;
 }) {
@@ -896,55 +1138,63 @@ export function PairEstimate({
       ? bpsOf((legLong.fillEstimate.avgPrice - legShort.fillEstimate.avgPrice) / refPx)
       : null;
 
-  const fold = previews ? null : (
-    <div className="text-[11px]">
-      <PreviewFallback isError={isError} error={error} />
-    </div>
-  );
-
+  const legs = [
+    { side: 'LONG' as const, p: legLong },
+    { side: 'SHORT' as const, p: legShort },
+  ].filter((l): l is { side: 'LONG' | 'SHORT'; p: PreviewResult } => l.p !== undefined);
+  if (!previews) {
+    return (
+      <div className="text-[11px]">
+        <PreviewFallback isError={isError} error={error} />
+      </div>
+    );
+  }
   return (
     <>
-      <SummaryCard
-        title={t('accounts.moveCash.cost')}
-        sub={twapOn ? t('trade.twap.area.wholeRun') : undefined}
-        aside={<EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />}
-      >
-        {previews ? (
-          <>
-            <LegTable
-              rows={[
-                { side: 'LONG', p: legLong, leverage: legLeverage?.long },
-                { side: 'SHORT', p: legShort, leverage: legLeverage?.short },
-              ]}
-            />
-
-            {spreadBps !== null && (
-              <EstimateRow
-                label={
-                  <HoverCard label={t('pairTicket.bits.netSpread')} widthPx={240}>
-                    {t('pairTicket.bits.netSpreadSub')}
-                  </HoverCard>
-                }
-                value={
-                  <span className={spreadBps <= 0 ? 'text-emerald-400' : 'text-rose-400'}>{spreadBps.toFixed(1)} bps</span>
-                }
-              />
-            )}
-            <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-              <EstimateRow
-                label={t('pairTicket.bits.tradeCost')}
-                value={fmtTradeCost(tradeCost)}
-                strong
-              />
-            </div>
-          </>
-        ) : (
-          fold
+      <section aria-label={t('pairTicket.bits.summary')} className="flex flex-col gap-3">
+        <ResultGrid
+          dim={estimating}
+          legs={legs.map((l) => ({ venue: parseSymbol(l.p.symbol).exchange, side: l.side }))}
+          rows={[
+            {
+              label: t('pairTicket.result.marginRequired'),
+              hover: t('pairTicket.bits.marginRequiredHint'),
+              legs: legs.map((l) => usdCell(fund.required === null ? null : fund.legs?.[l.p.symbol])),
+              total: usdCell(fund.required),
+              strong: true,
+              bad: fund.ok === false,
+            },
+            { label: t('pairTicket.result.available'), legs: legs.map(() => ''), total: usdCell(fund.available), part: true },
+            ...costRows(t, parts, legs.map((l) => l.p.symbol)),
+            {
+              label: t('pairTicket.result.leverage'),
+              legs: legs.map((l) => (l.side === 'LONG' ? legLeverage?.long : legLeverage?.short) ?? '—'),
+              total: '',
+            },
+          ]}
+        />
+        {twapOn && <span className="text-[11px] text-ink-400">{t('pairTicket.result.wholeRun')}</span>}
+        {fund.ok === false && fund.gateRequired !== null && (
+          <NoticeLine tone="block">{t('pairTicket.result.shortMargin', { usd: tileUsd(fund.gateRequired) })}</NoticeLine>
         )}
-      </SummaryCard>
-
-      {previews && (showQty || margin) && (
-        <SummaryCard title={t('accounts.moveCash.after')}>
+        <DetailsFold aside={<EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />}>
+          <LegTable
+            lean
+            rows={[
+              { side: 'LONG', p: legLong },
+              { side: 'SHORT', p: legShort },
+            ]}
+          />
+          {spreadBps !== null && (
+            <EstimateRow
+              label={
+                <HoverCard label={t('pairTicket.bits.netSpread')} widthPx={240}>
+                  {t('pairTicket.bits.netSpreadSub')}
+                </HoverCard>
+              }
+              value={<span className={spreadBps <= 0 ? 'text-emerald-400' : 'text-rose-400'}>{spreadBps.toFixed(1)} bps</span>}
+            />
+          )}
           {showQty && (
             <EstimateRow
               label={t('pairTicket.bits.sharedQty')}
@@ -952,18 +1202,13 @@ export function PairEstimate({
               value={`${qtyGrouped(sharedQty)}${base ? ` ${base}` : ''}`}
             />
           )}
-          {margin && <AvailableMarginRows rows={[margin]} />}
-        </SummaryCard>
-      )}
+        </DetailsFold>
+      </section>
 
-      {previews && canFund}
-
-      {previews && (
-        <ViolationList
-          violations={dedupeByMessage([...(legLong?.violations ?? []), ...(legShort?.violations ?? [])])}
-          warnings={[...new Set([...(legLong?.warnings ?? []), ...(legShort?.warnings ?? [])])]}
-        />
-      )}
+      <ViolationList
+        violations={dedupeByMessage([...(legLong?.violations ?? []), ...(legShort?.violations ?? [])])}
+        warnings={[...new Set([...(legLong?.warnings ?? []), ...(legShort?.warnings ?? [])])]}
+      />
     </>
   );
 }

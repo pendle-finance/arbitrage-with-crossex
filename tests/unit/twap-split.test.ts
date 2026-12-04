@@ -6,7 +6,7 @@ import { splitFixOf, type SplitLeg, splitPlans, splitSlices, type TwapLegRule } 
 import { FEE_ROWS, perp, PERP_RULES } from './fixtures/realize-books';
 import type { PairRow } from '../../src/engine/types';
 import type { Job, Step } from '../../src/server/rebalanceJob';
-import { unwindTargetOf } from '../../src/server/twapRun';
+import { unwindTargetOf } from '../../src/server/slices/gap';
 
 describe('splitSlices', () => {
   it.each([

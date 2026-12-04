@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeClients } from '../../src/core/clients';
 import { roundToStep } from '../../src/core/numbers';
 import type { NormalizedBook } from '../../src/core/estimate/books';
-import type { EvenPlan, PlannedStep } from '../../src/core/rebalance/plan';
+import type { EvenPlan, PlannedStep, RoutePlan } from '../../src/core/rebalance/plan';
 import type { RealizeLeg, RealizePlan } from '../../src/core/rebalance/realize';
 import type { SliceOption } from '../../src/core/rebalance/slices';
 import { HL_BTC, HL_ETH as HL_ETH_BOOK, OWNER_HL_ETH, ownerBook, perp, PERP_RULES, realizeBook, twoLegs, type RealizeBook } from '../unit/fixtures/realize-books';
@@ -20,7 +20,7 @@ import { GATE_HISTORY_FLOOR_MS } from '../../src/server/interestLedger';
 import { InterestFile } from '../../src/server/interestLedger';
 import { asRealize, convertSteps, gapsLeftBy, HALT_TEXT, JobFile, newJob, newTransferJob, TransferFile, type Job } from '../../src/server/rebalanceJob';
 import { LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
-import { coinsChanged, isShownRealize, marginGrew } from '../../src/server/routes/rebalance';
+import { coinsChanged, isShownRealize, marginGrew, routeAfterRealize, routeCostRoseText } from '../../src/server/routes/rebalance';
 import { gate, HOST, makeTestApp, mockGateGet, orderBody, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
 import {
@@ -1286,6 +1286,51 @@ describe('POST /api/rebalance with a close and reopen', () => {
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
 
+  it('a realize started from Clear debt keeps the picked route and the route cost the form showed, to move the cash once done', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    const h = boot();
+    const { realize } = (await h.view()).data;
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd };
+
+    const res = await h.post('/api/rebalance', { ...ask, route: 'loop', thenCostUsd: 12.34 });
+
+    expect(res.statusCode).toBe(202);
+    expect(h.file()).toMatchObject({ route: 'loop', then: { goal: 'repay', route: 'loop', shownCostUsd: 12.34, state: 'pending' } });
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
+  it('a realize refuses a route it does not know, and a known route with no route cost asks for a reload', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    const h = boot();
+    const { realize } = (await h.view()).data;
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd };
+
+    const unknown = await h.post('/api/rebalance', { ...ask, route: 'teleport', thenCostUsd: 1 });
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json().error.message).toBe('unknown route teleport');
+    for (const thenCostUsd of [undefined, null, -1, 'x']) {
+      const res = await h.post('/api/rebalance', { ...ask, route: 'loop', ...(thenCostUsd === undefined ? {} : { thenCostUsd }) });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toMatchObject({ message: 'This page is out of date. Reload it and check the plan before you rebalance.', label: 'PLAN_CHANGED' });
+    }
+    expect(existsSync(path.join(h.dataDir, 'rebalance.json'))).toBe(false);
+  });
+
+  it('a realize started on its own hands on to no transfer', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    const h = boot();
+    const { realize } = (await h.view()).data;
+
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd });
+
+    expect(res.statusCode).toBe(202);
+    expect(h.file().then ?? null).toBeNull();
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
   it('a realize refuses a wait before taker outside 30s to 24h, and Market keeps no maker settings', async () => {
     mockAccount(ownerAccount());
     refuseSends();
@@ -1960,11 +2005,18 @@ describe('POST /api/rebalance with a close and reopen', () => {
     mockAccount(ownerAccount());
     const h = boot();
     await h.ready();
-    const running = slicedJob({ status: 'running', followMisses: 2 });
+    const running = slicedJob({ status: 'running' });
     h.jobs.write(running);
     const early = await h.post(`/api/rebalance/${running.id}/fix`, { action: 'market' });
     expect(early.statusCode).toBe(409);
     expect(early.json().error.message).toBe(`rebalance ${running.id} is running`);
+
+    // An older build's count of missed follows opens no fix on a running job.
+    const missed = { ...slicedJob({ status: 'running', notHedgedQty: 1, follow: { symbol: HL_ETH, exchange: 'HYPERLIQUID', side: 'BUY', qty: 1, reduceOnly: false } }), followMisses: 3 };
+    h.jobs.write(missed);
+    const late = await h.post(`/api/rebalance/${missed.id}/fix`, { action: 'market' });
+    expect(late.statusCode).toBe(409);
+    expect(late.json().error.message).toBe(`rebalance ${missed.id} is running`);
 
     const abandoned = slicedJob({ status: 'abandoned', borosGapYu: 5, delever: null });
     h.jobs.write(abandoned);
@@ -2186,11 +2238,11 @@ describe('POST /api/rebalance with a close and reopen', () => {
     expect(gapsLeftBy(closed, even)).toEqual([]);
   });
 
-  it('a fix sent while the boot cancel runs is answered, and Abandon works after it', async () => {
+  it('a fix sent while the boot cancel runs is refused, and Abandon works after it', async () => {
     mockAccount(ownerAccount());
     refuseSends();
     gate().get(/\/api\/v4\/crossex\/orders\/.+/).query(true).delay(300).reply(404, { label: 'ORDER_NOT_FOUND', message: 'not found' });
-    const job = slicedJob({ status: 'running', followMisses: 3 });
+    const job = slicedJob({ status: 'running' });
     const slices = job.steps.find((step) => step.name === 'Slices')!;
     slices.status = 'running';
     slices.lead = { text: 't-boot-1', venueId: null, sentAt: t, credited: 0, poc: true, price: '2999.9', side: 'BUY', mid: null };
@@ -2201,7 +2253,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     await h.ready();
 
     const fix = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'market' });
-    expect(fix.statusCode).toBeGreaterThanOrEqual(200);
+    expect(fix.statusCode).toBe(409);
     await waitFor(() => h.file().status === 'halted', 'the boot halt');
 
     const abandon = await h.post(`/api/rebalance/${job.id}/abandon`);
@@ -2251,5 +2303,35 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const refused = first.statusCode === 409 ? first : second;
     expect(refused.json().error.message).toMatch(new RegExp(`^rebalance ${h.file().id} is (running|halted)$`));
     await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+});
+
+describe('the transfer a Realize hands on to', () => {
+  const step = { round: null, kind: 'convert', buy: 0, move: 120.5, arrives: 120.25, borrowLeft: 0, seconds: 0, from: 'HYPERLIQUID', to: 'CROSSEX' } as const;
+  const route = (over: Partial<RoutePlan> = {}): RoutePlan =>
+    ({ available: true, reason: null, costUsd: 0.5, priceImpactUsd: 0.1, seconds: 0, rounds: 0, oneMoreRoundCostUsd: null, beyondBook: false, marginFreedUsd: 0, savesPerDayUsd: 0, after: [], steps: [step], idleSale: null, ...over }) as RoutePlan;
+  const planOf = (convert: RoutePlan, balanced = false): EvenPlan => ({ balanced, routes: { mix: null, loop: null, convert } }) as unknown as EvenPlan;
+  const then = { route: 'convert', shownCostUsd: 0.5 } as const;
+
+  it('plans the picked route with its steps and cost', () => {
+    expect(routeAfterRealize(planOf(route()), then)).toEqual({ kind: 'steps', steps: [step], costUsd: 0.5, amount: 120.5, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 });
+  });
+
+  it('refuses a route that is gone, with its reason', () => {
+    expect(routeAfterRealize(planOf(route({ available: false, reason: 'Not enough margin to move.' })), then)).toEqual({ kind: 'refused', reason: 'Not enough margin to move.' });
+    expect(routeAfterRealize(planOf(route()), { route: 'mix', shownCostUsd: 0.5 })).toEqual({ kind: 'refused', reason: 'The route changed.' });
+  });
+
+  it('refuses a route that now costs more than $1 and 5% over what the form showed', () => {
+    expect(routeAfterRealize(planOf(route({ costUsd: 1.5 })), then)).toEqual({ kind: 'steps', steps: [step], costUsd: 1.5, amount: 120.5, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 });
+    expect(routeAfterRealize(planOf(route({ costUsd: 1.51 })), then)).toEqual({ kind: 'refused', reason: routeCostRoseText(1.51, 0.5) });
+    expect(routeCostRoseText(1.51, 0.5)).toBe('The transfer now costs 1.51 USD, more than the 0.50 USD shown.');
+  });
+
+  it('refuses when the form sent no route cost, and moves nothing once the debt is clear', () => {
+    expect(routeAfterRealize(planOf(route()), { route: 'convert', shownCostUsd: null })).toEqual({ kind: 'refused', reason: 'The route changed.' });
+    expect(routeAfterRealize(planOf(route(), true), then)).toEqual({ kind: 'nothing' });
+    expect(routeAfterRealize(planOf(route({ steps: [] })), then)).toEqual({ kind: 'nothing' });
+    expect(routeAfterRealize(undefined, then)).toEqual({ kind: 'nothing' });
   });
 });

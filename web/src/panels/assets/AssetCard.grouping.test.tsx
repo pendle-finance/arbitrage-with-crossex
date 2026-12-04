@@ -237,7 +237,7 @@ describe('the card, by the grouping DoD', () => {
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: '1', HYPERLIQUID_FUTURE_ETH_USDT: undefined });
-    const cost = await within(dialog).findByRole('region', { name: 'Cost' });
+    const cost = await within(dialog).findByRole('region', { name: 'Summary' });
     await waitFor(() => expect(textOf(cost)).toMatch(/Gate/));
     expect(textOf(cost)).not.toMatch(/not in this pair|Hyperliquid\s*left/);
     expect(textOf(dialog)).not.toMatch(/not in this pair|Hyperliquid\s*left/);
@@ -279,10 +279,13 @@ describe('the card, by the grouping DoD', () => {
     expect(within(dialog).getByRole('radio', { name: '100%' })).toHaveAttribute('aria-checked', 'true');
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     await waitFor(() => expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: undefined, HYPERLIQUID_FUTURE_ETH_USDT: '0.949' }));
-    await user.click(within(dialog).getByRole('radio', { name: /^Market/ }));
+    await user.click(within(dialog).getByRole('radio', { name: /^Taker \+ taker/ }));
     await waitFor(() => expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: undefined, HYPERLIQUID_FUTURE_ETH_USDT: undefined }));
-    await waitFor(() => expect(textOf(within(dialog).getByRole('region', { name: 'Cost' }))).toMatch(/LONG\s*Gate.*SHORT\s*Hyperliquid/));
-    expect(textOf(dialog)).not.toMatch(/not in this pair|\bleft\b/);
+    // The leg table sits in the summary's Leg details fold.
+    const summary = within(dialog).getByRole('region', { name: 'Summary' });
+    await user.click(within(summary).getByRole('button', { name: 'Leg details' }));
+    await waitFor(() => expect(textOf(summary)).toMatch(/LONG\s*Gate.*SHORT\s*Hyperliquid/));
+    expect(textOf(dialog)).not.toMatch(/not in this pair|(Gate|Hyperliquid)\s*left\b/);
   });
 
   it.each(RUNGS)('S-CLOSE-02 a row short of its venue position sends its own size at every rung ($%i)', async (usd) => {
@@ -301,7 +304,7 @@ describe('the card, by the grouping DoD', () => {
     });
     await expand(user, card);
     await user.click(within(card).getByRole('button', { name: 'Close perps' }));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('radio', { name: /^Market/ }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('radio', { name: /^Taker \+ taker/ }));
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     await waitFor(() =>
       expect(closeQtys(seen.at(-1))).toEqual({ HYPERLIQUID_FUTURE_ETH_USDT: ownCard ? String(gate) : undefined, GATE_FUTURE_ETH_USDT: undefined }),

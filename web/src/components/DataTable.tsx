@@ -77,7 +77,7 @@ export function DataTable<T>({
               return (
                 <Fragment key={k}>
                   <tr
-                    className={`group border-t border-ink-850 first:border-t-0 transition-opacity hover:bg-ink-800/50 ${
+                    className={`group border-t border-wash/[0.06] first:border-t-0 transition-colors hover:bg-wash/[0.04] ${
                       rowClassName?.(row) ?? ''
                     }`}
                   >

@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TransferView } from '../api/types';
-import { rebalanceHandler, rebalanceViews, transferHandler, transferPostHandler, transferViews } from '../test/fixtures';
+import { rebalanceHandler, rebalanceViews, transferHandler, transferPostHandler, transferViews, twapHandler } from '../test/fixtures';
 import { server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { TransferSection } from './TransferSection';
@@ -91,11 +91,16 @@ describe('TransferSection', () => {
     await renderCard({ ...transferViews.lockRebalance, lock: 'twapError' });
     expect(screen.getByText('TWAP stopped')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Manual transfer' })).toBeDisabled();
+    cleanup();
+
+    await renderCard({ ...transferViews.lockRebalance, lock: 'twapPaused' });
+    expect(screen.getByText('TWAP paused')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manual transfer' })).toBeDisabled();
   });
 
   it('a running TWAP locks the button before the transfer read catches up', async () => {
     const job = { id: 'tw1', kind: 'twap', status: 'running' } as never;
-    server.use(transferHandler(transferViews.accountB), rebalanceHandler({ ...rebalanceViews.accountB, job }));
+    server.use(transferHandler(transferViews.accountB), ...twapHandler([job]));
     renderWithClient(<TransferSection holdMs={50} />);
     expect(await screen.findByText('TWAP running')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Manual transfer' })).toBeDisabled();

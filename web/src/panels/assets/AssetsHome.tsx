@@ -242,7 +242,7 @@ export function AssetsHome() {
       >
         {t('assets.home.heading')}
       </h2>
-      {address && <span className="num text-xs text-ink-500">{short(address)}</span>}
+      {address && <span className="num text-xs text-ink-500">• {short(address)}</span>}
       {address && (
         <label
           className="ml-auto flex cursor-pointer items-center gap-2 whitespace-nowrap text-xs text-ink-300"

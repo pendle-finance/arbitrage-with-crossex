@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -9,6 +9,7 @@ import { baseHandlers, ethPosition, makeCrossexPosition, previewFor, TWAP_OFF } 
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { ClosePopover } from './ClosePopover';
+import { setTwapDuration } from '../test/twapDuration';
 
 function closePreviewHandler() {
   return http.post('/api/preview', async ({ request }) => {
@@ -550,7 +551,8 @@ describe('ClosePopover: TWAP', () => {
 
   async function turnOnTwap() {
     fireEvent.click(await screen.findByRole('switch', { name: 'TWAP' }));
-    fireEvent.change(await screen.findByLabelText('Duration'), { target: { value: '15m' } });
+    await screen.findByLabelText('Duration');
+    setTwapDuration('15m');
     fireEvent.change(await screen.findByLabelText('Slices'), { target: { value: '5' } });
   }
 
@@ -570,7 +572,7 @@ describe('ClosePopover: TWAP', () => {
     server.use(
       ...baseHandlers(),
       twapPreviewHandler(),
-      http.post('/api/rebalance', async ({ request }) => {
+      http.post('/api/twap', async ({ request }) => {
         starts.push((await request.json()) as TwapStartBody);
         return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
       }),
@@ -582,8 +584,8 @@ describe('ClosePopover: TWAP', () => {
     await waitFor(() => expect(btn).toBeEnabled(), { timeout: 3_000 });
     fireEvent.pointerDown(btn);
     await waitFor(() => expect(starts).toHaveLength(1), { timeout: 3_000 });
+    expect(starts[0]).not.toHaveProperty('kind');
     expect(starts[0]).toMatchObject({
-      kind: 'twap',
       durationSec: 900,
       slices: 5,
       deal: {
@@ -596,7 +598,7 @@ describe('ClosePopover: TWAP', () => {
     expect(screen.queryByText('Reduce-only IOC')).toBeNull();
   });
 
-  it('leg card and warning stay', async () => {
+  it('held leg tile and warning stay', async () => {
     server.use(...baseHandlers(), twapPreviewHandler());
     renderWithClient(
       <ClosePopover position={bigLeg} hedgedSibling={{ venue: 'GATE', side: 'SHORT' }} onDismiss={() => {}} />,
@@ -605,7 +607,12 @@ describe('ClosePopover: TWAP', () => {
 
     expect(await screen.findByRole('button', { name: 'Start TWAP close' })).toBeInTheDocument();
     expect(screen.getByText(/This leg hedges the Gate Short/)).toBeInTheDocument();
-    expect(screen.getByText(/mark 1,730/)).toBeInTheDocument();
+    const held = screen.getByRole('group', { name: 'Position' });
+    expect(within(held).getByText('ETH')).toBeInTheDocument();
+    expect(within(held).getByText('Gate')).toBeInTheDocument();
+    expect(within(held).getByText('LONG')).toBeInTheDocument();
+    expect(within(held).getByText('150 ETH · Margin $150')).toBeInTheDocument();
+    expect(held.textContent).not.toMatch(/GATE_FUTURE_ETH_USDT|Perp|mark/);
     expect(screen.getByText('Reduce-only.')).toBeInTheDocument();
     expect(screen.getByText('Realized as each slice fills')).toBeInTheDocument();
   });
@@ -732,7 +739,7 @@ describe('ClosePopover: TWAP', () => {
         deals.push((await request.json()) as DealRequest);
         return HttpResponse.json(env({ id: deals[0].id }), { status: 202 });
       }),
-      http.post('/api/rebalance', async ({ request }) => {
+      http.post('/api/twap', async ({ request }) => {
         starts.push((await request.json()) as TwapStartBody);
         return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
       }),

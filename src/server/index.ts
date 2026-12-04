@@ -24,7 +24,11 @@ import { readOrCreateApiToken } from './authToken';
 import { InterestFile } from './interestLedger';
 import { JobFile, TransferFile } from './rebalanceJob';
 import { needsAwake, startKeepAwake } from './keepAwake';
-import { bootHaltTwap, sleepHaltTwap, type TwapRunDeps } from './twapRun';
+import { runStatuses } from './runLocks';
+import { sleepHaltSliced } from './rebalance/legSlices';
+import type { TwapRunDeps } from './rebalance/runCtx';
+import { migrateTwapOut, TwapStore } from './twap/twapJob';
+import { bootHaltTwap, sleepHaltTwap, SleepWatch, type TwapEngineDeps } from './twap/twapRunner';
 import { tokenizedIndexHtml } from './spa';
 import { restrictToOwner } from './secretFile';
 import { botBaseUrl, createBotClient } from './telegram/botClient';
@@ -88,15 +92,20 @@ setClientTagContext({ version: readLocalVersion(repoRoot), active: Boolean(clien
 // The engine: SQLite ledger + reconcile loop.
 let engine: { store: Store; venue: VenuePort; clock: Clock; wake?: () => void } | undefined;
 let loopDeps: LoopDeps | undefined;
-const twapBootDeps = (store: Store): TwapRunDeps => ({
+const bootEngine = (store: Store) => ({
   store,
   engineWake: () => engine?.wake?.(),
-  createChild: () => Promise.reject(new Error('A TWAP slice cannot start while the server boots.')),
+  createChild: () => Promise.reject(new Error('A slice cannot start while the server boots.')),
   now: Date.now,
-  jobs: rebalanceJobs,
   readFees: () => Promise.resolve({}),
 });
+const slicedBootDeps = (store: Store): TwapRunDeps => ({ ...bootEngine(store), jobs: rebalanceJobs });
+// One sleep watch for the boot's sleep halt and the TWAP loops: a halt that
+// forgets a TWAP's last pass forgets it for the loop that resumes it too.
+const twapWatch = new SleepWatch();
+const twapBootDeps = (store: Store): TwapEngineDeps => ({ ...bootEngine(store), jobs: twapJobs, watch: twapWatch });
 const rebalanceJobs = new JobFile(dataDir);
+const twapJobs = new TwapStore(dataDir);
 const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { current: null };
 {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -145,18 +154,21 @@ const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { curre
     },
     onSleep: (gap) => {
       const job = rebalanceJobs.read();
-      if (job) sleepHaltTwap(twapBootDeps(store), job, gap);
+      if (job) sleepHaltSliced(slicedBootDeps(store), job, gap);
+      for (const twap of twapJobs.live()) sleepHaltTwap(twapBootDeps(store), twap, gap);
     },
   };
   engine = { store, venue: loopDeps.venue, clock: loopDeps.clock };
 
-  const bootJob = rebalanceJobs.read();
-  if (bootJob) void bootHaltTwap(twapBootDeps(store), bootJob);
+  // A TWAP an older build saved as the rebalance job moves to twaps.json
+  // first; then every TWAP that was running stops its slice and halts.
+  migrateTwapOut(rebalanceJobs, twapJobs);
+  for (const twap of twapJobs.live()) void bootHaltTwap(twapBootDeps(store), twap);
   keepAwake.current = startKeepAwake({
     platform: process.platform,
     pid: process.pid,
     spawn,
-    isLive: () => needsAwake(store.listPairs({ activeOnly: true }), rebalanceJobs.read()),
+    isLive: () => needsAwake(store.listPairs({ activeOnly: true }), runStatuses({ rebalance: { jobs: rebalanceJobs }, twaps: { jobs: twapJobs } })),
   });
   const keepAwakeTimer = setInterval(() => keepAwake.current?.update(), 5000);
   keepAwakeTimer.unref();
@@ -275,6 +287,7 @@ const appDeps = {
     interest: new InterestFile(dataDir),
     onDone: () => telegramSync.requestSync('rebalance'),
   },
+  twaps: { jobs: twapJobs, watch: twapWatch, onDone: () => telegramSync.requestSync('rebalance') },
   transfer: { jobs: new TransferFile(dataDir), onDone: () => telegramSync.requestSync('transfer') },
   telegram: { link: telegramLink, sync: telegramSync, status: telegramStatus, bot: telegramBot, wallet: configuredRoot },
   getBorosOrders: () => borosOrdersRef.current,

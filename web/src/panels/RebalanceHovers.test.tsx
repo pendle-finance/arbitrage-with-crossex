@@ -46,11 +46,11 @@ describe('borrow facts', () => {
   it('facts with no borrow: three facts, no Liquidation, no hovers on the figures', () => {
     const { container } = show(rebalanceViews.accountB.buckets);
 
-    expect([...container.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(['Borrowing', 'Interest now', 'Interest paid']);
-    expect(lines('Borrowing')).toEqual(['None']);
+    expect([...container.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(['Debt', 'Interest now', 'Interest paid']);
+    expect(lines('Debt')).toEqual(['None']);
     expect(lines('Interest now')[0]).toBe('$0.00 an hour');
     expect(lines('Interest paid')).toEqual(['$0.00']);
-    for (const label of ['Borrowing', 'Interest now', 'Interest paid']) {
+    for (const label of ['Debt', 'Interest now', 'Interest paid']) {
       expect(within(fact(label).querySelector('dd') as HTMLElement).queryByRole('button')).toBeNull();
     }
   });
@@ -58,14 +58,14 @@ describe('borrow facts', () => {
   it('one borrowing wallet', () => {
     show(rebalanceViews.oneBorrow.buckets);
 
-    expect(lines('Borrowing')).toEqual(['132.00 USDC', 'USDC · Lighter']);
+    expect(lines('Debt')).toEqual(['132.00 USDC', 'USDC · Lighter']);
   });
 
   it('two borrowing wallets', async () => {
     show(rebalanceViews.twoBorrows.buckets);
 
-    expect(lines('Borrowing')).toEqual(['244.00 USDC']);
-    expect(await rows('Borrowing')).toEqual([
+    expect(lines('Debt')).toEqual(['244.00 USDC']);
+    expect(await rows('Debt')).toEqual([
       { name: 'Lighter', value: '132.00' },
       { name: 'Hyperliquid', value: '112.00' },
     ]);
@@ -74,7 +74,7 @@ describe('borrow facts', () => {
   it('two borrowing wallets render aligned rows in the hover', async () => {
     show(rebalanceViews.twoBorrows.buckets);
 
-    const borrowingValues = [...((await hoverRows('Borrowing')).grid?.querySelectorAll('span:nth-child(2n)') ?? [])];
+    const borrowingValues = [...((await hoverRows('Debt')).grid?.querySelectorAll('span:nth-child(2n)') ?? [])];
     const interestValues = [...((await hoverRows('Interest now')).grid?.querySelectorAll('span:nth-child(2n)') ?? [])];
     expect(borrowingValues).toHaveLength(2);
     expect(interestValues).toHaveLength(3);
@@ -86,7 +86,7 @@ describe('borrow facts', () => {
     show(rebased(rebalanceViews.twoBorrows.buckets, { 'USDC/LIGHTER': { interestPaidUsd: 1.55 } }));
 
     const figure = (label: string) => within(fact(label).querySelector('dd') as HTMLElement).getByRole('button').firstElementChild;
-    expect(figure('Borrowing')).toHaveClass('text-amber-300');
+    expect(figure('Debt')).toHaveClass('text-amber-300');
     expect(figure('Interest now')).toHaveClass('text-amber-300');
     expect(figure('Interest paid')).toHaveClass('text-ink-100');
   });
@@ -105,7 +105,7 @@ describe('borrow facts', () => {
   it('a Hyperliquid borrow under 10,000 USDC costs $0.00 an hour', async () => {
     show(rebalanceViews.hyperliquidFreeBorrow.buckets);
 
-    expect(lines('Borrowing')).toEqual(['4,200.00 USDC', 'USDC · Hyperliquid']);
+    expect(lines('Debt')).toEqual(['4,200.00 USDC', 'USDC · Hyperliquid']);
     expect(lines('Interest now')).toEqual(['$0.00 an hour']);
     expect(await rows('Interest now')).toEqual([{ name: 'Hyperliquid', value: '$0.00 an hour' }]);
   });
@@ -124,7 +124,7 @@ describe('borrow facts', () => {
 
   it('Interest now hover shows the rate for every wallet, even with no borrow', async () => {
     show(rebalanceViews.interestPaidSplit.buckets);
-    expect(lines('Borrowing')[0]).toBe('None');
+    expect(lines('Debt')[0]).toBe('None');
 
     await userEvent.hover(screen.getByRole('button', { name: 'Interest now' }));
     const card = await screen.findByRole('tooltip');
@@ -148,11 +148,11 @@ describe('borrow facts', () => {
 
   it('borrow comes from liability', async () => {
     const { unmount } = show(rebalanceViews.gainOverNegativeCash.buckets);
-    expect(lines('Borrowing')[0]).toBe('None');
+    expect(lines('Debt')[0]).toBe('None');
     unmount();
 
     show(rebalanceViews.twoBorrows.buckets);
-    expect((await rows('Borrowing')).find((row) => row.name === 'Hyperliquid')?.value).toBe('112.00');
+    expect((await rows('Debt')).find((row) => row.name === 'Hyperliquid')?.value).toBe('112.00');
   });
 
   it('interest paid per wallet', async () => {
@@ -169,14 +169,14 @@ describe('borrow facts', () => {
   it('borrow under one dollar', async () => {
     show(rebalanceViews.borrowUnderOne.buckets);
 
-    expect(lines('Borrowing')).toEqual(['0.40 USDC', 'USDC · Hyperliquid']);
+    expect(lines('Debt')).toEqual(['0.40 USDC', 'USDC · Hyperliquid']);
     expect(await rows('Interest now')).toEqual([{ name: 'Hyperliquid', value: '$0.00 an hour' }]);
   });
 
   it('USDC borrow over 10,000 shows the hourly cost', async () => {
     show(withBorrow(rebalanceViews.accountA.buckets, 'USDC/HYPERLIQUID', 12_000, 0.27));
 
-    expect(lines('Borrowing')[0]).toBe('12,000.00 USDC');
+    expect(lines('Debt')[0]).toBe('12,000.00 USDC');
     expect(lines('Interest now')[0]).toBe('$0.0113 an hour');
     expect(await rows('Interest now')).toEqual([
       { name: 'Hyperliquid', value: '$0.0113 an hour' },
@@ -187,7 +187,7 @@ describe('borrow facts', () => {
   it('a 2,000 USDT borrow shows $0.0129 an hour', async () => {
     show(withBorrow(rebalanceViews.exampleE.buckets, 'USDT/CROSSEX', 2_000, 0.31));
 
-    expect(lines('Borrowing')[0]).toBe('2,000.00 USDT');
+    expect(lines('Debt')[0]).toBe('2,000.00 USDT');
     expect(lines('Interest now')[0]).toBe('$0.0129 an hour');
     expect(await rows('Interest now')).toEqual([
       { name: 'CrossEx', value: '$0.0129 an hour' },
@@ -212,7 +212,7 @@ describe('borrow facts', () => {
 
     expect(lines('Interest paid')).toEqual(['$3.20']);
     expect(await rows('Interest paid')).toEqual([{ name: 'Hyperliquid', value: '$3.20' }]);
-    expect(lines('Borrowing')[0]).toBe('None');
+    expect(lines('Debt')[0]).toBe('None');
     expect(lines('Interest now')[0]).toBe('$0.00 an hour');
   });
 });
@@ -254,7 +254,7 @@ describe('the 30-day rule the card and the modal share', () => {
     expect(isWorthIt(plan, at(20), lighterAt(0.1))).toBe(false);
     expect(isWorthIt(plan, at(12_000), lighterAt(400))).toBe(true);
     expect(isWorthIt(plan, at(12_000.01), lighterAt(400))).toBe(false);
-    expect(worthLine(plan, at(3), lighterAt(0.1))).toEqual({ text: 'Rebalance recommended.', tone: 'act', sub: 'The fee equals 30 days of the interest it saves.' });
+    expect(worthLine(plan, at(3), lighterAt(0.1))).toEqual({ text: 'Rebalance recommended.', tone: 'act', advice: 'worth', sub: 'The fee equals 30 days of the interest it saves.' });
   });
 
   it('weighs the interest each wallet stops, not the daily saving the server rounds to cents', () => {
@@ -262,10 +262,10 @@ describe('the 30-day rule the card and the modal share', () => {
     const small = rebased(oneBorrow.buckets, {
       'USDC/LIGHTER': { cash: -114.7, equity: -114.7, borrow: 114.7, interestPerDayUsd: (114.7 * 0.1095) / 365 },
     });
-    expect(worthLine(plan, at(1, 0.03), small)).toEqual({ text: 'Rebalance recommended.', tone: 'act', sub: 'The fee equals 30 days of the interest it saves.' });
+    expect(worthLine(plan, at(1, 0.03), small)).toEqual({ text: 'Rebalance recommended.', tone: 'act', advice: 'worth', sub: 'The fee equals 30 days of the interest it saves.' });
     // 16 USDC costs 0.0048 a day. The server sends 0.00.
     const tiny = rebased(oneBorrow.buckets, { 'USDC/LIGHTER': { cash: -16, equity: -16, borrow: 16, interestPerDayUsd: 0.0048 } });
-    expect(worthLine(plan, at(0.03, 0), tiny)).toEqual({ text: 'Rebalance recommended.', tone: 'act', sub: 'The fee equals 7 days of the interest it saves.' });
+    expect(worthLine(plan, at(0.03, 0), tiny)).toEqual({ text: 'Rebalance recommended.', tone: 'act', advice: 'worth', sub: 'The fee equals 7 days of the interest it saves.' });
   });
 
   it('a wallet in profit owes its cash, not minus its equity: the route stops only the part it repays', () => {
@@ -282,6 +282,7 @@ describe('the 30-day rule the card and the modal share', () => {
     expect(worthLine(plan, sends300(2.7), inProfit)).toEqual({
       text: 'Rebalance recommended.',
       tone: 'act',
+      advice: 'worth',
       sub: 'The fee equals 30 days of the interest it saves.',
     });
   });
@@ -293,6 +294,7 @@ describe('the 30-day rule the card and the modal share', () => {
     expect(worthLine(plan, at(1.19), lighterAt(0.03999))).toEqual({
       text: 'Rebalance recommended.',
       tone: 'act',
+      advice: 'worth',
       sub: 'The fee equals 30 days of the interest it saves.',
     });
   });
@@ -323,15 +325,15 @@ describe('the 30-day rule the card and the modal share', () => {
 
   it('says no borrow with no borrow, and names the failure when a borrow rate cannot be read', () => {
     expect(isNotWorthIt(plan, at(20), rebalanceViews.accountB.buckets)).toBe(false);
-    expect(worthLine(plan, at(20), rebalanceViews.accountB.buckets)).toEqual({ text: 'No borrow. Nothing to move.', tone: 'info' });
+    expect(worthLine(plan, at(20), rebalanceViews.accountB.buckets)).toEqual({ text: 'No debt. Nothing to move.', tone: 'info' });
     const unknown = rebased(oneBorrow.buckets, { 'USDC/LIGHTER': { ratePerYear: null, interestPerDayUsd: 0 } });
     expect(isNotWorthIt(plan, at(20), unknown)).toBe(false);
     // An unreadable rate is an error, not silence: the dialog still prices a fee.
-    expect(worthLine(plan, at(20), unknown)).toEqual({ text: 'Could not read the borrow interest rate. Check the fee before you move anything.', tone: 'warn' });
+    expect(worthLine(plan, at(20), unknown)).toEqual({ text: 'Could not read the interest rate on the debt. Check the fee before you move anything.', tone: 'warn' });
   });
 
   it('with no legs the borrow blocks a withdrawal, so no fee is weighed — whatever goal asks', () => {
-    const withdrawBlocked = { text: 'Clear debt recommended.', tone: 'act', sub: 'You cannot withdraw cash while a wallet borrows.' };
+    const withdrawBlocked = { text: 'Clear debt recommended.', tone: 'act', advice: 'worth', sub: 'You cannot withdraw cash while a wallet is in debt.' };
     for (const goal of ['repay', 'custom', 'even'] as const) {
       expect(worthLine(planAs(goal, true), at(3), lighterAt(0.1))).toEqual(withdrawBlocked);
     }
@@ -388,6 +390,7 @@ describe('total cost counts the profit step', () => {
     expect(worthLine(plan, route, buckets)).toEqual({
       text: 'Not worth it yet.',
       tone: 'warn',
+      advice: 'notWorth',
     });
     const owner = pickedOf(rebalanceViews.ownerBook);
     expect(worthLine(owner.plan, owner.route, owner.buckets)?.sub).toBe('The fee equals 26 days of the interest it saves.');
@@ -471,12 +474,12 @@ describe('Borrow info hover', () => {
   it('shows the three canvas lines in order, and no wallet or route table', async () => {
     const user = userEvent.setup();
     render(<RebalanceInfo />);
-    const trigger = screen.getByRole('button', { name: 'Borrow' });
+    const trigger = screen.getByRole('button', { name: 'Clear debt' });
     await user.hover(trigger);
     const card = await screen.findByRole('tooltip');
     expect([...card.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-      'A wallet below zero borrows from CrossEx and pays interest.',
-      'Reduce borrow opens Move cash. If cash is not enough, it opens Realize uPnL first.',
+      'A wallet below zero is in debt to CrossEx and pays interest on it.',
+      'Clear debt lists every way to clear it and what each costs. If cash is short, it picks Realize uPnL, then a transfer.',
       'Realize uPnL closes and reopens a leg in profit. Its uPnL becomes cash. Size and pair PnL unchanged, except fees.',
     ]);
     expect(card.querySelector('table')).toBeNull();

@@ -15,7 +15,8 @@ import { tickPair, type LoopDeps } from '../../src/engine/loop';
 import { Store } from '../../src/engine/db';
 import { TUNING } from '../../src/engine/types';
 import { TTL, TtlCache } from '../../src/server/cache';
-import { JobFile, newJob, newTransferJob, newTwapJob, TransferFile } from '../../src/server/rebalanceJob';
+import { JobFile, newJob, newTransferJob, TransferFile } from '../../src/server/rebalanceJob';
+import { newTwapJob, TwapStore } from '../../src/server/twap/twapJob';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
 
@@ -1416,14 +1417,16 @@ describe('TWAP children, Taker after, maker leg and re-peg', () => {
     );
 
   async function mkTwapApp(intervalSec: number) {
-    const jobs = new JobFile(mkdtempSync(path.join(tmpdir(), 'rebalance-')));
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const jobs = new JobFile(dataDir);
+    const twaps = new TwapStore(dataDir);
     const store = new Store(':memory:');
     const venue = new FakeVenue();
     const clock = new VirtualClock();
-    app = makeTestApp({ engine: { store, venue, clock }, rebalance: { jobs } });
+    app = makeTestApp({ engine: { store, venue, clock }, rebalance: { jobs }, twaps: { jobs: twaps } });
     await app.ready();
     const job = twapJob(intervalSec);
-    jobs.write(job);
+    twaps.write(job);
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     capReads();
@@ -1581,11 +1584,12 @@ describe('money paths at every size', () => {
   }
 
   async function twapApp() {
-    const jobs = new JobFile(mkdtempSync(path.join(tmpdir(), 'rebalance-')));
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const jobs = new TwapStore(dataDir);
     const w = mkApp();
     await w.app.close();
     const sleep = () => new Promise<void>((resolve) => setTimeout(resolve, 1));
-    app = makeTestApp({ engine: { store: w.store, venue: w.venue, clock: w.clock }, rebalance: { jobs, sleep } });
+    app = makeTestApp({ engine: { store: w.store, venue: w.venue, clock: w.clock }, rebalance: { jobs: new JobFile(dataDir), sleep }, twaps: { jobs, sleep } });
     await app.ready();
     const job = newTwapJob(
       {
@@ -1722,7 +1726,7 @@ describe('money paths at every size', () => {
     const reversalId = `${t.job.id}-f1`;
     let fixed = false;
     const fix = app
-      .inject({ method: 'POST', url: `/api/rebalance/${t.job.id}/fix`, headers: HOST, payload: { action: 'unwind' } })
+      .inject({ method: 'POST', url: `/api/twap/${t.job.id}/fix`, headers: HOST, payload: { action: 'unwind' } })
       .finally(() => {
         fixed = true;
       });

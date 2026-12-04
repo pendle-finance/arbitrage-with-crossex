@@ -343,6 +343,10 @@ export interface FullPlan {
   realizeCostUsd: number;
   interestPerMonthUsd: number;
   refused: RealizeRefusal | null;
+  /** The route the plan moves the cash by: the best one. */
+  route?: RouteName;
+  /** The same realize, then each route on its own. */
+  routes?: Partial<Record<RouteName, { costUsd: number; clearsBorrow: boolean }>>;
 }
 
 export interface ImUsedRow {
@@ -591,12 +595,11 @@ export interface RebalanceJob {
   before?: RebalanceBefore | null;
   routeImpactUsd?: number;
   openGaps?: RebalanceOpenGap[];
-  kind?: 'move' | 'realize' | 'delever' | 'twap';
+  kind?: 'move' | 'realize' | 'delever';
   exec?: RealizeExec;
   maker?: { takerAfterSec: number | null; repegBehindBp: number | null } | null;
   slice?: { index: number; count: number; sizeUsd: number; qty?: number } | null;
   notHedgedQty?: number;
-  followMisses?: number;
   follow?: { symbol: string; exchange: string; side: 'BUY' | 'SELL'; qty: number; reduceOnly: boolean } | null;
   unwindTarget?: { symbol: string; exchange: string; side: 'BUY' | 'SELL'; qty: number; reduceOnly: boolean } | null;
   borosGapYu?: number;
@@ -621,6 +624,8 @@ export interface RebalanceJob {
   sleptFrom?: number | null;
   sleptTo?: number | null;
   profitStops?: ProfitStop[];
+  then?: RebalanceThen | null;
+  routeCostUsd?: number;
   twap?: TwapView | null;
   child?: TwapChildView | null;
   legs?: RunLegView[];
@@ -629,6 +634,63 @@ export interface RebalanceJob {
   orders?: RunOrderView[];
   boros?: TwapBorosView | null;
 }
+
+/** The transfer a Realize hands on to once done (Clear debt, realize first):
+ * `started` once its steps are on the job, `refused` (with why) or `nothing`
+ * when the job ended without them. */
+export interface RebalanceThen {
+  goal: 'repay';
+  route: RouteName;
+  shownCostUsd: number | null;
+  state: 'pending' | 'planning' | 'started' | 'refused' | 'nothing';
+  reason?: string | null;
+  costUsd?: number;
+  amount?: number;
+}
+
+/** The run view the server puts on a TWAP and on a sliced Realize or Delever. */
+export interface SliceRunView {
+  twap?: TwapView | null;
+  child?: TwapChildView | null;
+  legs?: RunLegView[];
+  fees?: { readUsd: number; estUsd: number; totalUsd: number; est: boolean };
+  slippage?: { pct: number; usd: number } | null;
+  orders?: RunOrderView[];
+  boros?: TwapBorosView | null;
+}
+
+/** GET /api/twap(/:id): a TWAP with its run view. The view's `twap` is the
+ * slice state the run shows; the deal it trades is in `legs`. */
+export interface TwapRunView extends SliceRunView {
+  id: string;
+  userId?: string | null;
+  kind: 'twap';
+  status: 'running' | 'halted' | 'done' | 'abandoned';
+  haltKind?: JobHaltKind | null;
+  haltReason: string | null;
+  sizeRefusal?: { slice: number; venue: string; limit: string; bound: 'min' | 'max'; wholeRest: boolean } | null;
+  paused?: boolean;
+  pauseRequested?: boolean;
+  notHedgedQty?: number;
+  follow?: RebalanceJob['follow'];
+  unwindTarget?: RebalanceJob['unwindTarget'];
+  sleptFrom?: number | null;
+  sleptTo?: number | null;
+  /** Why a running TWAP starts no slice now (a cash transfer holds it), or null. */
+  waiting?: string | null;
+  /** What a TWAP that ended done left unfilled (under one lot), or null. */
+  endNote?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TwapListView {
+  /** Live TWAPs first, newest first, then the ended ones. */
+  jobs: TwapRunView[];
+}
+
+/** A run the run view shows: a TWAP, or a sliced Realize or Delever. */
+export type SliceRunJob = TwapRunView | RebalanceJob;
 
 export interface RebalanceOpenGap {
   leg: Pick<RealizeJobLeg, 'symbol' | 'base' | 'exchange' | 'side' | 'positionQty'> & { hedge?: string | null };
@@ -663,6 +725,8 @@ export interface RebalanceView {
   realizeImpact?: RealizeTwapTargets | null;
   fullPlan?: FullPlan | null;
   imUsed?: ImUsedRow[];
+  /** Contracts a live TWAP trades: the plans leave them out. */
+  busySymbols?: string[];
   job: RebalanceJob | null;
 }
 
@@ -695,7 +759,7 @@ export interface TransferJob {
   doneAt: number | null;
 }
 
-export type TransferLock = 'rebalance' | 'halted' | 'deal' | 'twapRunning' | 'twapError';
+export type TransferLock = 'rebalance' | 'halted' | 'deal' | 'twapRunning' | 'twapError' | 'twapPaused';
 
 export interface TransferView {
   spot: SpotBalance[] | null;
@@ -1446,7 +1510,6 @@ export interface DealRequest {
 export type DealBody = DealRequest;
 
 export interface TwapStartBody {
-  kind: 'twap';
   clientId: string;
   deal: Omit<DealBody, 'id'>;
   durationSec: number;

@@ -4,13 +4,13 @@
  *
  * Execution is inline everywhere now (hold-to-confirm + hover review via
  * <ExecuteControl>); this provider no longer gates money behind a review modal.
- * Its jobs: surface the DealModal once a deal is executing (openDeal is called
+ * Its jobs: surface a run window once a deal or TWAP is executing (openDeal is called
  * by ExecuteControl on a 202 and by the recovery banner), and carry "open the
  * perp legs" prefills from the strategy boxes to the PairTicket (prefillPair
  * bumps a nonce; the ticket consumes it once).
  */
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
-import { DealModal } from './DealModal';
+import { RunModal, type RunRef } from './RunPanel';
 import type { ExecMode } from './PairTicketBits';
 import type { BorosOverlap } from './borosOverlap';
 
@@ -145,8 +145,6 @@ export interface StrategyWizardIntent {
    * labelled as coins.
    */
   sizeBase?: number;
-  /** Perp execution mode to arm step 2 with. */
-  perpMode?: ExecMode;
   /**
    * Step to open at. 2 = the rate legs already exist (a boros-only position
    * resuming its hedge); default 1.
@@ -158,6 +156,8 @@ export interface TradeFlowApi {
   modalOpen: boolean;
   /** Show the live deal view (post-202, or the recovery banner). */
   openDeal: (dealId: string) => void;
+  /** A run (deals or a TWAP) in its own window, for one whose form is gone. */
+  openRun: (run: RunRef) => void;
   /** The guided open-a-strategy wizard; null = closed. */
   wizard: StrategyWizardIntent | null;
   openWizard: (w: StrategyWizardIntent) => void;
@@ -195,7 +195,6 @@ export function useTradeFlowOptional(): TradeFlowApi | null {
 }
 
 export function TradeFlowProvider({ children }: { children: ReactNode }) {
-  const [dealId, setDealId] = useState<string | null>(null);
   const [pairPrefill, setPairPrefill] = useState<PairPrefill | null>(null);
   const [borosOpenPrefill, setBorosOpenPrefill] = useState<BorosOpenPrefill | null>(null);
   const [singlePerpPrefill, setSinglePerpPrefill] = useState<SinglePerpPrefill | null>(null);
@@ -208,7 +207,9 @@ export function TradeFlowProvider({ children }: { children: ReactNode }) {
   const wizardRef = useRef<StrategyWizardIntent | null>(null);
   wizardRef.current = wizard;
 
-  const openDeal = useCallback((id: string) => setDealId(id), []);
+  const [run, setRun] = useState<RunRef | null>(null);
+  const openRun = useCallback((r: RunRef) => setRun(r), []);
+  const openDeal = useCallback((id: string) => setRun({ kind: 'deal', ids: [id] }), []);
   /**
    * A prefill is a promise that the armed form is on screen. The rail is a
    * drawer now, so any prefill fired outside the wizard has to open it — and a
@@ -269,8 +270,9 @@ export function TradeFlowProvider({ children }: { children: ReactNode }) {
 
   const api = useMemo<TradeFlowApi>(
     () => ({
-      modalOpen: dealId !== null,
+      modalOpen: run !== null,
       openDeal,
+      openRun,
       wizard,
       openWizard,
       closeWizard,
@@ -284,13 +286,13 @@ export function TradeFlowProvider({ children }: { children: ReactNode }) {
       singlePerpPrefill,
       prefillSinglePerp,
     }),
-    [dealId, openDeal, wizard, openWizard, closeWizard, railOpen, openRail, closeRail, pairPrefill, prefillPair, borosOpenPrefill, prefillBorosOpen, singlePerpPrefill, prefillSinglePerp],
+    [run, openDeal, openRun, wizard, openWizard, closeWizard, railOpen, openRail, closeRail, pairPrefill, prefillPair, borosOpenPrefill, prefillBorosOpen, singlePerpPrefill, prefillSinglePerp],
   );
 
   return (
     <Ctx.Provider value={api}>
       {children}
-      {dealId !== null && <DealModal key={dealId} dealId={dealId} onClose={() => setDealId(null)} />}
+      {run !== null && <RunModal key={run.kind === 'deal' ? run.ids.join(',') : run.jobId} run={run} onClose={() => setRun(null)} />}
     </Ctx.Provider>
   );
 }

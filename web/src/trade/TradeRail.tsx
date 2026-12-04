@@ -47,6 +47,10 @@ export function TradeRail({
   // directional exposure behind a tab switch, and drop a mid-flight
   // execution's result entirely.
   const [borosSeen, setBorosSeen] = useState(false);
+  // A perp ticket showing its order's run stays mounted across a venue flip,
+  // and its Pair / Single switch hides: swapping tickets would drop the run.
+  const [perpRunning, setPerpRunning] = useState(false);
+  const [borosConfirmed, setBorosConfirmed] = useState(false);
   const flow = useTradeFlowOptional();
 
   useEffect(() => {
@@ -86,21 +90,31 @@ export function TradeRail({
 
   return (
     <div className="flex flex-col gap-3">
-      <SegmentedToggle<TicketMode>
-        ariaLabel={t('trade.rail.ticketKindAria')}
-        value={mode}
-        onChange={setMode}
-        fill
-        options={[
-          { value: 'pair', label: t('common.pair') },
-          { value: 'single', label: t('trade.rail.single') },
-        ]}
-      />
+      {!((venue === 'perp' && perpRunning) || (venue === 'boros' && borosConfirmed)) && (
+        <SegmentedToggle<TicketMode>
+          ariaLabel={t('trade.rail.ticketKindAria')}
+          value={mode}
+          onChange={setMode}
+          fill
+          options={[
+            { value: 'pair', label: t('common.pair') },
+            { value: 'single', label: t('trade.rail.single') },
+          ]}
+        />
+      )}
       <div>
-        {venue === 'perp' && (mode === 'single' ? <SingleTicket /> : <PairTicket />)}
+        {(venue === 'perp' || perpRunning) && (
+          <div hidden={venue !== 'perp'}>
+            {mode === 'single' ? (
+              <SingleTicket onExit={flow?.closeRail} onRunning={setPerpRunning} />
+            ) : (
+              <PairTicket onExit={flow?.closeRail} onRunning={setPerpRunning} />
+            )}
+          </div>
+        )}
         {(venue === 'boros' || borosSeen) && (
           <div hidden={venue !== 'boros'}>
-            <BorosPairTicket active={venue === 'boros'} onBusyChange={onBusyChange} mode={mode} onModeChange={setMode} />
+            <BorosPairTicket active={venue === 'boros'} onBusyChange={onBusyChange} mode={mode} onModeChange={setMode} onExit={flow?.closeRail} onConfirmed={setBorosConfirmed} />
           </div>
         )}
       </div>

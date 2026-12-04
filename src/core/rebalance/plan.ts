@@ -1166,14 +1166,9 @@ function planAfterRealize(
   realize: RealizePlan,
 ): EvenPlan {
   const next = afterStepOne(buckets, account, paying, realize);
-  const others = (inputs.perps ?? []).filter((perp) => profitPoolOf(perp) !== paying.from);
-  const plan = planMoves(
-    next.buckets,
-    next.account,
-    { ...inputs, perps: others, availableMargin: num(next.account.availableMargin) },
-    REPAY_GOAL,
-  );
-  const nested = plan.realize?.refused === null ? plan.realize.legs : [];
+  // One realize run covers one cash wallet, so the rest after it moves by
+  // route only: no second realize in another wallet is planned on top.
+  const plan = planMoves(next.buckets, next.account, { ...inputs, perps: [], availableMargin: num(next.account.availableMargin) }, REPAY_GOAL);
   const restOf = (route: RoutePlan): RoutePlan =>
     restated(plan.balanced ? { ...route, available: true, reason: null, costUsd: 0, steps: [], idleSale: null } : route, buckets);
   const routes = {
@@ -1186,7 +1181,7 @@ function planAfterRealize(
     balanced: false,
     routes,
     recommended: plan.balanced ? recommend(routes) : plan.recommended,
-    realize: { ...realize, ...realizePlanOf([...realize.legs, ...nested], realize.refused) },
+    realize: { ...realize, ...realizePlanOf(realize.legs, realize.refused) },
   };
 }
 
@@ -1290,6 +1285,11 @@ export interface FullPlan {
   realizeCostUsd: number;
   interestPerMonthUsd: number;
   refused: RealizeRefusal | null;
+  /** The route the plan moves the cash by: the best one. */
+  route: RouteName;
+  /** The same realize, then each route on its own: what it costs in all and
+   * whether it clears. */
+  routes: Partial<Record<RouteName, { costUsd: number; clearsBorrow: boolean }>>;
 }
 
 export interface RealizeTab {
@@ -1301,6 +1301,10 @@ export interface RealizeTab {
   sliceOptions: SliceOption[];
   defaultSliceUsd: number;
   twapDefault: Record<'clearDebt' | 'all' | 'custom', TwapDefault>;
+  /** Clear debt's best run at Maker + taker: its TWAP slices, null for one
+   * order. The debt plan prices this same run, so the form's default costs
+   * what the plan says. Absent when no run is usable. */
+  clearDebtSlices?: number | null;
 }
 
 export interface ImUsedRow {
@@ -1308,17 +1312,29 @@ export interface ImUsedRow {
   pct: number;
 }
 
-export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, search?: TwapSearch): FullPlan | null {
+/**
+ * The debt plan: realize what it takes, then move the cash. `pick` is the
+ * realize form's own best run (its TWAP slices, null for one order); given,
+ * the plan prices that run, so the form opens on what the plan shows.
+ */
+export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, search?: TwapSearch, pick?: number | null): FullPlan | null {
   if (!hasChargedBorrow(buckets)) return null;
   const plain: PlanInputs = { ...oneOrderOf(inputs), realizeExec: 'maker' };
   const scoring: Scoring = { exec: 'maker', inputs: plain, interestPerHourUsd: interestPerHourOf(buckets), hasTarget: true };
-  const at: SearchAt = { search, key: 'full', mode: search?.panel ? 'serve' : 'window', fingerprint: () => fingerprintOf(buckets, account, plain, search?.user ?? '') };
-  const runs = clearsMostOf(debtRunsOf(buckets, account, plain, (moves) => moves.realize, scoring, at));
-  const best = bestRunOf(runs, scoring);
-  const chosen = runs.find((run) => run === best) ?? runs[0];
+  const searched = () => {
+    const at: SearchAt = { search, key: 'full', mode: search?.panel ? 'serve' : 'window', fingerprint: () => fingerprintOf(buckets, account, plain, search?.user ?? '') };
+    const runs = clearsMostOf(debtRunsOf(buckets, account, plain, (moves) => moves.realize, scoring, at));
+    const best = bestRunOf(runs, scoring);
+    return runs.find((run) => run === best) ?? runs[0];
+  };
+  const chosen =
+    pick === undefined
+      ? searched()
+      : { slices: pick, moves: planMoves(buckets, account, pick === null ? plain : slicedInputsOf(plain, pick), REPAY_GOAL) };
   const plan = chosen.moves;
   if (plan.balanced) return null;
-  const route = plan.routes[plan.recommended ?? 'convert'] ?? plan.routes.convert;
+  const routeName: RouteName = plan.routes[plan.recommended ?? 'convert'] ? (plan.recommended ?? 'convert') : 'convert';
+  const route = plan.routes[routeName] ?? plan.routes.convert;
   const refused = plan.realize?.refused ?? null;
   const realizeLegs = refused === null ? (plan.realize?.legs ?? []) : [];
   const moveCostUsd = nearestCents(route.costUsd);
@@ -1336,8 +1352,18 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
     realizeCostUsd,
     interestPerMonthUsd: nearestCents(perDayUsd * MONTH_DAYS),
     refused,
+    route: routeName,
+    routes: Object.fromEntries(
+      ROUTE_ORDER.flatMap((name) => {
+        const each = plan.routes[name];
+        if (!each?.available) return [];
+        return [[name, { costUsd: nearestCents(each.costUsd + realizeCostUsd), clearsBorrow: refused === null && repaidBy(each, buckets).chargedLeftUsd < DUST_USDC }]];
+      }),
+    ),
   };
 }
+
+const ROUTE_ORDER: readonly RouteName[] = ['loop', 'mix', 'convert'];
 
 function profitPoolsOf(buckets: Bucket[], perps: RealizePerp[], folded: RealizePlan | null): Pool[] {
   const upnlOf = (pool: Pool): number => buckets.find(isWallet(poolWallet(pool)))?.upnl ?? 0;
@@ -2003,6 +2029,7 @@ export function realizeTabOf(
     all,
     custom,
     ...leadSlicesOf(clearDebt?.legs.length ? clearDebt : all, inputs),
+    ...(clearDebt ? { clearDebtSlices: bestRunOf(clearRuns.maker, targeted.maker)?.slices } : {}),
     twapDefault: {
       clearDebt: realizeTwapPickOf(clearRuns, (exec) => targeted[exec]),
       all: realizeTwapPickOf(allRuns, (exec) => untargeted[exec]),

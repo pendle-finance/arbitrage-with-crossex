@@ -8,14 +8,15 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Pause, TriangleAlert } from 'lucide-react';
-import { useAckAlert, useActiveDeals, useAlerts, useRebalance } from '../api/queries';
-import type { RebalanceJob } from '../api/types';
+import { liveTwapsOf, useAckAlert, useActiveDeals, useAlerts, useRebalance, useTwaps } from '../api/queries';
+import type { RebalanceJob, SliceRunJob } from '../api/types';
 import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { useRebalanceOpener } from '../panels/rebalanceOpener';
 import { deleverWhatText, profitStopped, realizeStepText } from '../panels/RebalanceSliceJobView';
 import { roundCountOf, roundOf, ROUTE_LABEL } from '../panels/RebalanceHovers';
 import { GOAL_LABEL } from '../panels/rebalanceCopy';
+import { inTransferPart, routePartOf } from '../panels/rebalanceJobSteps';
 import { useTradeFlow } from './TradeFlow';
 import { useOwnAccountNote } from './RunView';
 import { runShapeOf } from './RunViewBits';
@@ -32,7 +33,10 @@ const STRIP_TONES: Record<StripTone, { box: string; text: string; button: string
   rose: { box: 'border-rose-500/40 bg-rose-500/10', text: 'text-rose-200', button: 'border-rose-500/50 text-rose-300' },
 };
 
-function stripKeyOf(job: RebalanceJob): StripKey {
+/** A Realize done and handing on to its transfer: the strip reads as that transfer. */
+const transferOf = (job: SliceRunJob): RebalanceJob | null => (job.kind === 'realize' && inTransferPart(job) ? job : null);
+
+function stripKeyOf(job: SliceRunJob): StripKey {
   if (job.status === 'running') return job.pauseRequested ? 'pausing' : job.paused ? 'paused' : 'running';
   switch (job.haltKind) {
     case 'restart':
@@ -65,7 +69,7 @@ function stripToneOf(key: StripKey): StripTone {
   return 'rose';
 }
 
-function runLabelOf(job: RebalanceJob, t: TFunction) {
+function runLabelOf(job: SliceRunJob, t: TFunction) {
   if (job.kind === 'realize') {
     const legs = job.realize?.legs ?? [];
     const step = job.steps.find((s) => s.name === 'Slices' && s.status !== 'done') ?? job.steps.filter((s) => s.name === 'Slices').at(-1);
@@ -79,6 +83,14 @@ function runLabelOf(job: RebalanceJob, t: TFunction) {
 }
 
 function stepWhatOf(job: RebalanceJob, t: TFunction): string {
+  if (inTransferPart(job)) {
+    const route = ROUTE_LABEL[job.then?.route ?? job.route];
+    const part = routePartOf(job);
+    const round = job.then?.state === 'started' ? roundOf(part) : null;
+    return round === null
+      ? t('accounts.rebalanceSection.transferRunning', { route })
+      : t('accounts.rebalanceSection.transferRound', { route, round: num(round, 0), rounds: num(roundCountOf(part), 0) });
+  }
   if ((job.kind ?? 'move') === 'move') {
     const head = t('accounts.sliceRun.moveHeader', { goal: GOAL_LABEL[job.goal] });
     const route = ROUTE_LABEL[job.route];
@@ -91,24 +103,37 @@ function stepWhatOf(job: RebalanceJob, t: TFunction): string {
   return n > 1 ? t('trade.runStrip.delever', { what, i: num(job.slice?.index ?? 1, 0), n: num(n, 0) }) : t('trade.runStrip.deleverOne', { what });
 }
 
-function stripTextOf(job: RebalanceJob, key: StripKey, t: TFunction): string {
+/** The strip of a Realize on its transfer: running, paused or stopped. */
+function transferStripOf(job: RebalanceJob, t: TFunction): { key: StripKey; text: string } {
+  if (job.status === 'running') return { key: 'running', text: stepWhatOf(job, t) };
+  if (job.paused) return { key: 'paused', text: t('accounts.rebalanceSection.transferPaused') };
+  return { key: 'error', text: t('accounts.rebalanceSection.transferStopped') };
+}
+
+function stripTextOf(job: SliceRunJob, key: StripKey, t: TFunction): string {
   const { what, makerVenue, hedgeVenue } = runLabelOf(job, t);
   const venue = key === 'hedge' ? hedgeVenue : makerVenue;
   const twap = job.twap;
-  if (!twap) return t(`trade.runStrip.${key}`, { what: stepWhatOf(job, t), venue });
+  if (!twap) return job.kind === 'twap' ? what : t(`trade.runStrip.${key}`, { what: stepWhatOf(job, t), venue });
   const size = key === 'refused' ? (job.sizeRefusal ?? null) : null;
   return size
     ? t(`trade.twap.strip.${size.bound === 'min' ? 'underMin' : 'overMax'}`, { what, i: size.slice, venue: size.venue, limit: size.limit })
     : t(`trade.twap.strip.${key === 'capped' && !runShapeOf(job).close ? 'cappedOpen' : key}`, { what, i: twap.slice, n: twap.of, venue });
 }
 
-function RunStrip({ job }: { job: RebalanceJob }) {
+function RunStrip({ job }: { job: SliceRunJob }) {
   const { t } = useTranslation();
   const open = useRebalanceOpener();
-  const key = stripKeyOf(job);
+  const flow = useTradeFlow();
+  // A TWAP is an order run, not a rebalance: it reopens in its own run window.
+  const view = () => (job.kind === 'twap' ? flow.openRun({ kind: 'twap', jobId: job.id }) : open());
+  const transfer = transferOf(job);
+  const shown = transfer ? transferStripOf(transfer, t) : null;
+  const key = shown?.key ?? stripKeyOf(job);
   const tone = STRIP_TONES[stripToneOf(key)];
   const ownAccount = useOwnAccountNote();
-  const text = stripTextOf(job, key, t);
+  const text = shown?.text ?? stripTextOf(job, key, t);
+  const waiting = job.kind === 'twap' && job.status === 'running' ? (job.waiting ?? null) : null;
   const icon =
     key === 'running' || key === 'pausing' ? (
       <Spinner className="h-3 w-3" />
@@ -118,14 +143,17 @@ function RunStrip({ job }: { job: RebalanceJob }) {
       <Pause size={12} aria-hidden />
     );
   return (
-    <div role="alert" className={`border-b ${tone.box}`}>
+    // Only a strip that needs the trader (rose: stopped) interrupts; a run
+    // that is going or paused is announced politely.
+    <div role={stripToneOf(key) === 'rose' ? 'alert' : 'status'} className={`border-b ${tone.box}`}>
       <div className={`mx-auto flex max-w-[1500px] flex-wrap items-center gap-3 px-5 py-2 text-xs ${tone.text}`}>
         <span className="inline-flex items-center gap-2">
           {icon}
           <span className="num">{text}</span>
         </span>
+        {waiting && <span>{localizeServerText(waiting)}</span>}
         {ownAccount && job.twap && <span>{t('trade.twap.ownAccount')}</span>}
-        <button type="button" className={`btn-ghost-xs ${tone.button}`} onClick={() => open()}>
+        <button type="button" className={`btn-ghost-xs ${tone.button}`} onClick={view}>
           {t('trade.recovery.view')}
         </button>
       </div>
@@ -133,7 +161,8 @@ function RunStrip({ job }: { job: RebalanceJob }) {
   );
 }
 
-function useTwapEndNote(job: RebalanceJob | null | undefined) {
+/** Says once, in a toast, that a run the page saw live has ended. */
+function useTwapEndNote(job: SliceRunJob | null | undefined) {
   const { t } = useTranslation();
   const { push } = useToast();
   const seenLive = useRef(new Set<string>());
@@ -146,7 +175,7 @@ function useTwapEndNote(job: RebalanceJob | null | undefined) {
     }
     if ((job.status !== 'done' && job.status !== 'abandoned') || !seenLive.current.has(id)) return;
     const { what } = runLabelOf(job, t);
-    const done = job.status === 'done' && !profitStopped(job);
+    const done = job.status === 'done' && !(job.kind !== 'twap' && profitStopped(job));
     const text = done ? t('trade.twap.strip.done', { what }) : t('trade.twap.strip.stopped', { what, i: job.twap.slice, n: job.twap.of });
     const fire = () => {
       if (document.visibilityState !== 'visible' || !seenLive.current.delete(id)) return;
@@ -158,6 +187,12 @@ function useTwapEndNote(job: RebalanceJob | null | undefined) {
   }, [job, push, t]);
 }
 
+/** The end toast of one TWAP; kept mounted while the TWAP is in the list. */
+function TwapEndNote({ job }: { job: SliceRunJob }) {
+  useTwapEndNote(job);
+  return null;
+}
+
 export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') => void }) {
   const { t } = useTranslation();
   const flow = useTradeFlow();
@@ -165,8 +200,14 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
   const alerts = useAlerts();
   const ack = useAckAlert();
   const rebalanceJob = useRebalance().data?.job;
-  const runJob = liveRunJob(rebalanceJob);
+  const twapList = useTwaps().data;
+  const twaps = twapList?.jobs ?? [];
+  const liveTwaps = liveTwapsOf(twapList);
+  const rebalanceRun = liveRunJob(rebalanceJob);
   useTwapEndNote(rebalanceJob);
+  // A child of any live run shows in that run's strip, not as a loose deal.
+  const runIds = [...liveTwaps.map((job) => job.id), ...(rebalanceRun ? [rebalanceRun.id] : [])];
+  const ownedByRun = (id: string): boolean => runIds.some((runId) => isTwapChildId(id, runId));
 
   // A single resting limit order (no hedge leg, no deadline) is a plain order,
   // not a deal in flight — it lives in Open Orders and needs no supervision.
@@ -175,9 +216,9 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
   const deals = (active.data ?? []).filter(
     (d) =>
       !(d.pair.b === null && d.pair.limitPrice !== null && d.pair.mode === 'OPENING') &&
-      !(runJob && isTwapChildId(d.pair.id, runJob.id)),
+      !ownedByRun(d.pair.id),
   );
-  const standing = (alerts.data ?? []).filter((alert) => !(runJob && alert.pairId && isTwapChildId(alert.pairId, runJob.id)));
+  const standing = (alerts.data ?? []).filter((alert) => !(alert.pairId && ownedByRun(alert.pairId)));
 
   let dealBand: ReactNode = null;
   if (!flow.modalOpen && deals.length > 0) {
@@ -185,7 +226,7 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
     const halted = deals.filter((d) => d.pair.mode === 'HALTED').length;
     dealBand = (
       <div
-        role="alert"
+        role={halted ? 'alert' : 'status'}
         className={`border-b ${halted ? 'border-rose-500/40 bg-rose-500/10' : 'border-cyan-500/30 bg-cyan-500/10'}`}
       >
         <div
@@ -257,12 +298,16 @@ export function RecoveryBanner({ onOpenTab }: { onOpenTab?: (tab: 'balances') =>
     </div>
   ) : null;
   const band = dealBand ?? alertBand;
-  if (runJob)
-    return (
-      <>
-        <RunStrip job={runJob} />
-        {band}
-      </>
-    );
-  return band;
+  return (
+    <>
+      {twaps.map((job) => (
+        <TwapEndNote key={job.id} job={job} />
+      ))}
+      {liveTwaps.map((job) => (
+        <RunStrip key={job.id} job={job} />
+      ))}
+      {rebalanceRun && <RunStrip job={rebalanceRun} />}
+      {band}
+    </>
+  );
 }

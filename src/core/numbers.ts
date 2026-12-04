@@ -1,5 +1,7 @@
 /** Pure number/price/symbol helpers shared by the server, the live suite, and tests. */
 
+import { FX_ZERO, fx, fxStr } from '../engine/fx';
+
 /** Fallback lot/tick step when a symbol rule doesn't carry one. */
 export const DEFAULT_STEP = '0.0001';
 
@@ -85,6 +87,29 @@ function stepsBelow(value: number, s: number, decimals: number): number {
 export function coarsestLot(lots: Array<string | undefined>): string | undefined {
   const valid = lots.filter((l): l is string => Boolean(l) && Number(l) > 0);
   return valid.length ? valid.reduce((x, y) => (Number(y) > Number(x) ? y : x)) : undefined;
+}
+
+const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : gcd(b, a % b));
+
+/** The step every leg can trade: the least common multiple of their lots.
+ * Lots of 0.003 and 0.002 give 0.006, so both legs always send whole lots.
+ * A plan and the run that slices it size on this same step. */
+export function commonLotOf(lots: string[]): string {
+  // A lot the fixed-point reader cannot take (scientific notation, more
+  // decimals than it models) falls back to the coarsest lot, as before.
+  const read = (lot: string): bigint | null => {
+    try {
+      return fx(lot);
+    } catch {
+      return null;
+    }
+  };
+  const parsed = lots.map(read);
+  if (parsed.some((lot) => lot === null)) return coarsestLot(lots) ?? DEFAULT_STEP;
+  const steps = (parsed as bigint[]).filter((lot) => lot > FX_ZERO);
+  if (steps.length === 0) return DEFAULT_STEP;
+  const lcm = steps.reduce((a, b) => (a / gcd(a, b)) * b);
+  return lots.find((lot) => fx(lot) === lcm) ?? fxStr(lcm);
 }
 
 /** Round to N significant figures. */

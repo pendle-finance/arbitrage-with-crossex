@@ -115,11 +115,14 @@
     "fixedApr": "Fixed APR",
     "fixedAprHint": "APR on the capital the roll ties up, after fees and exit PnL.",
     "estProfit": "Est. profit",
-    "stepClose": "Exit {{date}}",
     "title": "Roll over Boros position",
-    "stepOpen": "Roll into {{date}}",
-    "slipClose": "Exit slippage",
-    "slipOpen": "Roll slippage",
+    "stepChoose": "Choose",
+    "stepConfirm": "Review & confirm",
+    "reviewOpenTitle": "Check the new positions, max slippage and margin first.",
+    "reviewRollTitle": "Check the closes, the new positions, max slippage and margin first.",
+    "exitPnlHint": "What closing the old positions books against the rate you locked, at the quoted exit rate. A loss adds to Total cost; a gain takes from it.",
+    "perpExit": "Perp exit at maturity",
+    "perpExitHint": "Closing both perps at maturity, this roll’s share: taker fees and slippage. Shown because your settings close the perps at maturity.",
     "openOrders": "Open orders · {{date}}",
     "cancelled": "Cancelled",
     "cancelledPart": "Cancelled, also on the part kept"
@@ -133,6 +136,7 @@
     "feesLink": "Fees ›"
   },
   "maturesDot": "Matures {{date}} · {{left}}",
+  "maturesLeft": "Matures {{date}} ({{left}})",
   "spreadNetTitle": "Fixed rate received minus fixed rate paid, on notional, net of settlement fees.",
   "spreadWord": "spread",
   "leg": {
@@ -155,7 +159,9 @@
     "slipInvalid": "Must be greater than 0 and at most {{max}}%.",
     "slipAria": "{{label}} max slippage, % APR",
     "slipHint": "Worst rate each market accepts. A large size or a thin book may need more.",
-    "slipTooHigh": "Slippage too high on {{venues}}"
+    "slipTooHigh": "Slippage too high on {{venues}}",
+    "pricing": "Pricing…",
+    "noQuote": "No quote."
   },
   "andSep": " and ",
   "review": {
@@ -177,11 +183,32 @@
     "openFees": "Open fees",
     "holdTitle": "Press and hold to close the Boros positions and reopen them at the new maturity. All or nothing.",
     "rolling": "Rolling…",
-    "quoteFailedLegs": "Could not price these positions."
+    "quoteFailedLegs": "Could not price these positions.",
+    "youLock": "You lock",
+    "netOfFees": "Net of fees and exit PnL",
+    "sizeTitle": "The size being rolled.",
+    "earnTitle": "Carry to the new maturity, minus the fees and the exit PnL.",
+    "costToday": "Cost today",
+    "exitFee": "Exit fee",
+    "entryFee": "Re-entry fee",
+    "exitPnl": "Exit PnL",
+    "howExecutes": "How it executes",
+    "tradePnl": "Est. total trade PnL",
+    "positionAfter": "Position after",
+    "positionAfterHint": "Boros keeps one position per market. This is your whole position there, now → after.",
+    "canFund": "Do you have enough margin?",
+    "forNewLegs": "for the new positions",
+    "requiredTitle": "Initial margin the new positions post, summed.",
+    "availableMargin": "Available margin",
+    "availSubAfter": "Before → after",
+    "availSubExit": "Before → after the old positions close",
+    "availTitleAfter": "Available margin before and after the roll. The old positions close first, so the margin they free counts.",
+    "availTitleExit": "Available margin once the old positions close. The venue refuses the roll as it stands, so there is no after.",
+    "short": "About {{qty}} short — the venue refuses the roll. Top up before rolling, or roll a smaller size.",
+    "shortNoQty": "Not enough margin — the venue refuses the roll. Top up before rolling, or roll a smaller size."
   },
   "replayed": "This result is from the earlier send. Nothing was sent twice.",
   "openOnly": {
-    "stepOpen": "Open {{date}}",
     "newLegs": "New positions",
     "opened": "Opened {{qty}} at {{date}}",
     "openedNote": "Your perps now hedge the new positions. The {{old}} positions stay open, with no perps, until {{old}}.",
@@ -194,13 +221,18 @@
     "slipHint": "Worst rate each market accepts. A large size or a thin book may need more.",
     "cantPrice": "Couldn’t price these positions",
     "holdTitle": "Press and hold to open the Boros positions at the new maturity, leaving the old ones running.",
-    "opening": "Opening…"
+    "opening": "Opening…",
+    "open": "Open",
+    "openFee": "Open fee",
+    "netOfFees": "Net of fees",
+    "short": "About {{qty}} short — the venue refuses the open. Top up before opening, or open a smaller size.",
+    "shortNoQty": "Not enough margin — the venue refuses the open. Top up before opening, or open a smaller size."
   },
   "option": {
-    "earnOpenTitle": "Carry to the new maturity − the opening fee.",
-    "earnRollTitle": "Carry to the new maturity − fees + exit PnL.",
-    "perpMargin": "Perp margin",
-    "newBorosMargin": "New Boros margin"
+    "earnOpenTitle": "Carry to the new maturity, after settlement fees, − Total cost.",
+    "earnRollTitle": "Carry to the new maturity, after settlement fees, − Total cost.",
+    "costOpenTitle": "Boros trade fees + perp exit at maturity (if your settings close the perps). Slippage is not a cost of its own: it is already in the rates.",
+    "costRollTitle": "Boros trade fees + perp exit at maturity (if your settings close the perps) − exit PnL. Slippage is not a cost of its own: it is already in the rates."
   },
   "excludedNet": "{{name}} at {{date}} is excluded. Opening here would offset it: Boros keeps one position per market. Pick another date or restore it.",
   "perpOnly": {
@@ -459,7 +491,6 @@
     "restore": "Restore"
   },
   "closeModal": {
-    "noRateLegs": "no Boros positions",
     "closeName": "Close {{name}}",
     "noPerps": "no perps"
   },
@@ -490,5 +521,6 @@
     "noBoros": "No Boros activity in this window.",
     "note": "Settlement is net of its fee. Fees are trade fees.",
     "rebateNote": "Boros settlement-fee rebates are added into PnL. Claim them on your Boros account page <a>here</a>."
-  }
+  },
+  "estEarnings": "Est. profit at maturity"
 }

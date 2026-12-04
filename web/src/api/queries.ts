@@ -51,6 +51,9 @@ import type {
   RebalanceFixAction,
   RebalanceJob,
   RebalanceView,
+  SliceRunJob,
+  TwapListView,
+  TwapRunView,
   RouteName,
   StartTransferBody,
   SymbolDetail,
@@ -96,6 +99,7 @@ export const qk = {
   activeDeals: ['deals', 'active'] as const,
   alerts: ['alerts'] as const,
   rebalance: ['rebalance'] as const,
+  twap: ['twap'] as const,
   transfer: ['transfer'] as const,
   telegram: ['telegram'] as const,
   telegramLink: ['telegram', 'link'] as const,
@@ -605,13 +609,46 @@ export function useRebalance() {
   });
 }
 
-export function rebalancePollMs(job: RebalanceJob | null, now: number): number {
+export function rebalancePollMs(job: SliceRunJob | null, now: number): number {
   if (job?.status !== 'running') return 10_000;
   const twap = job.twap;
   const childLive = job.child != null && job.child.mode !== 'DONE';
   if (!twap || childLive || job.pauseRequested || twap.nextAt == null) return 1_000;
   return Math.min(10_000, Math.max(1_000, twap.nextAt - now));
 }
+
+/** How soon to read the TWAPs again: the soonest any running one needs, by
+ * the same rule as a sliced rebalance; 10 s when none runs. */
+export function twapPollMs(jobs: readonly TwapRunView[], now: number): number {
+  return jobs.reduce((soonest, job) => Math.min(soonest, rebalancePollMs(job, now)), 10_000);
+}
+
+export function useTwaps() {
+  const shown = useTabActive();
+  return useQuery({
+    queryKey: qk.twap,
+    queryFn: () => fetchJson<TwapListView>('/twap'),
+    enabled: (query) => canFetch(shown, query),
+    refetchInterval: shown ? (q) => twapPollMs(q.state.data?.jobs ?? [], Date.now()) : false,
+    refetchIntervalInBackground: true,
+  });
+}
+
+/** One TWAP, by id: the run a form or a View link shows. */
+export function useTwap(id: string) {
+  const shown = useTabActive();
+  return useQuery({
+    queryKey: [...qk.twap, id] as const,
+    queryFn: () => fetchJson<TwapRunView>(`/twap/${encodeURIComponent(id)}`),
+    enabled: (query) => canFetch(shown, query),
+    refetchInterval: shown ? (q) => rebalancePollMs(q.state.data ?? null, Date.now()) : false,
+    refetchIntervalInBackground: true,
+  });
+}
+
+/** The running and halted TWAPs. */
+export const liveTwapsOf = (view: TwapListView | undefined): TwapRunView[] =>
+  (view?.jobs ?? []).filter((job) => job.status === 'running' || job.status === 'halted');
 
 export interface CustomMove {
   from: Pool;
@@ -688,12 +725,14 @@ export interface StartRebalanceBody extends Partial<CustomMove> {
   maker?: { takerAfterSec: number | null; repegBehindBp: number | null };
   twap?: { durationSec: number; slices: number; takerAfterSec?: number | null; repegBehindBp?: number | null };
   costUsd: number;
+  /** The route-only cost the Realize form showed for the transfer after it. */
+  thenCostUsd?: number;
 }
 
 export function useStartRebalance() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: StartRebalanceBody | TwapStartBody) => postJson<{ id: string }>('/rebalance', body),
+    mutationFn: (body: StartRebalanceBody) => postJson<{ id: string }>('/rebalance', body),
     onSuccess: () =>
       Promise.all([qc.invalidateQueries({ queryKey: qk.rebalance }), qc.invalidateQueries({ queryKey: qk.transfer })]),
     onError: () => {
@@ -720,6 +759,46 @@ export function useRebalanceFix() {
       postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/fix`, { action }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.rebalance });
+      void qc.invalidateQueries({ queryKey: qk.transfer });
+    },
+  });
+}
+
+export function useStartTwap() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: TwapStartBody) => postJson<{ id: string }>('/twap', body),
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: qk.twap }),
+        qc.invalidateQueries({ queryKey: qk.rebalance }),
+        qc.invalidateQueries({ queryKey: qk.transfer }),
+      ]),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: qk.twap });
+    },
+  });
+}
+
+export function useTwapCommand(cmd: 'resume' | 'stop' | 'pause') {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/${cmd}`, {}),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.twap });
+      void qc.invalidateQueries({ queryKey: qk.rebalance });
+      void qc.invalidateQueries({ queryKey: qk.transfer });
+    },
+  });
+}
+
+export function useTwapFix() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'market' | 'unwind' }) =>
+      postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/fix`, { action }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.twap });
       void qc.invalidateQueries({ queryKey: qk.transfer });
     },
   });

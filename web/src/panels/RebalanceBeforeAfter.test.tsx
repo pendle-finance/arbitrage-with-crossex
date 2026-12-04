@@ -72,10 +72,10 @@ describe('RebalanceBeforeAfter', () => {
     planCard(owner, ownerRoute());
     const usdt = group('USDT · CrossEx');
     const usdc = group('USDC · Hyperliquid');
-    expect(labelsOf(usdt)).toEqual(['Equity', 'Borrow', 'Interest a month', 'Frees initial margin']);
+    expect(labelsOf(usdt)).toEqual(['Equity', 'Debt', 'Interest a month', 'Frees initial margin']);
     expect(labelsOf(usdc)).toEqual(['Equity', 'Cash']);
     expect(valuesOf(usdt, 'Equity')).toEqual(['-29,812', '7,687']);
-    expect(valuesOf(usdt, 'Borrow')).toEqual(['29,812', '0']);
+    expect(valuesOf(usdt, 'Debt')).toEqual(['29,812', '0']);
     expect(valuesOf(usdt, 'Interest a month')).toEqual(['$148.07', '$0.00']);
     expect(valuesOf(usdc, 'Equity')).toEqual(['45,314', '7,687']);
     expect(valuesOf(usdc, 'Cash')).toEqual(['3,140', '0']);
@@ -99,7 +99,7 @@ describe('RebalanceBeforeAfter', () => {
     });
     planCard(owner, route);
     const usdt = group('USDT · CrossEx');
-    expect(valuesOf(usdt, 'Borrow')).toEqual(['29,812', '14,906']);
+    expect(valuesOf(usdt, 'Debt')).toEqual(['29,812', '14,906']);
     expect(valuesOf(usdt, 'Interest a month')).toEqual(['$148.07', '$74.04']);
   });
 
@@ -143,11 +143,11 @@ describe('RebalanceBeforeAfter', () => {
     }));
     const route = ownerRoute({ after: ownerRoute().after.map((w) => ({ ...w, cash: w.cash * scale, equity: w.equity * scale })) });
     const rows = walletChanges({ ...owner, buckets }, owner.plans.even, route);
-    const borrow = rows[0]!.rows.find((r) => r.label === 'Borrow')!;
+    const borrow = rows[0]!.rows.find((r) => r.label === 'Debt')!;
     expect(borrow.before).toBeCloseTo(size, 6);
     expect(borrow.after).toBe(0);
     planCard({ ...owner, buckets }, route);
-    expect(valuesOf(group('USDT · CrossEx'), 'Borrow')[0]).toBe(size === 50 ? '50' : '6,000,000');
+    expect(valuesOf(group('USDT · CrossEx'), 'Debt')[0]).toBe(size === 50 ? '50' : '6,000,000');
   });
 
   it('after mode leads with an After heading at 14px semibold; now mode has none', () => {

@@ -22,7 +22,6 @@ const INTENT: StrategyWizardIntent = {
   crossexLongVenue: 'OKX',
   crossexShortVenue: 'GATE',
   notionalUsd: 10_000,
-  perpMode: 'maker',
 };
 
 /** No agent, no tracked address: the Boros ticket renders its connect prompt
@@ -109,8 +108,9 @@ describe('StrategyWizard → prefills', () => {
       longVenue: 'OKX',
       shortVenue: 'GATE',
       notionalUsd: 10_000,
-      mode: 'maker',
     });
+    // No mode rides along: the ticket opens on Maker + taker by itself.
+    expect(prefillsSeen[0].payload).not.toHaveProperty('mode');
     // The perp ticket is live at step 2; the Boros ticket is absent entirely —
     // those rate legs already exist as a position.
     expect(screen.getByLabelText(/Size per leg/)).toBeInTheDocument();

@@ -46,6 +46,8 @@ describe('RebalanceModal hold', () => {
   it('route head keeps its hover', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.ownerBook);
+    // Clearing debt picks the route among its choices; the other goals keep the Route list.
+    await user.click(await screen.findByRole('radio', { name: /^Balance positions/ }));
     const trigger = await screen.findByText('Route');
     const card = await waitFor(async () => {
       if (!screen.queryByRole('tooltip')) {

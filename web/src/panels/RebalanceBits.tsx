@@ -7,10 +7,11 @@ import { num, parseSymbol } from '../lib/fmt';
 /** Severity of a rebalance verdict — see `VerdictTone` in RebalanceHovers. */
 const VERDICT_STYLE = {
   info: { box: 'alert-blue', text: 'text-pastel-blue', icon: <Info size={14} aria-hidden className="block" />, sr: null },
-  recommend: { box: 'alert-blue', text: 'text-pastel-blue', icon: <Check size={14} aria-hidden className="block" />, sr: null },
   // The glyph is decorative (aria-hidden), so the level reaches a screen
   // reader as a word instead. `info` needs none: a neutral note reads fine
   // without a prefix, and "Note:" on every quiet line is just noise.
+  // Advice to act now: amber like a to-do, but a tick, not a warning sign.
+  recommend: { box: 'alert-amber', text: 'text-gold', icon: <Check size={14} aria-hidden className="block" />, sr: null },
   warn: { box: 'alert-amber', text: 'text-gold', icon: <TriangleAlert size={14} aria-hidden className="block" />, sr: 'Warning:' },
   good: { box: 'flex rounded border border-grass/45 bg-grass/10 px-3 py-2.5', text: 'text-grass', icon: <Check size={14} aria-hidden className="block" />, sr: null },
   act: { box: 'alert-red', text: 'text-guava', icon: <TriangleAlert size={14} aria-hidden className="block" />, sr: 'Action needed:' },
@@ -82,8 +83,22 @@ const PROGRESS_FILL: Record<ProgressTone, string> = {
   stopped: 'bg-guava',
 };
 
-export function ProgressBar({ ratio, tone }: { ratio: number; tone: ProgressTone }) {
+/** `segments` cuts the bar into that many equal parts (a TWAP's slices), each
+ * filling in turn. */
+export function ProgressBar({ ratio, tone, segments = 1 }: { ratio: number; tone: ProgressTone; segments?: number }) {
   const pct = Number.isFinite(ratio) ? Math.min(100, Math.max(0, ratio * 100)) : 0;
+  if (segments > 1) {
+    const filled = (pct / 100) * segments;
+    return (
+      <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)} className="flex h-1.5 gap-1">
+        {Array.from({ length: segments }, (_, i) => (
+          <div key={i} className="h-full flex-1 overflow-hidden rounded-full bg-ink-800">
+            <div className={`h-full ${PROGRESS_FILL[tone]}`} style={{ width: `${Math.min(1, Math.max(0, filled - i)) * 100}%` }} />
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <div
       role="progressbar"

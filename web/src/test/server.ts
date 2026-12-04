@@ -24,6 +24,8 @@ export const server = setupServer(
     const { makeRebalanceView } = await import('./fixtures');
     return HttpResponse.json(env<RebalanceView>(makeRebalanceView()));
   }),
+  // Default: no TWAP. A case with one serves it with twapHandler.
+  http.get('/api/twap', () => HttpResponse.json(env({ jobs: [] }))),
   http.post('/api/asset-prefs/import', () => HttpResponse.json(env({}))),
 );
 

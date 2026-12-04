@@ -2,7 +2,9 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
-import { TokenIcon } from './AssetIcon';
+import { SpreadIcon, VenueIcon } from './AssetIcon';
+import { Chip } from './Chip';
+import { SpreadName } from './SpreadName';
 import { prettyVenue } from '../lib/fmt';
 import { PairTitle } from './PairTitle';
 import { usePopoverPlacement } from './usePopoverPlacement';
@@ -12,9 +14,13 @@ export interface PairPickerRow {
   longVenue: string;
   shortVenue: string;
   base: string;
+  /** Under the name; empty for perps, which do not mature. */
   maturityText: string;
   sizeText: string;
   imText: string;
+  /** A spread market is named as the one market it is ("ETH Spread
+   * HL-GATE" + its side); two plain markets stay "long / short". */
+  spread?: { venues: readonly [string, string]; side: 'LONG' | 'SHORT' } | null;
 }
 
 function matches(row: PairPickerRow, query: string): boolean {
@@ -29,13 +35,55 @@ function PairCell({ row }: { row: PairPickerRow }) {
   return (
     <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
       <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5 text-pp-base font-semibold text-ink-50">
-        <TokenIcon symbol={row.base} size={16} />
-        <span>{row.base}</span>
-        <span className="text-ink-500">·</span>
-        <PairTitle longVenue={row.longVenue} shortVenue={row.shortVenue} />
+        {row.spread ? (
+          <>
+            <SpreadIcon venues={row.spread.venues} size={18} />
+            <SpreadName base={row.base} venues={row.spread.venues} />
+            <Chip sm tone={row.spread.side === 'LONG' ? 'green' : 'red'} className="font-semibold">
+              {t(row.spread.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
+            </Chip>
+          </>
+        ) : (
+          <>
+            <span>{row.base}</span>
+            <PairTitle longVenue={row.longVenue} shortVenue={row.shortVenue} />
+          </>
+        )}
       </span>
-      <span className="text-pp-sm2 font-normal text-ink-400">{row.maturityText}</span>
+      {row.maturityText && <span className="text-pp-sm2 font-normal text-ink-400">{row.maturityText}</span>}
     </span>
+  );
+}
+
+/** The pair a form is fixed to, shown as the picker's closed face without
+ * the dropdown: its name and maturity, and the margin it ties up. No size:
+ * the two legs can hold different sizes, which the form states per leg. */
+export function PairTile({ row, label }: { row: PairPickerRow; label: string }) {
+  return (
+    <div role="group" aria-label={label} className="flex w-full items-center gap-3 rounded border border-ink-700 bg-ink-900/40 px-3 py-2">
+      <PairCell row={row} />
+      <span className="num shrink-0 text-pp-sm2 text-ink-400">{t('accounts.deleverTab.im', { usd: row.imText })}</span>
+    </div>
+  );
+}
+
+/** One perp leg in the same face as PairTile: the coin, its venue and side,
+ * then what it holds. */
+export function LegTile({ label, base, venue, side, right }: { label: string; base: string; venue: string; side: 'LONG' | 'SHORT'; right: string }) {
+  return (
+    <div role="group" aria-label={label} className="flex w-full items-center gap-3 rounded border border-ink-700 bg-ink-900/40 px-3 py-2">
+      <span className="inline-flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-pp-base font-semibold text-ink-50">
+        <span>{base}</span>
+        <span className="inline-flex items-center gap-[6px]">
+          <VenueIcon venue={venue} size={18} />
+          {prettyVenue(venue)}
+          <span className={`text-[9.5px] font-semibold tracking-[0.1em] ${side === 'LONG' ? 'text-grass' : 'text-guava'}`}>
+            {t(side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
+          </span>
+        </span>
+      </span>
+      <span className="num shrink-0 text-pp-sm2 text-ink-400">{right}</span>
+    </div>
   );
 }
 

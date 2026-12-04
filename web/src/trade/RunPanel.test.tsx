@@ -1,11 +1,12 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ActionInput, DealOrder } from '../api/types';
-import { baseHandlers, makeDealView, previewFor } from '../test/fixtures';
+import { baseHandlers, makeDealView, previewFor, twapFixtures, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
-import { DealModal } from './DealModal';
+import i18n from '../i18n';
+import { RunModal, RunPanel, type RunRef } from './RunPanel';
 import { TradeFlowProvider } from './TradeFlow';
 
 /** One filled order row — the report reads leg roles off these. */
@@ -39,12 +40,18 @@ function renderModal(view = makeDealView()) {
   );
   return renderWithClient(
     <TradeFlowProvider>
-      <DealModal dealId={view.pair.id} onClose={() => {}} />
+      <RunModal run={{ kind: 'deal', ids: [view.pair.id] }} onClose={() => {}} />
     </TradeFlowProvider>,
   );
 }
 
-describe('DealModal', () => {
+/** The book graph sits in the "Order book" fold, closed by default. */
+async function openBook() {
+  const fold = await screen.findByRole('button', { name: /^Order book/ });
+  if (fold.getAttribute('aria-expanded') !== 'true') fireEvent.click(fold);
+}
+
+describe('RunModal, a deal run', () => {
   it('a failed book read shows a failed state, not Loading', async () => {
     const view = makeDealView({ pair: { mode: 'OPENING', deadlineAt: null } });
     server.use(
@@ -54,9 +61,10 @@ describe('DealModal', () => {
     );
     renderWithClient(
       <TradeFlowProvider>
-        <DealModal dealId={view.pair.id} onClose={() => {}} />
+        <RunModal run={{ kind: 'deal', ids: [view.pair.id] }} onClose={() => {}} />
       </TradeFlowProvider>,
     );
+    await openBook();
     expect(await screen.findByText("Can't read the venue books.")).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
@@ -124,6 +132,9 @@ describe('DealModal', () => {
     expect(screen.getByText('Fee so far')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Orders 3' })).toBeInTheDocument();
     expect(await screen.findByText(/Limit · Gate/)).toBeInTheDocument();
+    // The graph is folded away until asked for.
+    expect(document.querySelector('[data-price-graph]')).toBeNull();
+    await openBook();
     await waitFor(() => expect(document.querySelector('[data-price-graph]')).not.toBeNull());
     expect(screen.queryByTestId('deal-report')).not.toBeInTheDocument();
   });
@@ -206,6 +217,7 @@ describe('DealModal', () => {
       }),
     );
     await screen.findByText('Running');
+    await openBook();
     // The maker (GATE, BUY → long column) carries the resting limit at the
     // LIVE order's price; the hedge column shows only its book.
     await waitFor(() => expect(document.querySelector('[data-price-graph]')).not.toBeNull());
@@ -282,6 +294,7 @@ describe('DealModal', () => {
         projection: { aFilled: '0.05', bReserved: '0.02', residualA: '0', unhedged: '0.03' },
       }),
     );
+    await openBook();
     await waitFor(() => expect(document.querySelector('[data-price-graph]')).not.toBeNull());
     await waitFor(
       () =>
@@ -317,6 +330,7 @@ describe('DealModal', () => {
       }),
     );
     renderModal(makeDealView({ pair: { mode: 'OPENING', b: null } }));
+    await openBook();
     await waitFor(() => expect(document.querySelector('[data-price-graph]')).not.toBeNull());
     await waitFor(() =>
       expect(
@@ -450,7 +464,7 @@ describe('DealModal', () => {
     expect(await screen.findByText(/^Opened 0\.05 ETH each/)).toBeInTheDocument();
     expect(screen.getByText('Avg price · Gate')).toBeInTheDocument();
     expect(screen.getByText('Avg price · Binance')).toBeInTheDocument();
-    expect(screen.getByText(/^\+0\.33 USDT per coin \(\+0\.013%\) Favorable$/)).toBeInTheDocument();
+    expect(screen.getByText('+$0.0165 (+0.013%)')).toBeInTheDocument(); // 0.33 gap × 0.05 ETH, both legs in dollars
     expect(screen.getByText('Fees')).toBeInTheDocument();
     expect(screen.getByText('$0.09')).toBeInTheDocument();
     expect(screen.getByText('Took')).toBeInTheDocument();
@@ -535,7 +549,7 @@ describe('DealModal', () => {
         pair: { a: { ...base.pair.a, reduceOnly: true }, b: base.pair.b && { ...base.pair.b, reduceOnly: true } },
       }),
     );
-    expect(await screen.findByText('ETH pair close · limit + hedge')).toBeInTheDocument();
+    expect(await screen.findByText('ETH pair close · maker + taker')).toBeInTheDocument();
     const legs = document.querySelector('span.num.text-\\[11px\\]')!.textContent;
     expect(legs).toBe('Gate Short / Binance Long');
   });
@@ -543,7 +557,7 @@ describe('DealModal', () => {
   it('a Market deal has no limit price and its title says market, open and close', async () => {
     const base = makeDealView();
     const { unmount } = renderModal(makeDealView({ pair: { limitPrice: null } }));
-    expect(await screen.findByText('ETH pair open · market')).toBeInTheDocument();
+    expect(await screen.findByText('ETH pair open · taker + taker')).toBeInTheDocument();
     expect(screen.queryByText(/limit \+ hedge/)).not.toBeInTheDocument();
     unmount();
     renderModal(
@@ -551,16 +565,16 @@ describe('DealModal', () => {
         pair: { limitPrice: null, a: { ...base.pair.a, reduceOnly: true }, b: base.pair.b && { ...base.pair.b, reduceOnly: true } },
       }),
     );
-    expect(await screen.findByText('ETH pair close · market')).toBeInTheDocument();
+    expect(await screen.findByText('ETH pair close · taker + taker')).toBeInTheDocument();
   });
 
   it('open: title from the job and no raw id', async () => {
     renderModal();
-    expect(await screen.findByText('ETH pair open · limit + hedge')).toBeInTheDocument();
+    expect(await screen.findByText('ETH pair open · maker + taker')).toBeInTheDocument();
     expect(screen.queryByText(/Deal/)).not.toBeInTheDocument();
   });
 
-  it('done: a green result box, no Close button, no stray Done line, slippage carries its unit', async () => {
+  it('done: a green result box, no Close button, no stray Done line, slippage in dollars', async () => {
     renderModal(
       makeDealView({
         pair: {
@@ -574,7 +588,23 @@ describe('DealModal', () => {
     expect(screen.getByText(/^Opened 0\.05 ETH each/).closest('.alert-green')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
     expect(screen.queryByText('Target reached')).not.toBeInTheDocument();
-    expect(screen.getByText(/^\+0\.33 USDT per coin \(\+0\.013%\) Favorable$/)).toBeInTheDocument();
+    expect(screen.getByText('+$0.0165 (+0.013%)')).toBeInTheDocument(); // 0.33 gap × 0.05 ETH, both legs in dollars
+  });
+
+  it('an engine alert on the deal reads in the app language', async () => {
+    const view = makeDealView();
+    server.use(
+      http.get('/api/deals/:id', () => HttpResponse.json(env(view))),
+      http.get('/api/alerts', () => HttpResponse.json(env([{ id: 1, ts: 1, level: 'error', pairId: view.pair.id, message: 'Already even.', ack: 0 }]))),
+      ...baseHandlers(),
+    );
+    await i18n.changeLanguage('zh-CN');
+    renderWithClient(
+      <TradeFlowProvider>
+        <RunModal run={{ kind: 'deal', ids: [view.pair.id] }} onClose={() => {}} />
+      </TradeFlowProvider>,
+    );
+    expect(await screen.findByText('已经均衡。')).toBeInTheDocument();
   });
 
   it('a failed refresh says the numbers may be old', async () => {
@@ -586,10 +616,160 @@ describe('DealModal', () => {
     );
     renderWithClient(
       <TradeFlowProvider>
-        <DealModal dealId="d1" onClose={() => {}} />
+        <RunModal run={{ kind: 'deal', ids: ['d1'] }} onClose={() => {}} />
       </TradeFlowProvider>,
     );
     await screen.findByText('Filled · each leg');
     expect(await screen.findByText(/The numbers may be old/, undefined, { timeout: 4000 })).toBeInTheDocument();
+  });
+});
+
+describe('RunPanel: the run in place, then its confirmation', () => {
+  const doneReport = JSON.stringify({ aFilled: '0.05', bFilled: '0.05', unhedged: '0', reason: 'target reached', aAvgFill: '2500', bAvgFill: '2500.33' });
+  const doneView = (id: string) =>
+    makeDealView({ pair: { id, mode: 'DONE', reportJson: doneReport }, projection: { aFilled: '0.05', bFilled: '0.05', unhedged: '0' } });
+
+  /** Serves each deal id from a mutable map, so a test can finish a deal. */
+  function serveDeals(byId: Record<string, ReturnType<typeof makeDealView>>) {
+    server.use(
+      http.get('/api/deals/:id', ({ params }) => HttpResponse.json(env(byId[String(params.id)] ?? makeDealView({ pair: { id: String(params.id) } })))),
+      ...baseHandlers(),
+    );
+  }
+
+  function renderPanel(run: RunRef, onExit = vi.fn(), onEnded = vi.fn()) {
+    renderWithClient(<RunPanel run={run} onExit={onExit} onEnded={onEnded} />);
+    return { onExit, onEnded };
+  }
+
+  it('says Sending while the deal loads', async () => {
+    server.use(http.get('/api/deals/:id', () => new Promise(() => {})), ...baseHandlers());
+    renderPanel({ kind: 'deal', ids: ['d1'] });
+    expect(await screen.findByText('Sending…')).toBeInTheDocument();
+  });
+
+  it('the window has no title of its own; a running deal is headed by what runs, with no Done or View position', async () => {
+    serveDeals({});
+    renderModal();
+    expect(await screen.findByText('ETH pair open · maker + taker')).toBeInTheDocument();
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.getByText('Running')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+  });
+
+  it('a DONE deal shows the Done head over its result, then Done and View position; no running heading', async () => {
+    serveDeals({ d1: doneView('d1') });
+    const { onExit, onEnded } = renderPanel({ kind: 'deal', ids: ['d1'] });
+    expect(await screen.findByText(/^Opened 0\.05 ETH each/)).toBeInTheDocument();
+    expect(screen.getAllByText('Done')).toHaveLength(2); // the head and the button
+    expect(screen.getByRole('button', { name: 'View position' })).toBeInTheDocument();
+    expect(screen.queryByText('ETH pair open · maker + taker')).toBeNull();
+    await waitFor(() => expect(onEnded).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it('View position exits and opens the Positions tab', async () => {
+    serveDeals({ d1: doneView('d1') });
+    const { onExit } = renderPanel({ kind: 'deal', ids: ['d1'] });
+    const opened: unknown[] = [];
+    const listen = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener('crossex:open-tab', listen);
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: 'View position' }));
+    } finally {
+      window.removeEventListener('crossex:open-tab', listen);
+    }
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual(['positions']);
+  });
+
+  it('RunModal: Done closes the window', async () => {
+    serveDeals({ d1: doneView('d1') });
+    const onClose = vi.fn();
+    renderWithClient(<RunModal run={{ kind: 'deal', ids: ['d1'] }} onClose={onClose} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Done' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a split close shows the confirmation only once both deals are DONE', async () => {
+    const base = makeDealView();
+    const close = (id: string, mode: 'OPENING' | 'DONE') =>
+      mode === 'DONE'
+        ? { ...doneView(id), pair: { ...doneView(id).pair, a: { ...base.pair.a, reduceOnly: true }, b: null } }
+        : makeDealView({ pair: { id, mode, a: { ...base.pair.a, reduceOnly: true }, b: null } });
+    const byId = { 'b-a': close('b-a', 'DONE'), 'b-b': close('b-b', 'OPENING') };
+    serveDeals(byId);
+    const { onEnded } = renderPanel({ kind: 'deal', ids: ['b-a', 'b-b'] });
+    // One leg is done, the other still runs: no confirmation yet.
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    // Only the running leg keeps its heading; the done leg shows its result.
+    expect(screen.getAllByText(/^ETH \w+ close · limit$/)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(onEnded).not.toHaveBeenCalled();
+    byId['b-b'] = close('b-b', 'DONE');
+    expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(onEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('a TWAP run shows the live run, then the confirmation once the job is done', async () => {
+    const running = twapFixtures.normal.running.twap!;
+    let view = running;
+    server.use(...twapHandler(() => [view]), ...baseHandlers());
+    const jobId = running.id;
+    const { onEnded } = renderPanel({ kind: 'twap', jobId });
+    expect(await screen.findByText(/^Slice \d+ of \d+$/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(onEnded).not.toHaveBeenCalled();
+    view = twapFixtures.normal.done.twap!;
+    expect(view.id).toBe(jobId);
+    expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByText('Took')).toBeInTheDocument();
+    expect(onEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('a TWAP stopped with something filled is headed Partly filled', async () => {
+    const done = twapFixtures.normal.done.twap!;
+    expect(done.legs!.some((leg) => Number(leg.filledQty) > 0)).toBe(true);
+    server.use(...twapHandler([{ ...done, status: 'abandoned' as const }]), ...baseHandlers());
+    renderPanel({ kind: 'twap', jobId: done.id });
+    expect(await screen.findByText('Partly filled', { selector: 'span.font-semibold' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByText('Done', { selector: 'span.font-semibold' })).toBeNull();
+  });
+
+  it('a TWAP that ends done with its legs filled apart is headed Partly filled, not Done', async () => {
+    const done = twapFixtures.normal.done.twap!;
+    const legs = done.legs!.map((leg, i) => (i === 1 ? { ...leg, filledQty: String(Number(leg.filledQty) - 0.01) } : leg));
+    server.use(...twapHandler([{ ...done, legs }]), ...baseHandlers());
+    renderPanel({ kind: 'twap', jobId: done.id });
+    expect(await screen.findByText('Partly filled', { selector: 'span.font-semibold' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByText('Done', { selector: 'span.font-semibold' })).toBeNull();
+  });
+
+  it('a TWAP that ends stopped with nothing filled is headed Stopped, not Done', async () => {
+    const done = twapFixtures.normal.done.twap!;
+    const stopped = { ...done, status: 'abandoned' as const, legs: done.legs!.map((leg) => ({ ...leg, filledQty: '0', avgPrice: null })) };
+    server.use(...twapHandler([stopped]), ...baseHandlers());
+    renderPanel({ kind: 'twap', jobId: done.id });
+    // The head (beside the run's own Stopped chip), and no Done head.
+    expect(await screen.findByText('Stopped', { selector: 'span.font-semibold' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByText('Done', { selector: 'span.font-semibold' })).toBeNull();
+  });
+
+  it('a TWAP run waits on Sending while its job has not answered', async () => {
+    server.use(http.get('/api/twap/:id', () => new Promise(() => {})), ...twapHandler([twapFixtures.normal.running.twap!]), ...baseHandlers());
+    renderPanel({ kind: 'twap', jobId: 'someone-else' });
+    expect(await screen.findByText('Sending…')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();
+  });
+
+  it('a TWAP whose job cannot be read says so, not Sending forever', async () => {
+    server.use(...twapHandler([twapFixtures.normal.running.twap!]), ...baseHandlers());
+    renderPanel({ kind: 'twap', jobId: 'someone-else' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Could not load the deal/);
+    expect(screen.queryByText('Sending…')).toBeNull();
   });
 });

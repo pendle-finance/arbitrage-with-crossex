@@ -28,6 +28,13 @@ export interface OpenPair {
   imUsd: number;
   perps: { symbol: string; exchange: string; side: 'LONG' | 'SHORT'; qty: number }[];
   boros: { marketId: number; size: number }[];
+  /** The Boros spread market the pair holds, named as one market. */
+  spread?: PairPickerRow['spread'];
+}
+
+function spreadOfPair(pair: PairEstimate): PairPickerRow['spread'] {
+  const leg = pair.kind === 'spread' ? pair.legs.find((l) => l.kind === 'yu' && l.spreadVenues) : undefined;
+  return leg?.spreadVenues ? { venues: leg.spreadVenues, side: leg.side } : null;
 }
 
 export function openPairOf(base: string, pair: PairEstimate): OpenPair {
@@ -40,6 +47,7 @@ export function openPairOf(base: string, pair: PairEstimate): OpenPair {
     unit: pair.unit,
     size: pair.size,
     imUsd: pair.capitalUsd,
+    spread: spreadOfPair(pair),
     perps: pair.legs.flatMap((l) =>
       l.kind === 'perp' && l.symbol !== undefined
         ? [{ symbol: l.symbol, exchange: parseSymbol(l.symbol).exchange, side: l.side, qty: l.sizeToken }]
@@ -98,15 +106,22 @@ export const daysLeftText = (maturitySec: number, nowSec: number): string => {
 const pairSizeText = (unit: 'base' | 'usd', size: number, base: string): string =>
   unit === 'usd' ? fmtUsdCompact(size) : t('accounts.deleverTab.pairSize', { qty: qtyGrouped(size), coin: base });
 
-export function pairPickerRowOf(pair: OpenPair, nowSec: number): PairPickerRow {
+/**
+ * `boros`: name the pair by its Boros market (a spread reads "ETH Spread
+ * HL-GATE"), for the forms that trade the Boros side — Close Boros and Roll
+ * over. A perp or whole-pair form keeps the two venues: perps have no spread
+ * market.
+ */
+export function pairPickerRowOf(pair: OpenPair, nowSec: number, boros = false): PairPickerRow {
   return {
     key: pair.key,
     longVenue: pair.longVenue,
     shortVenue: pair.shortVenue,
     base: pair.base,
-    maturityText: t('assetCard.maturesDot', { date: fmtDateLocal(pair.maturitySec), left: daysLeftText(pair.maturitySec, nowSec) }),
+    maturityText: t('assetCard.maturesLeft', { date: fmtDateLocal(pair.maturitySec), left: daysLeftText(pair.maturitySec, nowSec) }),
     sizeText: pairSizeText(pair.unit, pair.size, pair.base),
     imText: fmtUsdCompact(pair.imUsd),
+    spread: boros ? pair.spread : null,
   };
 }
 
@@ -118,7 +133,7 @@ export function perpOnlyPickerRowOf(e: PerpOnlyEntry, nowSec: number): PairPicke
     shortVenue: e.pair.shortVenue,
     base: e.group.base,
     maturityText: yu
-      ? t('assetCard.maturesDot', { date: fmtDateLocal(yu.maturity), left: daysLeftText(yu.maturity, nowSec) })
+      ? t('assetCard.maturesLeft', { date: fmtDateLocal(yu.maturity), left: daysLeftText(yu.maturity, nowSec) })
       : t('accounts.closePair.noBorosLegs'),
     sizeText: pairSizeText(e.pair.unit, e.pair.size, e.group.base),
     imText: fmtUsdCompact(e.pair.imUsd),

@@ -49,9 +49,6 @@ export const EXPIRY_WARN_SEC = 10 * 24 * 3600;
 /** The same window in days, for copy that has to name it. */
 export const EXPIRY_WARN_DAYS = EXPIRY_WARN_SEC / 86_400;
 
-/** No APR below this capital: annualizing dust yields three-digit noise
- * percentages (−587% on $4.41 of margin) that read as alarms. */
-export const MIN_APR_CAPITAL_USD = 100;
 
 // ---------------------------------------------------------------------------
 // Exclusions
@@ -1116,10 +1113,11 @@ export function deriveAsset(
     group.earliestSec !== null ? Math.max(sinceSec, group.earliestSec) : sinceSec > 0 ? sinceSec : null;
   const elapsedSec = clockStartSec !== null ? nowSec - clockStartSec : 0;
   const aprEst =
-    clockStartSec !== null && elapsedSec > 3600 && capitalUsd >= MIN_APR_CAPITAL_USD
+    clockStartSec !== null && elapsedSec > 3600 && capitalUsd > 0
       ? pnlUsd / capitalUsd / (elapsedSec / SECONDS_IN_YEAR)
       : null;
-  const roi = capitalUsd >= MIN_APR_CAPITAL_USD ? pnlUsd / capitalUsd : null;
+  // APRs show at any capital (his call 2026-12-04): only no capital at all has none.
+  const roi = capitalUsd > 0 ? pnlUsd / capitalUsd : null;
 
   // Forward locked numbers — deterministic only where the hedge holds.
   const coveredVenues = new Set([...byVenue.values()].filter((v) => v.coveredLoose).map((v) => v.venue));
@@ -1162,7 +1160,7 @@ export function deriveAsset(
   const lockedOk =
     anyLocked && !hasUnknownRate && deltaNeutralLoose && [...byVenue.values()].every((v) => v.coveredLoose);
   const lockedAprFwd =
-    lockedOk && capitalUsd >= MIN_APR_CAPITAL_USD ? lockedCarryPerYearUsd / capitalUsd : null;
+    lockedOk && capitalUsd > 0 ? lockedCarryPerYearUsd / capitalUsd : null;
 
   // A book whose fixed rate cannot be quoted gets an ESTIMATE instead —
   // never in place of one that can (see UnlockedEstimate). `dropBoros` and
@@ -1172,7 +1170,7 @@ export function deriveAsset(
     if (group.perpOpen.length === 0 && group.borosOpen.length === 0) return null;
     const leftOutCapitalUsd = [...dropBoros, ...dropPerps].reduce((t, l) => t + l.imUsd, 0);
     const cap = capitalUsd - leftOutCapitalUsd;
-    if (cap < MIN_APR_CAPITAL_USD) return null;
+    if (!(cap > 0)) return null;
     const droppedShare = new Map<number, number>();
     const droppedGap = new Map<string, number>();
     const addGap = (venue: string, signed: number) => droppedGap.set(venue, (droppedGap.get(venue) ?? 0) + signed);
@@ -1424,7 +1422,7 @@ export function deriveAsset(
       unit,
       notionalUsd,
       capitalUsd: cap,
-      lockedAprFwd: cap >= MIN_APR_CAPITAL_USD && perYear !== 0 && !hasUnknownPairRate ? perYear / cap : null,
+      lockedAprFwd: cap > 0 && perYear !== 0 && !hasUnknownPairRate ? perYear / cap : null,
       exitFeeUsd,
       hedgedSinceSec: hedgedSince > 0 && hedgedSince < nowSec ? hedgedSince : null,
       perpOpenedSec: perpOpened > 0 ? perpOpened : null,

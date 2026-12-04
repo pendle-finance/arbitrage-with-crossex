@@ -9,8 +9,10 @@ import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import type { OpenPair } from './assets/pairs';
 import { DeleverTab } from './DeleverTab';
+import { setTwapDuration } from '../test/twapDuration';
+import { readFillCard } from '../test/fillCards';
 
-const openState = vi.hoisted(() => ({ pairs: [] as OpenPair[], loading: false, failed: false, retry: () => {} }));
+const openState = vi.hoisted(() => ({ pairs: [] as OpenPair[], entries: [] as unknown[], loading: false, failed: false, retry: () => {} }));
 const walletState = vi.hoisted(() => ({ state: 'can-trade' as string | null, canTrade: true, loginLabel: null as string | null }));
 
 vi.mock('./assets/pairs', async (importOriginal) => ({
@@ -68,6 +70,7 @@ function show(pairs: OpenPair[], pairKey: string | null = null, onStarted = () =
 }
 
 const trigger = () => screen.getByRole('button', { name: 'Pair' });
+const holdButton = () => screen.getByRole('button', { name: /^Hold to delever/ });
 async function afterRows(): Promise<string[]> {
   const table = (await screen.findByText('Before')).closest<HTMLElement>('[role="table"]')!;
   return within(table)
@@ -97,6 +100,7 @@ const defaultOption = (plan: DeleverPlan) => plan.sliceOptions.find((o) => !o.cu
 beforeEach(() => {
   openState.loading = false;
   openState.failed = false;
+  openState.entries = [];
   Object.assign(walletState, { state: 'can-trade', canTrade: true, loginLabel: null });
 });
 
@@ -167,10 +171,10 @@ describe('DeleverTab pair', () => {
     expect(retry).toHaveBeenCalled();
   });
 
-  it('picker rows use the pair row maturity format', async () => {
+  it('picker rows put the days left in brackets after the maturity', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
-    expect(trigger()).toHaveTextContent(/Matures \d{4}-\d{2}-\d{2} · (\d+d left|matured)/);
+    expect(trigger()).toHaveTextContent(/Matures \d{4}-\d{2}-\d{2} \((\d+d left|matured)\)/);
   });
 
   it('escape closes the picker, not the dialog', async () => {
@@ -198,7 +202,7 @@ describe('DeleverTab guards', () => {
     await user.clear(sizeBox());
     await user.type(sizeBox(), typed);
     expect(screen.getByText(/^(Not a number|Must be more than 0)$/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Hold to delever/ })).toBeDisabled();
+    expect(holdButton()).toBeDisabled();
   });
 
   it('a size above the pair size names the most in red and turns the hold off', async () => {
@@ -209,7 +213,7 @@ describe('DeleverTab guards', () => {
     await user.type(sizeBox(), '900.001');
     expect(screen.getByText('Maximum is 900')).toHaveClass('text-guava');
     expect(sizeBox().nextElementSibling).toHaveTextContent(/^BTC$/);
-    expect(screen.getByRole('button', { name: 'Hold to delever 900.001 BTC' })).toBeDisabled();
+    expect(holdButton()).toBeDisabled();
   });
 
   it('an empty size shows the unit only, no line, and turns the hold off', async () => {
@@ -219,10 +223,10 @@ describe('DeleverTab guards', () => {
     await user.clear(sizeBox());
     expect(sizeBox().nextElementSibling).toHaveTextContent(/^BTC$/);
     expect(screen.queryByText('Must be more than 0')).toBeNull();
-    expect(screen.getByRole('button', { name: /^Hold to delever/ })).toBeDisabled();
+    expect(holdButton()).toBeDisabled();
     await user.type(sizeBox(), '0');
     expect(screen.getByText('Must be more than 0')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Hold to delever/ })).toBeDisabled();
+    expect(holdButton()).toBeDisabled();
   });
 
   it('the hold stays disabled until the plan for the picked size returns', async () => {
@@ -346,6 +350,129 @@ describe('DeleverTab size', () => {
   });
 });
 
+describe('DeleverTab steps', () => {
+  // $5,000 of IM per BTC on each leg: closing 1 BTC of the pair frees $10,000.
+  const legs = BTC.perps.map((p) => ({ symbol: p.symbol, positionQty: String(p.side === 'LONG' ? 900 : -900), initialMargin: '4500000', markPrice: '100000' }));
+  function serveLeverage(lots: string[] | null = null) {
+    window.localStorage.removeItem('crossex.resizeTarget.v1');
+    server.use(
+      http.get('/api/account', () => HttpResponse.json(env({ marginBalance: '10000000', initialMargin: '9500000', availableMargin: '500000' }))),
+      http.get('/api/positions', () =>
+        HttpResponse.json(env({ positions: legs, exposure: [{ base: 'BTC', legs: legs.map((l) => ({ symbol: l.symbol })) }] })),
+      ),
+      http.get('/api/symbols/:symbol', ({ params }) => {
+        const at = BTC.perps.findIndex((p) => p.symbol === String(params.symbol));
+        return lots === null
+          ? HttpResponse.json({ ok: false, error: { category: 'network', message: 'down' } }, { status: 500 })
+          : HttpResponse.json(env({ symbol: String(params.symbol), lotSize: lots[at] ?? lots[0], leverageMax: 50 }));
+      }),
+    );
+  }
+  const targetBox = () => screen.getByRole('textbox', { name: 'Target IM used, % of max leverage' });
+
+  it('reads CrossEx IM used against the guide target, filled in, and a target of 80% prefills the delever that lands on it', async () => {
+    const user = userEvent.setup();
+    serveLeverage();
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    expect(await screen.findByText('CrossEx IM used 95% of max leverage · $500,000 available')).toBeInTheDocument();
+    // The guide's BTC buffer of 10%: 1 / 1.1 of max, in the box as its value.
+    expect(targetBox()).toHaveValue('90.9');
+    expect(screen.getByText("Default 90.9%: keeps the guide's buffer above max-leverage margin (BTC 10%, ETH 25%, other coins 35%).")).toBeInTheDocument();
+    // ($9.5M − 10M / 1.1) / $10,000 a BTC = 40.909… BTC, floored, never rounded up.
+    expect(sizeBox()).toHaveValue('40.909');
+    await user.clear(targetBox());
+    await user.type(targetBox(), '80');
+    expect(screen.queryByRole('radiogroup', { name: 'Action' })).toBeNull();
+    // ($9.5M − 80% of $10M) / $10,000 a BTC.
+    expect(sizeBox()).toHaveValue('150');
+    // IM used after is the plan's row only, never a second line of our own.
+    expect(screen.queryByText(/target 80%/)).toBeNull();
+    expect(screen.getByRole('button', { name: "Use the guide's 90.9%" })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: "Use the guide's 90.9%" }));
+    expect(targetBox()).toHaveValue('90.9');
+    expect(sizeBox()).toHaveValue('40.909');
+  });
+
+  it('floors the prefilled size to the coarser lot of the two perps', async () => {
+    serveLeverage(['0.001', '0.01']);
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    await waitFor(() => expect(sizeBox()).toHaveValue('40.9'));
+  });
+
+  it.each(['0', '100', 'abc'])('a target of %s turns red, says the range, and sizes nothing from the guide', async (typed) => {
+    const user = userEvent.setup();
+    serveLeverage();
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    await screen.findByText(/^CrossEx IM used 95%/);
+    await user.clear(targetBox());
+    await user.type(targetBox(), typed);
+    expect(targetBox()).toHaveAttribute('aria-invalid', 'true');
+    expect(targetBox().parentElement).toHaveClass('!border-rose-500/60');
+    expect(screen.getByText('Enter a target between 1 and 99%.')).toBeInTheDocument();
+    expect(sizeBox()).toHaveValue('');
+    expect(holdButton()).toBeDisabled();
+  });
+
+  it('a target box left blank follows the guide, not an error', async () => {
+    const user = userEvent.setup();
+    serveLeverage();
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    await screen.findByText(/^CrossEx IM used 95%/);
+    await user.clear(targetBox());
+    await user.type(targetBox(), '80');
+    expect(sizeBox()).toHaveValue('150');
+    await user.clear(targetBox());
+    expect(targetBox()).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByText('Enter a target between 1 and 99%.')).toBeNull();
+    expect(sizeBox()).toHaveValue('40.909');
+    expect(screen.getByText(/^Default 90\.9%/)).toBeInTheDocument();
+  });
+
+  it('IM used already under the target says nothing needs closing, over the fifth-of-the-pair size', async () => {
+    const user = userEvent.setup();
+    serveLeverage();
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    await screen.findByText(/^CrossEx IM used 95%/);
+    expect(screen.queryByText(/already under the target/)).toBeNull();
+    await user.clear(targetBox());
+    await user.type(targetBox(), '96');
+    expect(screen.getByText('IM used is already under the target (96%). Nothing needs closing; the size below is 20% of the pair.')).toBeInTheDocument();
+    expect(sizeBox()).toHaveValue('180');
+  });
+
+  it('a pair switch from a typed size prefills the new pair to the target, not an empty box', async () => {
+    const user = userEvent.setup();
+    serveLeverage();
+    servePlan(deleverPlans.twentyPct);
+    show([BTC, ETH], ETH.key);
+    await screen.findByText(/^CrossEx IM used 95%/);
+    await user.clear(sizeBox());
+    await user.type(sizeBox(), '7');
+    await user.click(trigger());
+    await user.click(within(screen.getByRole('listbox')).getByRole('option', { name: /900 BTC/ }));
+    expect(sizeBox()).toHaveValue('40.909');
+  });
+
+  it('says when the pair alone cannot reach the target, and where closing all of it lands', async () => {
+    const user = userEvent.setup();
+    serveLeverage();
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    await screen.findByText(/^CrossEx IM used 95%/);
+    expect(screen.queryByText(/can't reach the target/)).toBeNull();
+    await user.clear(targetBox());
+    await user.type(targetBox(), '1');
+    // ($9.5M − $0.1M) / $10,000 = 940 BTC, more than the 900 the pair holds.
+    expect(sizeBox()).toHaveValue('900');
+    expect(screen.getByText(/^This pair alone can't reach the target\. Closing all of it takes IM used to [\d.]+%\.$/)).toBeInTheDocument();
+  });
+});
+
 describe('DeleverTab plan', () => {
   it('below venue minimum', async () => {
     servePlan(deleverPlans.belowMin);
@@ -434,6 +561,14 @@ describe('DeleverTab plan', () => {
     expect(cost.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('price impact explains itself as a close, not a close and reopen', async () => {
+    const user = userEvent.setup();
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    await user.hover(await screen.findByRole('button', { name: 'Price impact' }));
+    expect(await screen.findByText('Not a fee. Each close takes depth past the top of the book.')).toBeInTheDocument();
+  });
+
   it('delever cost rows', async () => {
     const plan = deleverPlans.twentyPct;
     servePlan(plan);
@@ -450,15 +585,23 @@ describe('DeleverTab plan', () => {
     const plan = deleverPlans.twentyPct;
     servePlan(plan);
     show(openPairs.btc900);
-    const orders = await screen.findByRole('radiogroup', { name: 'Orders' });
+    const orders = await screen.findByRole('radiogroup', { name: 'How to fill' });
     const [limit, market] = within(orders).getAllByRole('radio');
     const option = defaultOption(plan);
     expect(option.whole).toBe(true);
-    expect(limit).toHaveTextContent(`Limit + hedge about ${fmtUsd(plan.estimates.maker.totalUsd, 0)} · ${fmtApprox(option.seconds.maker)}`);
-    expect(limit).not.toHaveTextContent('per slice');
+    expect(readFillCard(limit!)).toEqual({
+      title: 'Maker + taker',
+      cheaper: true,
+      cost: fmtUsd(plan.estimates.maker.totalUsd, 0),
+      time: `about ${fmtApprox(option.seconds.maker)}`,
+    });
     expect(limit).toHaveAttribute('aria-checked', 'true');
-    expect(market).toHaveTextContent(`Market about ${fmtUsd(plan.estimates.market.totalUsd, 0)} · ${fmtApprox(option.seconds.market)}`);
-    expect(market).not.toHaveTextContent('per slice');
+    expect(readFillCard(market!)).toEqual({
+      title: 'Taker + taker',
+      cheaper: false,
+      cost: fmtUsd(plan.estimates.market.totalUsd, 0),
+      time: `about ${fmtApprox(option.seconds.market)}`,
+    });
     expect(screen.queryByText(/^Slice size/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Change' })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: 'Split the close' })).not.toBeInTheDocument();
@@ -468,18 +611,18 @@ describe('DeleverTab plan', () => {
     const plan = deleverPlans.twentyPct;
     servePlan({ ...plan, sliceOptions: plan.sliceOptions.map((o) => (o.whole ? { ...o, count: 3 } : o)) });
     show(openPairs.btc900);
-    const orders = await screen.findByRole('radiogroup', { name: 'Orders' });
+    const orders = await screen.findByRole('radiogroup', { name: 'How to fill' });
     const [limit, market] = within(orders).getAllByRole('radio');
-    expect(limit).toHaveTextContent(/per slice$/);
-    expect(market).toHaveTextContent(/per slice$/);
+    expect(limit).toHaveTextContent(/a slice$/);
+    expect(market).toHaveTextContent(/a slice$/);
   });
 
   it('orders toggle reads per slice once TWAP is on', async () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
     await turnTwapOn('4h', '48');
-    const orders = await screen.findByRole('radiogroup', { name: 'Orders' });
-    await waitFor(() => expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(/per slice$/));
+    const orders = await screen.findByRole('radiogroup', { name: 'How to fill' });
+    await waitFor(() => expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(/a slice$/));
   });
 
   it('with TWAP on at Limit, the Market row shows the market interval, not the Limit one', async () => {
@@ -494,10 +637,10 @@ describe('DeleverTab plan', () => {
     );
     show(openPairs.btc900);
     await turnTwapOn('4h', '48');
-    const orders = await screen.findByRole('radiogroup', { name: 'Orders' });
+    const orders = await screen.findByRole('radiogroup', { name: 'How to fill' });
     const [limit, market] = within(orders).getAllByRole('radio');
-    await waitFor(() => expect(limit).toHaveTextContent(`${fmtApprox(300)} per slice`));
-    expect(market).toHaveTextContent(`${fmtApprox(60)} per slice`);
+    await waitFor(() => expect(limit).toHaveTextContent(`${fmtApprox(300)} a slice`));
+    expect(market).toHaveTextContent(`${fmtApprox(60)} a slice`);
   });
 
   it('one order past the book refuses in place of the hold and points at TWAP', async () => {
@@ -583,7 +726,7 @@ describe('DeleverTab plan', () => {
     servePlan(deleverPlans[key]);
     show(openPairs.btc900);
     await screen.findByText(/Gate takes at least|same side/);
-    expect(screen.queryByRole('radiogroup', { name: 'Orders' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'How to fill' })).toBeNull();
     expect(screen.queryByText('Before')).toBeNull();
   });
 
@@ -599,9 +742,7 @@ describe('DeleverTab plan', () => {
 async function turnTwapOn(duration: string, slices: string) {
   const user = userEvent.setup();
   await user.click(await screen.findByRole('switch', { name: 'TWAP' }));
-  const durationBox = screen.getByRole('textbox', { name: 'Duration' });
-  await user.clear(durationBox);
-  await user.type(durationBox, duration);
+  setTwapDuration(duration);
   const slicesBox = screen.getByRole('textbox', { name: 'Slices' });
   await user.clear(slicesBox);
   await user.type(slicesBox, slices);
@@ -690,19 +831,19 @@ describe('DeleverTab TWAP', () => {
     const est = plan.estimates.maker;
     const card = screen.getByText('Total cost').closest('.card') as HTMLElement;
     expect(card).toHaveTextContent(fmtUsd(est.totalUsd + 12));
-    const orders = screen.getByRole('radiogroup', { name: 'Orders' });
-    expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(`about ${fmtUsd(plan.estimates.maker.totalUsd + 12, 0)}`);
+    const orders = screen.getByRole('radiogroup', { name: 'How to fill' });
+    expect(readFillCard(within(orders).getAllByRole('radio')[0]!).cost).toBe(fmtUsd(plan.estimates.maker.totalUsd + 12, 0));
     const items = await stepItems();
     expect(items[0]).toContain(fmtUsd(est.totalUsd - est.feeBorosUsd));
     expect(items[1]).toContain(fmtUsd(est.feeBorosUsd + 12));
   });
 
-  it('maker settings fold sends the taker wait and re-peg on the twap plan request', async () => {
+  it('order settings fold sends the taker wait and re-peg on the twap plan request', async () => {
     const sent = servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
     await turnTwapOn('4h', '48');
     await screen.findByText(/^Every 5m/);
-    expect(screen.getByRole('button', { name: /Maker settings/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Order settings/ })).toBeInTheDocument();
     await waitFor(() => expect(sent[sent.length - 1]!.twap).toMatchObject({ repegBehindBp: 5 }));
     expect(sent[sent.length - 1]!.twap).toHaveProperty('takerAfterSec');
   });
@@ -712,12 +853,12 @@ describe('DeleverTab TWAP', () => {
     show(openPairs.btc900);
     await turnTwapOn('4h', '48');
     await screen.findByText(/^Every 5m/);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Never' }));
     await waitFor(() => expect(sent[sent.length - 1]!.twap).toMatchObject({ takerAfterSec: null }));
   });
 
-  it('with twap off, Limit + hedge has the same maker settings and the start sends them; Market has none', async () => {
+  it('with twap off, Maker + taker has the same order settings and the start sends them; Taker + taker has none', async () => {
     const starts: { maker?: unknown; delever: DeleverRequest }[] = [];
     server.use(
       http.post('/api/rebalance', async ({ request }) => {
@@ -728,10 +869,10 @@ describe('DeleverTab TWAP', () => {
     servePlan(deleverPlans.twentyPct);
     show(openPairs.btc900);
     await screen.findByText('Total cost');
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.click(await screen.findByRole('radio', { name: '10m' }));
-    const orders = screen.getByRole('radiogroup', { name: 'Orders' });
-    await waitFor(() => expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(/· 10 min$/));
+    const orders = screen.getByRole('radiogroup', { name: 'How to fill' });
+    await waitFor(() => expect(within(orders).getAllByRole('radio')[0]).toHaveTextContent(/about 10 min$/));
     const hold = screen.getByRole('button', { name: 'Hold to delever 180 BTC' });
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);
@@ -739,7 +880,7 @@ describe('DeleverTab TWAP', () => {
     expect(starts[0]!.maker).toEqual({ takerAfterSec: 600, repegBehindBp: 5 });
     expect(starts[0]!.delever.twap).toBeUndefined();
     await userEvent.click(within(orders).getAllByRole('radio')[1]!);
-    expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Order settings/ })).toBeNull();
   });
 
   it('boros gas line with the close count in the cost box under twap', async () => {

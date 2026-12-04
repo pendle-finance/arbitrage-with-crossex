@@ -2,12 +2,13 @@ import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AssetGroup, CrossexPosition } from '../../api/types';
 import { Modal } from '../../components/Modal';
-import { PairPicker, type PairPickerRow } from '../../components/PairPicker';
+import { PairPicker, type PairPickerRow, PairTile } from '../../components/PairPicker';
 import { ResultBox } from '../../components/ResultBox';
 import { useNow } from '../../lib/useNow';
 import { CloseBorosForm } from '../../trade/CloseBorosForm';
 import { FieldLabel } from '../../trade/SymbolCombobox';
 import { ClosePairForm } from '../PerpOnlyBox';
+import { RunPanel, type RunRef } from '../../trade/RunPanel';
 import { RollOverModal } from './AssetCard';
 import {
   pairBorosCloseLegs,
@@ -47,7 +48,7 @@ function useEntryChoice<E>(
   keyOf: (e: E) => string,
   rowOf: (e: E, nowSec: number) => PairPickerRow,
   keep: (e: E) => boolean,
-  { follow, locked = false }: { follow: boolean; locked?: boolean },
+  { follow, locked = false, fixed = false }: { follow: boolean; locked?: boolean; fixed?: boolean },
 ): { picked: E; picker: ReactNode; gone: boolean } {
   const { t } = useTranslation();
   const seen = useRef(new Map<string, E>());
@@ -64,7 +65,14 @@ function useEntryChoice<E>(
   const nowSec = Math.floor(useNow(60_000) / 1000);
   const live = entries.filter((e) => keyOf(e) !== ownKey && keyOf(e) !== pickedKey && keep(e));
   const list = chosen === null ? [own, ...live] : [own, picked, ...live];
-  const picker = (
+  // `fixed`: the form acts on the pair it was opened from, with no switching
+  // to another pair from inside it.
+  const picker = fixed ? (
+    <div className="flex flex-col gap-1.5">
+      <FieldLabel>{t('accounts.deleverTab.pair')}</FieldLabel>
+      <PairTile row={rowOf(picked, nowSec)} label={t('accounts.deleverTab.pair')} />
+    </div>
+  ) : (
     <div className="flex flex-col gap-1.5">
       <FieldLabel>{t('accounts.deleverTab.pair')}</FieldLabel>
       <PairPicker
@@ -86,14 +94,16 @@ function usePairChoice(
   pair: PairEstimate,
   group: AssetGroup,
   keep: (e: PairEntry) => boolean,
-  opts: { follow: boolean; locked?: boolean },
+  opts: { follow: boolean; locked?: boolean; fixed?: boolean },
+  boros: boolean,
 ): { picked: PairEntry; picker: ReactNode; gone: boolean } {
   return useEntryChoice<PairEntry>(
     openPairKey(group.base, pair),
     (live) => (live ? { ...live, group } : { open: openPairOf(group.base, pair), pair, group }),
     useOpenPairs(),
     (e) => e.open.key,
-    (e, nowSec) => pairPickerRowOf(e.open, nowSec),
+    // A perp close names no maturity: perps do not mature.
+    (e, nowSec) => (boros ? pairPickerRowOf(e.open, nowSec, boros) : { ...pairPickerRowOf(e.open, nowSec, boros), maturityText: '' }),
     keep,
     opts,
   );
@@ -114,6 +124,7 @@ export function ClosePairModal({
 }) {
   const { t } = useTranslation();
   const [sent, setSent] = useState(false);
+  const [run, setRun] = useState<RunRef | null>(null);
   const { picked, picker, gone } = usePairChoice(
     pair,
     group,
@@ -121,7 +132,9 @@ export function ClosePairModal({
       kind === 'perps'
         ? e.pair.unit === 'base' && pairPerpCloseLegs(e.pair).length > 0
         : pairBorosCloseLegs(e.pair, e.group).length > 0,
-    { follow: true, locked: sent },
+    // Every close acts on the pair it was opened from: no switching.
+    { follow: true, locked: sent, fixed: true },
+    kind === 'boros',
   );
   const onSent = () => setSent(true);
   const perpLegs = kind === 'perps' ? pairPerpCloseLegs(picked.pair) : [];
@@ -135,33 +148,40 @@ export function ClosePairModal({
         : t('assetCard.borosOnly.closeLegs');
 
   return (
-    <Modal title={title} onClose={onClose} widthClass="w-[620px]">
-      <div className="flex flex-col gap-4">
-        {picker}
-        {gone && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
-        {kind === 'perps' ? (
-          <ClosePairForm
-            key={picked.open.key}
-            base={picked.group.base}
-            legs={perpLegs}
-            livePositions={livePositions}
-            allowTwap
-            bookedBefore={bookedBefore}
-            closed={gone}
-            onSent={onSent}
-          />
-        ) : (
-          <CloseBorosForm
-            key={picked.open.key}
-            legs={borosLegs}
-            perpsUnhedged={perpSizeOf(picked)}
-            underPicker
-            closed={gone}
-            onDone={onClose}
-            onSent={onSent}
-          />
-        )}
-      </div>
+    <Modal title={title} onClose={onClose} roomy widthClass="w-[680px] max-w-[calc(100vw-32px)]">
+      {run ? (
+        <RunPanel run={run} onExit={onClose} />
+      ) : (
+        <div className="flex flex-col gap-4">
+          {picker}
+          {/* Once a Boros close is sent its form reports the outcome; a perp close
+              that never became a run (a failed send) still needs this. */}
+          {gone && !(kind === 'boros' && sent) && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
+          {kind === 'perps' ? (
+            <ClosePairForm
+              key={picked.open.key}
+              base={picked.group.base}
+              legs={perpLegs}
+              livePositions={livePositions}
+              allowTwap
+              bookedBefore={bookedBefore}
+              closed={gone}
+              onSent={onSent}
+              onRun={setRun}
+            />
+          ) : (
+            <CloseBorosForm
+              key={picked.open.key}
+              legs={borosLegs}
+              perpsUnhedged={perpSizeOf(picked)}
+              underPicker
+              closed={gone}
+              onDone={onClose}
+              onSent={onSent}
+            />
+          )}
+        </div>
+      )}
     </Modal>
   );
 }
@@ -179,36 +199,42 @@ export function ClosePerpOnlyModal({
 }) {
   const { t } = useTranslation();
   const [sent, setSent] = useState(false);
+  const [run, setRun] = useState<RunRef | null>(null);
   const { perpOnly, loading } = useOpenPairs();
   const { picked, picker, gone } = useEntryChoice<PerpOnlyEntry>(
     perpOnlyKey(group.base, pair),
     (live) => (live ? { ...live, group } : { key: perpOnlyKey(group.base, pair), pair, group }),
     { entries: perpOnly, loading },
     (e) => e.key,
-    perpOnlyPickerRowOf,
+    (e, nowSec) => ({ ...perpOnlyPickerRowOf(e, nowSec), maturityText: '' }),
     () => true,
-    { follow: true, locked: sent },
+    { follow: true, locked: sent, fixed: true },
   );
   const legs = perpOnlyCloseLegs(picked.pair);
   const yu = picked.pair.longYu ?? picked.pair.shortYu;
   const borosOpenedSec = yu ? (picked.group.borosHistory.find((h) => h.marketId === yu.marketId)?.firstEventSec ?? null) : null;
   const bookedBefore = perpBookedSince(legs, picked.group, borosOpenedSec);
   return (
-    <Modal title={t('assetCard.actions.closePerps')} onClose={onClose} widthClass="w-[620px]">
-      <div className="flex flex-col gap-4">
-        {picker}
-        {gone && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
-        <ClosePairForm
-          key={picked.key}
-          base={picked.group.base}
-          legs={legs}
-          livePositions={livePositions}
-          allowTwap
-          bookedBefore={bookedBefore}
-          closed={gone}
-          onSent={() => setSent(true)}
-        />
-      </div>
+    <Modal title={t('assetCard.actions.closePerps')} onClose={onClose} roomy widthClass="w-[680px] max-w-[calc(100vw-32px)]">
+      {run ? (
+        <RunPanel run={run} onExit={onClose} />
+      ) : (
+        <div className="flex flex-col gap-4">
+          {picker}
+          {gone && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
+          <ClosePairForm
+            key={picked.key}
+            base={picked.group.base}
+            legs={legs}
+            livePositions={livePositions}
+            allowTwap
+            bookedBefore={bookedBefore}
+            closed={gone}
+            onSent={() => setSent(true)}
+            onRun={setRun}
+          />
+        </div>
+      )}
     </Modal>
   );
 }
@@ -229,7 +255,8 @@ export function RollPairModal({
     pair,
     group,
     (e) => pairCanRoll(e.pair, nowSec) && pairBorosCloseLegs(e.pair, e.group).length > 0,
-    { follow: !rolling, locked: rolling },
+    { follow: !rolling, locked: rolling, fixed: true },
+    true,
   );
   return (
     <RollOverModal

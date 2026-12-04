@@ -8,7 +8,9 @@
  * the number of cards it would leave standing given the OTHER active filters,
  * so a dead end is visible before it is clicked — and a chip that would add
  * nothing is disabled rather than silently inert. Selected chips wear a ✓ as
- * well as the cyan, so selection never rides on colour alone.
+ * well as the Boros blue, so selection never rides on colour alone. Chips and
+ * the Filters trigger are the CrossEx landing page's pills, one radius
+ * language with the simulation box above.
  *
  * A dimension with fewer than two options isn't a choice, so it stays hidden: a
  * lone "ETH" chip can only narrow the list to what it already shows.
@@ -23,7 +25,6 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { microLabelClass } from '../components/Th';
 import { useDebounced } from '../lib/useDebounced';
 import {
   facets,
@@ -61,23 +62,19 @@ function FilterChip<T extends string | number>({
       aria-disabled={dead}
       title={title}
       onClick={() => !dead && onToggle(value)}
-      className={`num rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+      className={`num inline-flex items-center gap-2 rounded-full border px-4 py-[7px] text-[13px] font-semibold leading-[18px] transition-colors ${
         dead ? 'cursor-not-allowed opacity-40' : ''
       } ${
         selected
-          ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300'
-          : `border-ink-700 bg-ink-900 text-ink-300 ${dead ? '' : 'hover:border-ink-500 hover:text-ink-100'}`
+          ? 'border-info/50 bg-info/15 text-pastel-blue'
+          : `border-wash/[0.12] text-ink-300 ${dead ? '' : 'hover:bg-wash/[0.09] hover:text-ink-50'}`
       }`}
     >
-      {/* Shape marks the selection alongside the cyan; hidden from the
+      {/* Shape marks the selection alongside the blue; hidden from the
           accessible name — aria-pressed already says it. */}
-      {selected && (
-        <span aria-hidden="true" className="mr-1 text-cyan-400">
-          <Check size={12} aria-hidden className="inline" />
-        </span>
-      )}
-      {label}{' '}
-      <span className={selected ? 'text-cyan-400/70' : 'text-ink-500'}>{count}</span>
+      {selected && <Check size={12} aria-hidden className="-mr-1" />}
+      {label}
+      <span className={`text-[12px] font-normal ${selected ? 'text-pastel-blue/70' : 'text-ink-500'}`}>{count}</span>
     </button>
   );
 }
@@ -106,8 +103,8 @@ function FacetGroup<T extends string | number>({
   const hasSelection = options.some((o) => o.selected);
   if (!narrows && !hasSelection) return null;
   return (
-    <span className="flex flex-wrap items-center gap-1.5">
-      <span className={`${microLabelClass} mr-0.5`}>{label}</span>
+    <span className="flex flex-wrap items-center gap-2.5">
+      <span className={`${FACET_LABEL} mr-0.5`}>{label}</span>
       {options.map((o) => (
         <FilterChip
           key={String(o.value)}
@@ -119,6 +116,9 @@ function FacetGroup<T extends string | number>({
     </span>
   );
 }
+
+/** The facet labels: small caps, spaced, tertiary — the landing page's. */
+const FACET_LABEL = 'text-[12px] font-semibold uppercase leading-4 tracking-[0.14em] text-ink-500';
 
 const POPOVER_WIDTH = 320;
 const MARGIN = 8;
@@ -195,12 +195,12 @@ function FilterPopover({
         ref={dialogRef}
         role="dialog"
         aria-label={t('opportunities.filters.popoverAria')}
-        className="fixed max-h-[calc(100vh-16px)] w-[320px] overflow-y-auto rounded border border-ink-600 bg-ink-900 p-3"
+        className="fixed max-h-[calc(100vh-16px)] w-[320px] overflow-y-auto rounded-2xl border border-wash/[0.12] bg-ink-950/95 p-4 shadow-2xl backdrop-blur-[12.5px]"
         style={pos ?? { top: 96, left: 16 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-2.5 flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-ink-100">{t('opportunities.filters.filters')}</span>
+          <span className="text-[13px] font-semibold text-ink-50">{t('opportunities.filters.filters')}</span>
           <button type="button" aria-label={t('opportunities.filters.dismissAria')} className="btn-ghost-xs px-1.5" onClick={onDismiss}>
             <X size={12} aria-hidden />
           </button>
@@ -277,7 +277,7 @@ export function OpportunityFilterBar({
 
   return (
     <div
-      className="mb-3 flex flex-col gap-2 px-0.5"
+      className="mb-6 flex flex-col gap-2"
       role="group"
       aria-label={t('opportunities.filters.barAria')}
     >
@@ -289,8 +289,8 @@ export function OpportunityFilterBar({
           onToggle={(v) => onChange({ ...filters, assets: toggleValue(filters.assets, v) })}
         />
 
-        <span className="ml-auto flex items-center gap-2">
-          <span className="num text-[11px] text-ink-400" aria-live="polite">
+        <span className="ml-auto flex items-center gap-3">
+          <span className="num text-[13px] text-ink-500" aria-live="polite">
             {t('opportunities.filters.showing', { shown, total: rows.length })}
             {hidden > 0 && ` · ${t('opportunities.filters.hidden', { count: hidden })}`}
           </span>
@@ -307,19 +307,11 @@ export function OpportunityFilterBar({
             }
             title={t('opportunities.filters.triggerTitle')}
             onClick={() => setMoreOpen((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-              hiddenActive > 0
-                ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-300'
-                : 'border-ink-700 bg-ink-900 text-ink-300 hover:border-ink-500 hover:text-ink-100'
-            }`}
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-info/50 bg-info/10 px-4 py-[7px] text-[13px] font-semibold leading-[18px] text-ink-300 transition-colors hover:bg-info/[0.18] hover:text-ink-50"
           >
-            <Funnel size={12} aria-hidden />
+            <Funnel size={13} aria-hidden />
             {t('opportunities.filters.filters')}
-            {hiddenActive > 0 && (
-              <span className="num rounded bg-cyan-500/20 px-1 text-[10px] leading-4 text-cyan-200">
-                {hiddenActive}
-              </span>
-            )}
+            {hiddenActive > 0 && <span className="num text-[12px] font-normal text-info">{hiddenActive}</span>}
           </button>
         </span>
       </div>
@@ -334,7 +326,7 @@ export function OpportunityFilterBar({
             onToggle={(v) => onChange({ ...filters, venues: toggleValue(filters.venues, v) })}
           />
           <span className="flex flex-wrap items-center gap-1.5">
-            <label htmlFor={minDaysId} className={`${microLabelClass} mr-0.5`}>
+            <label htmlFor={minDaysId} className={`${FACET_LABEL} mr-0.5`}>
               {t('opportunities.filters.maturesMoreThan')}
             </label>
             <input

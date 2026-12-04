@@ -6,8 +6,7 @@ import type { JobViewProps } from './RebalanceJobBits';
 import { MoveJobView } from './RebalanceMoveJobView';
 import { isSliceJob, profitStopped, SliceJobView } from './RebalanceSliceJobView';
 
-export const isTwapRun = (job: RebalanceJob): boolean =>
-  job.kind === 'twap' || ((job.kind === 'delever' || job.kind === 'realize') && job.twap != null);
+export const isTwapRun = (job: RebalanceJob): boolean => (job.kind === 'delever' || job.kind === 'realize') && job.twap != null;
 
 export function RebalanceJobView(props: JobViewProps) {
   if (isTwapRun(props.job) && props.job.kind !== 'realize') return <RunView {...twapRunProps(props.job, props.now)} />;

@@ -146,7 +146,7 @@ describe('AssetCard — roll over', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: 'Roll over Boros position' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Pair' })).toHaveTextContent(/Gate.*LONG.*Hyperliquid.*SHORT/);
+    expect(within(dialog).getByRole('group', { name: 'Pair' })).toHaveTextContent(/Gate.*LONG.*Hyperliquid.*SHORT/);
     expect(within(dialog).queryByRole('button', { name: 'Roll over' })).toBeNull();
     // No maturity lists a market at BOTH venues, so there is nothing to roll
     // into -- the table says so rather than inventing a target.
@@ -369,7 +369,7 @@ describe('AssetCard — roll over', () => {
     expect(headline.textContent).toBe(promised.textContent);
   }, 20_000);
 
-  it('a pair with no rate (under $100) sends no roll probe: there is nothing to compare it with', async () => {
+  it('a pair with no locked rate (no capital) sends no roll probe: there is nothing to compare it with', async () => {
     const now = Math.floor(Date.now() / 1000);
     const row = (marketId: number, venue: string, maturity: number) => ({
       marketId,
@@ -411,8 +411,11 @@ describe('AssetCard — roll over', () => {
     );
     localStorage.setItem('crossex.strategy.v1', JSON.stringify({ address: '0x1111111111111111111111111111111111111111' }));
     const tiny = book(8);
-    tiny.perpOpen = [perp({ venue: 'GATE', side: 'LONG', qty: 0.04 }), perp({ venue: 'HYPERLIQUID', side: 'SHORT', qty: 0.04 })];
-    tiny.borosOpen = tiny.borosOpen.map((l) => ({ ...l, sizeToken: 0.04, notionalUsd: 100, imUsd: 1 }));
+    // APRs show at any capital (2026-12-04), so a small pair still gets a
+    // probe; only a pair with no locked rate at all — here no capital — has
+    // nothing to compare an option with.
+    tiny.perpOpen = [perp({ venue: 'GATE', side: 'LONG', qty: 0.04, imUsd: 0 }), perp({ venue: 'HYPERLIQUID', side: 'SHORT', qty: 0.04, imUsd: 0 })];
+    tiny.borosOpen = tiny.borosOpen.map((l) => ({ ...l, sizeToken: 0.04, notionalUsd: 100, imUsd: 0 }));
     renderCard(tiny);
 
     const panel = screen.getByRole('tabpanel', { name: /^Fixed Rate Pairs/ });
@@ -484,7 +487,7 @@ describe('AssetCard — roll over', () => {
     const roll = within(panel).getByRole('button', { name: 'Roll over' });
     expect(roll).not.toHaveClass('roll-nudge');
     await userEvent.click(roll);
-    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pair' })).toHaveTextContent(/Gate.*LONG.*Hyperliquid.*SHORT/);
+    expect(within(screen.getByRole('dialog')).getByRole('group', { name: 'Pair' })).toHaveTextContent(/Gate.*LONG.*Hyperliquid.*SHORT/);
     // Opening it by hand raises no banner and no flag.
     expect(screen.queryByText(/due to roll|Roll over now/)).not.toBeInTheDocument();
     expect(screen.queryByText('Ready to roll')).not.toBeInTheDocument();

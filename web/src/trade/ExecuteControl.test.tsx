@@ -1,8 +1,8 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
-import { describe, expect, it } from 'vitest';
-import type { ActionInput, DealRequest, RebalanceJob, TwapChildView, TwapStartBody, TwapView } from '../api/types';
+import { describe, expect, it, vi } from 'vitest';
+import type { ActionInput, DealRequest, RebalanceJob, RunLegView, TwapChildView, TwapRunView, TwapStartBody, TwapView } from '../api/types';
 import {
   account,
   agentStatus,
@@ -13,6 +13,7 @@ import {
   previewFor,
   REALIZE_RUNNING_JOB,
   rebalanceHandler,
+  twapHandler,
 } from '../test/fixtures';
 import { STRATEGY_STORAGE_KEY } from '../panels/HomeControls';
 import { env, server } from '../test/server';
@@ -676,6 +677,44 @@ describe('a single resting limit order is a plain order', () => {
     expect(receipt).toBeInTheDocument();
   });
 
+  it('a resting single reports no run to the form', async () => {
+    const calls: DealRequest[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { price: '2400', type: 'LIMIT', tif: 'POC' } }), dealHandler(calls));
+    const onRun = vi.fn();
+    renderWithClient(<ExecuteControl scope="limit-run" actions={[limitAction]} label="Go" holdMs={50} onRun={onRun} />);
+    await hold('Go');
+    expect(await screen.findByText(/Limit order placed/)).toBeInTheDocument();
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it('a hedged pair hands its deal run to the form', async () => {
+    const calls: DealRequest[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '1' } }), dealHandler(calls));
+    const pair: ActionInput[] = [
+      { kind: 'open-market', symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', qty: '1' },
+      { kind: 'open-market', symbol: 'BINANCE_FUTURE_ETH_USDT', side: 'SELL', qty: '1' },
+    ];
+    const onRun = vi.fn();
+    renderWithClient(<ExecuteControl scope="pair-run" actions={pair} label="Go" holdMs={50} onRun={onRun} />);
+    await hold('Go');
+    await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1));
+    expect(onRun).toHaveBeenCalledWith({ kind: 'deal', ids: [calls[0].id] });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('without onRun a hedged pair opens its run in a window', async () => {
+    const calls: DealRequest[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '1' } }), dealHandler(calls));
+    const pair: ActionInput[] = [
+      { kind: 'open-market', symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', qty: '1' },
+      { kind: 'open-market', symbol: 'BINANCE_FUTURE_ETH_USDT', side: 'SELL', qty: '1' },
+    ];
+    renderWithClient(<ExecuteControl scope="pair-win" actions={pair} label="Go" holdMs={50} />);
+    await hold('Go');
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
   it('a hedged pair still opens the deal view', async () => {
     const calls: DealRequest[] = [];
     server.use(
@@ -733,7 +772,7 @@ describe('ExecuteControl with TWAP', () => {
   const peg = (a: ActionInput[]) => a.map((x) => (x.kind === 'open-limit' ? { ...x, pegToTouch: true } : x));
 
   function startHandler(calls: TwapStartBody[], failFirst = false) {
-    return http.post('/api/rebalance', async ({ request }) => {
+    return http.post('/api/twap', async ({ request }) => {
       calls.push((await request.json()) as TwapStartBody);
       if (failFirst && calls.length === 1) {
         return HttpResponse.json({ ok: false, error: { category: 'network', message: 'boom', retryable: true } }, { status: 500 });
@@ -756,9 +795,31 @@ describe('ExecuteControl with TWAP', () => {
     takerAfterSec: 240,
   };
 
-  function twapJob(over: Partial<RebalanceJob>): RebalanceJob {
-    return { ...REALIZE_RUNNING_JOB, kind: 'twap', status: 'running', paused: false, child: null, twap: twapView, ...over };
+  const leg = (symbol: string, side: RunLegView['side']): RunLegView => ({
+    name: symbol.startsWith('GATE') ? 'Gate' : 'Hyperliquid', exchange: symbol.split('_')[0], symbol, reduceOnly: false, side,
+    filledQty: '0', plannedQty: '1.2', avgPrice: null,
+  });
+
+  /** A TWAP on Gate ETH against Hyperliquid ETH, or on the contracts given. */
+  function twapJob(over: Partial<TwapRunView>, symbols: [string, string] = ['GATE_FUTURE_ETH_USDT', 'HYPERLIQUID_FUTURE_ETH_USDC']): TwapRunView {
+    return {
+      id: 'job-1', kind: 'twap', status: 'running', haltReason: null, createdAt: 0, updatedAt: 0, paused: false, child: null, twap: twapView,
+      legs: [leg(symbols[0], 'LONG'), leg(symbols[1], 'SHORT')], fees: { readUsd: 0, estUsd: 0, totalUsd: 0, est: false }, orders: [],
+      ...over,
+    };
   }
+
+  const DELEVER_ON_ETH: RebalanceJob = {
+    ...REALIZE_RUNNING_JOB,
+    kind: 'delever',
+    status: 'running',
+    realize: null,
+    delever: {
+      pct: 0.5,
+      legs: [{ symbol: 'GATE_FUTURE_ETH_USDT', exchange: 'GATE', base: 'ETH', side: 'LONG', before: 2, after: 1 }],
+      boros: [],
+    },
+  };
 
   const liveChild: TwapChildView = {
     id: 'job-1-s3-1',
@@ -786,8 +847,8 @@ describe('ExecuteControl with TWAP', () => {
 
     await hold('Start TWAP');
     await waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]).not.toHaveProperty('kind');
     expect(starts[0]).toMatchObject({
-      kind: 'twap',
       durationSec: 3600,
       slices: 12,
       deal: { a: { symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY' }, qty: '0.4', execution: 'maker', pricePolicy: 'touch', timeoutSec: 240, repegBehindBp: 5 },
@@ -812,6 +873,18 @@ describe('ExecuteControl with TWAP', () => {
     expect(starts[0].clientId).toMatch(/^[a-zA-Z0-9-]{6,40}$/);
   });
 
+  it('a started TWAP hands its job run to the form', async () => {
+    const starts: TwapStartBody[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), startHandler(starts));
+    const onRun = vi.fn();
+    renderWithClient(
+      <ExecuteControl scope="t-run" actions={[limit]} label="Start TWAP" holdMs={50} decorate={peg} dealOpts={dealOpts} twap={{ plan, blocked: false }} onRun={onRun} />,
+    );
+    await hold('Start TWAP');
+    await waitFor(() => expect(onRun).toHaveBeenCalledWith({ kind: 'twap', jobId: 'job-1' }));
+    expect(onRun).toHaveBeenCalledTimes(1);
+  });
+
   it('a blocked plan keeps the hold disabled', async () => {
     server.use(...baseHandlers(), echoPreviewHandler());
     renderTwap(true);
@@ -821,30 +894,41 @@ describe('ExecuteControl with TWAP', () => {
   });
 
   it('locked while a twap runs: the line and View replace the hold', async () => {
-    server.use(rebalanceHandler(makeRebalanceView({ job: twapJob({ child: liveChild }) })), ...baseHandlers(), echoPreviewHandler());
+    server.use(...twapHandler([twapJob({ child: liveChild })]), ...baseHandlers(), echoPreviewHandler());
     renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
 
-    expect(await screen.findByText('A TWAP is running. Orders and transfers wait until it ends.')).toBeInTheDocument();
+    expect(await screen.findByText('A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'View' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Execute' })).toBeNull();
   });
 
-  it('a paused twap with no live child reads the paused line', async () => {
-    server.use(rebalanceHandler(makeRebalanceView({ job: twapJob({ paused: true }) })), ...baseHandlers(), echoPreviewHandler());
+  it("the lock's View opens the TWAP's own run window", async () => {
+    server.use(...twapHandler([twapJob({ child: liveChild })]), ...baseHandlers(), echoPreviewHandler());
     renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
-    expect(await screen.findByText('A TWAP is paused. Orders wait until it ends.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(/^Slice 3 of 12$/)).toBeInTheDocument();
+  });
+
+  it('a paused twap with no live child reads the paused line', async () => {
+    server.use(...twapHandler([twapJob({ paused: true })]), ...baseHandlers(), echoPreviewHandler());
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
+    expect(await screen.findByText('A TWAP is paused. Orders wait until you resume or stop it.')).toBeInTheDocument();
   });
 
   it('a twap halted with a live child reads the error line', async () => {
-    server.use(
-      rebalanceHandler(makeRebalanceView({ job: twapJob({ status: 'halted', haltKind: 'error', child: { ...liveChild, mode: 'HALTED' } }) })),
-      ...baseHandlers(),
-      echoPreviewHandler(),
-    );
+    server.use(...twapHandler([twapJob({ status: 'halted', haltKind: 'error', child: { ...liveChild, mode: 'HALTED' } })]), ...baseHandlers(), echoPreviewHandler());
     renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
     expect(
       await screen.findByText('A TWAP stopped on an error. Orders and transfers wait until you resume or stop it.'),
     ).toBeInTheDocument();
+  });
+
+  it.each(['restart', 'sleep'] as const)('a twap halted by a %s with its slice still live reads paused, not an error', async (haltKind) => {
+    server.use(...twapHandler([twapJob({ status: 'halted', haltKind, child: { ...liveChild, mode: 'HALTED' } })]), ...baseHandlers(), echoPreviewHandler());
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
+    expect(await screen.findByText('A TWAP is paused. Orders wait until you resume or stop it.')).toBeInTheDocument();
+    expect(screen.queryByText(/stopped on an error/)).toBeNull();
   });
 
   it('a twap over the venue max as one order but under it per slice arms the hold', async () => {
@@ -868,10 +952,10 @@ describe('ExecuteControl with TWAP', () => {
     const starts: TwapStartBody[] = [];
     let reads = 0;
     server.use(
-      http.get('/api/rebalance', async () => {
+      http.get('/api/twap', async () => {
         reads += 1;
         if (reads > 1) await new Promise(() => {});
-        return HttpResponse.json(env(makeRebalanceView()));
+        return HttpResponse.json(env({ jobs: [] }));
       }),
       ...baseHandlers(),
       echoPreviewHandler(),
@@ -885,18 +969,44 @@ describe('ExecuteControl with TWAP', () => {
   });
 
   it('an error halt with no live child reads the error line for orders only', async () => {
-    server.use(
-      rebalanceHandler(makeRebalanceView({ job: twapJob({ status: 'halted', haltKind: 'hedge-margin', child: null }) })),
-      ...baseHandlers(),
-      echoPreviewHandler(),
-    );
-    renderTwap();
+    server.use(...twapHandler([twapJob({ status: 'halted', haltKind: 'hedge-margin', child: null })]), ...baseHandlers(), echoPreviewHandler());
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
     expect(await screen.findByText('A TWAP stopped on an error. Orders wait until you resume or stop it.')).toBeInTheDocument();
+  });
+
+  it('a TWAP start waits for a live TWAP on one of its contracts, and View opens that TWAP', async () => {
+    server.use(...twapHandler([twapJob({ child: liveChild })]), ...baseHandlers(), echoPreviewHandler());
+    renderTwap();
+    expect(await screen.findByText('A TWAP is trading ETH_USDT on Gate. Wait for it to end, or stop it.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start TWAP' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    expect(await within(await screen.findByRole('dialog')).findByText(/^Slice 3 of 12$/)).toBeInTheDocument();
+  });
+
+  it('a TWAP start beside a live TWAP on other contracts is not locked', async () => {
+    server.use(...twapHandler([twapJob({ child: liveChild }, ['GATE_FUTURE_BTC_USDT', 'HYPERLIQUID_FUTURE_BTC_USDC'])]), ...baseHandlers(), echoPreviewHandler());
+    renderTwap();
+    const btn = await screen.findByRole('button', { name: 'Start TWAP' });
+    await waitFor(() => expect(btn).toBeEnabled());
+    expect(screen.queryByText(/A TWAP is/)).toBeNull();
+  });
+
+  it('a TWAP start waits for a running Delever on one of its contracts', async () => {
+    server.use(rebalanceHandler(makeRebalanceView({ job: DELEVER_ON_ETH })), ...baseHandlers(), echoPreviewHandler());
+    renderTwap();
+    expect(await screen.findByText('A Delever is trading ETH_USDT on Gate. Wait for it to end, or abandon it.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start TWAP' })).toBeNull();
+  });
+
+  it('a plain order is locked by a live TWAP on other contracts too', async () => {
+    server.use(...twapHandler([twapJob({}, ['GATE_FUTURE_BTC_USDT', 'HYPERLIQUID_FUTURE_BTC_USDC'])]), ...baseHandlers(), echoPreviewHandler());
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
+    expect(await screen.findByText('A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.')).toBeInTheDocument();
   });
 
   it('a failed job read says the lock is unknown', async () => {
     server.use(
-      http.get('/api/rebalance', () => HttpResponse.json({ ok: false, error: { category: 'network', message: 'boom', retryable: true } }, { status: 500 })),
+      http.get('/api/twap', () => HttpResponse.json({ ok: false, error: { category: 'network', message: 'boom', retryable: true } }, { status: 500 })),
       ...baseHandlers(),
       echoPreviewHandler(),
     );
@@ -904,15 +1014,21 @@ describe('ExecuteControl with TWAP', () => {
     expect(await screen.findByText('Could not check for a running TWAP. If one is running, the order is refused.')).toBeInTheDocument();
   });
 
-  it('a Delever TWAP does not lock the ticket', async () => {
-    server.use(rebalanceHandler(makeRebalanceView({ job: twapJob({ kind: 'delever', child: liveChild }) })), ...baseHandlers(), echoPreviewHandler());
+  it('a Delever TWAP on other contracts does not lock the ticket', async () => {
+    const deleverOnBtc: RebalanceJob = {
+      ...DELEVER_ON_ETH,
+      delever: { pct: 0.5, legs: [{ symbol: 'GATE_FUTURE_BTC_USDT', exchange: 'GATE', base: 'BTC', side: 'LONG', before: 2, after: 1 }], boros: [] },
+      twap: twapView,
+      child: liveChild,
+    };
+    server.use(rebalanceHandler(makeRebalanceView({ job: deleverOnBtc })), ...baseHandlers(), echoPreviewHandler());
     renderTwap();
     await screen.findByRole('button', { name: 'Start TWAP' });
     expect(screen.queryByText(/A TWAP is/)).toBeNull();
   });
 
   it('a done twap does not lock', async () => {
-    server.use(rebalanceHandler(makeRebalanceView({ job: twapJob({ status: 'done' }) })), ...baseHandlers(), echoPreviewHandler());
+    server.use(...twapHandler([twapJob({ status: 'done' })]), ...baseHandlers(), echoPreviewHandler());
     renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
     expect(await screen.findByRole('button', { name: 'Execute' })).toBeInTheDocument();
     expect(screen.queryByText(/A TWAP is/)).toBeNull();
@@ -937,5 +1053,24 @@ describe('ExecuteControl with TWAP', () => {
       ['GATE_FUTURE_ETH_USDT', '1', 'taker'],
       ['HYPERLIQUID_FUTURE_ETH_USDC', '2', 'taker'],
     ]);
+  });
+
+  it('a split close hands the run of both legs to the form', async () => {
+    const deals: DealRequest[] = [];
+    const closes: ActionInput[] = [
+      { kind: 'close-position', symbol: 'GATE_FUTURE_ETH_USDT', qty: '1' },
+      { kind: 'close-position', symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', qty: '2' },
+    ];
+    const sizedPreview = http.post('/api/preview', async ({ request }) => {
+      const { actions } = (await request.json()) as { actions: ActionInput[] };
+      return HttpResponse.json(env({ previews: actions.map((a, i) => previewFor(a, { index: i, qty: 'qty' in a ? a.qty : undefined })) }));
+    });
+    server.use(...baseHandlers(), sizedPreview, dealHandler(deals));
+    const onRun = vi.fn();
+    renderWithClient(<ExecuteControl scope="t-split" actions={closes} label="Close" holdMs={50} onRun={onRun} />);
+    await hold('Close');
+    await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1));
+    expect(deals).toHaveLength(2);
+    expect(onRun).toHaveBeenCalledWith({ kind: 'deal', ids: deals.map((d) => d.id) });
   });
 });

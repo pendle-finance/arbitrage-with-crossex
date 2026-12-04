@@ -25,13 +25,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { ApiError, postJson } from '../api/client';
-import { useAccount, usePositions, useRebalance, useStartRebalance } from '../api/queries';
-import type { ActionInput, DealResponse, PreviewResult, RebalanceJob, TwapPlanView } from '../api/types';
+import { liveTwapsOf, useAccount, usePositions, useRebalance, useStartTwap, useTwaps } from '../api/queries';
+import type { ActionInput, DealResponse, PreviewResult, RebalanceJob, TwapPlanView, TwapRunView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { ResultBox } from '../components/ResultBox';
 import { Spinner } from '../components/Spinner';
 import { SymbolCell } from '../components/VenueChip';
-import { fmtUsd, groupedExact, parseSymbol, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { fmtUsd, groupedExact, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { uuid } from '../lib/uuid';
 import { useNow } from '../lib/useNow';
 import { dealFromActions, twapStartFrom, type DealOpts } from './deal';
@@ -39,15 +39,17 @@ import { finalizeActions } from './finalize';
 import { clearPendingBasket, readPendingBasket, writePendingBasket } from './pendingBasket';
 import { ActionKindChip, estFeeOf, estimateMargin, feeText, SlippageBadge, ViolationList } from './previewBits';
 import { useTradeFlow } from './TradeFlow';
-import { liveTwapJob } from './twapJob';
+import { t as i18nT } from '../i18n';
+import { liveRunJob, twapSymbolsOf } from './twapJob';
+import { useRebalanceOpener } from '../panels/rebalanceOpener';
 import { usePreviewDebounced } from './usePreview';
 import { withinTrackedDrift } from './trackedPriceDrift';
 import { useActiveWallet } from '../panels/trackedAddress';
-import { useRebalanceOpener } from '../panels/rebalanceOpener';
+import type { RunRef } from './RunPanel';
 
 const STALE_MS = 10_000;
 
-type TwapLock = 'running' | 'paused' | 'error' | 'errorOrders';
+type TwapLockKey = 'running' | 'paused' | 'error' | 'errorOrders';
 
 const LOCK_TEXT = {
   running: 'trade.twap.lock.running',
@@ -56,17 +58,54 @@ const LOCK_TEXT = {
   errorOrders: 'trade.twap.lock.errorOrders',
 } as const;
 
-const ERROR_HALTS: readonly (RebalanceJob['haltKind'] | undefined)[] = ['error', 'hedge-margin'];
+const ERROR_HALTS: readonly (TwapRunView['haltKind'] | undefined)[] = ['error', 'hedge-margin'];
 
-function twapLockOf(found: RebalanceJob | null | undefined): TwapLock | null {
-  const job = liveTwapJob(found);
-  if (!job || job.kind !== 'twap') return null;
+/** What holds the button back, and the run its View link opens. */
+type RunLock =
+  | { kind: 'twap'; key: TwapLockKey; job: TwapRunView }
+  | { kind: 'clash'; symbol: string; job: TwapRunView }
+  | { kind: 'clashRun'; symbol: string; job: RebalanceJob };
+
+function twapLockKeyOf(job: TwapRunView): TwapLockKey {
   const childLive = job.child != null && job.child.mode !== 'DONE';
+  // As the server words it: a halt that is not an error (a pause, a restart,
+  // a sleep) is paused, even with its slice still live.
   if (job.status === 'halted') {
-    if (childLive) return 'error';
-    return ERROR_HALTS.includes(job.haltKind) ? 'errorOrders' : 'paused';
+    if (!ERROR_HALTS.includes(job.haltKind)) return 'paused';
+    return childLive ? 'error' : 'errorOrders';
   }
   return job.paused && !childLive ? 'paused' : 'running';
+}
+
+/** The contracts a live Realize or Delever trades. */
+const rebalanceSymbolsOf = (job: RebalanceJob): string[] =>
+  job.kind === 'delever' ? (job.delever?.legs ?? []).map((leg) => leg.symbol) : job.kind === 'realize' ? (job.realize?.legs ?? []).map((leg) => leg.symbol) : [];
+
+/**
+ * A plain order waits for any live TWAP, as the server refuses it. A TWAP
+ * start waits only for a live run on one of its own contracts: TWAPs on other
+ * contracts run side by side.
+ */
+export function runLockOf(twaps: readonly TwapRunView[], rebalance: RebalanceJob | null, startSymbols: readonly string[] | null): RunLock | null {
+  if (startSymbols === null) {
+    const job = twaps[0];
+    return job ? { kind: 'twap', key: twapLockKeyOf(job), job } : null;
+  }
+  for (const job of twaps) {
+    const symbol = twapSymbolsOf(job).find((candidate) => startSymbols.includes(candidate));
+    if (symbol) return { kind: 'clash', symbol, job };
+  }
+  const run = liveRunJob(rebalance);
+  const symbol = run ? rebalanceSymbolsOf(run).find((candidate) => startSymbols.includes(candidate)) : undefined;
+  return run && symbol ? { kind: 'clashRun', symbol, job: run } : null;
+}
+
+function lockTextOf(lock: RunLock): string {
+  if (lock.kind === 'twap') return i18nT(LOCK_TEXT[lock.key]);
+  const { pair, exchange } = parseSymbol(lock.symbol);
+  const values = { pair, venue: prettyVenue(exchange) };
+  if (lock.kind === 'clash') return i18nT('trade.twap.lock.clash', values);
+  return i18nT(lock.job.kind === 'realize' ? 'trade.twap.lock.clashRealize' : 'trade.twap.lock.clashDelever', values);
 }
 
 interface Props {
@@ -112,6 +151,9 @@ interface Props {
   hoverCard?: boolean;
   dealOpts?: DealOpts;
   twap?: { plan: TwapPlanView; blocked: boolean } | null;
+  /** The form shows the run in its own place. Without it the run opens in
+   * its own window. */
+  onRun?: (run: RunRef) => void;
 }
 
 export function ExecuteControl({
@@ -134,6 +176,7 @@ export function ExecuteControl({
   hoverCard = true,
   dealOpts,
   twap = null,
+  onRun,
 }: Props) {
   const { t } = useTranslation();
   const flow = useTradeFlow();
@@ -142,11 +185,14 @@ export function ExecuteControl({
   const account = useAccount();
   const positions = usePositions();
   const now = useNow(1_000);
+  const twaps = useTwaps();
   const rebalance = useRebalance();
-  const lock = twapLockOf(rebalance.data?.job);
-  const lockUnknown = rebalance.isError && !rebalance.data;
   const openRebalance = useRebalanceOpener();
-  const startTwap = useStartRebalance();
+  const startSymbols = twap ? (actions ?? []).map((action) => action.symbol) : null;
+  const lock = runLockOf(liveTwapsOf(twaps.data), rebalance.data?.job ?? null, startSymbols);
+  const lockUnknown = twaps.isError && !twaps.data;
+  const showRun = (run: RunRef) => (onRun ? onRun(run) : flow.openRun(run));
+  const startTwap = useStartTwap();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hovering, setHovering] = useState(false);
   const basketIdRef = useRef<string | null>(null);
@@ -194,7 +240,7 @@ export function ExecuteControl({
       onExecuted?.();
       setReplayedDeal(r.duplicate ? r.id : null);
       if (restingOnlyRef.current) setPlacedResting(placedSummaryRef.current);
-      else flow.openDeal(r.id);
+      else showRun({ kind: 'deal', ids: [r.id] });
     },
     // onError deliberately KEEPS basketIdRef so a retry of the SAME order reuses
     // the id (the server dedupes on it; a network-lost POST must never double-execute).
@@ -233,9 +279,7 @@ export function ExecuteControl({
       clearPendingBasket(inflightIntentRef.current);
       onExecuted?.();
       setReplayedDeal(rs.every((r) => r.duplicate) && rs.length > 0 ? rs.map((r) => r.id).join(', ') : null);
-      // One deal modal at a time: show the last leg's; the first is on Trades.
-      const last = rs[rs.length - 1];
-      if (last) flow.openDeal(last.id);
+      if (rs.length > 0) showRun({ kind: 'deal', ids: rs.map((r) => r.id) });
     },
   });
 
@@ -348,11 +392,11 @@ export function ExecuteControl({
       setReplayedDeal(null);
       onSent?.();
       startTwap.mutate(twapStartFrom(deal, twap.plan, clientId), {
-        onSuccess: () => {
+        onSuccess: (r) => {
           basketIdRef.current = null;
           clearPendingBasket(inflightIntentRef.current);
           onExecuted?.();
-          openRebalance();
+          showRun({ kind: 'twap', jobId: r.id });
         },
       });
       return;
@@ -406,8 +450,12 @@ export function ExecuteControl({
     >
       {lock !== null ? (
         <p role="status" className="flex flex-wrap items-baseline gap-x-2 text-xs text-ink-400">
-          {t(LOCK_TEXT[lock])}
-          <button type="button" className="btn-link" onClick={() => openRebalance()}>
+          {lockTextOf(lock)}
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => (lock.kind === 'clashRun' ? openRebalance() : flow.openRun({ kind: 'twap', jobId: lock.job.id }))}
+          >
             {t('trade.recovery.view')}
           </button>
         </p>

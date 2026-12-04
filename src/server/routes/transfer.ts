@@ -7,9 +7,10 @@ import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { catchRateLimit, sendError } from '../errorReply';
-import { formatMoney, LOCK_TEXT, newTransferJob, type TransferFile, type TransferJob } from '../rebalanceJob';
+import { formatMoney, newTransferJob, type TransferFile, type TransferJob } from '../rebalanceJob';
 import { isSendable, runTransfer, TRANSFER_STEP } from '../rebalanceRunner';
-import { conflict, moneyLockNow, sleep, STALE_TEXT } from './rebalance';
+import { moneyLock, moneyLockText } from '../runLocks';
+import { conflict, sleep, STALE_TEXT } from './rebalance';
 
 const SPOT_COINS: readonly TransferCoin[] = ['USDT', 'USDC'];
 const SPOT_REFUSED_KEY = 'spot:refused';
@@ -80,8 +81,8 @@ export function transferRoutes(deps: AppDeps) {
     if (transfers && booted?.status === 'moving') start(transfers, booted);
 
     const lockText = (): string | null => {
-      const lock = moneyLockNow(deps);
-      return lock === null ? null : LOCK_TEXT[lock.kind];
+      const lock = moneyLock(deps);
+      return lock === null ? null : moneyLockText(lock);
     };
 
     const fetchSpot = async (): Promise<SpotBalance[] | null> => {
@@ -123,7 +124,7 @@ export function transferRoutes(deps: AppDeps) {
     app.get('/transfer', async (_req, reply) => {
       const { spot, paths, stale } = await loadInputs({ account: false, spot: false });
       const transfer = transfers?.read() ?? null;
-      const lock = moneyLockNow(deps);
+      const lock = moneyLock(deps);
       const transferLock = lock === null || lock.kind === 'moving' ? null : lock.kind;
       return reply.ok({ spot, paths, lock: transferLock, transfer: transfer && viewOf(transfer) }, { stale });
     });

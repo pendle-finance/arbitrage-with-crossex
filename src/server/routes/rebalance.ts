@@ -1,5 +1,4 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { CrossexTrade } from 'gate-api';
 import { classifyPlain, CoreError, describeError } from '../../core/errors';
 import { fetchBorosOrderBook, fetchBorosTransactions, resolveBorosFetch, resolveCollateralPricesUsd } from '../../core/boros/client';
 import { BOROS_API_BASE, CROSS_MARKET_ID, packMarketAcc } from '../../core/boros/borosApi';
@@ -49,37 +48,32 @@ import {
   type Pool,
   type RouteName,
 } from '../../core/rebalance/plan';
-import { depthOf, touchOf } from '../../core/estimate/books';
-import { legsTwapDefaultOf, makerLegOf, priceImpactOf, TWAP_DEFAULT_INPUT, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../../core/preview';
-import { planSlices, splitFixOf, type SplitLeg, splitPlans, splitSlices, takerAfterCapSec, type TwapInput, type TwapLegRule, type TwapPlan, type TwapPlanResult, type TwapRefusal } from '../../core/twap';
-import type { Store } from '../../engine/db';
-import { fx, FX_ZERO, type Fx } from '../../engine/fx';
-import { type DealRequest, REPEG_CHOICES_BP, REPEG_DEFAULT_BP, takerAfterCapText, TIMEOUT_MAX_S, TIMEOUT_MIN_S, TIMEOUT_RANGE_TEXT } from '../../engine/create';
-import { deepBookOf } from '../deepBook';
+import { TWAP_DEFAULT_INPUT } from '../../core/preview';
+import { splitFixOf, type SplitLeg, splitPlans, splitSlices, type TwapInput, type TwapPlan, type TwapPlanResult, type TwapRefusal } from '../../core/twap';
+import { TIMEOUT_MAX_S, TIMEOUT_MIN_S, TIMEOUT_RANGE_TEXT } from '../../engine/create';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
-import { accountFeeRowsOf, cachedTradesOf, feeReadWithin, feeRowsWithin } from '../dealFees';
+import { type OrderLeg, perpBooks as perpBooksOf, qtyText, readRules as readRulesOf, repegOf, runViewFor, sliceEngineOf, takerAfterOf, twapPlanFor as twapPlanForDeps } from '../childDeals';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { catchRateLimit, refuse, sendError } from '../errorReply';
-import { isSlicedTwap, loadTwapChildren, markOpenGap, sliceStepBehind, stopLiveChild, twapViewOf, type TwapRunDeps } from '../twapRun';
-import { createDeal, type DealBody } from './deals';
-import { INTEREST_OVERFLOW, INTEREST_PAGE_SIZE, InterestFile, syncInterest } from '../interestLedger';
+import type { TwapRunDeps } from '../rebalance/runCtx';
+import { stopLiveChild } from '../slices/child';
+import { markOpenGap, sliceStepBehind } from '../slices/gap';
+import { isSlicedTwap } from '../slices/view';
+import type { DealBody } from './deals';
+import { INTEREST_OVERFLOW, InterestFile, syncInterest } from '../interestLedger';
 import {
   ADD_BACK_FIRST,
   addBackAbandonText,
   addBackGapsOf,
   bannerFor,
   FIX_UNCONFIRMED,
-  FOLLOW_MISSES_RED,
+  formatMoney,
   gapsLeftBy,
   HALT_TEXT,
   inTransitOf,
-  isChildOf,
-  LOCK_TEXT,
   MAKER_REST_MS,
-  moneyLockFor,
   newJob,
-  newTwapJob,
   requestPause,
   SLICE_STEP,
   type FixAction,
@@ -87,33 +81,31 @@ import {
   type JobFile,
   type JobKind,
   type JobPerp,
+  type JobThen,
   type MakerOpts,
-  type MoneyLock,
   type StepName,
-  twapLockText,
 } from '../rebalanceJob';
-import { applyFix, cancelRestingLead, creditGapChild, endHaltedChildren, receivedOf, runJob, settleAddBack, STEPS, transferRow, type QueuedFix, type RunnerDeps } from '../rebalanceRunner';
+import { clashText, type LiveRun, liveRuns, moneyLock, rebalanceSymbolsOf, resumeLock as resumeLockOf, startLock, symbolClash, twapMarginHold } from '../runLocks';
+import { startTwapFor } from './twap';
+import { applyFix, cancelRestingLead, creditGapChild, endHaltedChildren, type PlanNext, receivedOf, runJob, settleAddBack, STEPS, transferRow, type RunnerDeps } from '../rebalanceRunner';
 import { configuredRoot, createBorosCloseDeps, createPairPricer } from './borosPair';
 
 const ROUTE_NAMES: readonly string[] = ['mix', 'loop', 'convert'];
 const GOAL_KINDS: readonly string[] = ['even', 'repay', 'custom'];
 const ALREADY_EVEN = 'Already even.';
 const NO_LEGS = 'No open positions. Nothing to rebalance.';
-const NO_BORROW = 'No borrow to repay.';
+const NO_BORROW = 'No debt to clear.';
 const NOTHING_TO_MOVE = 'Nothing to move.';
 const CUSTOM_NEEDS = 'A custom move needs from, to and amount.';
 const RELOAD_TEXT = 'This page is out of date. Reload it and check the plan before you rebalance.';
 const PLAN_CHANGED_TEXT = 'The plan changed. Check the new route before you rebalance.';
-const PLAN_CHANGED_LABEL = 'PLAN_CHANGED';
-const TWAP_PLAN_CHANGED_TEXT = 'The TWAP plan changed. Check the new slices before you start.';
 const JOB_KINDS: readonly string[] = ['move', 'realize', 'delever', 'twap'];
 const EXECS: readonly string[] = ['maker', 'market'];
 const FIX_ACTIONS: readonly string[] = ['market', 'limit', 'boros-retry', 'add-back', 'unwind'];
 const NOTHING_TO_REALIZE = 'No perp in profit to realize.';
 const NOTHING_TO_CLOSE = 'Nothing to close.';
-const NOTHING_TO_FIX = 'Nothing is left to fix.';
-const FIX_RUNNING = 'A fix is still running. Wait for it to finish.';
-const TWAP_GAP_FIRST = 'A leg is not hedged. Close or reopen it with a hold first.';
+export const NOTHING_TO_FIX = 'Nothing is left to fix.';
+export const FIX_RUNNING = 'A fix is still running. Wait for it to finish.';
 const NOT_SLICED = 'Only a sliced run can pause.';
 const REALIZE_TARGET_NEEDED = 'Pick Clear debt, All or Custom before you realize.';
 const CUSTOM_NEEDS_USD = 'Enter the Custom amount before you realize.';
@@ -129,94 +121,7 @@ export const conflict = (reply: FastifyReply, message: string, label?: string): 
 
 export const sleep = (ms: number): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const workingDeal = (deps: AppDeps, skipJob: string | null = null): string | null =>
-  deps.engine!.store.listPairs({ activeOnly: true }).find((pair) => skipJob === null || !isChildOf(skipJob, pair.id))?.id ?? null;
-
-const childLiveOf = (deps: AppDeps, job: Job | null): boolean =>
-  job !== null && deps.engine!.store.listPairs({ activeOnly: true }).some((pair) => isChildOf(job.id, pair.id));
-
-export type TradeRow = Pick<CrossexTrade, 'orderId' | 'qty' | 'fee' | 'feeCoin'>;
-export type TradePage = (query: { page: number; limit: number; from: number }) => Promise<TradeRow[]>;
-
-const FEE_READ_PAGES = 10;
-const FEE_READ_SLACK_MS = 60_000;
-const USD_FEE_COINS: readonly string[] = ['', 'USDT', 'USDC'];
-
-const fxOrZero = (raw: unknown): Fx => {
-  try {
-    return fx(String(raw ?? '0'));
-  } catch {
-    return FX_ZERO;
-  }
-};
-
-export async function readChildFees(store: Pick<Store, 'listOrders'>, listTrades: TradePage, dealIds: string[]): Promise<Record<string, number>> {
-  const deals = dealIds.map((id) => ({
-    id,
-    orders: store.listOrders(id).filter((order) => fxOrZero(order.cumQty) > FX_ZERO),
-  }));
-  const orders = deals.flatMap((deal) => deal.orders);
-  if (orders.length === 0) return {};
-  const from = Math.min(...orders.map((order) => order.createdAt)) - FEE_READ_SLACK_MS;
-  const read = new Map<string, { qty: Fx; fee: number; usd: boolean }>();
-  for (let page = 1; page <= FEE_READ_PAGES; page += 1) {
-    const rows = await listTrades({ page, limit: INTEREST_PAGE_SIZE, from });
-    for (const row of rows) {
-      const id = String(row.orderId ?? '');
-      if (id === '') continue;
-      const seen = read.get(id) ?? { qty: FX_ZERO, fee: 0, usd: true };
-      const fee = Number(row.fee);
-      read.set(id, {
-        qty: seen.qty + fxOrZero(row.qty),
-        fee: seen.fee + (Number.isFinite(fee) ? Math.abs(fee) : 0),
-        usd: seen.usd && Number.isFinite(fee) && USD_FEE_COINS.includes(String(row.feeCoin ?? '').toUpperCase()),
-      });
-    }
-    if (rows.length < INTEREST_PAGE_SIZE) break;
-  }
-  const fees: Record<string, number> = {};
-  for (const deal of deals) {
-    const rows = deal.orders.map((order) => ({ order, got: order.venueOrderId === null ? undefined : read.get(order.venueOrderId) }));
-    const whole = rows.length > 0 && rows.every(({ order, got }) => got !== undefined && got.usd && got.qty >= fxOrZero(order.cumQty));
-    if (whole) fees[deal.id] = rows.reduce((sum, { got }) => sum + (got?.fee ?? 0), 0);
-  }
-  return fees;
-}
-
-export const moneyLockNow = (deps: AppDeps): MoneyLock | null => {
-  const rebalance = deps.rebalance?.jobs.read() ?? null;
-  return moneyLockFor({
-    rebalance,
-    transfer: deps.transfer?.jobs.read() ?? null,
-    dealId: workingDeal(deps),
-    childLive: childLiveOf(deps, rebalance),
-  });
-};
-
-interface OrderLeg {
-  symbol: string;
-  side: 'BUY' | 'SELL';
-}
-
-const legBookOf = (leg: OrderLeg, book: NormalizedBook | null): TwapLegBook => ({ ...leg, book, mid: touchOf(book)?.mid ?? null });
-
-export async function autoMakerLeg(deps: AppDeps, a: OrderLeg, b: OrderLeg, qty: string): Promise<'a' | 'b'> {
-  const feeRows = await accountFeeRowsOf(deps);
-  const sizedOf = async (leg: OrderLeg) => ({ ...legBookOf(leg, await deepBookOf(deps, leg.symbol)), qty: Number(qty) });
-  const [legA, legB] = await Promise.all([sizedOf(a), sizedOf(b)]);
-  return makerLegOf(feeRows, legA, legB).auto;
-}
-
-const qtyText = (qty: number): string => qty.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 });
-
-function planOr400(totalQty: string, input: TwapInput, rules: TwapLegRule[], price: number, bookMaxQty: string | null): TwapPlanResult {
-  try {
-    return planSlices(totalQty, input, rules, price, bookMaxQty);
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('twap:')) throw new CoreError(err.message, 'validation');
-    throw err;
-  }
-}
+export { readChildFees, type TradePage, type TradeRow } from '../childDeals';
 
 function twapInputOf(value: unknown): TwapInput | null {
   if (value === undefined || value === null) return null;
@@ -262,27 +167,7 @@ interface RealizeTwap {
   estimates: Record<RealizeExec, RealizeEstimate> | null;
 }
 
-const isDecimalQty = (value: string): boolean => /^\d+(\.\d{1,12})?$/.test(value) && fx(value) > FX_ZERO;
-
-interface ShownPlan {
-  intervalSec: number;
-  sliceQty: string;
-}
-
-function shownPlanOf(body: { intervalSec?: unknown; sliceQty?: unknown }): ShownPlan | null {
-  if (body.intervalSec === undefined && body.sliceQty === undefined) return null;
-  const { intervalSec, sliceQty } = body;
-  if (!isPositive(intervalSec) || !Number.isInteger(intervalSec) || typeof sliceQty !== 'string' || !isDecimalQty(sliceQty)) {
-    throw new CoreError(TWAP_NEEDS);
-  }
-  return { intervalSec, sliceQty };
-}
-
-const isShownPlan = (plan: TwapPlan | null, shown: ShownPlan, slices: number): boolean =>
-  plan !== null && plan.slices === slices && plan.intervalSec === shown.intervalSec && fx(plan.sliceQty) === fx(shown.sliceQty);
-
-const REPEG_OR_OFF: readonly unknown[] = [...REPEG_CHOICES_BP, null];
-const TWAP_NEEDS = 'A TWAP needs a client id, a deal, a duration and a slice count.';
+export const PLAN_CHANGED_LABEL = 'PLAN_CHANGED';
 
 const orEmpty = <T>(read: Promise<{ value: T[]; stale: boolean }>): Promise<{ value: T[]; stale: boolean }> =>
   read.catch(() => ({ value: [], stale: true }));
@@ -394,6 +279,36 @@ const cents = (usd: number): number => Math.round(usd * 100);
 const costRoseTooMuch = (fresh: number, shown: number): boolean =>
   cents(fresh) - cents(shown) > Math.max(100, cents(shown) / 20);
 
+export const routeCostRoseText = (fresh: number, shown: number): string =>
+  `The transfer now costs ${formatMoney(fresh)} USD, more than the ${formatMoney(shown)} USD shown.`;
+
+/** Why the transfer after a Realize did not start when its route is gone.
+ * The form adds its own "Check the new route, then press Next." */
+export const ROUTE_CHANGED_TEXT = 'The route changed.';
+
+/** The picked Clear debt route once the Realize before it is done: refused
+ * when it is gone or now costs too much more than the form showed, nothing
+ * when the debt is already clear. `plan` is the debt plan on the balances
+ * now; `planFor` plans it with no perp, so it never realizes: a Realize that
+ * ended short leaves less cash, and the route moves only what is there. */
+export function routeAfterRealize(plan: EvenPlan | undefined, then: Pick<JobThen, 'route' | 'shownCostUsd'>): PlanNext {
+  if (!plan || plan.balanced) return { kind: 'nothing' };
+  const picked = plan.routes[then.route];
+  if (!picked || !picked.available) return { kind: 'refused', reason: picked?.reason ?? ROUTE_CHANGED_TEXT };
+  if (picked.steps.length === 0) return { kind: 'nothing' };
+  if (then.shownCostUsd === null) return { kind: 'refused', reason: ROUTE_CHANGED_TEXT };
+  if (costRoseTooMuch(picked.costUsd, then.shownCostUsd)) return { kind: 'refused', reason: routeCostRoseText(picked.costUsd, then.shownCostUsd) };
+  return {
+    kind: 'steps',
+    steps: picked.steps,
+    costUsd: picked.costUsd,
+    amount: floorCents(picked.steps.reduce((total, step) => total + step.move, 0)),
+    target: picked.after,
+    routeImpactUsd: picked.priceImpactUsd,
+    idleSaleUsd: picked.idleSale?.usdc ?? 0,
+  };
+}
+
 interface ShownLeg {
   symbol: string;
   qty: number;
@@ -444,6 +359,23 @@ export function marginGrew(fresh: RealizeLeg[], shown: unknown, rules: Record<st
   });
 }
 
+/** The contracts the live TWAPs trade. */
+const twapBusySymbols = (deps: AppDeps): string[] => [...new Set(liveRuns(deps).flatMap((run) => (run.store === 'twap' ? run.symbols : [])))];
+
+/** The perps a plan may use: none on a busy contract, and none hedged by a
+ * perp on one (a Realize reopens against its hedge). */
+export function withoutBusy(perps: RealizePerp[], busy: readonly string[]): RealizePerp[] {
+  if (busy.length === 0) return perps;
+  const sideOf = (perp: RealizePerp): number => Math.sign(Number(perp.positionQty));
+  const baseOf = (perp: RealizePerp): string => parseSymbol(perp.symbol ?? '').base;
+  const busyPerps = perps.filter((perp) => perp.symbol !== undefined && busy.includes(perp.symbol));
+  return perps.filter(
+    (perp) =>
+      !(perp.symbol !== undefined && busy.includes(perp.symbol)) &&
+      !busyPerps.some((other) => baseOf(other) === baseOf(perp) && sideOf(other) !== sideOf(perp)),
+  );
+}
+
 export function rebalanceRoutes(deps: AppDeps) {
   return async function plugin(app: FastifyInstance): Promise<void> {
     app.setErrorHandler((err, req, reply) => sendError(err, req, reply, classifyPlain));
@@ -477,12 +409,6 @@ export function rebalanceRoutes(deps: AppDeps) {
     const envTakerFee = Number(process.env.BOROS_TAKER_FEE_OVERRIDE);
     const takerFeeOverride = Number.isFinite(envTakerFee) ? envTakerFee : undefined;
     let fixing: Promise<Job> | null = null;
-    let queuedFix: QueuedFix | null = null;
-    const takeFix = (): QueuedFix | null => {
-      const queued = queuedFix;
-      queuedFix = null;
-      return queued;
-    };
 
     const borosSlippagePct = async (marketId: number): Promise<number | null> => {
       const market = (await pricer.loadMarkets(false)).find((m) => m.marketId === marketId);
@@ -524,11 +450,16 @@ export function rebalanceRoutes(deps: AppDeps) {
         onHalt,
         onDone: deps.rebalance?.onDone,
         pollOnly,
-        takeFix,
         ...(address ? { boros: { deps: borosCloseDeps, address, slippagePct: borosSlippagePct, collateralUsd: borosCollateralUsd, closeCostUsd: borosCloseCostUsd } } : {}),
         ...(deps.engine ? { twap: twapDeps(store) } : {}),
+        moneyGate: () => twapMarginHold(deps),
+        planNext,
       };
     };
+
+    // The transfer a Realize hands on to, planned again on fresh reads. A
+    // failed read throws, and the runner tries again.
+    const planNext = async (job: Job): Promise<PlanNext> => (job.then ? routeAfterRealize((await loadView(true, null)).plans.repay, job.then) : { kind: 'nothing' });
 
     const start = (store: JobFile, pollOnly = false): void => {
       if (inflight) return;
@@ -540,83 +471,13 @@ export function rebalanceRoutes(deps: AppDeps) {
         .catch((err: unknown) => console.error(`rebalance stopped: ${describeError(err)}`))
         .finally(() => {
           inflight = null;
-          const left = takeFix();
-          if (left) fixStopped(store, left);
         });
     };
 
-    const fixStopped = (store: JobFile, queued: QueuedFix): void => {
-      const job = store.read();
-      if (job?.status !== 'halted') return queued.fail(new CoreError(NOTHING_TO_FIX, 'validation'));
-      applyFix(runnerDeps(store), job, queued.action).then((fixed) => {
-        queued.done(fixed);
-        if (fixed.status === 'running') start(store);
-      }, queued.fail);
-    };
+    const twapPlanFor = (legs: OrderLeg[], totalQty: string, input: TwapInput, fresh: boolean, markUsd: number | null) =>
+      twapPlanForDeps(deps, legs, totalQty, input, fresh, markUsd);
 
-    const twapPlanFor = async (legs: OrderLeg[], totalQty: string, input: TwapInput, fresh: boolean, markUsd: number | null) => {
-      const [rules, books] = await Promise.all([readRules(fresh), perpBooks(legs.map((leg) => leg.symbol))]);
-      const twapRules = legs.map((leg) => {
-        const row = rules.value.find((rule) => rule.symbol === leg.symbol);
-        if (!row) throw new CoreError(`No venue rule for ${leg.symbol}, so the TWAP is not planned.`);
-        return twapRuleOf(row as TwapRuleRow, leg.symbol);
-      });
-      const lead = legs[0];
-      const refPrice = touchOf(books[lead.symbol])?.mid ?? markUsd ?? Number(await deps.engine!.venue.refPrice(lead.symbol).catch(() => null));
-      if (!(refPrice > 0)) throw new CoreError(`No price for ${lead.symbol}, so the TWAP is not planned. Try again.`);
-      const legBooks = legs.map((leg) => legBookOf(leg, books[leg.symbol]));
-      const depths = legBooks.map(depthOf).filter((depth): depth is number => depth !== null);
-      const bookQty = depths.length ? qtyText(Math.min(...depths)) : null;
-      const result = planOr400(totalQty, input, twapRules, refPrice, bookQty);
-      const priceImpact = result.plan ? priceImpactOf(legBooks, Number(totalQty), result.plan) : null;
-      return { result, price: refPrice, rules: twapRules, bookQty, priceImpact, twapDefault: legsTwapDefaultOf(legBooks, Number(totalQty)) };
-    };
-
-    const makerSymbolOf = (req: DealRequest): OrderLeg => (req.makerLeg === 'b' && req.b ? req.b : req.a);
-
-    const createChild = async (req: DealRequest): Promise<void> => {
-      let price = req.price;
-      if (price === undefined) {
-        const maker = makerSymbolOf(req);
-        const rules = await readRules();
-        const tick = (rules.value.find((rule) => rule.symbol === maker.symbol) as { tickSize?: string } | undefined)?.tickSize;
-        if (!tick) throw new CoreError(`No venue rule for ${maker.symbol}, so the slice was not sent.`);
-        price = (await deps.engine!.venue.best(maker.symbol, maker.side, tick)) ?? undefined;
-        if (price === undefined) throw new CoreError(`No best price for ${maker.symbol}, so the slice was not sent.`, 'network');
-      }
-      const outcome = await createDeal(deps, { ...req, price });
-      if ('refusal' in outcome) throw new CoreError(outcome.refusal.message, outcome.refusal.category);
-    };
-
-    const cachedTrades = cachedTradesOf(deps);
-
-    const twapDeps = (store: JobFile): TwapRunDeps => ({
-      store: deps.engine!.store,
-      engineWake: () => deps.engine!.wake?.(),
-      createChild,
-      now,
-      jobs: store,
-      readFees: (dealIds) => readChildFees(deps.engine!.store, cachedTrades, dealIds),
-    });
-
-    const twapViewFor = async (store: JobFile, job: Job) => {
-      const children = await loadTwapChildren(
-        {
-          store: deps.engine!.store,
-          readFees: (dealIds) =>
-            feeReadWithin(deps, { kind: 'read', work: () => readChildFees(deps.engine!.store, cachedTrades, dealIds), fallback: {} as Record<string, number> }),
-        },
-        job,
-      );
-      const withBest = await Promise.all(
-        children.map(async (child) =>
-          child.pair.mode === 'OPENING'
-            ? { ...child, bestPrice: await deps.engine!.venue.best(child.pair.a.contract, child.pair.a.side, child.pair.a.tick).catch(() => null) }
-            : child,
-        ),
-      );
-      return twapViewOf(job, withBest, await feeRowsWithin(deps));
-    };
+    const twapDeps = (store: JobFile): TwapRunDeps => ({ ...sliceEngineOf(deps), jobs: store });
 
     const bootJob = jobs?.read() ?? null;
     const bootStep = bootJob?.status === 'running' ? bootJob.steps[bootJob.stepIndex] : undefined;
@@ -646,15 +507,23 @@ export function rebalanceRoutes(deps: AppDeps) {
         .catch((err: unknown) => console.error(`rebalance boot: ${describeError(err)}`))
         .finally(() => {
           inflight = null;
-          const left = takeFix();
-          if (left) fixStopped(jobs, left);
         });
     } else if (jobs && bootStep && resumesAtBoot) {
       bootStep.startedAt = now();
       jobs.write(bootJob);
       start(jobs, true);
-    } else if (bootJob && bootJob.kind !== 'twap' && jobs?.haltIfRunning()) {
+    } else if (bootJob && jobs?.haltIfRunning()) {
       onHalt(bootJob);
+    } else if (jobs && deps.engine && bootJob?.status === 'halted' && deps.engine.store.getPair(`${bootJob.id}-g${bootJob.tagCount}`)) {
+      // A fix the app died in: book the gap parts it sent before a Resume,
+      // a fix or an Abandon reads the gap.
+      const settle = creditGapChild(runnerDeps(jobs), bootJob).then(() => bootJob);
+      fixing = settle;
+      settle
+        .catch((err: unknown) => console.error(`rebalance boot: ${describeError(err)}`))
+        .finally(() => {
+          if (fixing === settle) fixing = null;
+        });
     }
 
     // All-time interest, kept on disk and topped up with the rows since the
@@ -675,8 +544,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           return { value: {}, stale: true };
         });
 
-    const perpBooks = async (symbols: string[]): Promise<Record<string, NormalizedBook | null>> =>
-      Object.fromEntries(await Promise.all(symbols.map(async (symbol) => [symbol, await deepBookOf(deps, symbol)] as const)));
+    const perpBooks = (symbols: string[]): Promise<Record<string, NormalizedBook | null>> => perpBooksOf(deps, symbols);
 
     const crossEx = () => deps.getClients().crossEx;
     const readAccount = (fresh: boolean) =>
@@ -684,8 +552,7 @@ export function rebalanceRoutes(deps: AppDeps) {
     const readPositions = (fresh: boolean) =>
       deps.cache.get('positions', TTL.live, async () => (await crossEx().listCrossexPositions()).body, { fresh });
     const readRates = () => orEmpty(deps.cache.get('interest:rate', TTL.static, async () => (await crossEx().getCrossexInterestRate()).body));
-    const readRules = (fresh = false) =>
-      deps.cache.get('rules:all', TTL.static, async () => (await crossEx().listCrossexRuleSymbols()).body, { fresh });
+    const readRules = (fresh = false) => readRulesOf(deps, fresh);
     const readFees = () => deps.cache.get('fees', TTL.static, async () => (await crossEx().getCrossexFee()).body);
     const perpRulesOf = (rows: Awaited<ReturnType<typeof readRules>>['value']): Record<string, PerpRule> =>
       Object.fromEntries(
@@ -698,7 +565,7 @@ export function rebalanceRoutes(deps: AppDeps) {
     let twapMemoUser: string | null = null;
     const twapJobs = twapJobsOf(
       (run) => setImmediate(run),
-      () => moneyLockNow(deps) !== null,
+      () => moneyLock(deps) !== null,
     );
     app.addHook('onClose', async () => twapJobs.clear());
     const twapSearchNow = (userId: string | null, panel: boolean): TwapSearch => {
@@ -707,7 +574,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         twapJobs.clear();
       }
       twapMemoUser = userId;
-      return { memo: twapMemo, frozen: moneyLockNow(deps) !== null, user: userId ?? '', panel, jobs: twapJobs };
+      return { memo: twapMemo, frozen: moneyLock(deps) !== null, user: userId ?? '', panel, jobs: twapJobs };
     };
 
     const loadView = async (fresh: boolean, custom: Goal | null, realizeUsd: number | null = null, realizePool?: Pool, twap?: TwapInput | null, close: CloseTime = {}) => {
@@ -734,7 +601,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       ]);
       const buckets = bucketsFrom(account.value, rates.value, paid.value);
       const perps: RealizePerp[] = positions.value ?? [];
-      const books = await perpBooks(perps.filter(isInProfit).flatMap((perp) => (perp.symbol ? [perp.symbol] : [])));
+      // A perp a live TWAP trades, or one hedged by such a perp, is left out of
+      // every plan: a start on it would be refused.
+      const busySymbols = twapBusySymbols(deps);
+      const planPerps = withoutBusy(perps, busySymbols);
+      const books = await perpBooks(planPerps.filter(isInProfit).flatMap((perp) => (perp.symbol ? [perp.symbol] : [])));
       const perpRules = perpRulesOf(rules.value);
       const gateFees = fees.value.find((f) => f.exchangeType === 'GATE');
       const special = gateFees?.specialFeeList?.find((s) => s.symbol === SPOT_SYMBOL);
@@ -749,7 +620,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         asks: depth.asks,
         bids: depth.bids,
         notional: notionalByWallet(computeExposure(positions.value ?? []).flatMap((group) => group.legs)),
-        perps,
+        perps: planPerps,
         books,
         feeRows: fees.value,
         perpRules,
@@ -765,10 +636,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       const closeInputs = { ...inputs, realizeExec: close.exec, realizeTakerAfterSec: close.takerAfterSec };
       const search = twapSearchNow(userId, close.exec !== undefined);
       const realize = realizeTabOf(buckets, account.value, twap?.slices === undefined ? closeInputs : { ...closeInputs, twapSlices: twap.slices, twapSliceSec: twapSliceSecOf(twap) }, realizeUsd, realizePool, search);
-      const fullPlan = fullPlanOf(buckets, account.value, inputs, search);
+      // The plan prices the realize form's own best run, so the form opens on what the plan shows.
+      const fullPlan = fullPlanOf(buckets, account.value, inputs, search, realize?.clearDebtSlices);
       const imUsed = imUsedOf(account.value);
       const stale = [account, positions, rates, paid, coins, rules, fees, tickers].some((r) => r.stale);
-      return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };
+      return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books, busySymbols };
     };
 
     const borosLegsOf = async (request: DeleverRequest, fresh: boolean): Promise<(DeleverInput['boros'][number] & { name: string })[]> => {
@@ -852,20 +724,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       return spec.dest === 'SPOT' ? { coin: inTransit.coin, qty: receivedOf(row, spec), at: 'SPOT' } : null;
     };
 
-    const lockText = (lock: MoneyLock | null): string | null => {
-      if (lock === null) return null;
-      if (lock.kind === 'moving') return LOCK_TEXT.rebalanceWaits;
-      if (lock.kind === 'deal') return 'A deal is still running. Wait for it to finish.';
-      return `rebalance ${lock.id} is ${lock.kind === 'halted' ? 'halted' : 'running'}`;
-    };
+    // A start checks here first, and again on the built job's contracts right
+    // before it writes, with no await between that check and the write.
+    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols });
 
-    const findLock = (): string | null => {
-      const job = deps.rebalance?.jobs.read() ?? null;
-      return twapLockText(job, childLiveOf(deps, job)) ?? lockText(moneyLockNow(deps));
-    };
-
-    const resumeLock = (job: Job): string | null =>
-      lockText(moneyLockFor({ rebalance: null, transfer: deps.transfer?.jobs.read() ?? null, dealId: workingDeal(deps, job.id) }));
+    const resumeLock = (): string | null => resumeLockOf(deps);
 
     const currentUserId = async (): Promise<string | null> => {
       const { value } = await deps.cache.get(
@@ -893,7 +756,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const realizePool = poolQueryOf(query.realizePool);
       const twapInput = realizeTwapQueryOf(query.twapDurationSec, query.twapSlices);
       const close = realizeCloseQueryOf(query.realizeExec, query.realizeTakerAfterSec);
-      const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
+      const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books, busySymbols } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
       const twapOf = (plan: RealizePlan | null) => (twapInput ? realizeTwapOf(plan, perps, books, twapInput, false).catch(() => null) : null);
       const realizeTwap = twapInput && realize ? { clearDebt: await twapOf(realize.clearDebt), all: await twapOf(realize.all), custom: await twapOf(realize.custom) } : null;
       const impactOf = (key: 'clearDebt' | 'all' | 'custom', exec: RealizeExec, view: NonNullable<typeof realize>): Promise<RealizeTwap | null> => {
@@ -909,9 +772,9 @@ export function rebalanceRoutes(deps: AppDeps) {
             )
           : null;
       const job = jobs?.read() ?? null;
-      const twapView = job && jobs && (job.kind === 'twap' || isSlicedTwap(job)) ? await twapViewFor(jobs, job) : {};
+      const slicedView = job && isSlicedTwap(job) ? await runViewFor(deps, job) : {};
       return reply.ok(
-        { buckets, plans, realize, realizeTwap, realizeImpact, fullPlan, imUsed, job: job ? { ...job, inTransit: await loadInTransit(job), ...twapView } : null },
+        { buckets, plans, realize, realizeTwap, realizeImpact, fullPlan, imUsed, busySymbols, job: job ? { ...job, inTransit: await loadInTransit(job), ...slicedView } : null },
         { stale },
       );
     });
@@ -985,6 +848,8 @@ export function rebalanceRoutes(deps: AppDeps) {
     app.post('/rebalance/delever/plan', async (req, reply) => {
       const request = deleverRequestOf(req.body);
       if (!request) throw new CoreError(DELEVER_NEEDS);
+      const busy = symbolClash(deps, request.perps.map((leg) => leg.symbol));
+      if (busy?.run.store === 'twap') return conflict(reply, clashText(busy));
       const twapInput = twapInputOf((req.body as { twap?: unknown } | undefined)?.twap);
       const { input, names, plan: whole, perps } = await loadDelever(request, false);
       const twapped = await deleverTwapOf(whole, perps, twapInput, false);
@@ -1018,25 +883,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       sliceQty?: unknown;
       maker?: unknown;
       twap?: unknown;
+      thenCostUsd?: unknown;
     }
 
     const refuse400 = (reply: FastifyReply, message: string): FastifyReply =>
       refuse(reply, { code: 400, category: 'validation', message, retryable: false });
-
-    const takerAfterOf = (deal: Partial<DealBody>, plan: TwapPlan): number | null => {
-      if (deal.timeoutSec === null) return null;
-      if (deal.timeoutSec === undefined) return plan.takerAfterSec;
-      const sec = Number(deal.timeoutSec);
-      const cap = takerAfterCapSec(plan.intervalSec);
-      if (!Number.isFinite(sec) || sec < TIMEOUT_MIN_S || sec > cap) throw new CoreError(takerAfterCapText(cap));
-      return sec;
-    };
-
-    const repegOf = (deal: Partial<DealBody>): 2 | 5 | 10 | null => {
-      if (deal.repegBehindBp === undefined) return REPEG_DEFAULT_BP;
-      if (!REPEG_OR_OFF.includes(deal.repegBehindBp)) throw new CoreError('repegBehindBp must be 2, 5, 10 or null');
-      return deal.repegBehindBp;
-    };
 
     const makerOf = (asked: unknown): MakerOpts => {
       const maker = (asked ?? {}) as { takerAfterSec?: unknown; repegBehindBp?: unknown };
@@ -1045,82 +896,22 @@ export function rebalanceRoutes(deps: AppDeps) {
       return { takerAfterSec: sec, repegBehindBp: repegOf({ repegBehindBp: maker.repegBehindBp as DealBody['repegBehindBp'] }) };
     };
 
-    const sameTwap = (store: JobFile, clientId: string): Job | null => {
-      const job = store.read();
-      return job?.kind === 'twap' && job.twap?.clientId === clientId ? job : null;
-    };
-
-    const startTwap = async (body: StartBody, reply: FastifyReply): Promise<FastifyReply> => {
-      const { clientId, durationSec, slices } = body;
-      const deal = (body.deal ?? null) as Partial<DealBody> | null;
-      if (typeof clientId !== 'string' || clientId === '' || typeof durationSec !== 'number' || typeof slices !== 'number') {
-        throw new CoreError(TWAP_NEEDS);
-      }
-      if (!deal?.a?.symbol || typeof deal.qty !== 'string' || (deal.execution !== 'maker' && deal.execution !== 'taker')) {
-        throw new CoreError(TWAP_NEEDS);
-      }
-      if (!isDecimalQty(deal.qty)) throw new CoreError('qty must be a positive decimal string');
-      const shown = shownPlanOf(body);
-      if (deal.makerLeg !== undefined && !['auto', 'a', 'b'].includes(deal.makerLeg)) throw new CoreError(`unknown maker leg ${String(deal.makerLeg)}`);
-      const store = requireJobs();
-      const seen = sameTwap(store, clientId);
-      if (seen) return reply.code(202).ok({ id: seen.id });
-      const locked = findLock();
-      if (locked) return conflict(reply, locked);
-      const a = { symbol: deal.a.symbol, side: deal.a.side };
-      const b = deal.b ? { symbol: deal.b.symbol, side: deal.b.side } : null;
-      const legs = b ? [a, b] : [a];
-      const planFor = (input: TwapInput) => catchRateLimit(twapPlanFor(legs, deal.qty as string, input, true, null));
-      let planned = await planFor(shown ? { intervalSec: shown.intervalSec, slices } : { durationSec, slices });
-      if (planned && shown && !isShownPlan(planned.result.plan, shown, slices)) {
-        planned = await planFor({ intervalSec: shown.intervalSec, sliceQty: shown.sliceQty });
-      }
-      if (!planned) return conflict(reply, STALE_TEXT);
-      const total = fx(deal.qty);
-      const offLot = planned.rules.findIndex((rule) => fxOrZero(rule.lot) > FX_ZERO && total % fxOrZero(rule.lot) !== FX_ZERO);
-      if (offLot >= 0) throw new CoreError(`Size ${deal.qty} is not a multiple of ${legs[offLot].symbol}'s lot ${planned.rules[offLot].lot}`);
-      if (shown && !isShownPlan(planned.result.plan, shown, slices)) return conflict(reply, TWAP_PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
-      if (!planned.result.ok) return refuse400(reply, planned.result.refusal.text);
-      const plan = planned.result.plan;
-      const takerAfterSec = takerAfterOf(deal, plan);
-      const repegBehindBp = repegOf(deal);
-      const makerLeg = !b ? 'a' : deal.makerLeg === 'a' || deal.makerLeg === 'b' ? deal.makerLeg : await autoMakerLeg(deps, a, b, deal.qty);
-      const userId = await currentUserId();
-      const again = sameTwap(store, clientId);
-      if (again) return reply.code(202).ok({ id: again.id });
-      const lockedNow = findLock();
-      if (lockedNow) return conflict(reply, lockedNow);
-      const { id: _id, qty, price: _price, pricePolicy: _policy, timeoutSec: _timeout, deadlineCapSec: _cap, repegBehindBp: _repeg, makerLeg: _leg, ...template } =
-        deal as DealBody;
-      const job = newTwapJob(
-        {
-          userId,
-          deal: { ...template, totalQty: qty, coin: parseSymbol(a.symbol).base, rules: planned.rules },
-          plan,
-          makerLeg,
-          repegBehindBp,
-          takerAfterSec,
-          clientId,
-        },
-        now(),
-      );
-      store.write(job);
-      start(store);
-      return reply.code(202).ok({ id: job.id });
-    };
-
     const startRealize = async (body: StartBody, exec: RealizeExec, reply: FastifyReply): Promise<FastifyReply> => {
       const target = body.realizeTarget;
       if (!isRealizeTarget(target)) throw new CoreError(REALIZE_TARGET_NEEDED);
       if (target === 'custom' && body.realizeUsd === undefined) throw new CoreError(CUSTOM_NEEDS_USD);
       const realizeUsd = target !== 'custom' ? null : isPositive(body.realizeUsd) ? body.realizeUsd : undefined;
       if (realizeUsd === undefined) return conflict(reply, RELOAD_TEXT);
+      // Clear debt hands on to a transfer: its route, and the cost the form
+      // showed for it, which the run checks the fresh route against.
+      if (body.route !== undefined && body.route !== null && !isRouteName(body.route)) throw new CoreError(`unknown route ${String(body.route)}`);
+      if (isRouteName(body.route) && !isShownCost(body.thenCostUsd)) return conflict(reply, RELOAD_TEXT, PLAN_CHANGED_LABEL);
       const realizePool = poolQueryOf(body.realizePool);
       const askedTwap = body.twap as { takerAfterSec?: number | null; repegBehindBp?: 2 | 5 | 10 | null } | null | undefined;
       const twapInput = twapInputOf(askedTwap);
       const maker = exec === 'maker' && twapInput === null ? makerOf(body.maker) : null;
       const store = requireJobs();
-      const locked = findLock();
+      const locked = findLock('realize');
       if (locked) return conflict(reply, locked);
       const view = await catchRateLimit(loadView(true, null, realizeUsd, realizePool, twapInput, { exec, takerAfterSec: twapInput ? askedTwap?.takerAfterSec : maker?.takerAfterSec }));
       if (!view) return conflict(reply, STALE_TEXT);
@@ -1138,14 +929,17 @@ export function rebalanceRoutes(deps: AppDeps) {
       const repegBehindBp = repegOf({ repegBehindBp: askedTwap?.repegBehindBp });
       const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, plan, exec);
       if (costRoseTooMuch(estimate.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
-      const lockedNow = findLock();
-      if (lockedNow) return conflict(reply, lockedNow);
       const live = livePerpsOf(view.perps);
       const notionalUsd = plan.legs.reduce((total, leg) => total + leg.qty * (live.find((perp) => perp.symbol === leg.symbol)?.markPrice ?? 0), 0);
       const livePerps = jobPerpsOf(view.perps);
+      // Realize first (Clear debt): once done, the job moves the cash by the
+      // route picked, if that route still costs about what the form showed.
+      const then: JobThen | null = isRouteName(body.route)
+        ? { goal: 'repay', route: body.route, shownCostUsd: body.thenCostUsd as number, state: 'pending' }
+        : null;
       const job = newJob(
         {
-          route: 'mix',
+          route: isRouteName(body.route) ? body.route : 'mix',
           steps: [],
           amount: nearestCents(plan.legs.reduce((total, leg) => total + leg.realizedUsd, 0)),
           costUsd: estimate.totalUsd,
@@ -1172,9 +966,12 @@ export function rebalanceRoutes(deps: AppDeps) {
               }
             : null,
           maker,
+          then,
         },
         now(),
       );
+      const lockedNow = findLock('realize', rebalanceSymbolsOf(job));
+      if (lockedNow) return conflict(reply, lockedNow);
       store.write(job);
       start(store);
       return reply.code(202).ok({ id: job.id });
@@ -1185,7 +982,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (!asked) throw new CoreError(DELEVER_NEEDS);
       const request: DeleverRequest = { ...asked, exec };
       const store = requireJobs();
-      const locked = findLock();
+      const locked = findLock('delever', asked.perps.map((leg) => leg.symbol));
       if (locked) return conflict(reply, locked);
       const loaded = await catchRateLimit(loadDelever(request, true));
       if (!loaded) return conflict(reply, STALE_TEXT);
@@ -1203,8 +1000,6 @@ export function rebalanceRoutes(deps: AppDeps) {
       const cost = plan.estimates[exec];
       if (costRoseTooMuch(cost.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const [rates, paid] = await Promise.all([readRates(), interestPaid(userId)]);
-      const lockedNow = findLock();
-      if (lockedNow) return conflict(reply, lockedNow);
       const sliceUsd = plan.defaultSliceUsd;
       if (!twap?.plan && plan.sliceOptions[0]?.pastBook) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const lead = plan.legs[plan.makerLeg];
@@ -1236,6 +1031,8 @@ export function rebalanceRoutes(deps: AppDeps) {
         now(),
       );
       job.imUsedEnd = plan.imUsed.map((row) => ({ account: row.account, pct: row.after }));
+      const lockedNow = findLock('delever', rebalanceSymbolsOf(job));
+      if (lockedNow) return conflict(reply, lockedNow);
       store.write(job);
       start(store);
       return reply.code(202).ok({ id: job.id });
@@ -1248,7 +1045,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       const kind: JobKind = body.kind === undefined ? 'move' : isJobKind(body.kind) ? body.kind : (() => {
         throw new CoreError(`unknown kind ${String(body.kind)}`);
       })();
-      if (kind === 'twap') return startTwap(body, reply);
+      // Open tabs from before /api/twap still start a TWAP here, for one release.
+      if (kind === 'twap') return startTwapFor(deps)(body, reply);
       if (kind !== 'move') {
         const exec: RealizeExec = body.exec === undefined ? 'maker' : isExec(body.exec) ? body.exec : (() => {
           throw new CoreError(`unknown order mode ${String(body.exec)}`);
@@ -1267,7 +1065,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const custom = goal === 'custom' ? customGoalOf(body) : null;
       if (goal === 'custom' && custom === null) throw new CoreError(CUSTOM_NEEDS);
       const store = requireJobs();
-      const locked = findLock();
+      const locked = findLock('move');
       if (locked) return conflict(reply, locked);
       const view = await catchRateLimit(loadView(true, custom));
       if (!view) return conflict(reply, STALE_TEXT);
@@ -1281,8 +1079,6 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (picked.steps.length === 0) return conflict(reply, nothingText(plan));
       if (!isShownRealize([], shownLegs, perpRules)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       if (costRoseTooMuch(picked.costUsd, costUsd)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
-      const lockedNow = findLock();
-      if (lockedNow) return conflict(reply, lockedNow);
       const moved = picked.steps.reduce((total, step) => total + step.move, 0);
       const livePerps = jobPerpsOf(perps);
       const job = newJob(
@@ -1301,6 +1097,8 @@ export function rebalanceRoutes(deps: AppDeps) {
         },
         now(),
       );
+      const lockedNow = findLock('move');
+      if (lockedNow) return conflict(reply, lockedNow);
       store.write(job);
       start(store);
       return reply.code(202).ok({ id: job.id });
@@ -1316,11 +1114,6 @@ export function rebalanceRoutes(deps: AppDeps) {
       const store = requireJobs();
       const job = jobOr404(store, (req.params as { id: string }).id);
       if (job.status !== 'running') return conflict(reply, `rebalance ${job.id} is ${job.status}`);
-      if (job.kind === 'twap') {
-        if (!job.pauseRequested) store.write(requestPause(job));
-        await stopLiveChild(twapDeps(store), job);
-        return reply.ok(job);
-      }
       if (job.slice === null) return conflict(reply, NOT_SLICED);
       if (!job.pauseRequested) store.write(requestPause(job));
       return reply.ok(job);
@@ -1333,9 +1126,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (fixing) return reply.ok(await fixing);
       const job = jobOr404(store, (req.params as { id: string }).id);
       const follow = action === 'market' || action === 'limit';
-      const missed = job.status === 'running' && job.followMisses >= FOLLOW_MISSES_RED;
-      const fixable =
-        job.status === 'halted' || (follow && missed) || (action === 'boros-retry' && job.status === 'abandoned' && job.delever !== null);
+      const fixable = job.status === 'halted' || (action === 'boros-retry' && job.status === 'abandoned' && job.delever !== null);
       if (!fixable) return conflict(reply, `rebalance ${job.id} is ${job.status}`);
       const hedgeRefused = job.status === 'halted' && (job.haltKind === 'hedge-margin' || job.notHedgedQty > 0);
       const open = action === 'unwind'
@@ -1347,18 +1138,13 @@ export function rebalanceRoutes(deps: AppDeps) {
           : job.borosLeftYu > 0;
       if (!open) return conflict(reply, NOTHING_TO_FIX);
       if (action === 'boros-retry' && job.status === 'halted' && job.steps[job.stepIndex]?.addBack) return conflict(reply, ADD_BACK_FIRST);
-      const working = resumeLock(job);
+      const working = resumeLock();
       if (working) return conflict(reply, working);
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
       if (fixing) return reply.ok(await fixing);
-      const run =
-        job.status === 'running' && inflight
-          ? new Promise<Job>((done, fail) => {
-              queuedFix = { action, done, fail };
-            })
-          : applyFix(runnerDeps(store), job, action);
+      const run = applyFix(runnerDeps(store), job, action);
       fixing = run;
       try {
         const fixed = await run;
@@ -1373,12 +1159,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       const store = requireJobs();
       const job = haltedOr409(store, (req.params as { id: string }).id, reply);
       if (!job) return reply;
-      if (job.sizeRefusal?.wholeRest && job.haltReason) return conflict(reply, job.haltReason);
       if (fixing) return conflict(reply, FIX_RUNNING);
       if (job.steps[job.stepIndex]?.addBack) return conflict(reply, ADD_BACK_FIRST);
       // The same rule as the start: the remaining steps move cash a working
       // deal may be counting on.
-      const working = resumeLock(job);
+      const working = resumeLock();
       if (working) return conflict(reply, working);
       // The steps hold venue ids and amounts of the account they ran on. On
       // another account they would poll ids it does not know, or send from it.
@@ -1389,22 +1174,10 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (current?.id !== job.id || current.status !== 'halted') {
         return conflict(reply, 'This rebalance is no longer halted');
       }
-      const lockedNow = resumeLock(current);
+      const lockedNow = resumeLock();
       if (lockedNow) return conflict(reply, lockedNow);
-      if (current.kind === 'twap' && current.notHedgedQty > 0 && !deps.engine!.store.listPairs().some((pair) => isChildOf(current.id, pair.id) && pair.mode === 'HALTED')) {
-        return conflict(reply, TWAP_GAP_FIRST);
-      }
       current.status = 'running';
       current.haltReason = null;
-      if (current.kind === 'twap') {
-        current.paused = false;
-        current.pauseRequested = false;
-        current.haltKind = null;
-        current.sizeRefusal = null;
-        store.write(current);
-        start(store);
-        return reply.ok(current);
-      }
       current.steps[current.stepIndex].startedAt = now();
       current.retryConverts = 0;
       current.fallbackConverts = 0;
@@ -1418,20 +1191,10 @@ export function rebalanceRoutes(deps: AppDeps) {
     app.post('/rebalance/:id/abandon', async (req, reply) => {
       const store = requireJobs();
       const id = (req.params as { id: string }).id;
-      const live = jobOr404(store, id);
-      if (live.kind === 'twap' && (live.status === 'running' || live.status === 'halted')) {
-        if (fixing) return conflict(reply, FIX_RUNNING);
-        await stopLiveChild(twapDeps(store), live);
-        const ended = jobOr404(store, id);
-        ended.status = 'abandoned';
-        if (ended.twap) ended.twap.nextAt = null;
-        store.write(ended);
-        return reply.ok(ended);
-      }
       const job = haltedOr409(store, id, reply);
       if (!job) return reply;
       if (fixing) return conflict(reply, FIX_RUNNING);
-      const settle = endHaltedChildren(runnerDeps(store), job).then(() => (job.kind === 'realize' ? creditGapChild(runnerDeps(store), job) : undefined)).then(() => settleAddBack(runnerDeps(store), job)).then((unread) => {
+      const settle = endHaltedChildren(runnerDeps(store), job).then(() => creditGapChild(runnerDeps(store), job)).then(() => settleAddBack(runnerDeps(store), job)).then((unread) => {
         job.status = 'abandoned';
         job.haltReason = addBackAbandonText(job, unread) ?? job.haltReason;
         const gaps = addBackGapsOf(job, unread);

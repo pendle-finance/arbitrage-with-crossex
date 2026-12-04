@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useRebalance, useStartTransfer, useTransfer } from '../api/queries';
+import { useStartTransfer, useTransfer, useTwaps } from '../api/queries';
 import type { TransferJob, TransferLock } from '../api/types';
 import { useToast } from '../components/Toast';
 import { t } from '../i18n';
@@ -16,6 +16,7 @@ const LOCK_SHORT: Readonly<Record<TransferLock, string>> = {
   get deal() { return waitsForDeal(); },
   get twapRunning() { return t('accounts.rebalance.waits.twapRunning'); },
   get twapError() { return t('accounts.rebalance.waits.twapError'); },
+  get twapPaused() { return t('accounts.rebalance.waits.twapPaused'); },
 };
 
 function doneText(transfer: TransferJob): string {
@@ -36,8 +37,7 @@ export function TransferSection({ holdMs, pick }: { holdMs?: number; pick?: Tran
   const loadError = useSettledError(query.status, query.error);
   const view = query.data;
   const job = view?.transfer ?? null;
-  const rebalanceJob = useRebalance().data?.job;
-  const twapRunning = rebalanceJob?.kind === 'twap' && rebalanceJob.status === 'running';
+  const twapRunning = (useTwaps().data?.jobs ?? []).some((run) => run.status === 'running');
 
   useEffect(() => {
     if (!pick || pick.nonce === appliedNonce.current) return;

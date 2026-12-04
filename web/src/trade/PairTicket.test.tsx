@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OPPORTUNITIES_STORAGE_KEY } from '../lib/storage';
 import type {
   ActionInput,
@@ -13,12 +13,14 @@ import type {
   TwapPlanPreview,
 } from '../api/types';
 import type { TwapInput } from './TwapArea';
-import { baseHandlers, BTC_BINANCE, ETH_GATE, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
+import { baseHandlers, BTC_BINANCE, ETH_GATE, makeDealView, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { pickOption } from '../test/picker';
 import { renderWithClient } from '../test/utils';
 import { PairTicket } from './PairTicket';
 import { useTradeFlow, type PairPrefill } from './TradeFlow';
+import { readFillCard } from '../test/fillCards';
+import { resultColumns, resultRow } from '../test/resultGrid';
 
 const ETH_OKX: SymbolRule = { ...ETH_GATE, symbol: 'OKX_FUTURE_ETH_USDT', exchange: 'OKX' };
 
@@ -154,7 +156,17 @@ async function waitForFirstPreview() {
   await screen.findByText('Margin required', undefined, { timeout: 4000 });
 }
 
-const foldRow = () => screen.getByRole('button', { name: /Maker settings/ });
+const foldRow = () => screen.getByRole('button', { name: /Order settings/ });
+const summary = () => screen.getByRole('region', { name: 'Summary' });
+/** A row of the result table by its label: its cell per leg and its Total cell. */
+const gridRow = (label: string) => resultRow(label, summary());
+/** Opens the result's "Leg details" fold (collapsed by default) once. */
+const openLegDetails = async () => {
+  const fold = within(summary()).getByRole('button', { name: /^Leg details/ });
+  if (fold.getAttribute('aria-expanded') !== 'true') await userEvent.click(fold);
+};
+/** The leg table's body rows, inside the opened "Leg details" fold (the second table in the summary). */
+const legRows = () => within(within(summary()).getAllByRole('table')[1]!).getAllByRole('row').slice(1);
 const openFold = async () => {
   if (foldRow().getAttribute('aria-expanded') !== 'true') await userEvent.click(foldRow());
 };
@@ -204,7 +216,7 @@ describe('PairTicket size unit', () => {
 
     // Base is the DEFAULT — the label says so without anything being clicked.
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '0.4');
-    await userEvent.click(screen.getByRole('radio', { name: /^Market/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Taker \+ taker/ }));
 
     await waitFor(() => expect(calls.at(-1)?.[0]).toMatchObject({ qty: '0.4' }), {
       timeout: 4000,
@@ -222,40 +234,41 @@ describe('PairTicket size unit', () => {
     renderWithClient(<PairTicket />);
     await userEvent.click(await screen.findByRole('button', { name: 'ETH' }));
     await pickVenues('GATE_FUTURE_ETH_USDT', 'OKX_FUTURE_ETH_USDT');
-    const after = () => screen.getByRole('region', { name: 'After' });
-
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '0.4');
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Can it fund?' })).toHaveTextContent('Margin required'), { timeout: 4000 });
-    expect(screen.queryByRole('region', { name: 'After' })).not.toBeInTheDocument();
+    await waitFor(() => expect(within(summary()).getByRole('row', { name: /^Margin required/ })).toBeInTheDocument(), { timeout: 4000 });
+    await openLegDetails();
+    await waitFor(() => expect(legRows()).toHaveLength(2), { timeout: 4000 });
+    expect(within(summary()).queryByText('Size per leg')).not.toBeInTheDocument();
 
     await userEvent.type(screen.getByLabelText('Size per leg (ETH)'), '004');
-    await waitFor(() => expect(within(after()).getByText('Size per leg')).toBeInTheDocument(), { timeout: 4000 });
-    expect(after()).toHaveTextContent(`Rounded to Gate lot ${ETH_GATE.lotSize}`);
-    expect(after()).toHaveTextContent('0.4 ETH');
+    await waitFor(() => expect(within(summary()).getByText('Size per leg')).toBeInTheDocument(), { timeout: 4000 });
+    expect(summary()).toHaveTextContent(`Rounded to Gate lot ${ETH_GATE.lotSize}`);
+    expect(summary()).toHaveTextContent('0.4 ETH');
 
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Size unit' })).getByRole('radio', { name: 'USDT' }));
-    await waitFor(() => expect(after()).not.toHaveTextContent(/Rounded to/), { timeout: 4000 });
-    expect(within(after()).getByText('Size per leg')).toBeInTheDocument();
+    await waitFor(() => expect(summary()).not.toHaveTextContent(/Rounded to/), { timeout: 4000 });
+    expect(within(summary()).getByText('Size per leg')).toBeInTheDocument();
   });
 });
 
 describe('PairTicket execution modes', () => {
-  it('defaults to "Limit + hedge", as Opportunities does', async () => {
+  it('defaults to "Maker + taker"', async () => {
     server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [] }));
     await setupTwoVenuePair();
 
-    expect(screen.getByRole('radio', { name: /Limit \+ hedge/ })).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByRole('radio', { name: /^Market/ })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('radio', { name: /^Maker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: /^Taker \+ taker/ })).toHaveAttribute('aria-checked', 'false');
   });
 
-  it('starts on "2 market orders" when picked on Opportunities; it previews two plain open-market legs', async () => {
+  it('opens on "Maker + taker" even when Opportunities says 2 market orders; "Taker + taker" previews two plain open-market legs', async () => {
     localStorage.setItem(OPPORTUNITIES_STORAGE_KEY, JSON.stringify({ entryMode: 'both-market' }));
     const calls: ActionInput[][] = [];
     server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls }));
     await setupTwoVenuePair();
 
-    expect(screen.getByRole('radio', { name: /^Market/ })).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByRole('radio', { name: /Limit \+ hedge/ })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('radio', { name: /^Maker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(screen.getByRole('radio', { name: /^Taker \+ taker/ }));
+    expect(screen.getByRole('radio', { name: /^Taker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
 
     await waitFor(
       () => expect(calls.at(-1)?.[0]).toMatchObject({ kind: 'open-market', notional: '1000' }),
@@ -283,21 +296,21 @@ describe('PairTicket execution modes', () => {
     expect(actions[1].pairGroupId).toBe(actions[0].pairGroupId);
   });
 
-  it('Cost lists both legs with their fill price and no book graph; the maker chip shows only in maker mode', async () => {
+  it('Leg details lists both legs with their fill price and no book graph; the maker chip shows only in maker mode', async () => {
     const calls: ActionInput[][] = [];
     server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls }));
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /^Market/ }));
-    const legRows = () => within(screen.getByRole('region', { name: 'Cost' })).getAllByRole('row').slice(1);
+    await userEvent.click(screen.getByRole('radio', { name: /^Taker \+ taker/ }));
+    await openLegDetails();
     await waitFor(() => expect(legRows()[0]).toHaveTextContent('2,500.5'));
     expect(legRows()[1]).toHaveTextContent('2,500.5');
     expect(legRows().some((row) => /Maker/.test(row.textContent ?? ''))).toBe(false);
     expect(document.querySelector('[data-price-graph]')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Book' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(legRows()[0]).toHaveTextContent(/LONG\s*Gate\s*Maker/));
     expect(legRows()[1]).not.toHaveTextContent('Maker');
   });
@@ -315,18 +328,51 @@ describe('PairTicket execution modes', () => {
     // Each leg runs at its OWN venue max \u2014 never min of the two.
     await waitFor(() => expect(calls.at(-1)?.[0]).toMatchObject({ leverage: 10 }), { timeout: 4000 });
     expect(calls.at(-1)?.[1]).toMatchObject({ symbol: 'OKX_FUTURE_ETH_USDT', leverage: 50 });
-    // Shown, not editable.
-    const legRows = () => within(screen.getByRole('region', { name: 'Cost' })).getAllByRole('row').slice(1);
-    await waitFor(() => expect(legRows()[0]).toHaveTextContent(/LONG.*10x$/), { timeout: 4000 });
-    expect(legRows()[1]).toHaveTextContent(/SHORT.*50x$/);
-    expect(within(screen.getByRole('region', { name: 'Cost' })).getByRole('columnheader', { name: 'Leverage' })).toBeInTheDocument();
+    // Shown, not editable: one Leverage row, a cell under each venue's column.
+    expect(resultColumns(summary())).toEqual(['Gate LONG', 'OKX SHORT', 'Total']);
+    await waitFor(() => expect(gridRow('Leverage')).toEqual(expect.objectContaining({ legs: ['10x', '50x'], total: '' })), { timeout: 4000 });
     expect(document.body).not.toHaveTextContent(/10x Long \/ 50x Short/);
     expect(screen.queryByPlaceholderText(/venue max/)).not.toBeInTheDocument();
-    // Total initial margin the pair posts: 1000/10 + 1000/50 = $120.
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull(), { timeout: 4000 });
-    const margin = within(screen.getByRole('region', { name: 'After' })).getByText('Available margin').closest('.justify-between')!;
-    expect(margin.textContent).toMatch(/^Available margin\$4,200\.00→\$4,0\d\d\.\d\d$/);
-    expect(margin.querySelector('.text-guava')).toBeNull();
+    // Total initial margin the pair posts: 1000/10 + 1000/50 = $120, against
+    // the $4,200 free (whole dollars over $100); it can fund, so not red.
+    await waitFor(() => expect(gridRow('Margin required').total).toBe('$120'), { timeout: 4000 });
+    expect(gridRow('Margin required').legs).toEqual(['$100', '$20.00']);
+    expect(gridRow('Available').total).toBe('$4,200');
+    expect(gridRow('Margin required').row.querySelector('.text-guava')).toBeNull();
+    expect(screen.queryByText(/Not enough margin/)).not.toBeInTheDocument();
+  });
+
+  it('while a new quote loads, the margin keeps the last figure and the grid dims, but Execute waits for the new quote', async () => {
+    let hold = false;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [] }));
+    // Prepended, so it runs first: while `hold` is set it parks the request, then falls through.
+    server.use(
+      http.post('/api/preview', async () => {
+        if (hold) await gate;
+      }),
+    );
+    await setupTwoVenuePair();
+    await waitFor(() => expect(gridRow('Margin required').total).toMatch(/^\$/), { timeout: 4000 });
+    const exec = screen.getByRole('button', { name: 'Execute pair' });
+    await waitFor(() => expect(exec).toBeEnabled(), { timeout: 4000 });
+    const held = gridRow('Margin required').total;
+    const grid = within(summary()).getAllByRole('table')[0]!;
+    expect(grid).not.toHaveClass('opacity-60');
+
+    hold = true;
+    await userEvent.type(screen.getByLabelText('Size per leg (USDT)'), '0');
+    await waitFor(() => expect(within(summary()).getAllByRole('table')[0]).toHaveClass('opacity-60'), { timeout: 4000 });
+    expect(gridRow('Margin required').total).toBe(held);
+    expect(screen.getByRole('button', { name: 'Execute pair' })).toBeDisabled();
+
+    hold = false;
+    release();
+    await waitFor(() => expect(within(summary()).getAllByRole('table')[0]).not.toHaveClass('opacity-60'), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Execute pair' })).toBeEnabled(), { timeout: 4000 });
   });
 
   it('holding Execute pair in maker mode POSTs a touch-pegged maker deal (while tracking)', async () => {
@@ -343,7 +389,7 @@ describe('PairTicket execution modes', () => {
     );
     await setupTwoVenuePair();
     await waitForFirstPreview();
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(limitPrice()).toHaveValue('2,499.00'), { timeout: 4000 });
 
     await holdExecute('Execute pair', 1, dealCalls);
@@ -366,7 +412,7 @@ describe('PairTicket execution modes', () => {
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
 
     await waitFor(() => expect(limitPrice()).toBeInTheDocument(), { timeout: 4000 });
     const priceInput = limitPrice();
@@ -417,7 +463,7 @@ describe('PairTicket execution modes', () => {
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(foldRow()).toHaveTextContent('OKX maker'), { timeout: 4000 });
 
     await waitFor(
@@ -455,7 +501,7 @@ describe('PairTicket execution modes', () => {
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(foldRow()).toHaveTextContent('OKX maker'), { timeout: 4000 });
     await waitFor(
       () => {
@@ -476,7 +522,7 @@ describe('PairTicket execution modes', () => {
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await openFold();
     await userEvent.click(within(takerGroup()).getByRole('radio', { name: '10m' }));
     expect(within(takerGroup()).getByRole('radio', { name: '10m' })).toHaveAttribute('aria-checked', 'true');
@@ -498,7 +544,7 @@ describe('PairTicket execution modes', () => {
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(limitPrice()).toBeInTheDocument(), { timeout: 4000 });
     const priceInput = limitPrice();
     await waitFor(() => expect(priceInput).toHaveValue('2,499.00'), { timeout: 4000 });
@@ -533,7 +579,7 @@ describe('PairTicket execution modes', () => {
     await setupTwoVenuePair();
     await waitForFirstPreview();
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(limitPrice()).toHaveValue('2,499.00'), { timeout: 4000 });
     await userEvent.clear(limitPrice());
     await userEvent.type(limitPrice(), '2450');
@@ -748,9 +794,9 @@ describe('PairTicket prefill', () => {
     await userEvent.click(screen.getByRole('button', { name: 'fire-0' }));
 
     await waitFor(() =>
-      expect(screen.getByRole('radio', { name: /Limit \+ hedge/ })).toHaveAttribute('aria-checked', 'true'),
+      expect(screen.getByRole('radio', { name: /^Maker \+ taker/ })).toHaveAttribute('aria-checked', 'true'),
     );
-    expect(screen.getByRole('radio', { name: /^Market/ })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('radio', { name: /^Taker \+ taker/ })).toHaveAttribute('aria-checked', 'false');
     expect(screen.queryByRole('button', { name: 'Use the book price again' })).toBeNull();
     await waitFor(() => expect(screen.getByLabelText('Size per leg (USDT)')).toHaveValue('1000'));
   });
@@ -764,11 +810,11 @@ describe('PairTicket prefill', () => {
       />,
     );
 
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await userEvent.click(screen.getByRole('button', { name: 'fire-0' }));
 
     await waitFor(() => expect(screen.getByLabelText('Size per leg (USDT)')).toHaveValue('1000'));
-    expect(screen.getByRole('radio', { name: /Limit \+ hedge/ })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: /^Maker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
   });
 });
 
@@ -930,11 +976,11 @@ describe('PairTicket layout C', () => {
     server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [] }));
     renderWithClient(<PairTicket allowTwap={false} />);
     await fillTwoVenuePair();
-    expect(screen.getByRole('radio', { name: /^Limit \+ hedge/ })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: /^Maker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: 'TWAP' })).toBeNull();
   });
 
-  it('Orders group runs TWAP, then Maker settings with the limit price inside', async () => {
+  it('Orders group runs TWAP, then Order settings with the limit price inside', async () => {
     await ready();
     const before = (a: HTMLElement, b: HTMLElement) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     await waitFor(() => expect(limitPrice()).toBeInTheDocument(), { timeout: 4000 });
@@ -944,9 +990,9 @@ describe('PairTicket layout C', () => {
 
   it('estimate card reads total only with twap on', async () => {
     await ready();
-    expect(screen.queryByText('total')).toBeNull();
+    expect(screen.queryByText('Totals for the whole TWAP.')).toBeNull();
     await twapOn();
-    expect((await screen.findAllByText('total')).length).toBeGreaterThan(0);
+    expect(await within(summary()).findByText('Totals for the whole TWAP.')).toBeInTheDocument();
   });
 
   it('never says it cannot send as one deal on a twap ticket', async () => {
@@ -957,21 +1003,25 @@ describe('PairTicket layout C', () => {
 
   it('order type labels', async () => {
     await ready();
-    expect(screen.getByRole('radio', { name: /^Limit \+ hedge/ })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: /^Market/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /^Maker \+ taker/ })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /^Taker \+ taker/ })).toBeInTheDocument();
     expect(screen.queryByText('2 market orders')).toBeNull();
+    expect(screen.queryByText('Limit + hedge')).toBeNull();
+    expect(screen.queryByText('Market')).toBeNull();
     expect(screen.queryByText(/Perp entry/)).toBeNull();
   });
 
-  it('each order choice shows its fee and time, and the Orders hover explains both', async () => {
+  it('each order choice shows its fee and time, and the How to fill hover explains both', async () => {
     const user = userEvent.setup();
     await ready();
-    const orders = screen.getByRole('radiogroup', { name: 'Orders' });
-    expect(within(orders).getAllByRole('radio').map((r) => r.textContent)).toEqual([
-      'Limit + hedge about $0.90 · 5 min',
-      'Market about $1.20 · 2s',
+    const orders = screen.getByRole('radiogroup', { name: 'How to fill' });
+    // $0.30 apart is under the $0.50 that counts: no Cheaper chip.
+    expect(within(orders).getAllByRole('radio').map(readFillCard)).toEqual([
+      { title: 'Maker + taker', cheaper: false, cost: '$0.90', time: 'about 5 min' },
+      { title: 'Taker + taker', cheaper: false, cost: '$1.20', time: 'about 2s' },
     ]);
-    const trigger = screen.getByRole('button', { name: 'Orders' });
+    expect(within(orders).queryByText('Cheaper')).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'How to fill' });
     await user.hover(trigger);
     const card = await screen.findByRole('tooltip');
     expect(card).toHaveTextContent('One leg rests as a post-only limit order at the maker fee.');
@@ -987,7 +1037,7 @@ describe('PairTicket layout C', () => {
     expect(screen.queryByText('Convert to taker after')).toBeNull();
   });
 
-  it('maker settings fold row', async () => {
+  it('order settings fold row', async () => {
     await ready();
     await userEvent.click(twapSwitch());
     await waitFor(() => expect(foldRow()).toHaveTextContent('Gate maker · taker 4m · re-peg 0.05%'), { timeout: 4000 });
@@ -1085,10 +1135,38 @@ describe('PairTicket layout C', () => {
     await ready({ dealCalls });
     await holdExecute('Execute pair', 1, dealCalls);
     expect(dealCalls[0]).toMatchObject({ repegBehindBp: 5 });
+  });
+
+  it('re-peg Off sends a null repegBehindBp', async () => {
+    const dealCalls: DealRequest[] = [];
+    await ready({ dealCalls });
     await openFold();
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Re-peg if behind' })).getByRole('radio', { name: 'Off' }));
-    await holdExecute('Execute pair', 2, dealCalls);
-    expect(dealCalls[1].repegBehindBp).toBeNull();
+    await holdExecute('Execute pair', 1, dealCalls);
+    expect(dealCalls[0].repegBehindBp).toBeNull();
+  });
+
+  it('a sent pair shows its run in place of the form, then Done brings the form back', async () => {
+    const dealCalls: DealRequest[] = [];
+    let mode: 'OPENING' | 'DONE' = 'OPENING';
+    const onRunning = vi.fn();
+    const onRunEnded = vi.fn();
+    server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [] }), dealCapture(dealCalls));
+    server.use(http.get('/api/deals/:id', ({ params }) => HttpResponse.json(env(makeDealView({ pair: { id: String(params.id), mode } })))));
+    renderWithClient(<PairTicket onRunning={onRunning} onRunEnded={onRunEnded} />);
+    await fillTwoVenuePair();
+    await waitForFirstPreview();
+    await holdExecute('Execute pair', 1, dealCalls);
+    expect(await screen.findByText('ETH pair open · maker + taker', undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Execute pair' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(onRunning).toHaveBeenLastCalledWith(true);
+    expect(onRunEnded).not.toHaveBeenCalled();
+    mode = 'DONE';
+    await userEvent.click(await screen.findByRole('button', { name: 'Done' }, { timeout: 4000 }));
+    expect(onRunEnded).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('button', { name: 'Execute pair' })).toBeInTheDocument();
+    expect(onRunning).toHaveBeenLastCalledWith(false);
   });
 
   it('typed price turns re-peg off', async () => {
@@ -1112,9 +1190,9 @@ describe('PairTicket layout C', () => {
     expect(screen.getByRole('button', { name: 'Start TWAP' })).toBeInTheDocument();
   });
 
-  it("the Cost card's leg rows mark the maker leg", async () => {
+  it("the Leg details rows mark the maker leg", async () => {
     await ready();
-    const legRows = () => within(screen.getByRole('region', { name: 'Cost' })).getAllByRole('row').slice(1);
+    await openLegDetails();
     await waitFor(() => expect(legRows()[0]).toHaveTextContent(/LONG\s*Gate\s*Maker/), { timeout: 4000 });
     expect(legRows()[1]).toHaveTextContent(/SHORT\s*OKX/);
     expect(legRows()[1]).not.toHaveTextContent('Maker');
@@ -1137,21 +1215,21 @@ describe('PairTicket layout C', () => {
     expect(screen.getByText(/vs 2 taker orders/)).toBeInTheDocument();
   });
 
-  it('switching to Market and back keeps the TWAP the trader turned on', async () => {
+  it('switching to Taker + taker and back keeps the TWAP the trader turned on', async () => {
     await ready();
     await twapOn();
-    await userEvent.click(screen.getByRole('radio', { name: /^Market/ }));
-    await userEvent.click(screen.getByRole('radio', { name: /^Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Taker \+ taker/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     expect(twapSwitch()).toHaveAttribute('aria-checked', 'true');
   });
 
-  it('switching to Market and back keeps the book-sized TWAP default', async () => {
+  it('switching to Taker + taker and back keeps the book-sized TWAP default', async () => {
     server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [], twapOn: true }));
     await setupTwoVenuePair();
     await waitForFirstPreview();
     await waitFor(() => expect(twapSwitch()).toHaveAttribute('aria-checked', 'true'), { timeout: 4000 });
-    await userEvent.click(screen.getByRole('radio', { name: /^Market/ }));
-    await userEvent.click(screen.getByRole('radio', { name: /^Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Taker \+ taker/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(twapSwitch()).toHaveAttribute('aria-checked', 'true'), { timeout: 4000 });
   });
 
@@ -1159,7 +1237,7 @@ describe('PairTicket layout C', () => {
     server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [], twapOn: true }));
     await setupTwoVenuePair();
     await waitForFirstPreview();
-    await userEvent.click(screen.getByRole('radio', { name: /^Limit \+ hedge/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Maker \+ taker/ }));
     await waitFor(() => expect(twapSwitch()).toHaveAttribute('aria-checked', 'true'), { timeout: 4000 });
     await userEvent.clear(screen.getByLabelText('Size per leg (USDT)'));
     await waitFor(() => expect(twapSwitch()).toHaveAttribute('aria-checked', 'false'), { timeout: 4000 });
@@ -1167,7 +1245,7 @@ describe('PairTicket layout C', () => {
 
   it('leverage is venue max with no control', async () => {
     await ready();
-    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Leverage' })).toBeInTheDocument(), { timeout: 4000 });
+    await waitFor(() => expect(gridRow('Leverage').legs.every((cell) => /^\d+x$/.test(cell))).toBe(true), { timeout: 4000 });
     expect(screen.queryByRole('spinbutton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: /leverage/i })).toBeNull();
   });
