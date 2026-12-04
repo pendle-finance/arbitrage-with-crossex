@@ -238,8 +238,8 @@ export function moneySteps(ctx: RunCtx) {
 
   const addMoveCost = (step: Step, usd: number): void => {
     if (!isRouteStep(step) || !Number.isFinite(usd)) return;
-    if (job.slice) job.routeCostUsd = nearestCents((job.routeCostUsd ?? 0) + usd);
-    else if (job.totalCostUsd !== null && job.totalCostUsd !== undefined) job.totalCostUsd = nearestCents(job.totalCostUsd + usd);
+    if (job.slice) job.routeCostUsd = (job.routeCostUsd ?? 0) + usd;
+    else if (job.totalCostUsd !== null && job.totalCostUsd !== undefined) job.totalCostUsd += usd;
   };
 
   const keepLeft = (amount: number): void => {
@@ -536,6 +536,7 @@ export function moneySteps(ctx: RunCtx) {
   const prepareSell = async (step: Step): Promise<number | null> => {
     const account = await readAccount(crossEx());
     const cash = account.cash(GATE_WALLET);
+    step.cashBefore = cash;
     const first = step.round !== null && sellChain(step).length <= 1;
     const arrived = first ? previousQty() : 0;
     const toGate = job.steps[job.stepIndex - 1];
@@ -557,8 +558,13 @@ export function moneySteps(ctx: RunCtx) {
     return Math.min(amount, await sellMax(ticker));
   };
 
-  const sellRest = async (step: Step, sold: number): Promise<boolean> => {
-    const cash = (await readAccount(crossEx())).cash(GATE_WALLET);
+  const saleUnbooked = (step: Step, sold: number, cash: number): boolean =>
+    step.cashBefore !== undefined &&
+    Number.isFinite(sold) &&
+    deps.now() - (step.sentAt ?? step.startedAt ?? 0) < BALANCE_LAG_MS &&
+    cash > step.cashBefore - sold + DUST_USDC;
+
+  const sellRest = async (step: Step, sold: number, cash: number): Promise<boolean> => {
     if (cash < DUST_USDC) return false;
     const ticker = await spotTicker();
     const quote = Number.isFinite(ticker.bid) && ticker.bid > 0 ? cash * ticker.bid : cash;
@@ -616,9 +622,11 @@ export function moneySteps(ctx: RunCtx) {
       }
       const sell = spec.kind === 'order' && spec.side === CrossexOrderRequest.Side.SELL;
       if (filled > 0) {
-        if (spec.kind === 'convert' && !isRouteStep(step)) job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled));
+        const gateCash = sell ? (await readAccount(crossEx())).cash(GATE_WALLET) : 0;
+        if (sell && saleUnbooked(step, Number(body.executedQty), gateCash)) return;
+        if (spec.kind === 'convert' && !isRouteStep(step)) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled);
         if (spec.kind === 'convert') await trimAfterRetry(step, Number(body.executedQty) || (step.planned ?? 0));
-        const stuck = sell && (await sellRest(step, Number(body.executedQty)));
+        const stuck = sell && (await sellRest(step, Number(body.executedQty), gateCash));
         const usdtFee = String(body.feeCoin ?? '') === 'USDT' ? Math.abs(Number(body.fee ?? 0)) || 0 : 0;
         const paid = spec.kind === 'order' && !sell ? Number(body.executedAmount ?? 0) : Number(body.executedQty ?? 0);
         if (Number.isFinite(paid) && paid > 0) {
@@ -774,7 +782,7 @@ export function moneySteps(ctx: RunCtx) {
     });
     if (!body.orderId) throw new Error('convert order response has no orderId');
     step.venueId = String(body.orderId);
-    if (!isRouteStep(step)) job.totalCostUsd = nearestCents((job.totalCostUsd ?? 0) + Math.max(0, amount - toAmount));
+    if (!isRouteStep(step)) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, amount - toAmount);
     else addMoveCost(step, amount - toAmount);
     await trimAfterRetry(step, amount);
     finish(step, toAmount, spec.dest);

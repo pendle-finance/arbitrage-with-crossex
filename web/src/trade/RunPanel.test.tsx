@@ -473,6 +473,21 @@ describe('RunModal, a deal run', () => {
     expect(screen.queryByRole('button', { name: /stop/i })).not.toBeInTheDocument();
   });
 
+  it('a market pair that ends converted shows no bare reason line', async () => {
+    renderModal(
+      makeDealView({
+        pair: {
+          mode: 'DONE',
+          reportJson: JSON.stringify({ aFilled: '0.05', bFilled: '0.05', unhedged: '0', reason: 'converted', aAvgFill: '2500', bAvgFill: '2500.33' }),
+        },
+        orders: [dealOrder('A', 'taker'), dealOrder('B', 'taker')],
+        projection: { aFilled: '0.05', bFilled: '0.05', unhedged: '0' },
+      }),
+    );
+    expect(await screen.findByText(/^Opened 0\.05 ETH each/)).toBeInTheDocument();
+    expect(screen.queryByText('Converted')).not.toBeInTheDocument();
+  });
+
   it('no report box', async () => {
     renderModal(
       makeDealView({

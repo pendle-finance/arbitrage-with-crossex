@@ -2096,9 +2096,9 @@ describe('realizeTabOf', () => {
     expect(qtyOf(tab?.all?.legs)).toBeGreaterThanOrEqual(qtyOf(tab?.clearDebt?.legs));
     expect(netOf(tab?.all?.legs)).toBeGreaterThanOrEqual(netOf(tab?.clearDebt?.legs));
     expect(tab?.custom).toBeNull();
-    expect((tab?.sliceOptions ?? []).length).toBeGreaterThan(0);
-    expect(tab?.sliceOptions.every((option) => option.notHedgedMaxQty <= qtyOf(tab.clearDebt?.legs) + 1e-9)).toBe(true);
-    expect(tab?.defaultSliceUsd ?? 0).toBeGreaterThan(0);
+    expect(tab?.slices.clearDebt?.notHedgedMaxQty).toBeLessThanOrEqual(qtyOf(tab?.clearDebt?.legs) + 1e-9);
+    expect(tab?.slices.all?.notHedgedMaxQty).toBeLessThanOrEqual(qtyOf(tab?.all?.legs) + 1e-9);
+    expect(tab?.slices.custom).toBeNull();
   });
 
   it('Custom realizes the asked USDC, and no more than All', () => {
@@ -2144,7 +2144,9 @@ describe('realizeTabOf', () => {
         expect(plan?.legs.map((leg) => leg.symbol)).toEqual(['GATE_FUTURE_BTC_USDT']);
         expect(plan?.legs.every((leg) => leg.pool === 'CROSSEX')).toBe(true);
       }
-      expect(tab?.sliceOptions.length).toBeGreaterThan(0);
+      expect(tab?.slices.clearDebt).toBeNull();
+      expect(tab?.slices.all).not.toBeNull();
+      expect(tab?.slices.custom).not.toBeNull();
     });
 
     it('a picked wallet with no perp in profit falls back to the first wallet', () => {

@@ -344,11 +344,11 @@ describe('cancel-and-close guards', () => {
     app = makeTestApp({ borosFetch: borosStub(bodies(true)), getBorosOrders: () => relay(calls) });
     const res = await close({ clientOrderId: 'coid-isolated' });
     expect(res.statusCode).toBe(409);
-    expect(res.json().error.message).toBe('This position is on isolated margin. Close it on Boros.');
+    expect(res.json().error.message).toBe('This market has an isolated position or orders on Boros. Close them on Boros first.');
     expect(calls).toEqual([]);
 
     const again = await close({ clientOrderId: 'coid-isolated-2' });
-    expect(again.json().error.message).toBe('This position is on isolated margin. Close it on Boros.');
+    expect(again.json().error.message).toBe('This market has an isolated position or orders on Boros. Close them on Boros first.');
   });
 });
 

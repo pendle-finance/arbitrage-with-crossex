@@ -343,6 +343,29 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Delever real cost counts the Boros fee:** the estimate held it, the real cost did not. A stopped TWAP Delever compares with the estimate for the part done, and TWAP off says "step" everywhere.
 - **A Realize that never goes taker shows no time left:** a maker order set to Never can rest without end, so the step row no longer says "about 10 min".
 - **Delever real cost reads each Boros fill:** the real fee and the rate gap from the mid at send time come from Boros's fill history, not an estimate. A close confirmed late is priced at its own send's mid.
+- **A market pair's result has no stray "Converted" line:** it was the normal end reason of every market pair.
+- **Rebalance Before and After show cents on both sides:** a Before of "248.1737" next to an After of "263.15" now reads "248.17", and an After of 305.40 no longer reads "305.4".
+- **Delever counts Boros gas:** the panel shows the gas line with TWAP on or off, the "est." on the result counts it, and the real cost reads the gas each close paid from Boros. A TWAP Delever that quoted $0.12 had said "$0.09 (est. $0.06)" while it paid $0.12.
+- **One Boros close reads "1 close":** the Delever gas line said "Boros gas · 1 closes".
+- **Real cost adds every charge exactly:** each charge was rounded to cents before it was added, so a Boros fee under half a cent was lost each time. A TWAP Delever that paid $0.081 showed Fees $0.06. Realize adds each order's realized uPnL the same way.
+- **Before and After keep cents on both sides of a row:** "Cash 656.01 → 641" now reads "656.01 → 641.00". A row where both sides are whole still reads "50 → 0".
+- **Boros pair Est. slippage counts only fills worse than mid:** a leg that filled better than its mid showed as a slippage cost on the pair ticket and the roll-over cards.
+- **A TWAP Delever shows the Boros fee and gas:** a row under Fees with what Boros charged for the closes. A TWAP Delever of 0.04 ETH said Fees $0.05 next to Total cost $0.11, with the $0.03 Boros paid nowhere on the card.
+- **Pair ticket Est. price keeps two decimals:** "1,696.9" next to "1,696.71" now reads "1,696.90".
+- **Fixes from an outside audit:** the API token check follows the route the server matched. An
+  empty isolated Boros row no longer hides a cross position on the same market. Delever refuses a
+  Boros market with an isolated position or orders, and Boros legs with no Boros login, before any
+  perp closes. The Boros login accepts only account 0. The dev server refuses framing.
+- **A Delever never closes Boros on another wallet:** it saves the Boros wallet its rows came
+  from, and Resume and Retry refuse while another wallet is logged in. The Boros login cannot
+  change while a Delever with Boros rows runs.
+- **Realize uPnL prices every amount the way the run sends it:** Clear debt, All and Custom
+  each price their own orders, capped at the venue's one-order size. Custom now shows the TWAP
+  price impact line. All, when Clear debt has legs, shows a new price impact, net and All
+  button amount, because it was priced as one big order before.
+- **Move cash no longer stops after Gate sells all the USDC:** Gate shows the sold USDC in the
+  balance for a second or more. Move cash now waits for the balance to drop before it looks
+  for USDC left to sell, so it no longer stops with "did not sell all".
 
 ## 1.7.10 — 2026-11-27
 

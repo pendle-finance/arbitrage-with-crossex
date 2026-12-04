@@ -260,6 +260,7 @@ export interface BorosTxn {
    * `prevPositionF`, scaled. Emitted ONLY on a fill that reduces without
    * flipping. */
   entryApr?: number;
+  txHash?: string;
 }
 
 /**
@@ -868,6 +869,7 @@ export async function fetchBorosTransactions(
         // Optional per the API — omitted rather than NaN so "no cross-check
         // available" and "cross-check says 0%" stay different things.
         ...(Number.isFinite(entryApr) ? { entryApr } : {}),
+        ...(typeof t.txHash === 'string' && t.txHash ? { txHash: t.txHash } : {}),
       });
     }
     resumeToken = body.resumeToken ?? null;

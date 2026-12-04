@@ -6,7 +6,7 @@ import { halfCapSeedPct } from '../../core/boros/rollProbe';
 import { borosTimeToMaturitySec } from '../../core/boros/opportunities';
 import type { NormalizedBook } from '../../core/estimate/books';
 import { DEFAULT_STEP, parseSymbol } from '../../core/numbers';
-import { type BorosCloseCost, type BorosCloseCostInput, borosCloseCostOf, type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
+import { type BorosCloseCharge, type BorosCloseCostInput, borosCloseCostOf, type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
 import { computeExposure } from '../../core/positions';
 import {
   capsUsdOf,
@@ -22,7 +22,7 @@ import {
   type RealizePerp,
   type RealizePlan,
 } from '../../core/rebalance/realize';
-import type { SliceOption } from '../../core/rebalance/slices';
+import { oneOrderUsdOf, type SliceOption } from '../../core/rebalance/slices';
 import {
   bookLevels,
   bucketsFrom,
@@ -87,9 +87,25 @@ import {
 } from '../rebalanceJob';
 import { clashText, type LiveRun, moneyLock, rebalanceSymbolsOf, resumeLock as resumeLockOf, startLock, symbolClash, twapClearDebtLock } from '../runLocks';
 import { startTwapFor } from './twap';
-import { applyFix, cancelRestingLead, creditGapChild, endHaltedChildren, type PlanNext, receivedOf, runJob, settleAddBack, STEPS, transferRow, type RunnerDeps } from '../rebalanceRunner';
+import {
+  applyFix,
+  BOROS_OTHER_WALLET_TEXT,
+  cancelRestingLead,
+  creditGapChild,
+  endHaltedChildren,
+  type PlanNext,
+  receivedOf,
+  runJob,
+  sameBorosWallet,
+  settleAddBack,
+  STEPS,
+  transferRow,
+  type RunnerDeps,
+} from '../rebalanceRunner';
+import { BOROS_LOGIN_CHANGED } from '../borosClose';
 import { configuredRoot, createBorosCloseDeps, createPairPricer } from './borosPair';
 
+const BOROS_GAS_PAGES = 3;
 const ROUTE_NAMES: readonly string[] = ['mix', 'loop', 'convert'];
 const GOAL_KINDS: readonly string[] = ['even', 'repay', 'custom'];
 const ALREADY_EVEN = 'Already even.';
@@ -112,6 +128,8 @@ const CUSTOM_NEEDS_USD = 'Enter the Custom amount before you realize.';
 const WALLET_HAS_NO_UPNL = 'This wallet has no uPnL to realize now. Pick another wallet.';
 const DELEVER_NEEDS = 'A Delever needs perps, Boros legs and an order mode.';
 const NO_BOROS_WALLET = 'The app has no Boros wallet to close the Boros share with.';
+const DELEVER_ISOLATED = (market: string): string =>
+  `${market} has an isolated position or orders on Boros. Close them on Boros first.`;
 const YEAR_SEC = 365 * 86_400;
 
 export const STALE_TEXT = 'Gate is limiting requests from this account. Try again in a few seconds.';
@@ -405,21 +423,50 @@ export function rebalanceRoutes(deps: AppDeps) {
       return isPositive(price) ? price : null;
     };
 
-    const borosCloseCostUsd = async (input: BorosCloseCostInput): Promise<BorosCloseCost | null> => {
+    const borosGasOf = async (root: string, txs: string[]): Promise<{ gasUsd: number; gasTxs: string[] }> => {
+      const want = new Set(txs);
+      const found = new Set<string>();
+      let gasUsd = 0;
+      let resumeToken: string | null = null;
+      for (let page = 0; page < BOROS_GAS_PAGES && found.size < want.size; page += 1) {
+        const resp = await borosFetch(
+          `${BOROS_API_BASE}/v1/accounts/gas-consumption-history?root=${root}&limit=100${resumeToken ? `&resumeToken=${encodeURIComponent(resumeToken)}` : ''}`,
+          { signal: AbortSignal.timeout(15_000) },
+        );
+        if (!resp.ok) break;
+        const body = (await resp.json()) as { results?: { txHash?: unknown; gasFee?: unknown }[]; resumeToken?: string | null };
+        for (const row of body.results ?? []) {
+          const hash = typeof row.txHash === 'string' ? row.txHash.toLowerCase() : '';
+          const fee = typeof row.gasFee === 'number' ? row.gasFee : typeof row.gasFee === 'string' && row.gasFee.trim() !== '' ? Number(row.gasFee) : Number.NaN;
+          if (!want.has(hash) || !(fee >= 0)) continue;
+          found.add(hash);
+          gasUsd += fee;
+        }
+        resumeToken = body.resumeToken ?? null;
+        if (!resumeToken || !body.results?.length) break;
+      }
+      return { gasUsd, gasTxs: [...found] };
+    };
+
+    const borosCloseCostUsd = async (input: BorosCloseCostInput): Promise<BorosCloseCharge | null> => {
       const root = configuredRoot();
       const markets = await pricer.loadMarkets(false);
       const market = markets.find((m) => m.marketId === input.marketId);
       const price = market ? resolveCollateralPricesUsd(markets).get(market.tokenId) : undefined;
       if (!root || !market || !isPositive(price)) return null;
-      const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
-      const marketAcc = packMarketAcc(root as `0x${string}`, accountId, market.tokenId, CROSS_MARKET_ID);
+      const marketAcc = packMarketAcc(root as `0x${string}`, 0, market.tokenId, CROSS_MARKET_ID);
       const read = await fetchBorosTransactions(borosFetch, marketAcc, input.marketId, { pages: 1 }).catch(() => null);
-      return borosCloseCostOf(
+      const cost = borosCloseCostOf(
         input,
         read?.txns ?? null,
         { feeRate: takerFeeOverride ?? market.takerFeeRate, priceUsd: price, yearsAt: (sec) => borosTimeToMaturitySec(market, sec) / YEAR_SEC },
         Math.floor(now() / 1000),
       );
+      const charged = new Set((input.skipTx ?? []).map((hash) => hash.toLowerCase()));
+      const txs = [...new Set([...cost.txHashes, ...(input.dueTx ?? [])].map((hash) => hash.toLowerCase()))].filter((hash) => !charged.has(hash));
+      const gas = txs.length > 0 ? await borosGasOf(root, txs).catch(() => null) : { gasUsd: 0, gasTxs: [] };
+      const paid = new Set(gas?.gasTxs ?? []);
+      return { ...cost, gasUsd: gas?.gasUsd ?? 0, gasTxs: [...paid], gasDue: txs.filter((hash) => !paid.has(hash)) };
     };
 
     const runnerDeps = (store: JobFile, pollOnly = false): RunnerDeps => {
@@ -621,9 +668,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };
     };
 
-    const borosLegsOf = async (request: DeleverRequest, fresh: boolean): Promise<(DeleverInput['boros'][number] & { name: string })[]> => {
+    const borosLegsOf = async (request: DeleverRequest, fresh: boolean, address: string | null): Promise<(DeleverInput['boros'][number] & { name: string })[]> => {
       if (request.boros.length === 0) return [];
-      const address = configuredRoot();
       if (!address) throw new CoreError(NO_BOROS_WALLET);
       const [markets, account] = await Promise.all([pricer.loadMarkets(fresh), pricer.loadAccount(address, fresh)]);
       const prices = resolveCollateralPricesUsd(markets);
@@ -631,6 +677,12 @@ export function rebalanceRoutes(deps: AppDeps) {
       const legs = request.boros.flatMap(({ marketId }) => {
         const size = account.positionByMarket.get(marketId) ?? 0;
         const market = markets.find((m) => m.marketId === marketId);
+        // Refused before the plan, not at the Boros close: the job closes a
+        // perp slice first, and a Boros leg the gate then blocks would leave
+        // the book unhedged mid-run.
+        if (account.isolatedOccupied.has(marketId)) {
+          throw new CoreError(DELEVER_ISOLATED(market?.name ?? `market ${marketId}`), 'validation');
+        }
         return size !== 0 && market ? [{ marketId, size, market }] : [];
       });
       return Promise.all(
@@ -662,14 +714,22 @@ export function rebalanceRoutes(deps: AppDeps) {
           () => null,
         );
 
+    const borosGasEstimateOf = async (plan: DeleverPlan, slices: number | undefined): Promise<{ closes: number; usd: number | null }> => {
+      const closes = (slices ?? 1) * plan.boros.filter((row) => row.closeSize > 0).length;
+      const perCloseUsd = closes > 0 ? await borosOrderGasUsd() : 0;
+      return { closes, usd: perCloseUsd === null ? null : closes * perCloseUsd };
+    };
+
     const loadDelever = async (request: DeleverRequest, fresh: boolean) => {
+      // Read once: the job saves the wallet these rows were sized from.
+      const borosRoot = request.boros.length > 0 ? configuredRoot() : null;
       const [account, positions, rules, fees, books, boros] = await Promise.all([
         readAccount(fresh),
         readPositions(fresh),
         readRules(),
         readFees(),
         perpBooks(request.perps.map((leg) => leg.symbol)),
-        borosLegsOf(request, fresh),
+        borosLegsOf(request, fresh, borosRoot),
       ]);
       const input: DeleverInput = {
         request,
@@ -681,7 +741,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         account: account.value,
       };
       const names = new Map(boros.map((row) => [row.marketId, row.name]));
-      return { input, names, plan: planDelever(input), userId: account.value.userId ? String(account.value.userId) : null, account: account.value, perps: positions.value ?? [] };
+      return { input, names, plan: planDelever(input), userId: account.value.userId ? String(account.value.userId) : null, account: account.value, perps: positions.value ?? [], borosRoot };
     };
 
     const loadInTransit = async (job: Job): Promise<ReturnType<typeof inTransitOf>> => {
@@ -837,10 +897,9 @@ export function rebalanceRoutes(deps: AppDeps) {
       const { input, names, plan: whole, perps } = await loadDelever(request, false);
       const twapped = await deleverTwapOf(whole, perps, twapInput, false);
       const plan = twapped.twap?.plan ? planDelever(input, twapQtysOf(twapped.twap.plan)) : whole;
-      const borosCloses = twapped.twap?.plan ? twapped.twap.plan.slices * plan.boros.filter((row) => row.closeSize > 0).length : 0;
-      const perCloseUsd = borosCloses > 0 ? await borosOrderGasUsd() : 0;
+      const gas = await borosGasEstimateOf(plan, twapped.twap?.plan?.slices);
       const boros = plan.boros.map((row) => ({ ...row, name: names.get(row.marketId) ?? null }));
-      return reply.ok({ ...plan, boros, ...twapped, borosCloses, borosGasUsd: perCloseUsd === null ? null : borosCloses * perCloseUsd });
+      return reply.ok({ ...plan, boros, ...twapped, borosCloses: gas.closes, borosGasUsd: gas.usd });
     });
 
     interface StartBody {
@@ -900,7 +959,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (!view) return conflict(reply, STALE_TEXT);
       const tab = view.realize;
       if (tab && realizePool !== undefined && tab.pool !== realizePool) return conflict(reply, WALLET_HAS_NO_UPNL, PLAN_CHANGED_LABEL);
-      const plan = tab ? tab[REALIZE_TARGETS[target]] : null;
+      const key = REALIZE_TARGETS[target];
+      const plan = tab ? tab[key] : null;
       if (!tab || !plan) return conflict(reply, NOTHING_TO_REALIZE);
       if (plan.refused) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       if (plan.legs.length === 0) return conflict(reply, NOTHING_TO_REALIZE);
@@ -910,7 +970,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (twapInput && !twap?.plan) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const takerAfterSec = twap?.plan ? takerAfterOf({ timeoutSec: askedTwap?.takerAfterSec }, twap.plan) : null;
       const repegBehindBp = repegOf({ repegBehindBp: askedTwap?.repegBehindBp });
-      const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, plan, exec);
+      const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, key, plan, exec);
       if (costRoseTooMuch(estimate.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const live = livePerpsOf(view.perps);
       const notionalUsd = plan.legs.reduce((total, leg) => total + leg.qty * (live.find((perp) => perp.symbol === leg.symbol)?.markPrice ?? 0), 0);
@@ -920,6 +980,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const then: JobThen | null = isRouteName(body.route)
         ? { goal: 'repay', route: body.route, shownCostUsd: body.thenCostUsd as number, state: 'pending' }
         : null;
+      const capsUsd = capsUsdOf(view.perps, view.perpRules);
       const job = newJob(
         {
           route: isRouteName(body.route) ? body.route : 'mix',
@@ -935,8 +996,8 @@ export function rebalanceRoutes(deps: AppDeps) {
           kind: 'realize',
           exec,
           sliceUsd: 0,
-          sliceCount: twap?.plan ? twap.plan.slices : sliceCountOf(tab.sliceOptions, tab.defaultSliceUsd, notionalUsd),
-          capsUsd: capsUsdOf(view.perps, view.perpRules),
+          sliceCount: twap?.plan ? twap.plan.slices : (tab.slices[key]?.count ?? Math.max(1, Math.ceil(notionalUsd / oneOrderUsdOf(capsUsd[plan.legs[0].symbol] ?? Infinity)))),
+          capsUsd,
           estimate,
           twap: twap?.plan
             ? {
@@ -964,6 +1025,11 @@ export function rebalanceRoutes(deps: AppDeps) {
       const asked = deleverRequestOf(body.delever);
       if (!asked) throw new CoreError(DELEVER_NEEDS);
       const request: DeleverRequest = { ...asked, exec };
+      // The job closes a perp slice before its first Boros close, so a Boros
+      // leg with no order client would halt the book unhedged.
+      if (request.boros.length > 0 && !deps.getBorosOrders?.()) {
+        throw new CoreError('Boros order placement is not configured on this install.', 'not-configured');
+      }
       const store = requireJobs();
       const locked = findLock('delever', asked.perps.map((leg) => leg.symbol));
       if (locked) return conflict(reply, locked);
@@ -982,7 +1048,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       const maker = exec === 'maker' && !twap?.plan ? makerOf(body.maker) : null;
       const cost = plan.estimates[exec];
       if (costRoseTooMuch(cost.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
-      const [rates, paid] = await Promise.all([readRates(), interestPaid(userId)]);
+      const [rates, paid, gas] = await Promise.all([readRates(), interestPaid(userId), borosGasEstimateOf(plan, twap?.plan?.slices)]);
+      const gasUsd = gas.usd ?? 0;
       const sliceUsd = plan.defaultSliceUsd;
       if (!twap?.plan && plan.sliceOptions[0]?.pastBook) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const lead = plan.legs[plan.makerLeg];
@@ -993,7 +1060,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           route: 'mix',
           steps: [],
           amount: 0,
-          costUsd: cost.totalUsd,
+          costUsd: cost.totalUsd + gasUsd,
           target: [],
           userId,
           before: { buckets: bucketsFrom(account, rates.value, paid.value), perps: livePerps },
@@ -1003,7 +1070,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           sliceUsd,
           sliceCount: sliceCountOf(plan.sliceOptions, sliceUsd, leadUsd),
           capsUsd: capsUsdOf(loaded.perps, loaded.input.rules),
-          estimate: { feeUsd: cost.feePerpsUsd + cost.feeBorosUsd, impactUsd: cost.impactUsd, totalUsd: cost.totalUsd },
+          estimate: { feeUsd: cost.feePerpsUsd + cost.feeBorosUsd + gasUsd, impactUsd: cost.impactUsd, totalUsd: cost.totalUsd + gasUsd },
           delever: plan,
           imUsedStart: plan.imUsed.map((row) => ({ account: row.account, pct: row.before })),
           twap: twap?.plan
@@ -1016,6 +1083,10 @@ export function rebalanceRoutes(deps: AppDeps) {
       job.imUsedEnd = plan.imUsed.map((row) => ({ account: row.account, pct: row.after }));
       const lockedNow = findLock('delever', rebalanceSymbolsOf(job));
       if (lockedNow) return conflict(reply, lockedNow);
+      if (job.delever && job.delever.boros.length > 0) {
+        if (configuredRoot() !== loaded.borosRoot) return conflict(reply, BOROS_LOGIN_CHANGED);
+        job.delever.borosRoot = loaded.borosRoot;
+      }
       store.write(job);
       start(store);
       return reply.code(202).ok({ id: job.id });
@@ -1126,6 +1197,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
+      if (action === 'boros-retry' && !sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
       if (fixing) return reply.ok(await fixing);
       const run = applyFix(runnerDeps(store), job, action);
       fixing = run;
@@ -1153,6 +1225,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
+      if (!sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
       const current = store.read();
       if (current?.id !== job.id || current.status !== 'halted') {
         return conflict(reply, 'This rebalance is no longer halted');

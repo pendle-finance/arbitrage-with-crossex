@@ -305,8 +305,7 @@ export interface RealizeTab {
   clearDebt: RealizePlan | null;
   all: RealizePlan | null;
   custom: RealizePlan | null;
-  sliceOptions: SliceOption[];
-  defaultSliceUsd: number;
+  slices: Record<'clearDebt' | 'all' | 'custom', SliceOption | null>;
   twapDefault: Record<'clearDebt' | 'all' | 'custom', TwapDefault>;
 }
 
@@ -605,6 +604,7 @@ export interface RebalanceJob {
   borosGapYu?: number;
   borosLeftYu?: number;
   feeSoFarUsd?: number;
+  borosFeeUsd?: number;
   estimate?: RealizeEstimate | null;
   pauseRequested?: boolean;
   paused?: boolean;

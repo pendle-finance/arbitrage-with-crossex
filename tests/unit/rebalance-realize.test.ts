@@ -848,7 +848,7 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     const full = fullOf(book);
     if (!tab?.clearDebt || !full) throw new Error('no plan');
     expect(tab.twapDefault.clearDebt.onBy).toEqual({ maker: true, market: true });
-    expect(full.realizeCostUsd).toBeLessThan(realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd / 10);
+    expect(full.realizeCostUsd).toBeLessThan(realizeTabEstimateOf(tab, 'clearDebt', tab.clearDebt, 'maker').totalUsd / 10);
   });
 
   it.each([
@@ -861,7 +861,7 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     expect(tab.twapDefault.clearDebt.on).toBe(slices !== null);
     if (slices !== null) expect(slicesOf(tab.twapDefault.clearDebt.maker)).toBe(slices);
     const full = fullPlanOf(book.buckets, book.account, book.inputs, undefined, tab.clearDebtSlices)!;
-    if (slices === null) expect(full.realizeCostUsd).toBeCloseTo(realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd, 2);
+    if (slices === null) expect(full.realizeCostUsd).toBeCloseTo(realizeTabEstimateOf(tab, 'clearDebt', tab.clearDebt, 'maker').totalUsd, 2);
     expect(full.clearsBorrow).toBe(true);
     expect(full.routes[full.route]).toEqual({ costUsd: full.costUsd, clearsBorrow: full.clearsBorrow });
   });
@@ -1219,17 +1219,21 @@ describe('realize cost per slice, the same figure as the dialog', () => {
     ['$1M debt on a book with thin bids', lopsidedOf(realizeBookOf(1_000_000, 7_500))],
   ] as const;
 
-  it.each(books)('server and web price every slice row alike on the %s', (_, book) => {
-    const tab = tabOf(book);
-    const priced = tab?.clearDebt?.legs.length ? tab.clearDebt : tab?.all;
-    if (!tab || !priced) throw new Error('no realize tab');
-    expect(tab.sliceOptions.length).toBeGreaterThan(0);
-    for (const exec of ['maker', 'market'] as const) {
-      for (const option of tab.sliceOptions) {
-        const web = costOf(priced, exec, sliceOf(tab.sliceOptions, option.sizeUsd, priced.legs[0], true));
-        expect(realizeTabEstimateOf(tab, priced, exec).totalUsd).toBeCloseTo(web.totalUsd, 9);
-        if (_.includes('thin bids')) expect(option.reopenImpactUsd).not.toBeCloseTo(option.impactUsd, 2);
+  it.each(books)('server and web price Clear debt, All and Custom alike, each with its own orders, on the %s', (_, book) => {
+    const tab = realizeTabOf(book.buckets, book.account, book.inputs, 25);
+    if (!tab) throw new Error('no realize tab');
+    const targets = (['clearDebt', 'all', 'custom'] as const).filter((key) => tab[key]?.legs.length);
+    expect(targets).toContain('custom');
+    for (const key of targets) {
+      const plan = tab[key]!;
+      const option = tab.slices[key];
+      expect(option?.notHedgedMaxQty).toBeLessThanOrEqual(plan.legs[0]!.qty + 1e-9);
+      for (const exec of ['maker', 'market'] as const) {
+        const web = costOf(plan, exec, sliceOf(option));
+        expect(realizeTabEstimateOf(tab, key, plan, exec)).toEqual(slicedEstimateOf(plan, exec, option));
+        expect(realizeTabEstimateOf(tab, key, plan, exec).totalUsd).toBeCloseTo(web.totalUsd, 9);
       }
+      if (_.includes('thin bids') && key !== 'custom') expect(option!.reopenImpactUsd).not.toBeCloseTo(option!.impactUsd, 2);
     }
   });
 
@@ -1253,18 +1257,18 @@ describe('realize cost per slice, the same figure as the dialog', () => {
     const option = { sizeUsd: 5, impactUsd: 760, reopenImpactUsd: 720, count: 8, notHedgedMaxQty: 5, notHedgedMaxUsd: 5 } as unknown as SliceOption;
     expect(slicedEstimateOf(plan, 'maker', option).impactUsd).toBeCloseTo(1_080 + 5 * 90, 9);
     expect(slicedEstimateOf(plan, 'market', option).impactUsd).toBeCloseTo(1_100 + 1_080 + 5 * (95 + 90), 9);
-    const web = (exec: 'maker' | 'market') => costOf(plan as never, exec, sliceOf([option] as never, 5, lead as never, true)).impactUsd;
+    const web = (exec: 'maker' | 'market') => costOf(plan as never, exec, sliceOf(option as never)).impactUsd;
     expect(web('maker')).toBeCloseTo(1_530, 9);
     expect(web('market')).toBeCloseTo(3_105, 9);
     expect(slicedEstimateOf({ ...plan, legs: [{ ...lead, margin: null }] } as unknown as RealizePlan, 'maker', option).impactUsd).toBeCloseTo(720, 9);
   });
 
-  it('a plan the slices do not price keeps its whole estimate, as the dialog does', () => {
+  it('All is priced with its own orders while Clear debt has legs, and an amount with no book keeps its whole estimate', () => {
     const tab = tabOf(ownerBook());
-    if (!tab?.all || !tab.clearDebt?.legs.length) throw new Error('needs both plans');
-    const other = { ...tab.all };
-    expect(realizeTabEstimateOf(tab, other, 'market')).toEqual(tab.all.estimates.market);
-    expect(slicedEstimateOf(tab.all, 'maker', null)).toEqual(tab.all.estimates.maker);
+    if (!tab?.all || !tab.clearDebt?.legs.length || !tab.slices.all) throw new Error('needs both plans');
+    expect(tab.slices.all).not.toEqual(tab.slices.clearDebt);
+    expect(realizeTabEstimateOf(tab, 'all', tab.all, 'market')).toEqual(slicedEstimateOf(tab.all, 'market', tab.slices.all));
+    expect(realizeTabEstimateOf({ slices: { ...tab.slices, all: null } }, 'all', tab.all, 'market')).toEqual(tab.all.estimates.market);
   });
 
   it.each(books)('the Borrow card realize cost equals the dialog default on the %s', (_, book) => {
@@ -1276,7 +1280,7 @@ describe('realize cost per slice, the same figure as the dialog', () => {
     const slices = pick.onBy?.maker ? Math.round(pick.maker.durationSec / pick.maker.intervalSec) : null;
     const shown = slices === null ? tab : realizeTabOf(book.buckets, book.account, { ...inputs, twapSlices: slices, twapSliceSec: pick.maker.durationSec / slices }, null);
     if (!shown?.clearDebt) throw new Error('no TWAP plan');
-    const dialog = slices === null ? realizeTabEstimateOf(tab, tab.clearDebt, 'maker').totalUsd : realizeCostOf(shown.clearDebt, 'maker', inputs, slices).totalUsd;
+    const dialog = slices === null ? realizeTabEstimateOf(tab, 'clearDebt', tab.clearDebt, 'maker').totalUsd : realizeCostOf(shown.clearDebt, 'maker', inputs, slices).totalUsd;
     expect(full.realizeCostUsd).toBeCloseTo(dialog, 2);
   });
 });

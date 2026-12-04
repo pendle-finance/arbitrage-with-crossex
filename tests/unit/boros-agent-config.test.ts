@@ -29,8 +29,12 @@ describe('readBorosAgentConfig', () => {
     });
   });
 
-  it('accepts an explicit account id', () => {
-    expect(readBorosAgentConfig(env({ BOROS_ACCOUNT_ID: '3' }))).toMatchObject({ accountId: 3 });
+  it('accepts an explicit account id of 0', () => {
+    expect(readBorosAgentConfig(env({ BOROS_ACCOUNT_ID: '0' }))).toMatchObject({ accountId: 0 });
+  });
+
+  it('refuses a sub-account, since the reads only cover account 0', () => {
+    expect(() => readBorosAgentConfig(env({ BOROS_ACCOUNT_ID: '3' }))).toThrow(/BOROS_ACCOUNT_ID must be 0/);
   });
 
   it('throws — not returns null — when the key is set but malformed', () => {

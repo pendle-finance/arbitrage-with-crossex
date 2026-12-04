@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAccount, usePositions, useRebalance, useTransfer } from '../api/queries';
 import type { CrossexAccount, PositionsResponse, RebalanceStep, RebalanceView, TransferView } from '../api/types';
-import type { Pool, RebalanceBucket, RebalanceJob, RouteName } from '../api/types';
+import type { Pool, RebalanceBucket, RebalanceJob, RouteName, SliceOption } from '../api/types';
 import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, whaleRebalanceViews } from '../test/fixtures';
 import { extraRebalanceViews, transferHandler, transferViews, twapFixtures, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
@@ -1582,7 +1582,7 @@ const heading = () => within(dialog()).getByRole('heading');
 const boxOf = (label: string) => screen.getByText(label, { selector: 'span' }).closest('.card') as HTMLElement;
 const owner = rebalanceViews.ownerAccount;
 const amountPresets = () => within(screen.getByRole('radiogroup', { name: 'Amount presets' })).getAllByRole('radio');
-const ownerSlices = owner.realize!.sliceOptions;
+const pastBookOf = (o: SliceOption | null): SliceOption | null => o && { ...o, pastBook: true };
 
 function Opener({ tab }: { tab?: RebalanceTab }) {
   const open = useRebalanceOpener();
@@ -2038,7 +2038,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const row = within(usdt).getAllByRole('row').find((r) => within(r).queryByRole('rowheader')?.textContent === 'Debt')!;
     const [before, after] = within(row).getAllByRole('cell');
     expect(before!.textContent).toBe(sigGrouped(borrow));
-    expect(after!.textContent).toBe(sigGrouped(Math.max(0, borrow - landed)));
+    expect(after!.textContent).toBe(num(Math.max(0, borrow - landed)));
   });
 
   it('realize hold label', async () => {
@@ -2060,7 +2060,8 @@ describe('RebalanceModal Realize uPnL tab', () => {
   });
 
   it('a slice row marked past the book does not block a plan the server priced as fine', async () => {
-    const marked = { ...owner, realize: { ...owner.realize!, sliceOptions: ownerSlices.map((o) => (o.whole ? { ...o, pastBook: true } : o)) } };
+    const slices = owner.realize!.slices;
+    const marked = { ...owner, realize: { ...owner.realize!, slices: { ...slices, clearDebt: pastBookOf(slices.clearDebt), all: pastBookOf(slices.all) } } };
     showOn(marked);
     expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' })).toBeInTheDocument();
     expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
@@ -2110,8 +2111,8 @@ describe('RebalanceModal Realize uPnL tab', () => {
 
   it('a margin refusal wins over a thin book, and hides the orders', () => {
     const view = rebalanceViews.imFull;
-    const options = view.realize!.sliceOptions.map((o) => ({ ...o, pastBook: true }));
-    showOn({ ...view, realize: { ...view.realize!, sliceOptions: options } });
+    const slices = view.realize!.slices;
+    showOn({ ...view, realize: { ...view.realize!, slices: { clearDebt: pastBookOf(slices.clearDebt), all: pastBookOf(slices.all), custom: pastBookOf(slices.custom) } } });
     expect(screen.queryByText('Order book too thin to price.')).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'How to fill' })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();

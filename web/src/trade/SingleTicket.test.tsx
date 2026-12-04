@@ -176,8 +176,8 @@ describe('SingleTicket', () => {
     await marketMode();
     await userEvent.type(screen.getByLabelText('Size'), '100');
 
-    const price = await screen.findByText(/^65,010\.5/);
-    expect(price.closest('.justify-between')?.textContent).toMatch(/^Est\. price65,010\.5 \(0\.016%\)$/);
+    const price = await screen.findByText(/^65,010\.50/);
+    expect(price.closest('.justify-between')?.textContent).toMatch(/^Est\. price65,010\.50 \(0\.016%\)$/);
     // The walk ran past the book: the avg price is partly a guess, and must say so.
     expect(screen.getByText(/thin book/)).toBeInTheDocument();
     expect(screen.getByText('≈ 0.05 USDT')).toBeInTheDocument();

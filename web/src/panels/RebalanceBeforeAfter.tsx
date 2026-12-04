@@ -3,7 +3,7 @@ import type { EvenPlan, RebalanceBucket, RebalanceView, RoutePlan, WalletAfter }
 import { microLabelClass } from '../components/Th';
 import { t } from '../i18n';
 import { borrowingBuckets } from '../lib/borrow';
-import { fmtPct, fmtUsd, sigGrouped } from '../lib/fmt';
+import { fmtPct, fmtUsd, num } from '../lib/fmt';
 import { floorCents } from '../lib/ticks';
 import { borrowLeftOf, interestAfterOf, isRateUnknown, keyOf, MONTH_DAYS, Term, WalletTerm } from './RebalanceHovers';
 import { HOVER, hoverCash, modalFrees, sizeText, WALLET_LABEL } from './rebalanceCopy';
@@ -82,10 +82,11 @@ export function walletChanges(view: RebalanceView, _plan: EvenPlan, route: Route
 
 const ROW = 'col-span-full grid grid-cols-subgrid items-center';
 
-function valueText(row: ChangeRow, value: number): string {
+function valueText(row: ChangeRow, value: number, whole: boolean): string {
   if (row.coin) return `${sizeText(value)} ${row.coin}`;
   if (row.unit === 'pct') return fmtPct(value, 1);
-  return row.unit === 'usd' ? fmtUsd(value) : sigGrouped(value);
+  if (row.unit === 'usd') return fmtUsd(value);
+  return whole ? num(value).replace(/\.00$/, '') : num(value);
 }
 
 function textsOf(row: ChangeRow): { before: string; after: string; changed: boolean } {
@@ -94,8 +95,9 @@ function textsOf(row: ChangeRow): { before: string; after: string; changed: bool
     const after = row.text?.after ?? '';
     return { before, after, changed: before !== after };
   }
-  const before = row.before === null ? '' : valueText(row, row.before);
-  return { before, after: valueText(row, row.after), changed: row.before === null || moved(row.before, row.after) };
+  const whole = [row.before, row.after].every((value) => value === null || num(value).endsWith('.00'));
+  const before = row.before === null ? '' : valueText(row, row.before, whole);
+  return { before, after: valueText(row, row.after, whole), changed: row.before === null || moved(row.before, row.after) };
 }
 
 function Line({ row }: { row: ChangeRow }) {

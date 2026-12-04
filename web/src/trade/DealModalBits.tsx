@@ -237,7 +237,7 @@ export function dealRunProps(
       </span>,
     );
   }
-  if (done && report && !/^(done|filled|target reached)$/i.test(report.reason)) lines.push(upperFirst(localizeServerText(report.reason)));
+  if (done && report && !/^(done|filled|target reached|converted)$/i.test(report.reason)) lines.push(upperFirst(localizeServerText(report.reason)));
   lines.push(...extraLines);
 
   const runOrders: RunOrderView[] = [...orders]

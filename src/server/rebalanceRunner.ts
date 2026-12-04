@@ -41,7 +41,7 @@ export type { BorosRunnerDeps, PlanNext, RunnerDeps, TwapRunDeps } from './rebal
 export { PLAN_NEXT_MS, PLAN_NEXT_UNREAD } from './rebalance/thenRoute';
 export { POLL_MS } from './slices/schedule';
 export { lotsDownOf } from './slices/child';
-export { BOROS_LATE_SEND_MS, settleAddBack } from './rebalance/deleverSlices';
+export { BOROS_LATE_SEND_MS, BOROS_OTHER_WALLET_TEXT, sameBorosWallet, settleAddBack } from './rebalance/deleverSlices';
 export { creditGapChild } from './rebalance/legSlices';
 export { FALLBACK_CONVERT_CAP, FALLBACK_SLICES, GAP_EXTRA_CLOSES, GAP_GROWTH_CAP, gapQuotesNeeded } from './rebalance/realizeSlices';
 export {

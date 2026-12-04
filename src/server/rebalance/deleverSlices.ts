@@ -1,5 +1,4 @@
-import { nearestCents } from '../../core/rebalance/plan';
-import type { BorosCloseCost, BorosCloseCostInput } from '../../core/rebalance/delever';
+import type { BorosCloseCharge, BorosCloseCostInput } from '../../core/rebalance/delever';
 import { CoreError } from '../../core/errors';
 import type { PairRow } from '../../engine/types';
 import { BOROS_CLOSE_FALLBACK_SLIPPAGE_PCT, closeBorosLegs, type BorosSendMid } from '../borosClose';
@@ -35,6 +34,13 @@ import { type BorosRunnerDeps, endJob, readImUsed, type RunCtx, type RunnerDeps 
 
 const BOROS_MIN_USD = 10;
 const BOROS_MISSING_TEXT = 'The app has no Boros wallet to close the Boros share with.';
+export const BOROS_OTHER_WALLET_TEXT = 'This rebalance was started on another Boros wallet. Log in with that wallet, or abandon it.';
+
+/** False when the job saved a Boros wallet and `address` is another one. */
+export function sameBorosWallet(job: Pick<Job, 'delever'>, address: string | null): boolean {
+  const saved = job.delever?.borosRoot;
+  return !saved || (address !== null && saved === address.toLowerCase());
+}
 const BOROS_DUST_YU = 1e-9;
 export const BOROS_LATE_SEND_MS = 10 * 60_000;
 
@@ -53,24 +59,33 @@ async function chargeBorosClose(
 ): Promise<void> {
   if (job.totalCostUsd === null || job.totalCostUsd === undefined || !boros.closeCostUsd) return;
   if (!(late.size > 0 && late.sends.length > 0) && !(fresh && fresh.size > 0)) return;
+  const rows = job.delever?.boros ?? [];
+  const due = [...new Set(rows.flatMap((r) => r.gasDue ?? []))];
   const input: BorosCloseCostInput = {
     marketId: row.marketId,
     direction: row.before > 0 ? 'short' : 'long',
     late,
     fresh: fresh && fresh.size > 0 ? fresh : null,
     skip: row.fillIds ?? [],
+    skipTx: rows.flatMap((r) => r.gasTxs ?? []),
+    dueTx: due,
   };
-  let cost: BorosCloseCost | null = null;
+  let cost: BorosCloseCharge | null = null;
   for (let read = 1; ; read += 1) {
     cost = (await boros.closeCostUsd(input).catch(() => null)) ?? cost;
-    if (cost?.complete || read >= BOROS_FILL_READS) break;
+    if ((cost?.complete && (cost.gasDue.length === 0 || due.length > 0)) || read >= BOROS_FILL_READS) break;
     await deps.sleep(BOROS_FILL_WAIT_MS);
   }
   if (!cost) return;
+  const paid = new Set(cost.gasTxs);
+  for (const r of rows) r.gasDue = (r.gasDue ?? []).filter((hash) => !paid.has(hash));
   row.fillIds = [...(row.fillIds ?? []), ...cost.ids];
-  job.feeSoFarUsd = nearestCents(job.feeSoFarUsd + cost.feeUsd);
+  row.gasTxs = [...(row.gasTxs ?? []), ...cost.gasTxs];
+  row.gasDue = [...(row.gasDue ?? []), ...cost.gasDue.filter((hash) => !due.includes(hash))];
+  job.feeSoFarUsd += cost.feeUsd + cost.gasUsd;
+  job.borosFeeUsd = (job.borosFeeUsd ?? 0) + cost.feeUsd + cost.gasUsd;
   job.priceCostUsd = (job.priceCostUsd ?? 0) + cost.impactUsd;
-  job.totalCostUsd = nearestCents(job.totalCostUsd + cost.feeUsd + cost.impactUsd);
+  job.totalCostUsd += cost.feeUsd + cost.impactUsd + cost.gasUsd;
 }
 
 async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, number> | null = null): Promise<number> {
@@ -82,6 +97,7 @@ async function closeBorosRest(deps: RunnerDeps, job: Job, usdPerYu: Map<number, 
       if (usdPerYu !== null && rest * (usdPerYu.get(row.marketId) ?? Number.POSITIVE_INFINITY) <= BOROS_MIN_USD) continue;
       const boros = deps.boros;
       if (!boros) throw new Error(BOROS_MISSING_TEXT);
+      if (!sameBorosWallet(job, boros.address)) throw new Error(BOROS_OTHER_WALLET_TEXT);
       const waitMs = row.sent ? row.sent.sentAt + BOROS_LATE_SEND_MS - deps.now() : 0;
       if (waitMs > 0) throw new BorosWaitError(borosWaitText(waitMs), 'validation');
       const earlier = row.pending?.length ? row.pending : row.sent ? [row.sent] : [];

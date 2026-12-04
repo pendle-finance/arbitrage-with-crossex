@@ -8,7 +8,7 @@ import { makeClients } from '../../src/core/clients';
 import { roundToStep } from '../../src/core/numbers';
 import type { NormalizedBook } from '../../src/core/estimate/books';
 import type { EvenPlan, PlannedStep, RoutePlan } from '../../src/core/rebalance/plan';
-import type { RealizeLeg, RealizePlan } from '../../src/core/rebalance/realize';
+import { type RealizeLeg, type RealizePlan, slicedEstimateOf } from '../../src/core/rebalance/realize';
 import type { SliceOption } from '../../src/core/rebalance/slices';
 import { HL_BTC, HL_ETH as HL_ETH_BOOK, OWNER_HL_ETH, ownerBook, perp, PERP_RULES, realizeBook, twoLegs, type RealizeBook } from '../unit/fixtures/realize-books';
 import { Store } from '../../src/engine/db';
@@ -19,7 +19,8 @@ import { gateVenue } from '../../src/engine/venueGate';
 import { GATE_HISTORY_FLOOR_MS } from '../../src/server/interestLedger';
 import { InterestFile } from '../../src/server/interestLedger';
 import { asRealize, convertSteps, gapsLeftBy, HALT_TEXT, JobFile, newJob, newTransferJob, TransferFile, type Job } from '../../src/server/rebalanceJob';
-import { LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
+import { BOROS_OTHER_WALLET_TEXT, LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
+import type { BorosOrderClient } from '../../src/core/boros/orders';
 import { coinsChanged, isShownRealize, marginGrew, routeAfterRealize, routeCostRoseText } from '../../src/server/routes/rebalance';
 import { gate, HOST, makeTestApp, mockGateGet, orderBody, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
@@ -145,7 +146,7 @@ const RELOAD_TEXT = 'This page is out of date. Reload it and check the plan befo
 
 const mockView = (opts: ViewOpts = {}): void => mockCrossexView({ now: t, ...opts });
 
-function boot(over: { job?: unknown; borosFetch?: ReturnType<typeof borosStub> } = {}) {
+function boot(over: { job?: unknown; borosFetch?: ReturnType<typeof borosStub>; borosOrders?: BorosOrderClient } = {}) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-'));
   if (over.job) writeFileSync(path.join(dataDir, 'rebalance.json'), JSON.stringify(over.job));
   const getClients = () => makeClients({ key: TEST_KEY, secret: TEST_SECRET });
@@ -158,6 +159,7 @@ function boot(over: { job?: unknown; borosFetch?: ReturnType<typeof borosStub> }
     transfer: { jobs: transfers },
     engine: { store, venue: gateVenue(getClients), clock: { now: () => t } },
     ...(over.borosFetch ? { borosFetch: over.borosFetch } : {}),
+    ...(over.borosOrders ? { getBorosOrders: () => over.borosOrders } : {}),
   });
   apps.push(app);
   return {
@@ -1245,7 +1247,11 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const res = await h.get('/api/rebalance?sliceUsd=30000');
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.realize.sliceOptions).toEqual([expect.objectContaining({ whole: true, custom: false })]);
+    expect(res.json().data.realize.slices).toEqual({
+      clearDebt: expect.objectContaining({ whole: true, custom: false }),
+      all: expect.objectContaining({ whole: true, custom: false }),
+      custom: null,
+    });
   });
 
   it('a realize job is rebuilt from realizeUsd and ignores sent leg sizes', async () => {
@@ -1372,6 +1378,24 @@ describe('POST /api/rebalance with a close and reopen', () => {
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
 
+  it('a Custom realize is priced and counted with its own orders', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    const h = boot();
+    const { realize } = (await h.get('/api/rebalance?realizeUsd=500')).json().data;
+    const option = realize.slices.custom as SliceOption;
+    expect(realize.custom.legs.length).toBeGreaterThan(0);
+    expect(option.notHedgedMaxQty).toBeLessThanOrEqual(realize.custom.legs[0].qty + 1e-9);
+    const costUsd = slicedEstimateOf(realize.custom, 'maker', option).totalUsd;
+
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'custom', realizeUsd: 500, exec: 'maker', costUsd });
+
+    expect(res.statusCode, res.body).toBe(202);
+    expect(h.file().costUsd).toBeCloseTo(costUsd, 6);
+    expect(h.file().slice?.count).toBe(option.count);
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
   it('a realize for a wallet with no uPnL is refused, and a wallet name the app does not know is a 400', async () => {
     mockAccount(ownerAccount());
     refuseSends();
@@ -1445,6 +1469,8 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const job = h.file();
     expect(job.kind).toBe('delever');
     for (const leg of job.delever!.legs) expect(leg.before - leg.after).toBeLessThanOrEqual(66);
+    // A perp-only Delever is tied to no Boros wallet.
+    expect(job.delever!.borosRoot).toBeUndefined();
     expect(job.imUsedStart).toEqual([{ account: 'CROSSEX', pct: plan.imUsed[0].before }]);
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
@@ -1705,7 +1731,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    expect((realize.sliceOptions as SliceOption[]).find((option) => option.whole)?.pastBook).toBe(true);
+    expect((realize.slices.all as SliceOption).pastBook).toBe(true);
     const costUsd = realize.all.estimates.maker.totalUsd;
 
     const refused = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd });
@@ -1724,8 +1750,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    const whole = (realize.sliceOptions as SliceOption[]).find((option) => option.whole)!;
-    expect(whole.count).toBe(1);
+    expect((realize.slices.all as SliceOption).count).toBe(1);
     const plan = realize.all;
 
     const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd: plan.estimates.maker.totalUsd });
@@ -1915,6 +1940,36 @@ describe('POST /api/rebalance with a close and reopen', () => {
       else expect(data.borosGasUsd).toBeCloseTo(gasUsd, 9);
     });
 
+    it('refuses a delever plan when the Boros market also has an isolated order, before any perp closes', async () => {
+      mockAccount(ownerAccount());
+      mockGateEthBook();
+      const body = heldBoros({ estimatedOrderGasCostUsd: 0.004 });
+      const rows = (body['/apis/v1/accounts/market-acc-infos-by-root'] as { results: unknown[] }).results;
+      rows.push({
+        marketAcc: marketAcc('0x00000000000000000000000000000000000000a1', 2, 7),
+        netBalance: raw(5),
+        initialMargin: raw(1),
+        positions: [{ marketId: 7, signedSize: '0', initialMargin: raw(1), orders: [{ side: 0, size: raw(1), initialMargin: raw(1) }] }],
+      });
+      const h = boot({ borosFetch: borosStub(body) });
+
+      const res = await h.post('/api/rebalance/delever/plan', { ...DELEVER_ASK, boros: [{ marketId: 7, size: 10 }], twap: { durationSec: 3600, slices: 12 } });
+
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(res.body).toContain('Hyperliquid ETH 31 Dec 2099 has an isolated position or orders on Boros. Close them on Boros first.');
+    });
+
+    it('refuses to start a delever with a Boros leg when no Boros order client is set up', async () => {
+      mockAccount(ownerAccount());
+      mockGateEthBook();
+      const h = boot({ borosFetch: borosStub(heldBoros({ estimatedOrderGasCostUsd: 0.004 })) });
+
+      const res = await h.post('/api/rebalance', { kind: 'delever', exec: 'maker', costUsd: 1, delever: { ...DELEVER_ASK, boros: [{ marketId: 7, size: 10 }] } });
+
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(res.body).toContain('Boros order placement is not configured on this install.');
+    });
+
     it.each([
       ['waits for the $10 floor when the route reads the ETH price', [ETH_MARKET], 0],
       ['closes the Boros share at once when the route has no collateral price', [], 1],
@@ -1934,6 +1989,42 @@ describe('POST /api/rebalance with a close and reopen', () => {
       const share = (10 * 0.01) / 33;
       expect(h.file().delever?.boros[0].closed).toBeCloseTo(closes ? share : 0, 9);
       expect(share * 2400).toBeLessThan(10);
+    });
+
+    it('a Delever start saves the Boros wallet its rows were read from', async () => {
+      mockAccount(ownerAccount());
+      mockGateEthBook();
+      const orders = { root: process.env.BOROS_ROOT_ADDRESS } as unknown as BorosOrderClient;
+      const h = boot({ borosFetch: borosStub(heldBoros({ estimatedOrderGasCostUsd: 0.004 })), borosOrders: orders });
+      const ask = { ...DELEVER_ASK, boros: [{ marketId: 7, size: 10 }] };
+      const plan = (await h.post('/api/rebalance/delever/plan', ask)).json().data;
+
+      const res = await h.post('/api/rebalance', { kind: 'delever', exec: 'maker', costUsd: plan.estimates.maker.totalUsd, delever: ask });
+
+      expect(res.statusCode, res.body).toBe(202);
+      expect(h.file().delever?.borosRoot).toBe('0x00000000000000000000000000000000000000a1');
+      await waitFor(() => h.file().status !== 'running', 'the job to stop');
+    });
+
+    it('resume and Boros retry refuse a Delever saved on another Boros wallet, before any close', async () => {
+      mockView();
+      const h = boot({ borosFetch: borosStub(marketsBody([ETH_MARKET])) });
+      await h.ready();
+      const job = twapJob(0.01, { status: 'halted', haltReason: 'stopped', pauseRequested: true });
+      job.delever!.borosRoot = `0x${'b2'.repeat(20)}`;
+      job.borosLeftYu = 0.003;
+      doneChild(h.store, job.steps[0].lead!.text, 0.01);
+      h.jobs.write(job);
+
+      const resume = await h.post(`/api/rebalance/${job.id}/resume`);
+      const retry = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'boros-retry' });
+
+      expect(resume.statusCode).toBe(409);
+      expect(resume.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
+      expect(retry.statusCode).toBe(409);
+      expect(retry.json().error.message).toBe(BOROS_OTHER_WALLET_TEXT);
+      expect(vi.mocked(closeBorosLegs)).not.toHaveBeenCalled();
+      expect(h.file()).toMatchObject({ status: 'halted', haltReason: 'stopped' });
     });
 
     it('GET /rebalance returns the TWAP view for a Delever job with a TWAP, and none without', async () => {

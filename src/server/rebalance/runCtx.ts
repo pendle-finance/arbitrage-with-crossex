@@ -1,7 +1,7 @@
 import { floorDecimalString, parseSymbol } from '../../core/numbers';
 import type { Clients } from '../../core/clients';
 import { fetchDeepBook, touchOf, type NormalizedBook } from '../../core/estimate/books';
-import type { BorosCloseCost, BorosCloseCostInput } from '../../core/rebalance/delever';
+import type { BorosCloseCharge, BorosCloseCostInput } from '../../core/rebalance/delever';
 import { bucketsFrom, CONVERT_RATE, imUsedOf, MIN_TRANSFER, type PlannedStep, poolWallet, type Pool, type WalletAfter } from '../../core/rebalance/plan';
 import { borrowImRateOf, imRatioOf, MIN_CONVERT_RATIO } from '../../core/rebalance/realize';
 import type { PairRow } from '../../engine/types';
@@ -49,7 +49,7 @@ export interface BorosRunnerDeps {
   address: string;
   slippagePct?: (marketId: number) => Promise<number | null>;
   collateralUsd?: (marketId: number) => Promise<number | null>;
-  closeCostUsd?: (input: BorosCloseCostInput) => Promise<BorosCloseCost | null>;
+  closeCostUsd?: (input: BorosCloseCostInput) => Promise<BorosCloseCharge | null>;
 }
 
 export const TRANSFER_STEP = String(MIN_TRANSFER);

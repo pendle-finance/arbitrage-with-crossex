@@ -29,7 +29,6 @@ import {
 import {
   impactOf,
   needsTwap,
-  oneOrderUsdOf,
   type SliceOption,
   sliceOptions,
   twapCountOf,
@@ -1292,15 +1291,18 @@ export interface FullPlan {
   routes: Partial<Record<RouteName, { costUsd: number; clearsBorrow: boolean }>>;
 }
 
+export type RealizeTarget = 'clearDebt' | 'all' | 'custom';
+
 export interface RealizeTab {
   pool: Pool;
   pools: Pool[];
   clearDebt: RealizePlan | null;
   all: RealizePlan | null;
   custom: RealizePlan | null;
-  sliceOptions: SliceOption[];
-  defaultSliceUsd: number;
-  twapDefault: Record<'clearDebt' | 'all' | 'custom', TwapDefault>;
+  /** Each amount's own one-order option, from its own lead leg: what the
+   * run sends when the amount goes as one order. */
+  slices: Record<RealizeTarget, SliceOption | null>;
+  twapDefault: Record<RealizeTarget, TwapDefault>;
   /** Clear debt's best run at Maker + taker: its TWAP slices, null for one
    * order. The debt plan prices this same run, so the form's default costs
    * what the plan says. Absent when no run is usable. */
@@ -1870,7 +1872,7 @@ function twapQtysOf(plan: RealizePlan, inputs: PlanInputs, slices: number): Reco
 }
 
 export function realizeCostOf(plan: RealizePlan, exec: RealizeExec, inputs: PlanInputs, slices: number | null): RealizeEstimate {
-  if (slices === null) return slicedEstimateOf(plan, exec, leadSlicesOf(plan, inputs).sliceOptions[0] ?? null);
+  if (slices === null) return slicedEstimateOf(plan, exec, leadSliceOf(plan, inputs));
   return twapEstimateOf(plan, exec, inputs.books ?? {}, twapQtysOf(plan, inputs, slices));
 }
 
@@ -1939,14 +1941,11 @@ function legMarketOf(leg: RealizeLeg, inputs: PlanInputs) {
   return { book, mid, side, lot, mark, minQty: minQtyOf(rule, lot, mark), maxUsd: marketCapUsd(perp, rule, leg.exchange, mark) };
 }
 
-function leadSlicesOf(plan: RealizePlan | null, inputs: PlanInputs): Pick<RealizeTab, 'sliceOptions' | 'defaultSliceUsd'> {
+function leadSliceOf(plan: RealizePlan | null, inputs: PlanInputs): SliceOption | null {
   const leg = plan?.legs[0];
-  if (!leg) return { sliceOptions: [], defaultSliceUsd: 0 };
+  if (!leg) return null;
   const { book, mid, side, lot, minQty, maxUsd } = legMarketOf(leg, inputs);
-  return {
-    sliceOptions: sliceOptions({ book, side, mid, totalQty: leg.qty, minQty, lot, maxUsd, reopenSide: side === 'BUY' ? 'SELL' : 'BUY' }),
-    defaultSliceUsd: oneOrderUsdOf(maxUsd),
-  };
+  return sliceOptions({ book, side, mid, totalQty: leg.qty, minQty, lot, maxUsd, reopenSide: side === 'BUY' ? 'SELL' : 'BUY' })[0] ?? null;
 }
 
 export function realizeTabOf(
@@ -1988,11 +1987,10 @@ export function realizeTabOf(
   });
   const targeted = scoringBy(true);
   const untargeted = scoringBy(false);
-  type Target = keyof RealizeTab['twapDefault'];
   const takerAfter = plain.realizeTakerAfterSec === undefined ? '' : plain.realizeTakerAfterSec === null ? 'never' : String(plain.realizeTakerAfterSec);
   const fingerprint = once(() => fingerprintOf(buckets, account, plain, search?.user ?? ''));
   const customFingerprint = once(() => ({ ...fingerprint(), margins: [...fingerprint().margins, customAmount] }));
-  const searchAt = (target: Target, exec: RealizeExec): SearchAt => ({
+  const searchAt = (target: RealizeTarget, exec: RealizeExec): SearchAt => ({
     search,
     key: [`${target}:${exec}:${pool}`, exec === 'maker' ? takerAfter : ''].join('|'),
     mode: search?.panel === undefined || (search.panel && exec === shownExec) ? 'window' : 'serve',
@@ -2004,7 +2002,7 @@ export function realizeTabOf(
     const offMoves = exec === shownExec && debtOff ? debtOff : planMoves(buckets, account, at, REPAY_GOAL);
     return clearsMostOf(debtRunsOf(buckets, account, at, (moves) => ownOf(moves.realize), targeted[exec], searchAt('clearDebt', exec), offMoves));
   };
-  const runsUpTo = (target: Target, exec: RealizeExec, moveUsd: number, off: RealizePlan | null, shortfallOf: (plan: RealizePlan | null) => number): TwapRun[] => {
+  const runsUpTo = (target: RealizeTarget, exec: RealizeExec, moveUsd: number, off: RealizePlan | null, shortfallOf: (plan: RealizePlan | null) => number): TwapRun[] => {
     const at = asExec(exec);
     const offPlan = twapIn || exec !== shownExec ? realizeAt(at, moveUsd) : off;
     const runOf = (slices: number | null, plan: RealizePlan | null): TwapRun => ({ slices, plan, reached: shortfallOf(plan) <= REPAY_DUST_USDC });
@@ -2028,7 +2026,7 @@ export function realizeTabOf(
     clearDebt,
     all,
     custom,
-    ...leadSlicesOf(clearDebt?.legs.length ? clearDebt : all, inputs),
+    slices: { clearDebt: leadSliceOf(clearDebt, inputs), all: leadSliceOf(all, inputs), custom: leadSliceOf(custom, inputs) },
     ...(clearDebt ? { clearDebtSlices: bestRunOf(clearRuns.maker, targeted.maker)?.slices } : {}),
     twapDefault: {
       clearDebt: realizeTwapPickOf(clearRuns, (exec) => targeted[exec]),
@@ -2038,14 +2036,8 @@ export function realizeTabOf(
   };
 }
 
-export function realizeTabEstimateOf(
-  tab: Pick<RealizeTab, 'clearDebt' | 'all' | 'sliceOptions'>,
-  plan: RealizePlan,
-  exec: RealizeExec,
-): RealizeEstimate {
-  const priced = tab.clearDebt?.legs.length ? tab.clearDebt : tab.all;
-  const slice = plan === priced ? (tab.sliceOptions[0] ?? null) : null;
-  return slicedEstimateOf(plan, exec, slice);
+export function realizeTabEstimateOf(tab: Pick<RealizeTab, 'slices'>, target: RealizeTarget, plan: RealizePlan, exec: RealizeExec): RealizeEstimate {
+  return slicedEstimateOf(plan, exec, tab.slices[target]);
 }
 
 export function imUsedOf(account: AccountLike): ImUsedRow[] {

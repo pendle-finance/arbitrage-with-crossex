@@ -4,8 +4,8 @@ export interface Slice {
   count: number;
   qty: number;
   usd: number;
-  impactUsd: number | null;
-  reopenImpactUsd: number | null;
+  impactUsd: number;
+  reopenImpactUsd: number;
   seconds: { maker: number; market: number };
 }
 
@@ -30,33 +30,17 @@ function leadWalkUsd(leg: RealizeLeg, exec: RealizeExec): number {
   return (exec === 'market' ? leg.closeImpactUsd : 0) + leg.reopenImpactUsd;
 }
 
-export function sliceOf(options: SliceOption[], sizeUsd: number, lead: RealizeLeg | undefined, priced: boolean): Slice | null {
-  const option = options.find((o) => o.sizeUsd === sizeUsd) ?? null;
-  if (option && priced) {
-    return { count: option.count, qty: option.notHedgedMaxQty, usd: option.notHedgedMaxUsd, impactUsd: option.impactUsd, reopenImpactUsd: option.reopenImpactUsd, seconds: option.seconds };
-  }
-  const ref = option ?? options[0];
-  if (!ref || !lead || !(ref.notHedgedMaxQty > 0) || !(ref.count > 0)) return null;
-  const mid = ref.notHedgedMaxUsd / ref.notHedgedMaxQty;
-  const qty = Math.min(lead.qty, sizeUsd / mid);
-  if (!(qty > 0)) return null;
-  const count = Math.ceil(lead.qty / qty);
-  return {
-    count,
-    qty,
-    usd: qty * mid,
-    impactUsd: null,
-    reopenImpactUsd: null,
-    seconds: { maker: (ref.seconds.maker / ref.count) * count, market: (ref.seconds.market / ref.count) * count },
-  };
-}
+export const sliceOf = (option: SliceOption | null): Slice | null =>
+  option
+    ? { count: option.count, qty: option.notHedgedMaxQty, usd: option.notHedgedMaxUsd, impactUsd: option.impactUsd, reopenImpactUsd: option.reopenImpactUsd, seconds: option.seconds }
+    : null;
 
 export function costOf(plan: RealizePlan, exec: RealizeExec, slice: Slice | null): Cost {
   const estimate = estimateOf(plan, exec);
   const convertUsd = sum(plan.legs.map((leg) => leg.convert?.feeUsd ?? 0));
   const lead = plan.legs[0];
   const impactUsd =
-    slice?.impactUsd != null && slice.reopenImpactUsd != null && lead
+    slice && lead
       ? Math.max(0, estimate.impactUsd - leadWalkUsd(lead, exec) + slicesWalkUsd(lead, exec, slice, (exec === 'market' ? slice.impactUsd : 0) + slice.reopenImpactUsd))
       : estimate.impactUsd;
   return { feeUsd: estimate.feeUsd - convertUsd, convertUsd, impactUsd, totalUsd: estimate.feeUsd + impactUsd };

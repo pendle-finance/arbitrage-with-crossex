@@ -8,6 +8,7 @@
 import { makeRebateClient, type RebateClient } from '../core/boros/rebateApi';
 import { resolveBorosFetch } from '../core/boros/client';
 import type { AppDeps } from './app';
+import { isMainBorosAccount } from './borosAgent';
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -18,13 +19,12 @@ const PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
 export function currentRebateClient(deps: AppDeps): RebateClient | null {
   const root = process.env.BOROS_ROOT_ADDRESS?.trim();
   const agentPrivateKey = process.env.BOROS_AGENT_PRIVATE_KEY?.trim();
-  if (!root || !agentPrivateKey || !ADDRESS_RE.test(root) || !PRIVATE_KEY_RE.test(agentPrivateKey)) {
+  if (!root || !agentPrivateKey || !ADDRESS_RE.test(root) || !PRIVATE_KEY_RE.test(agentPrivateKey) || !isMainBorosAccount()) {
     return null;
   }
-  const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
   return makeRebateClient({
     root: root as `0x${string}`,
-    accountId,
+    accountId: 0,
     agentPrivateKey: agentPrivateKey as `0x${string}`,
     fetchImpl: resolveBorosFetch(deps.borosFetch),
   });
@@ -34,5 +34,5 @@ export function currentRebateClient(deps: AppDeps): RebateClient | null {
  * rebate join to the account the agent actually owns. */
 export function loggedInRoot(): string | null {
   const root = process.env.BOROS_ROOT_ADDRESS?.trim();
-  return root && ADDRESS_RE.test(root) ? root.toLowerCase() : null;
+  return root && ADDRESS_RE.test(root) && isMainBorosAccount() ? root.toLowerCase() : null;
 }

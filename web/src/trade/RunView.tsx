@@ -207,6 +207,8 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   const never = twap?.takerAfterSec === null;
   const lastSlice = slice >= of;
   const fees = job.fees ?? { readUsd: 0, estUsd: 0, totalUsd: 0, est: false };
+  const borosFeeRows = (): RunRow[] =>
+    job.kind === 'delever' && (job.borosFeeUsd ?? 0) > 0 ? [{ label: t('trade.twap.run.borosFees'), value: usdText(job.borosFeeUsd ?? 0) }] : [];
 
   const perpsSet = legs.length > 0 && legs.every((leg) => leg.beforeQty !== undefined && leg.nowQty !== undefined);
   const perpsRows = (): RunRow[] => {
@@ -334,6 +336,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
+      ...borosFeeRows(),
       ...costRows(false),
       ...(gap > 0 ? notHedgedRow() : []),
       { label: t('trade.twap.run.took'), value: clockSpan((job.updatedAt - (twap?.startedAt ?? job.createdAt)) / 1000) },
@@ -354,6 +357,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
+      ...borosFeeRows(),
       ...costRows(true),
       ...(gap > 0 ? notHedgedRow() : []),
     ];
@@ -495,7 +499,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     const restQty = qtyText(Math.max(0, total - makerFilled));
     rows.push({ label: t('trade.twap.run.rest'), value: t(refusedNow ? 'trade.twap.run.qtyValue' : 'trade.twap.run.restResting', { qty: restQty, coin }) });
   }
-  rows.push(...avgRows(), ...slippageRow(t('trade.twap.run.slippageSoFar')), ...borosRow(), ...notHedgedRow(), feeRow);
+  rows.push(...avgRows(), ...slippageRow(t('trade.twap.run.slippageSoFar')), ...borosRow(), ...notHedgedRow(), feeRow, ...borosFeeRows());
   return { ...base, firstLine: null, sliceRows, rows, acts: <TwapActs jobId={job.id} store={job.kind === 'twap' ? 'twap' : 'rebalance'} state="running" holds={null} borosHold={null} /> };
 }
 

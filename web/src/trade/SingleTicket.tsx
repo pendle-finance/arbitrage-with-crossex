@@ -10,7 +10,7 @@ import {
 } from '../api/queries';
 import type { ActionInput, Side } from '../api/types';
 import { SegmentedToggle } from '../components/SegmentedToggle';
-import { fieldValue, fmtPct, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { fieldValue, fmtPct, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { HoverCard } from '../components/HoverCard';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
@@ -391,7 +391,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
                         label={t('trade.single.estPrice')}
                         value={
                           <>
-                            {sigGrouped(p.fillEstimate.avgPrice)} <span className="text-ink-400">({fmtPct(Math.max(0, p.fillEstimate.slippagePct) / 100, 3)})</span>
+                            {padTwo(sigGrouped(p.fillEstimate.avgPrice))} <span className="text-ink-400">({fmtPct(Math.max(0, p.fillEstimate.slippagePct) / 100, 3)})</span>
                           </>
                         }
                       />

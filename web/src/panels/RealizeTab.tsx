@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRealizeCustom, useStartRebalance } from '../api/queries';
-import type { Pool, PriceImpactPreview, RealizeExec, RealizePlan, RealizeTab as RealizeTabData, RealizeTwap, RealizeTwapTargets, RebalanceView, RouteName } from '../api/types';
+import type { Pool, PriceImpactPreview, RealizeExec, RealizePlan, RealizeTab as RealizeTabData, RealizeTwap, RealizeTwapTargets, RebalanceView, RouteName, SliceOption } from '../api/types';
 import { AmountPresets } from '../components/AmountPresets';
 import { EmptyState } from '../components/EmptyState';
 import { OrdersGroup, perMode } from '../components/OrdersGroup';
@@ -106,11 +106,8 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
   const twap = useTwapInput();
   const [customLead, setCustomLead] = useState(0);
 
-  const presetOptions = withMakerWait(tab?.sliceOptions ?? [], maker.taker.sec);
-  const basePriced = clearDebt && clearDebt.legs.length > 0 ? clearDebt : all;
   const splitPlan = amount === 'clear' ? clearDebt : all;
-  const sliceUsd = presetOptions.find((o) => o.whole)?.sizeUsd ?? 0;
-  const baseAllNet = all ? Math.max(0, netOf(all, costOf(all, exec, sliceOf(presetOptions, sliceUsd, all.legs[0], all === basePriced)))) : 0;
+  const baseAllNet = all ? Math.max(0, netOf(all, costOf(all, exec, sliceOf(tab?.slices.all ?? null)))) : 0;
   const [allCap, setAllCap] = useState(baseAllNet);
   const typedUsd = parsedAmount(customText);
   const customUsd = typedUsd !== null && typedUsd > 0 ? Math.min(typedUsd, allCap) : null;
@@ -134,10 +131,12 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
   const liveTab = !twapPricing ? (customQuery.data?.realize ?? null) : null;
   const shownClear = liveTab ? (hasPlan(liveTab.clearDebt) ? liveTab.clearDebt : null) : clearDebt;
   const shownAll = liveTab ? (hasPlan(liveTab.all) ? liveTab.all : null) : all;
-  const pricedPlan = shownClear && shownClear.legs.length > 0 ? shownClear : shownAll;
-  const options = liveTab ? withMakerWait(liveTab.sliceOptions, maker.taker.sec) : presetOptions;
-  const shownSliceUsd = options.find((o) => o.whole)?.sizeUsd ?? sliceUsd;
-  const sliceFor = (plan: RealizePlan): Slice | null => sliceOf(options, shownSliceUsd, plan.legs[0], plan === pricedPlan);
+  const shownSlices = liveTab ? liveTab.slices : tab?.slices;
+  const optionFor = (plan: RealizePlan): SliceOption | null => {
+    const option = plan === shownClear ? shownSlices?.clearDebt : plan === shownAll ? shownSlices?.all : plan === customPlan ? fetched?.slices.custom : null;
+    return option ? (withMakerWait([option], maker.taker.sec)[0] ?? null) : null;
+  };
+  const sliceFor = (plan: RealizePlan): Slice | null => sliceOf(optionFor(plan));
   const twapOf = (plan: RealizePlan): RealizeTwap | null =>
     realizeTwap === null ? null : plan === shownClear ? realizeTwap.clearDebt : plan === shownAll ? realizeTwap.all : plan === customPlan ? realizeTwap.custom : null;
   const costFor = (plan: RealizePlan, mode: RealizeExec): Cost => {
@@ -174,12 +173,11 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
   const legCosts = active && cost && !pricing ? legCostsOf(active, exec, cost) : null;
   const net = active && cost ? netOf(active, cost) : 0;
   const twapBlocked = twap.blockedBy(activeTwap);
-  const wholeOption = options.find((o) => o.whole) ?? null;
+  const activeOption = active ? optionFor(active) : null;
   const impactTwap = twap.on ? activeTwap : (customQuery.data?.realizeImpact?.[TWAP_TARGET[amount]] ?? null);
-  const wholeSlice = active ? sliceOf(options, shownSliceUsd, active.legs[0], true) : null;
   const impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null =
-    !twapBlocked && !pricing && active && active === pricedPlan && wholeOption && impactTwap?.estimates
-      ? { whole: wholeOption.pastBook ? null : costOf(active, exec, wholeSlice).impactUsd, sliced: impactTwap.estimates[exec].impactUsd }
+    !twapBlocked && !pricing && active && activeOption && impactTwap?.estimates
+      ? { whole: activeOption.pastBook ? null : costOf(active, exec, slice).impactUsd, sliced: impactTwap.estimates[exec].impactUsd }
       : null;
   const otherRefusal = active?.refused && active.refused.reason !== 'past-book' ? active.refused : null;
   const sliceRefused = !otherRefusal && active?.refused?.reason === 'past-book' && (!twap.on || liveTab !== null);

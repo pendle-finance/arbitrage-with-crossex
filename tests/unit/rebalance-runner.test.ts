@@ -74,6 +74,7 @@ import {
   creditGapChild,
   endHaltedChildren,
   BOROS_LATE_SEND_MS,
+  BOROS_OTHER_WALLET_TEXT,
   cancelRestingLead,
   FALLBACK_CONVERT_CAP,
   GAP_EXTRA_CLOSES,
@@ -2593,13 +2594,24 @@ const LADDER = [50, 5_000, 100_000, 1_000_000, 6_000_000];
 const HAIRS = [999_999.9991, 5_999_999.996];
 const tickerAt = (bid: string, ask: string): Handler => seq({ body: [{ highestBid: bid, lowestAsk: ask }] });
 
-function spotBook(start: number, fills: number[] = [], lost: number[] = []) {
+function spotBook(
+  start: number,
+  fills: number[] = [],
+  lost: number[] = [],
+  late: { reads?: number; arrives?: number } = {},
+) {
   let cash = start;
   let sent = 0;
+  let shown: number | null = null;
+  let staleReads = 0;
   const orders = new Map<string, { orderId: string; fill: number }>();
   const before: number[] = [];
   const handlers: Record<string, Handler> = {
-    getCrossexAccount: async () => account({ ...WHALE, gate: cash }),
+    getCrossexAccount: async () => {
+      if (staleReads > 0) staleReads -= 1;
+      else shown = null;
+      return account({ ...WHALE, gate: shown ?? cash });
+    },
     createCrossexOrder: async (arg: RequestOf<'createCrossexOrder'>) => {
       const { qty, text } = arg.crossexOrderRequest;
       sent += 1;
@@ -2608,7 +2620,10 @@ function spotBook(start: number, fills: number[] = [], lost: number[] = []) {
       const record = { orderId: `o${sent}`, fill };
       orders.set(record.orderId, record);
       orders.set(String(text), record);
+      shown = cash;
+      staleReads = late.reads ?? 0;
       cash -= fill;
+      if (sent === 1) cash += late.arrives ?? 0;
       if (lost.includes(sent)) networkError();
       return created(record.orderId);
     },
@@ -2812,6 +2827,48 @@ describe('runJob Sell USDC at size', () => {
       expect(book.cash()).toBeLessThan(1);
     },
   );
+
+  it.each([4_390.62, 1_000_000])(
+    'a Sell of %d USDC that Gate books in the balance 3 reads late finishes with one order and no extra Sell',
+    async (amount) => {
+      const book = spotBook(amount, [], [], { reads: 3 });
+      const h = sellJob(amount, book);
+
+      await h.run();
+
+      const job = h.jobs.read()!;
+      expect(job).toMatchObject({ status: 'done', fundsAt: 'CROSSEX' });
+      expect(h.qtys()).toEqual([amount]);
+      expect(job.steps.slice(2).map((step) => step.name)).toEqual(['Sell USDC']);
+      expect(h.onHalt).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([1_000_000, 6_000_000])(
+    'a Sell of %d USDC that fills 60% and is booked 3 reads late sells only the real rest',
+    async (amount) => {
+      const book = spotBook(amount, [0.6, 1], [], { reads: 3 });
+      const h = sellJob(amount, book);
+
+      await h.run();
+
+      expect(h.jobs.read()!.status).toBe('done');
+      expect(h.qtys()).toHaveLength(2);
+      expect(h.qtys()[1]).toBe(floorCents(amount - floorCents(h.qtys()[0] * 0.6)));
+      expect(book.cash()).toBeLessThan(1);
+    },
+  );
+
+  it('a Sell whose wallet gets 500 USDC more while it fills waits out the balance lag, then sells the 500', async () => {
+    const book = spotBook(4_390.62, [], [], { arrives: 500 });
+    const h = sellJob(4_390.62, book);
+
+    await h.run();
+
+    expect(h.jobs.read()!.status).toBe('done');
+    expect(h.qtys()).toEqual([4_390.62, 500]);
+    expect(book.cash()).toBeLessThan(1);
+  });
 
   it.each([
     [1_000_000, 3],
@@ -3144,7 +3201,7 @@ describe('runJob Buy USDC at size', () => {
 
     const job = h.jobs.read()!;
     expect(job.status).toBe('done');
-    expect(job.totalCostUsd).toBe(0.06);
+    expect(job.totalCostUsd).toBeCloseTo(0.0648302, 6);
     expect(job.leftUsd).toBe(0.01);
   });
 
@@ -6487,6 +6544,34 @@ describe('slices: fixes, cost and IM used', () => {
     expect(job).toMatchObject({ status: 'done', borosLeftYu: 0, delever: { boros: [{ closed: 50 }] } });
   });
 
+  it('boros retry closes nothing on a Boros wallet other than the one the job saved', async () => {
+    const { h } = atBorosPart(5);
+    withBoros(h);
+    const saved = h.jobs.read()!;
+    saved.delever!.borosRoot = `0x${'b2'.repeat(20)}`;
+    h.jobs.write(saved);
+    const before = vi.mocked(closeBorosLegs).mock.calls.length;
+    await expect(applyFix(h.deps, h.jobs.read()!, 'boros-retry')).rejects.toThrow(BOROS_OTHER_WALLET_TEXT);
+    expect(vi.mocked(closeBorosLegs).mock.calls.length).toBe(before);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', borosLeftYu: 30, delever: { boros: [{ closed: 20 }] } });
+  });
+
+  it('boros retry runs on the wallet the job saved', async () => {
+    borosSpy.calls.length = 0;
+    vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
+      borosSpy.calls.push({ input, gateCalls: 0 });
+      return { filled: [{ marketId: 7, size: 30 }], rest: [{ marketId: 7, size: 0 }], held: [{ marketId: 7, size: 50 }] };
+    });
+    const { h } = atBorosPart(5);
+    withBoros(h);
+    const saved = h.jobs.read()!;
+    saved.delever!.borosRoot = BOROS_A1;
+    h.jobs.write(saved);
+    const job = await applyFix(h.deps, h.jobs.read()!, 'boros-retry');
+    expect(borosLegs()).toEqual([[{ marketId: 7, size: 30, keep: 50 }]]);
+    expect(job).toMatchObject({ status: 'done', borosLeftYu: 0 });
+  });
+
   it.each([0.0166, 2_000])('a Boros close that times out and lands later is never sent twice, %d ETH', async (q) => {
     borosSpy.calls.length = 0;
     vi.mocked(closeBorosLegs).mockImplementationOnce(async (_deps, input) => {
@@ -6533,7 +6618,7 @@ describe('slices: fixes, cost and IM used', () => {
         seen.push(input);
         const row = h.jobs.read()!.delever!.boros[0]!;
         during.push([row.closed, row.pending?.length ?? 0]);
-        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [`c${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -6578,7 +6663,7 @@ describe('slices: fixes, cost and IM used', () => {
     Object.assign(withBoros(h).boros, {
       closeCostUsd: async (input: BorosCloseCostInput) => {
         seen.push(input);
-        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], complete: true };
+        return { feeUsd: 0, impactUsd: input.late.size + (input.fresh?.size ?? 0), ids: [], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
       },
     });
     const start = h.jobs.read()!;
@@ -7039,7 +7124,7 @@ describe('slices on engine children', () => {
   const costPerYu = (fee: number, impact: number, seen: BorosCloseCostInput[] = []): BorosRunnerDeps['closeCostUsd'] => async (input) => {
     seen.push(input);
     const size = input.late.size + (input.fresh?.size ?? 0);
-    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], complete: true };
+    return { feeUsd: size * fee, impactUsd: size * impact, ids: [`f${seen.length}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
   };
   const borosSizes = (): number[] => borosSpy.calls.map((call) => (call.input as BorosCloseInput).legs[0].size);
   const whole = (lead: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, follow: { symbol: string; side: 'LONG' | 'SHORT'; qty: number }, yu: number): DeleverJobInput => ({
@@ -7118,13 +7203,80 @@ describe('slices on engine children', () => {
     let reads = 0;
     const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
       reads += 1;
-      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], complete: true };
+      return reads % 2 === 1 ? { feeUsd: 99, impactUsd: 99, ids: [], txHashes: [], gasUsd: 99, gasTxs: [], gasDue: [], complete: false } : { feeUsd: (req.fresh?.size ?? 0) * 0.4, impactUsd: 0, ids: [`r${reads}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
     };
     const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
     await run.h.run();
     const after = run.h.jobs.read() as Job;
     expect(reads).toBe(4);
     expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(3, 6);
+  });
+
+  it('Boros gas joins Fees and Total cost once for each transaction', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    const seen: BorosCloseCostInput[] = [];
+    const gas: BorosRunnerDeps['closeCostUsd'] = async (req) => {
+      seen.push(req);
+      const tx = seen.length === 1 ? '0xa' : ['0xa', '0xb'].find((hash) => !(req.skipTx ?? []).includes(hash))!;
+      return { feeUsd: 0, impactUsd: 0, ids: [`g${seen.length}`], txHashes: [tx], gasUsd: 0.01, gasTxs: [tx], gasDue: [], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, gas);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(seen[1]!.skipTx).toEqual(['0xa']);
+    expect(after.delever!.boros[0]!.gasTxs).toEqual(['0xa', '0xb']);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.02, 6);
+    expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.02, 6);
+  });
+
+  it('Boros closes under half a cent each still add up in Fees and Total cost', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    let calls = 0;
+    const small: BorosRunnerDeps['closeCostUsd'] = async () => {
+      calls += 1;
+      return { feeUsd: 0.004, impactUsd: 0, ids: [`s${calls}`], txHashes: [], gasUsd: 0, gasTxs: [], gasDue: [], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, small);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(calls).toBeGreaterThan(1);
+    expect(after.feeSoFarUsd - before.feeSoFarUsd).toBeCloseTo(0.004 * calls, 6);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.004 * calls, 6);
+    expect(after.borosFeeUsd).toBeCloseTo(0.004 * calls, 6);
+  });
+
+  it('a gas row that is late in Boros history is charged with the next close, once', async () => {
+    const input = whole({ symbol: HL_ETH, side: 'SHORT', qty: 7.5 }, { symbol: GATE_ETH, side: 'LONG', qty: 7.5 }, 7.5);
+    const rows: [string, number][] = [[HL_ETH, -7.5], [GATE_ETH, 7.5]];
+    const plain = deleverRun(input, rows, 2);
+    await plain.h.run();
+    const before = plain.h.jobs.read() as Job;
+    vi.mocked(closeBorosLegs).mockReset();
+    const seen: BorosCloseCostInput[] = [];
+    const lagging: BorosRunnerDeps['closeCostUsd'] = async (req) => {
+      seen.push(req);
+      if ((req.dueTx ?? []).length === 0 && !(req.skipTx ?? []).length && seen.length <= 6)
+        return { feeUsd: 0, impactUsd: 0, ids: ['g1'], txHashes: ['0xa'], gasUsd: 0, gasTxs: [], gasDue: ['0xa'], complete: true };
+      return { feeUsd: 0, impactUsd: 0, ids: ['g2'], txHashes: ['0xb'], gasUsd: 0.02, gasTxs: ['0xa', '0xb'], gasDue: [], complete: true };
+    };
+    const run = deleverRun(input, rows, 2, undefined, 3000, lagging);
+    await run.h.run();
+    const after = run.h.jobs.read() as Job;
+    expect(seen).toHaveLength(7);
+    expect(seen[6]!.dueTx).toEqual(['0xa']);
+    expect(after.delever!.boros[0]!.gasDue).toEqual([]);
+    expect(after.delever!.boros[0]!.gasTxs).toEqual(['0xa', '0xb']);
+    expect((after.totalCostUsd ?? 0) - (before.totalCostUsd ?? 0)).toBeCloseTo(0.02, 6);
   });
 
   it('twap closes boros after each slice', async () => {

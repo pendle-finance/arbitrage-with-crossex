@@ -6,7 +6,6 @@ import { REPEG_DEFAULT_BP, type DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
 import { commands } from '../../engine/loop';
 import type { PairRow } from '../../engine/types';
-import { nearestCents } from '../../core/rebalance/plan';
 import {
   HALT_TEXT,
   haltReasonFor,
@@ -333,7 +332,7 @@ export function legSlices(ctx: RunCtx) {
     const avgA = positiveOf(engine.store.avgFillPrice(pair.id, 'A') ?? '');
     const entry = lead.entry ?? 0;
     if (avgA > 0 && entry > 0 && pair.a.contract === leg.symbol) {
-      leg.realizedUsd = nearestCents(leg.realizedUsd + filledOf(engine.store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry));
+      leg.realizedUsd += filledOf(engine.store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry);
     }
     step.lead = null;
     step.hedge = null;

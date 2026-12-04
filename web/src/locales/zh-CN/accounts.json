@@ -593,7 +593,7 @@
   },
   "delever": {
     "holdTwap": "长按降规模 {{qty}} {{coin}} · TWAP {{duration}}",
-    "borosGas": "Boros gas · {{n}} 笔平仓"
+    "borosGas_other": "Boros gas · {{n}} 笔平仓"
   },
   "closeLeg": {
     "twap": {

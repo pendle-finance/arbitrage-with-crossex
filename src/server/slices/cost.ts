@@ -1,4 +1,3 @@
-import { nearestCents } from '../../core/rebalance/plan';
 import { positiveOf } from '../../core/rebalance/realize';
 import type { PairRow } from '../../engine/types';
 import type { Job } from '../rebalanceJob';
@@ -62,7 +61,7 @@ export async function chargeChildCost(engine: SliceEngine, host: CostHost, pair:
     policy === 'matched'
       ? matchedGapUsd(host, pair.a.contract, pair.a.side, filled.a, avgOf('A')) + (pair.b ? matchedGapUsd(host, pair.b.contract, pair.b.side, filled.b, avgOf('B')) : 0)
       : signedMoveUsd(host, pair, filled, mid, midB, moved);
-  host.feeSoFarUsd = nearestCents(host.feeSoFarUsd + fee);
+  host.feeSoFarUsd += fee;
   host.priceCostUsd = (host.priceCostUsd ?? 0) + impact;
-  host.totalCostUsd = nearestCents((host.totalCostUsd ?? 0) + fee + impact);
+  host.totalCostUsd = (host.totalCostUsd ?? 0) + fee + impact;
 }

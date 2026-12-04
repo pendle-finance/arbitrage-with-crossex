@@ -23,11 +23,15 @@ describe('API token gate', () => {
 
   const bareHost = { host: 'localhost:6688' };
 
-  it.each(['/%61pi/credentials', '/ap%69/credentials', '/%61pi/version/update'])(
-    'refuses a percent-encoded path that the router still matches: %s',
-    async (url) => {
+  it.each([
+    ['GET', '/%61pi/credentials'],
+    ['GET', '/ap%69/credentials'],
+    ['POST', '/%61pi/version/update'],
+  ] as const)(
+    'refuses a percent-encoded path that the router still matches: %s %s',
+    async (method, url) => {
       app = makeTestApp();
-      const res = await app.inject({ method: 'GET', url, headers: bareHost });
+      const res = await app.inject({ method, url, headers: bareHost });
       expect(res.statusCode).toBe(401);
       expect(res.json().error).toMatchObject({ category: 'auth' });
     },

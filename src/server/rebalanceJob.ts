@@ -186,7 +186,9 @@ export interface ImUsedRow {
 export interface JobDelever {
   pct: number;
   legs: { symbol: string; exchange: string; base: string; side: PerpSide; before: number; after: number; closeAll?: boolean }[];
-  boros: { marketId: number; before: number; after: number; closed: number; sent?: BorosSend | null; pending?: BorosSend[]; fillIds?: string[] }[];
+  boros: { marketId: number; before: number; after: number; closed: number; sent?: BorosSend | null; pending?: BorosSend[]; fillIds?: string[]; gasTxs?: string[]; gasDue?: string[] }[];
+  /** Lowercase Boros root the rows were read from. Absent on jobs saved by older builds. */
+  borosRoot?: string | null;
 }
 
 export interface BorosSend {
@@ -307,6 +309,7 @@ export interface Job {
   imUsedStart: ImUsedRow[] | null;
   totalCostUsd: number | null;
   priceCostUsd?: number;
+  borosFeeUsd?: number;
   leftUsd?: number;
   idleSaleUsd?: number;
   openFills?: Record<string, { side: 'BUY' | 'SELL'; qty: number; usd: number }>;
@@ -1131,6 +1134,7 @@ function parseJob(value: unknown): Job | null {
   if (job.routeImpactUsd !== undefined && !Number.isFinite(job.routeImpactUsd)) delete job.routeImpactUsd;
   if (job.openGaps !== undefined && !Array.isArray(job.openGaps)) delete job.openGaps;
   if (job.priceCostUsd !== undefined && !Number.isFinite(job.priceCostUsd)) delete job.priceCostUsd;
+  if (job.borosFeeUsd !== undefined && !Number.isFinite(job.borosFeeUsd)) delete job.borosFeeUsd;
   if (job.leftUsd !== undefined && !Number.isFinite(job.leftUsd)) delete job.leftUsd;
   if (job.idleSaleUsd !== undefined && !Number.isFinite(job.idleSaleUsd)) delete job.idleSaleUsd;
   if (job.openFills !== undefined && (typeof job.openFills !== 'object' || job.openFills === null || Array.isArray(job.openFills))) delete job.openFills;

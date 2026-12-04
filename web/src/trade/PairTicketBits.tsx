@@ -12,7 +12,7 @@ import { ListPicker } from '../components/ListPicker';
 import { SwapButton } from '../components/SwapButton';
 import { SpreadIcon, VenueIcon } from '../components/AssetIcon';
 import { SignedNumber } from '../components/SignedNumber';
-import { bpsOf, fmtAge, fmtPct, fmtPctTrim, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { bpsOf, fmtAge, fmtPct, fmtPctTrim, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { type CostLeg, type CostParts, estFeeOf, legNotional, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
 import { Check, ChevronDown, CircleAlert, Info, RotateCw, TriangleAlert, X } from 'lucide-react';
@@ -1015,7 +1015,7 @@ function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev
           </span>
         </td>
         <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
-          {p?.fillEstimate ? sigGrouped(p.fillEstimate.avgPrice) : isMaker && p?.price ? sigGrouped(p.price) : '—'}
+          {p?.fillEstimate ? padTwo(sigGrouped(p.fillEstimate.avgPrice)) : isMaker && p?.price ? padTwo(sigGrouped(p.price)) : '—'}
         </td>
         {!lean && (
           <td className="num py-1.5 text-right text-[12px] text-ink-300">

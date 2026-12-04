@@ -38,6 +38,7 @@ import { borosInitialMarginUsd, borosTimeToMaturitySec, normalizeUnderlying } fr
 import { isSupportedCoin } from '../../core/coins';
 import { isSpreadMarket, knownRateOf } from '../../core/boros/spread';
 import { normalizeVenue } from '../../core/boros/venue';
+import { isMainBorosAccount } from '../borosAgent';
 import { readAgentApproval } from '../borosAgentApproval';
 import { isUpdating } from '../updater';
 import {
@@ -100,7 +101,7 @@ const HEDGE_LIMIT_UNREAD = 'Could not check the hedge against the perp position 
 
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
-const CLOSE_ISOLATED = 'This position is on isolated margin. Close it on Boros.';
+const CLOSE_ISOLATED = 'This market has an isolated position or orders on Boros. Close them on Boros first.';
 const READS_LIMITED_NOTHING_SENT = 'Boros is limiting requests. Nothing was sent. Try again in a minute.';
 const READS_LIMITED_AFTER_CANCEL =
   'Boros is limiting requests. Your open orders on this market were cancelled. The close was not sent. Try again in a minute.';
@@ -193,7 +194,7 @@ function parseOnlyLeg(raw: unknown, count: number): number | undefined {
  */
 export function configuredRoot(): string | null {
   const root = process.env.BOROS_ROOT_ADDRESS?.trim();
-  return root && EVM_ADDRESS_RE.test(root) ? root.toLowerCase() : null;
+  return root && EVM_ADDRESS_RE.test(root) && isMainBorosAccount() ? root.toLowerCase() : null;
 }
 
 /**
@@ -353,6 +354,7 @@ function readAccount(zones: BorosCollateralZone[]): AccountView {
     crossFreeWithOrdersByToken: new Map(),
     orderMarginByMarket: new Map(),
   };
+  const crossHeld = new Set<number>();
   for (const zone of zones) {
     // Cross only: that is the account a close's cancel is sent to.
     for (const p of zone.cross?.marketPositions ?? []) if (p.hasRestingOrders) view.restingOrderMarkets.add(p.marketId);
@@ -390,6 +392,7 @@ function readAccount(zones: BorosCollateralZone[]): AccountView {
           p.marketId,
           norm18(p.positionInitialMargin ?? p.initialMargin),
         );
+        if (holdsPositionOrOrders(p)) crossHeld.add(p.marketId);
       }
     }
     for (const group of zone.isolated) {
@@ -399,13 +402,23 @@ function readAccount(zones: BorosCollateralZone[]): AccountView {
       );
       const occupied = group.marketPositions.some(holdsPositionOrOrders);
       for (const p of group.marketPositions) {
-        const size = norm18(p.notionalSize);
-        view.positionByMarket.set(p.marketId, size);
-        view.positionRawByMarket.set(p.marketId, String(p.notionalSize ?? '0'));
-        view.committedMarginByMarket.set(
-          p.marketId,
-          norm18(p.positionInitialMargin ?? p.initialMargin),
-        );
+        // Boros keeps an isolated row listed at size 0 while it holds cash, so
+        // a market can sit in both accounts. An empty isolated row beside a
+        // cross entry is leftover cash and is ignored. An occupied one is
+        // flagged below, which blocks trading the market. The size comes from
+        // whichever account holds something: every order goes to cross, so a
+        // live cross position must not be replaced, but a flat cross entry
+        // must not hide an isolated position either.
+        const onCross = view.positionByMarket.has(p.marketId);
+        if (onCross && !occupied) continue;
+        if (!crossHeld.has(p.marketId)) {
+          view.positionByMarket.set(p.marketId, norm18(p.notionalSize));
+          view.positionRawByMarket.set(p.marketId, String(p.notionalSize ?? '0'));
+          view.committedMarginByMarket.set(
+            p.marketId,
+            norm18(p.positionInitialMargin ?? p.initialMargin),
+          );
+        }
         view.isolatedMarkets.add(p.marketId);
         if (occupied) view.isolatedOccupied.add(p.marketId);
         view.isolatedByMarket.set(p.marketId, {
@@ -741,7 +754,7 @@ async function assertAgentNotExpired(deps: AppDeps): Promise<void> {
   if (!root || !agentPrivateKey) return;
   const approval = await readAgentApproval(
     resolveBorosFetch(deps.borosFetch),
-    { root, accountId: Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0, agentPrivateKey },
+    { root, accountId: 0, agentPrivateKey },
     { timeoutMs: 2_000 },
   );
   if (approval.state === 'expired') refuseExpired();

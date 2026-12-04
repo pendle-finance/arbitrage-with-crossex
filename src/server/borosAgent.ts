@@ -63,10 +63,14 @@ export function readBorosAgentConfig(
     );
   }
 
-  const rawAccountId = env.BOROS_ACCOUNT_ID?.trim();
-  const accountId = rawAccountId ? Number(rawAccountId) : 0;
+  const accountId = accountIdOf(env);
   if (!Number.isInteger(accountId) || accountId < 0) {
     throw new CoreError('BOROS_ACCOUNT_ID must be a non-negative integer.', 'validation');
+  }
+  // Orders would sign for the sub-account while every position and cash read
+  // asks Boros for account 0, so a close could open a new position instead.
+  if (accountId !== 0) {
+    throw new CoreError('BOROS_ACCOUNT_ID must be 0. The app reads and trades only the main Boros account.', 'validation');
   }
 
   return {
@@ -74,4 +78,15 @@ export function readBorosAgentConfig(
     accountId,
     agentPrivateKey: key as `0x${string}`,
   };
+}
+
+function accountIdOf(env: NodeJS.ProcessEnv): number {
+  const raw = env.BOROS_ACCOUNT_ID?.trim();
+  return raw ? Number(raw) : 0;
+}
+
+/** False when the .env names an account start-up refuses, so every reader of
+ * the login agrees with the order client that start-up did not install. */
+export function isMainBorosAccount(env: NodeJS.ProcessEnv = process.env): boolean {
+  return accountIdOf(env) === 0;
 }

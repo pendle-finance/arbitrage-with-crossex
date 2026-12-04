@@ -104,6 +104,8 @@ export function gasTopUpMarketFor(markets: BorosMarket[], account: AccountView, 
   };
 }
 
+export const BOROS_LOGIN_CHANGED = 'The Boros login changed while this order was being priced. Check the position, then try again.';
+
 export interface BorosCloseDeps {
   getBorosOrders: AppDeps['getBorosOrders'];
   checkCanTrade: () => Promise<void>;
@@ -140,6 +142,11 @@ export async function sendBorosPair(deps: BorosCloseDeps, request: BorosSendRequ
   const orders = deps.getBorosOrders?.();
   if (!orders) {
     throw new CoreError('Boros order placement is not configured on this install.', 'not-configured');
+  }
+  // A login can change while a caller reads the account, so the client may
+  // sign for a wallet the sizes were not read from.
+  if (orders.root !== undefined && orders.root.toLowerCase() !== address.toLowerCase()) {
+    throw new CoreError(BOROS_LOGIN_CHANGED, 'validation');
   }
   await deps.checkCanTrade();
 

@@ -46,6 +46,35 @@ describe('RebalanceBeforeAfter', () => {
     expect(freesAfter).toBe('$5,962.00');
   });
 
+  it('wallet amounts show cents on both sides, even when the live balance has more decimals', () => {
+    const route = ownerRoute();
+    const after = route.after.map((w, i) => ({ ...w, equity: i === 0 ? 305.4 : 688.12, cash: i === 0 ? w.cash : 701.13 }));
+    const buckets = owner.buckets.map((b) => {
+      const i = route.after.findIndex((w) => w.venue === b.venue && w.coin === b.coin);
+      return i === 0 ? { ...b, equity: 248.1737 } : i === 1 ? { ...b, equity: 703.1206, cash: 716.1397 } : b;
+    });
+    planCard({ ...owner, buckets }, { ...route, after });
+    const afters: string[] = [];
+    for (const name of groupNames()) {
+      const [before, after] = valuesOf(group(name), 'Equity');
+      expect(before).toMatch(/^-?[\d,]+(\.\d{2})?$/);
+      expect(after).toMatch(/^-?[\d,]+(\.\d{2})?$/);
+      afters.push(after);
+    }
+    expect(afters).toContain('305.40');
+  });
+
+  it('a whole After beside a Before with cents keeps its cents: 656.01 → 641.00', () => {
+    const route = ownerRoute();
+    const after = route.after.map((w, i) => (i === 1 ? { ...w, cash: 641 } : w));
+    const buckets = owner.buckets.map((b) => {
+      const i = route.after.findIndex((w) => w.venue === b.venue && w.coin === b.coin);
+      return i === 1 ? { ...b, cash: 656.01 } : b;
+    });
+    planCard({ ...owner, buckets }, { ...route, after });
+    expect(valuesOf(group('USDC · Hyperliquid'), 'Cash')).toEqual(['656.01', '641.00']);
+  });
+
   it('grouped by wallet: one head per changed wallet, the borrowing wallet first', () => {
     planCard(owner, ownerRoute());
     expect(groupNames()).toEqual(['USDT · CrossEx', 'USDC · Hyperliquid']);
