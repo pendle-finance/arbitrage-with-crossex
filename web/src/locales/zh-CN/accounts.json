@@ -563,6 +563,7 @@
     "realized": "已兑现 {{amount}} {{coin}}",
     "realizedStopped": "已停止 · 已兑现 {{amount}} {{coin}}",
     "thenPlanning": "兑现已完成。正在规划划转（{{route}}）…",
+    "thenAuto": "兑现已完成。划转（{{route}}）会自动开始，无需操作。可以关闭此窗口。",
     "thenRefused": "划转（{{route}}）没有开始。",
     "thenCheckNext": "请检查新路线，然后点击下一步。",
     "thenNothing": "借款已还清，没有划转。",

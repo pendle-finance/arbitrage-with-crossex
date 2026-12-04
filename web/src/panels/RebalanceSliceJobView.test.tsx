@@ -235,6 +235,17 @@ describe('SliceJobView, a Realize that hands on to its transfer', () => {
     for (const text of lines) expect(screen.getAllByText(text)).toHaveLength(1);
   });
 
+  it('running while it plans the transfer: says it starts on its own, nothing to press', () => {
+    const job = realized.job!;
+    show(realized, {
+      status: 'running',
+      steps: job.steps.map((row) => ({ ...row, phase: 'realize' as const })),
+      then: { goal: 'repay', route: 'convert', shownCostUsd: 1, state: 'planning', costUsd: 1, amount: 500 },
+    });
+    expect(screen.getByText('Realize done. The transfer (Convert) starts on its own; nothing to do here. You can close this window.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resume|Next/ })).toBeNull();
+  });
+
   it('halted while it plans the transfer: the Realize result and the planning line, with Resume and Abandon', () => {
     const job = realized.job!;
     show(realized, {

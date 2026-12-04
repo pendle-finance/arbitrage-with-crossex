@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { usePositions, useRebalanceCommand, useRebalanceFix } from '../api/queries';
 import type { ImUsedRow, RebalanceFixAction, RebalanceJob } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
+import { RunningIcon } from '../components/Spinner';
 import { ResultBox } from '../components/ResultBox';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
@@ -238,7 +239,17 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       </>
     );
   }
-  if (then?.state === 'planning' && running) return show({ title: null, firstLine: realizedBox([sk('thenPlanning', { route: ROUTE_LABEL[then.route] })]), busy: true });
+  // The transfer starts on its own: say so on the line, with the spinner there,
+  // so the wait never reads as something to press.
+  if (then?.state === 'planning' && running) {
+    const line = (
+      <span className="flex items-start gap-1.5">
+        <RunningIcon />
+        <span>{sk('thenAuto', { route: ROUTE_LABEL[then.route] })}</span>
+      </span>
+    );
+    return show({ title: null, firstLine: realizedBox([line]) });
+  }
   // Halted or paused while it plans the transfer: the Realize is still done,
   // so the same result, with why it stopped and Resume / Abandon.
   if (then?.state === 'planning' && halted) {

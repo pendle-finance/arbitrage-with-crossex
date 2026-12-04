@@ -127,7 +127,7 @@ Each account's margin (it liquidates at 100% maintenance used), each CrossEx wal
 | Tool | Use it to |
 |---|---|
 | **Move cash** | Clear debt, balance wallets by position size, or move a custom amount |
-| **Realize uPnL, then** a route | Inside **Clear debt**: turn the winning leg's gain into cash, then the cash moves to the wallet in debt on its own. Your size stays the same. |
+| **Realize uPnL, then** a route | Inside **Clear debt**: turn the winning leg's gain into cash, then the cash moves to the wallet in debt on its own; you don't press anything after the Realize. Your size stays the same. |
 | **Delever** | Shrink a pair: perps and Boros together. Open it from the pair on **Positions**, or from **Delever a pair** on the Clear debt card. |
 
 Cash moves by **Spot loop** (a few dollars a round, needs available margin), **Convert** (instant, 0.2%), or **Spot loop + Convert** (loop what margin allows, convert the rest). Realize, Delever and TWAP runs can be paused while they run; Stop (TWAP) or Abandon (Realize, Delever) ends one. A cash move can't be stopped once started. The transfer after a Realize can refuse to start if the route changed: check the new route, then press **Next**. If a run stops on its own, **Resume** never sends a step twice.

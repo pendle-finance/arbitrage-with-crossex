@@ -569,6 +569,7 @@
     "realized": "Realized {{amount}} {{coin}}",
     "realizedStopped": "Stopped · realized {{amount}} {{coin}}",
     "thenPlanning": "Realize done. Planning the transfer ({{route}})…",
+    "thenAuto": "Realize done. The transfer ({{route}}) starts on its own; nothing to do here. You can close this window.",
     "thenRefused": "The transfer ({{route}}) did not start.",
     "thenCheckNext": "Check the new route, then press Next.",
     "thenNothing": "The debt is already clear. Nothing was moved.",
