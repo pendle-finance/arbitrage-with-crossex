@@ -237,9 +237,10 @@ function bumpClipWall(deps: LoopDeps, pair: PairRow, now: number): void {
  * STOPPING, which the wall no longer re-halts). */
 function bumpHedgeWall(deps: LoopDeps, pair: PairRow, now: number): void {
   const streak = pair.hedgeRejectStreak + 1;
+  const notBefore = deps.store.getPair(pair.id)?.hedgeNotBefore ?? 0;
   deps.store.updatePair(pair.id, {
     hedgeRejectStreak: streak,
-    hedgeNotBefore: now + tuning(deps).HEDGE_BACKOFF_MS,
+    hedgeNotBefore: Math.max(notBefore, now + tuning(deps).HEDGE_BACKOFF_MS),
   });
   if (streak >= tuning(deps).HEDGE_REJECT_HALT) {
     deps.store.alert(

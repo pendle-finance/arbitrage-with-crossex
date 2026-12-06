@@ -2052,6 +2052,30 @@ describe('a hedge hold that commits mid-tick', () => {
     expect(hedges()).toBe(before);
     expect(w.store.getPair(w.pairId)!.mode).toBe('HALTED');
   });
+
+  it('keeps the hold when the B price read it landed in fails', async () => {
+    const w = mkWorld({ b: { minNotional: '1' } });
+    await stepChecked(w);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    w.venue.nextCreate = Array(10).fill('reject:BALANCE_NOT_ENOUGH');
+    await stepChecked(w, 30);
+    expect(w.store.getPair(w.pairId)!.mode).toBe('HALTED');
+    w.venue.nextCreate = [];
+    const hedges = () => w.store.listOrders(w.pairId).filter((o) => o.leg === 'B').length;
+    const before = hedges();
+    const realRef = w.venue.refPrice.bind(w.venue);
+    let held = false;
+    w.venue.refPrice = async (contract: string) => {
+      if (contract !== B_CONTRACT || held || w.clock.now() < w.store.getPair(w.pairId)!.hedgeNotBefore) return realRef(contract);
+      held = true;
+      w.store.updatePair(w.pairId, { hedgeNotBefore: HEDGE_HELD });
+      return null;
+    };
+    await stepChecked(w, 20);
+    expect(held).toBe(true);
+    expect(hedges()).toBe(before);
+    expect(w.store.getPair(w.pairId)!.hedgeNotBefore).toBe(HEDGE_HELD);
+  });
 });
 
 describe('a final Stop that commits mid-tick', () => {
