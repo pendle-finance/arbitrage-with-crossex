@@ -317,6 +317,7 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
       ...borosFeeRows(),
       ...costRows(true),
+      ...(job.kind === 'twap' && gap > 0 ? notHedgedRow() : []),
     ];
     const result = <ResultBox tone="stop" title={t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
     const borosGap = job.kind === 'delever' ? (job.borosGapYu ?? 0) : 0;

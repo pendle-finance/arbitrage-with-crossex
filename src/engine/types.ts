@@ -14,7 +14,8 @@ export type PairMode = 'OPENING' | 'CONVERTING' | 'STOPPING' | 'HALTED' | 'DONE'
 export type OrderState = 'PENDING' | 'OPEN' | 'CLOSED' | 'DEAD';
 export type Leg = 'A' | 'B';
 export type Side = 'BUY' | 'SELL';
-export type PairHaltKind = 'hedge-margin';
+export type PairHaltKind = 'hedge-margin' | 'final-stop';
+export const HEDGE_HELD = Number.MAX_SAFE_INTEGER;
 
 /** Venue trading rules for one leg, snapshotted at deal creation (decimal strings). */
 export interface LegSpec {

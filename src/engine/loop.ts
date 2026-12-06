@@ -9,9 +9,10 @@
  */
 import { classifyGateError } from '../core/errors';
 import { fx, fxStr } from './fx';
-import { POC_REASON, decide, project, sizeFor, type DecideCtx } from './decide';
+import { HEDGE_WALL_ALERT, POC_REASON, decide, project, sizeFor, type DecideCtx } from './decide';
 import type { Store } from './db';
 import {
+  HEDGE_HELD,
   TUNING,
   type Action,
   type Clock,
@@ -244,7 +245,7 @@ function bumpHedgeWall(deps: LoopDeps, pair: PairRow, now: number): void {
     deps.store.alert(
       'error',
       pair.id,
-      'Hedge orders keep failing. The position is not hedged. Check it on Gate.',
+      HEDGE_WALL_ALERT,
       now,
     );
   }
@@ -672,6 +673,11 @@ export const commands = {
     if (!p || p.mode === 'DONE') return;
     const pressed = p.mode === 'OPENING' || p.mode === 'CONVERTING';
     store.updatePair(pairId, { mode: 'STOPPING', ...(pressed ? { haltReason: null } : {}) });
+  },
+  stopForGood(store: Store, pairId: string): void {
+    commands.stop(store, pairId);
+    const walled = (store.getPair(pairId)?.hedgeRejectStreak ?? 0) >= TUNING.HEDGE_REJECT_HALT;
+    store.updatePair(pairId, { haltKind: 'final-stop', ...(walled ? { hedgeNotBefore: HEDGE_HELD } : {}) });
   },
   /**
    * Re-peg the maker remainder. `pricePolicy` must be set to match WHAT the
