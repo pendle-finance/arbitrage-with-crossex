@@ -645,6 +645,7 @@ export async function tickPair(deps: LoopDeps, pairId: string): Promise<Action> 
   const intent = deps.store.getPair(pairId) ?? pair;
   if (
     intent.mode !== pair.mode ||
+    intent.haltKind !== pair.haltKind ||
     intent.limitPrice !== pair.limitPrice ||
     intent.pricePolicy !== pair.pricePolicy ||
     intent.repegBehindBp !== pair.repegBehindBp ||

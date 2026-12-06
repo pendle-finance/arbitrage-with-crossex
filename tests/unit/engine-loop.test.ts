@@ -2054,6 +2054,33 @@ describe('a hedge hold that commits mid-tick', () => {
   });
 });
 
+describe('a final Stop that commits mid-tick', () => {
+  it('places no hedge on a STOPPING pair with 3 misses when the Stop lands while the tick reads the B price', async () => {
+    const w = mkWorld({ b: { minNotional: '1' } });
+    await stepChecked(w);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    w.venue.nextCreate = Array(3).fill('reject:BALANCE_NOT_ENOUGH');
+    commands.stop(w.store, w.pairId);
+    const hedges = () => w.store.listOrders(w.pairId).filter((o) => o.leg === 'B').length;
+    for (let i = 0; i < 30 && hedges() < 3; i++) await stepChecked(w);
+    expect(hedges()).toBe(3);
+    const realRef = w.venue.refPrice.bind(w.venue);
+    let stopped = false;
+    w.venue.refPrice = async (contract: string) => {
+      const pair = w.store.getPair(w.pairId)!;
+      if (contract === B_CONTRACT && !stopped && w.clock.now() >= pair.hedgeNotBefore) {
+        stopped = true;
+        commands.stopForGood(w.store, w.pairId);
+      }
+      return realRef(contract);
+    };
+    await stepChecked(w, 12);
+    expect(stopped).toBe(true);
+    expect(hedges()).toBe(3);
+    assertHonestReport(w);
+  });
+});
+
 describe('a one-leg reduce-only maker close, as the Realize gap slice 1 sends it', () => {
   const gapClose = (over?: Partial<DealRequest>): DealRequest => ({
     id: 'rz-gap-close-1',
