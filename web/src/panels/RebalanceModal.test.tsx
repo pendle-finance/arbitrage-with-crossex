@@ -1578,6 +1578,20 @@ function showOn(view: RebalanceView, tab?: RebalanceTab) {
 
 /** A clearing method in the form's Method list, by the start of its name. */
 const methodRadio = (name: string) => within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { name: new RegExp(`^${name}`) });
+const showAllMethods = () => fireEvent.click(screen.getByRole('button', { name: 'Show all options' }));
+const methodNames = () =>
+  within(screen.getByRole('radiogroup', { name: 'Method' }))
+    .getAllByRole('radio')
+    .map((radio) => radio.textContent!.match(/^(Realize uPnL, then )?(Spot loop \+ Convert|Spot loop|Convert)/)![0]);
+/** Six ways to clear it: Spot loop blocked on the cash alone, Realize then Spot loop recommended. */
+const manyWays = (best: RouteName = 'loop'): RebalanceView => {
+  const base = rebalanceViews.recommendedRealize;
+  const { convert } = base.plans.repay.routes;
+  const loop = { ...convert, available: false, reason: 'Gate paused USDC transfers.' };
+  const repay = { ...base.plans.repay, routes: { loop, mix: convert, convert } };
+  const each = (costUsd: number) => ({ costUsd, clearsBorrow: true });
+  return { ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, route: best, routes: { loop: each(21), mix: each(23), convert: each(24) } } };
+};
 const heading = () => within(dialog()).getByRole('heading');
 const boxOf = (label: string) => screen.getByText(label, { selector: 'span' }).closest('.card') as HTMLElement;
 const owner = rebalanceViews.ownerAccount;
@@ -1593,8 +1607,9 @@ describe('RebalanceModal flow', () => {
   it('no tabs: the goal, then every way to clear the debt, titled by the goal; no Delever among them', () => {
     showOn(owner);
     expect(heading()).toHaveTextContent('Clear debt');
+    showAllMethods();
     const methods = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
-    expect(methods.map((m) => m.textContent?.match(/^(Convert|Realize uPnL, then Convert)/)?.[0])).toEqual(['Convert', 'Realize uPnL, then Convert']);
+    expect(methods.map((m) => m.textContent?.match(/^(Convert|Realize uPnL, then Convert)/)?.[0])).toEqual(['Realize uPnL, then Convert', 'Convert']);
     expect(within(dialog()).queryByRole('radio', { name: /^Delever/ })).toBeNull();
     // The route is picked here: no second Route list.
     expect(screen.queryByRole('radiogroup', { name: 'Route' })).toBeNull();
@@ -1602,6 +1617,7 @@ describe('RebalanceModal flow', () => {
 
   it('each way says whether it clears the debt and what it costs', () => {
     showOn(owner);
+    showAllMethods();
     const realize = methodRadio('Realize uPnL, then Convert');
     expect(realize).toHaveTextContent(owner.fullPlan!.clearsBorrow ? 'Clears debt' : /Clears part|Blocked/);
     // The cost, then the same cost read as days of the debt's interest.
@@ -1626,6 +1642,7 @@ describe('RebalanceModal flow', () => {
   it('arrow keys move the pick between the ways that can run, with one tab stop', async () => {
     const user = userEvent.setup();
     showOn(owner);
+    showAllMethods();
     const radios = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
     const live = radios.filter((r) => !(r as HTMLButtonElement).disabled);
     expect(live.length).toBeGreaterThan(1);
@@ -1644,6 +1661,7 @@ describe('RebalanceModal flow', () => {
 
   it('realizing first, when the cash alone clears it, shows greyed out as unnecessary', () => {
     showOn(rebalanceViews.recommendedCashOnly);
+    showAllMethods();
     const realize = methodRadio('Realize uPnL, then Convert');
     expect(realize).toBeDisabled();
     // Why it is off is said in the row, not in a hover.
@@ -1652,9 +1670,56 @@ describe('RebalanceModal flow', () => {
     expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('the method list opens on the recommended way alone', () => {
+    showOn(manyWays());
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop']);
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveTextContent('Recommended');
+    expect(screen.getByRole('button', { name: 'Show all options' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('all options: the recommended way, then the ways that can run, then the greyed ones; a poll moves no row', async () => {
+    const { next } = showPolled([manyWays(), manyWays('mix')]);
+    showAllMethods();
+    const order = ['Realize uPnL, then Spot loop', 'Spot loop + Convert', 'Convert', 'Realize uPnL, then Spot loop + Convert', 'Realize uPnL, then Convert', 'Spot loop'];
+    expect(methodNames()).toEqual(order);
+    expect(methodRadio('Spot loop(?! \\+)')).toBeDisabled();
+    await next();
+    await waitFor(() => expect(methodRadio('Realize uPnL, then Spot loop \\+ Convert')).toHaveTextContent('Recommended'));
+    expect(methodNames()).toEqual(order);
+    expect(screen.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('a picked way stays in the closed list, and the arrow keys walk only the rows shown', async () => {
+    const user = userEvent.setup();
+    showOn(manyWays());
+    methodRadio('Realize uPnL, then Spot loop').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveAttribute('aria-checked', 'true');
+    showAllMethods();
+    await user.click(methodRadio('Convert'));
+    await user.click(screen.getByRole('button', { name: 'Show fewer' }));
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop', 'Convert']);
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+    methodRadio('Convert').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop']);
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveFocus();
+  });
+
+  it('with no way to recommend, every row shows with its reason and no button', () => {
+    const base = manyWays();
+    const off = { ...base.plans.repay.routes.convert, available: false, reason: 'Gate paused USDC transfers.' };
+    const repay = { ...base.plans.repay, routes: { loop: off, mix: null, convert: off }, recommended: null };
+    showOn({ ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, refused: { reason: 'no-margin', bp: null } } });
+    expect(methodNames()).toEqual(['Spot loop', 'Convert', 'Realize uPnL, then Spot loop', 'Realize uPnL, then Spot loop + Convert', 'Realize uPnL, then Convert']);
+    expect(methodRadio('Convert')).toHaveTextContent('Gate paused USDC transfers.');
+    expect(screen.queryByRole('button', { name: /Show all options|Show fewer/ })).toBeNull();
+  });
+
   it('cash short and no profit: the Realize row says there is no profit, not that the cash clears it', () => {
     for (const realize of [rebalanceViews.cashShort.realize, null]) {
       showOn({ ...rebalanceViews.cashShort, realize });
+      showAllMethods();
       const row = methodRadio('Realize uPnL, then Convert');
       expect(row).toBeDisabled();
       expect(row).toHaveTextContent('No profit to realize');
@@ -1668,6 +1733,7 @@ describe('RebalanceModal flow', () => {
     const realize = rebalanceViews.recommendedRealize.realize;
     for (const fullPlan of [rebalanceViews.cashShort.fullPlan, null]) {
       showOn({ ...rebalanceViews.cashShort, realize, fullPlan });
+      showAllMethods();
       const row = methodRadio('Realize uPnL, then Convert');
       expect(row).toBeDisabled();
       expect(row).toHaveTextContent('Not in this plan');
@@ -1861,6 +1927,7 @@ describe('RebalanceModal Move cash tab', () => {
     await userEvent.click(methodRadio('Realize uPnL, then Convert'));
     expect(methodRadio('Realize uPnL, then Convert')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('radiogroup', { name: 'Amount presets' })).toBeInTheDocument();
+    showAllMethods();
     await userEvent.click(methodRadio('Convert'));
     expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('radiogroup', { name: 'Amount presets' })).toBeNull();

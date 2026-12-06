@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EvenPlan, RebalanceView, RouteName } from '../api/types';
 import { Chip } from '../components/Chip';
@@ -10,6 +10,7 @@ import { localizeServerText } from '../i18n/serverMessages';
 import { floorCents } from '../lib/ticks';
 import { costPartsUsd, daysText, DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { realizeBlockedReason } from './rebalanceCopy';
+import { FoldToggle } from './RebalancePlanBits';
 
 /** How the debt is cleared: a route, after realizing uPnL or not. */
 export interface DebtPick {
@@ -99,6 +100,7 @@ function interestPerDayUsd(view: RebalanceView): number {
 }
 
 const same = (a: DebtPick, b: DebtPick): boolean => a.realize === b.realize && a.route === b.route;
+const rowKey = (row: DebtPick): string => `${row.realize}:${row.route}`;
 
 const STEP: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
@@ -127,9 +129,19 @@ export function bestDebtPick(view: RebalanceView, plan: EvenPlan): DebtPick | nu
 export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceView; plan: EvenPlan; value: DebtPick; onChange: (pick: DebtPick) => void }) {
   const { t } = useTranslation();
   const group = useRef<HTMLDivElement>(null);
-  const rows = debtRows(view, plan);
+  const [openOrder, setOpenOrder] = useState<string[] | null>(null);
+  const all = debtRows(view, plan);
   const pick = bestDebtPick(view, plan);
   const isOff = (row: DebtRow): boolean => row.unneeded || row.clears === null;
+  const isPick = (row: DebtRow): boolean => pick !== null && same(pick, row);
+  const rankOf = (row: DebtRow): number => (isPick(row) ? 0 : isOff(row) ? 2 : 1);
+  const ranked = [...all].sort((a, b) => rankOf(a) - rankOf(b));
+  const closed = pick === null ? all : ranked.filter((row) => isPick(row) || same(row, value));
+  const placeOf = (row: DebtRow): number => {
+    const at = openOrder?.indexOf(rowKey(row)) ?? -1;
+    return at < 0 ? all.length : at;
+  };
+  const rows = openOrder === null ? closed : [...all].sort((a, b) => placeOf(a) - placeOf(b));
   // One stop in the tab order: the picked row, or the first that can run.
   const live = rows.filter((row) => !isOff(row));
   const stop = live.find((row) => same(row, value)) ?? live[0];
@@ -139,77 +151,85 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
     e.preventDefault();
     const at = Math.max(0, live.findIndex((row) => same(row, value)));
     const next = live[(at + step + live.length) % live.length];
+    if (same(next, value)) return;
     onChange({ realize: next.realize, route: next.route });
-    group.current?.querySelector<HTMLButtonElement>(`[data-row="${next.realize}:${next.route}"]`)?.focus();
+    group.current?.querySelector<HTMLButtonElement>(`[data-row="${rowKey(next)}"]`)?.focus();
   };
   return (
-    <div ref={group} role="radiogroup" aria-label={t('accounts.rebalanceFlow.method')} onKeyDown={onKey} className="flex flex-col gap-1.5">
-      {rows.map((row) => {
-        const off = isOff(row);
-        // A row that cannot run is never the checked one, even if the value
-        // still names it from before a poll.
-        const on = same(row, value) && !off;
-        const label = row.realize ? t('accounts.rebalanceFlow.realizeThen', { route: ROUTE_LABEL[row.route] }) : ROUTE_LABEL[row.route];
-        // Why a row cannot run, said in the row, not hidden in a hover.
-        const why = off ? row.reason : null;
-        return (
-          <button
-            key={`${row.realize}:${row.route}`}
-            data-row={`${row.realize}:${row.route}`}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            disabled={off}
-            tabIndex={stop !== undefined && same(row, stop) ? 0 : -1}
-            onClick={() => onChange({ realize: row.realize, route: row.route })}
-            className={`flex items-start gap-3 ${why ? '' : 'sm:items-center'} rounded-[5px] border px-3 py-2.5 text-left transition-colors ${
-              on ? 'border-info bg-info/10' : off ? 'cursor-not-allowed border-ink-800 opacity-50' : 'border-ink-700 hover:border-ink-500'
-            }`}
-          >
-            <span className="flex h-5 shrink-0 items-center">
-              <span className={`flex size-3.5 items-center justify-center rounded-full border ${on ? 'border-info' : 'border-ink-500'}`}>
-                {on && <span className="size-1.5 rounded-full bg-info" />}
-              </span>
-            </span>
-            {/* On a narrow screen the status and the cost sit under the label. */}
-            <span className={`flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:gap-3 ${why ? 'sm:items-baseline' : 'sm:items-center'}`}>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-[13px] font-semibold leading-5 text-ink-50">
-                  {label}
-                  {pick !== null && same(pick, row) && (
-                    <Chip sm tone="green" className="font-semibold">
-                      {t('accounts.rebalanceFlow.recommended')}
-                    </Chip>
-                  )}
-                </span>
-                {why && <span className="text-[11px] text-ink-400">{why}</span>}
-              </span>
-              <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:contents">
-                <span className="num whitespace-nowrap text-[12px] sm:w-24 sm:shrink-0 sm:text-right">
-                  {row.unneeded ? null : row.clears === 1 ? (
-                    <span className="text-grass">
-                      <Check size={13} aria-hidden className="mr-1 inline align-[-2px]" />
-                      {t('accounts.rebalanceFlow.clears')}
-                    </span>
-                  ) : row.clears === null ? (
-                    <span className="text-guava">{t('accounts.rebalanceFlow.blocked')}</span>
-                  ) : (
-                    <span className="text-ink-300">
-                      {row.clears === 'part' ? t('accounts.rebalanceFlow.clearsSome') : t('accounts.rebalanceFlow.clearsPart', { pct: num(row.clears * 100, 0) })}
-                    </span>
-                  )}
-                </span>
-                <span className="flex items-baseline gap-2 whitespace-nowrap sm:w-36 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0">
-                  <span className="num text-[13px] font-semibold text-ink-50">{row.costUsd !== null ? fmtUsd(row.costUsd) : '—'}</span>
-                  {row.costUsd !== null && row.days !== null && (
-                    <span className="num text-[11px] text-ink-400">{t('accounts.rebalanceFlow.interestDays', { days: daysText(row.days) })}</span>
-                  )}
+    <div className="flex flex-col items-start gap-2">
+      <div ref={group} role="radiogroup" aria-label={t('accounts.rebalanceFlow.method')} onKeyDown={onKey} className="flex w-full flex-col gap-1.5">
+        {rows.map((row) => {
+          const off = isOff(row);
+          // A row that cannot run is never the checked one, even if the value
+          // still names it from before a poll.
+          const on = same(row, value) && !off;
+          const label = row.realize ? t('accounts.rebalanceFlow.realizeThen', { route: ROUTE_LABEL[row.route] }) : ROUTE_LABEL[row.route];
+          // Why a row cannot run, said in the row, not hidden in a hover.
+          const why = off ? row.reason : null;
+          return (
+            <button
+              key={rowKey(row)}
+              data-row={rowKey(row)}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              disabled={off}
+              tabIndex={stop !== undefined && same(row, stop) ? 0 : -1}
+              onClick={() => onChange({ realize: row.realize, route: row.route })}
+              className={`flex items-start gap-3 ${why ? '' : 'sm:items-center'} rounded-[5px] border px-3 py-2.5 text-left transition-colors ${
+                on ? 'border-info bg-info/10' : off ? 'cursor-not-allowed border-ink-800 opacity-50' : 'border-ink-700 hover:border-ink-500'
+              }`}
+            >
+              <span className="flex h-5 shrink-0 items-center">
+                <span className={`flex size-3.5 items-center justify-center rounded-full border ${on ? 'border-info' : 'border-ink-500'}`}>
+                  {on && <span className="size-1.5 rounded-full bg-info" />}
                 </span>
               </span>
-            </span>
-          </button>
-        );
-      })}
+              {/* On a narrow screen the status and the cost sit under the label. */}
+              <span className={`flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:gap-3 ${why ? 'sm:items-baseline' : 'sm:items-center'}`}>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-[13px] font-semibold leading-5 text-ink-50">
+                    {label}
+                    {isPick(row) && (
+                      <Chip sm tone="green" className="font-semibold">
+                        {t('accounts.rebalanceFlow.recommended')}
+                      </Chip>
+                    )}
+                  </span>
+                  {why && <span className="text-[11px] text-ink-400">{why}</span>}
+                </span>
+                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:contents">
+                  <span className="num whitespace-nowrap text-[12px] sm:w-24 sm:shrink-0 sm:text-right">
+                    {row.unneeded ? null : row.clears === 1 ? (
+                      <span className="text-grass">
+                        <Check size={13} aria-hidden className="mr-1 inline align-[-2px]" />
+                        {t('accounts.rebalanceFlow.clears')}
+                      </span>
+                    ) : row.clears === null ? (
+                      <span className="text-guava">{t('accounts.rebalanceFlow.blocked')}</span>
+                    ) : (
+                      <span className="text-ink-300">
+                        {row.clears === 'part' ? t('accounts.rebalanceFlow.clearsSome') : t('accounts.rebalanceFlow.clearsPart', { pct: num(row.clears * 100, 0) })}
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex items-baseline gap-2 whitespace-nowrap sm:w-36 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0">
+                    <span className="num text-[13px] font-semibold text-ink-50">{row.costUsd !== null ? fmtUsd(row.costUsd) : '—'}</span>
+                    {row.costUsd !== null && row.days !== null && (
+                      <span className="num text-[11px] text-ink-400">{t('accounts.rebalanceFlow.interestDays', { days: daysText(row.days) })}</span>
+                    )}
+                  </span>
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {closed.length < all.length && (
+        <FoldToggle open={openOrder !== null} onToggle={() => setOpenOrder(openOrder === null ? ranked.map(rowKey) : null)}>
+          {openOrder === null ? t('accounts.rebalanceFlow.showAll') : t('accounts.rebalanceFlow.showFewer')}
+        </FoldToggle>
+      )}
     </div>
   );
 }

@@ -399,6 +399,8 @@
     "blocked": "Blocked",
     "unneeded": "Not needed: cash clears it",
     "noProfit": "No profit to realize",
+    "showAll": "Show all options",
+    "showFewer": "Show fewer",
     "notInPlan": "Not in this plan",
     "recommended": "Recommended",
     "interestDays": "{{days}} of interest"

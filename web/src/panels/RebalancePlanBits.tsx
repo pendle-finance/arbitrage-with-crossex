@@ -111,6 +111,15 @@ export function stepsHoverOf(rounds: number, held: number | null): string | null
   return [HOVER.round, held === null ? HOVER.whyMoreThanOne : HOVER.whyMoreThanOneBorrow(fmtUsd(held))].join(' ');
 }
 
+export function FoldToggle({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className="btn-link flex items-center gap-1 text-xs" aria-expanded={open} onClick={onToggle}>
+      {children}
+      <ChevronDown size={14} aria-hidden className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+    </button>
+  );
+}
+
 export function StepsFold({
   open: openProp,
   onToggle,
@@ -137,10 +146,9 @@ export function StepsFold({
     <div className="flex flex-col gap-1.5">
       <div className={`flex items-center justify-between gap-3 pr-3 ${microLabelClass}`}>
         <span className="flex items-center gap-1.5">
-          <button type="button" className="btn-link flex items-center gap-1 text-xs" aria-expanded={open} onClick={toggle}>
+          <FoldToggle open={open} onToggle={toggle}>
             {open ? t('common.hideSteps') : t('common.showSteps')}
-            <ChevronDown size={14} aria-hidden className={`transition-transform ${open ? 'rotate-180' : ''}`} />
-          </button>
+          </FoldToggle>
           {hover !== null && <Term label={<Info size={12} aria-label={hover} />} text={hover} />}
         </span>
         {shown && right && <span>{right}</span>}
