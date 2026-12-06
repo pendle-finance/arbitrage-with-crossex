@@ -455,6 +455,13 @@ describe('RunView, TWAP paused and ended', () => {
     expect(screen.queryByText('Hold to stop')).toBeNull();
   });
 
+  it('Stop with a live slice says it is still hedging, not stopped', () => {
+    const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '284.82', '1730.3')];
+    renderRun(job({ status: 'abandoned', legs }, { slice: 5, nextAt: null }));
+    expect(screen.getByText('Stopping: cancelling the slice 5 limit and hedging what filled')).toBeTruthy();
+    expect(screen.queryByText(/^Stopped at slice/)).toBeNull();
+  });
+
   it('stopped with a gap says how much is not hedged', () => {
     const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '284.82', '1730.3')];
     const { unmount } = renderRun(job({ status: 'abandoned', child: null, legs }, { slice: 5, nextAt: null }));

@@ -61,15 +61,22 @@ export function project(pair: PairRow, orders: OrderRow[]): Projection {
     }
   }
 
+  const hedges = orders.filter((x) => x.leg === 'B').sort((x, y) => y.seq - x.seq);
   let hedgeReduceOnlyRefusals = 0;
-  for (const o of orders.filter((x) => x.leg === 'B').sort((x, y) => y.seq - x.seq)) {
+  for (const o of hedges) {
     if (!isRefusedFor(o, 'reduce-only-violation')) break;
     hedgeReduceOnlyRefusals++;
+  }
+  let hedgeMisses = 0;
+  for (const o of hedges) {
+    if (!endedUnfilled(o)) break;
+    hedgeMisses++;
   }
 
   const target = fx(pair.targetQty);
   return {
     hedgeReduceOnlyRefusals,
+    hedgeMisses,
     aFilled: fxStr(aFilled),
     aReserved: fxStr(aReserved),
     bFilled: fxStr(bFilled),
@@ -162,9 +169,12 @@ export function hasMarginRefusalLabel(order: OrderRow): boolean {
   return refusalCategory(order) === 'insufficient-margin';
 }
 
+function endedUnfilled(o: OrderRow): boolean {
+  return (o.state === 'DEAD' || o.state === 'CLOSED') && fx(o.cumQty) === FX_ZERO;
+}
+
 function isRefusedFor(o: OrderRow | null, category: string): boolean {
-  if (!o || (o.state !== 'DEAD' && o.state !== 'CLOSED') || fx(o.cumQty) > FX_ZERO) return false;
-  return refusalCategory(o) === category;
+  return o !== null && endedUnfilled(o) && refusalCategory(o) === category;
 }
 
 function isRefusedForMargin(o: OrderRow | null): boolean {
@@ -333,7 +343,9 @@ export function decide(pair: PairRow, p: Projection, now: number, ctx: DecideCtx
   const hedgeEnded =
     pair.mode === 'STOPPING' &&
     pair.haltKind === 'final-stop' &&
-    (pair.hedgeNotBefore === HEDGE_HELD || pair.hedgeRejectStreak >= TUNING.HEDGE_REJECT_HALT);
+    (pair.hedgeNotBefore === HEDGE_HELD ||
+      p.hedgeMisses >= TUNING.HEDGE_REJECT_HALT ||
+      pair.hedgeRejectStreak >= TUNING.STOP_HEDGE_GIVE_UP);
   if (!hedgeGaveUp && !hedgeEnded && now >= pair.hedgeNotBefore && hedgeSized !== null && hedgeSized > FX_ZERO && pair.b) {
     if (pair.a.reduceOnly === true && pair.b.contract === pair.a.contract && m?.state === 'OPEN') {
       return { type: 'cancel', order: m };

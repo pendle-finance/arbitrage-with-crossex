@@ -12,12 +12,12 @@ import { fx, fxStr } from './fx';
 import { HEDGE_WALL_ALERT, POC_REASON, decide, project, sizeFor, type DecideCtx } from './decide';
 import type { Store } from './db';
 import {
-  HEDGE_HELD,
   TUNING,
   type Action,
   type Clock,
   type OrderRow,
   type OrderSnapshot,
+  type PairHaltKind,
   type PairRow,
   type VenuePort,
 } from './types';
@@ -668,16 +668,14 @@ export const commands = {
     const p = store.getPair(pairId);
     if (p && p.mode === 'OPENING') store.updatePair(pairId, { mode: 'CONVERTING' });
   },
-  stop(store: Store, pairId: string): void {
+  stop(store: Store, pairId: string, haltKind?: PairHaltKind): void {
     const p = store.getPair(pairId);
     if (!p || p.mode === 'DONE') return;
     const pressed = p.mode === 'OPENING' || p.mode === 'CONVERTING';
-    store.updatePair(pairId, { mode: 'STOPPING', ...(pressed ? { haltReason: null } : {}) });
+    store.updatePair(pairId, { mode: 'STOPPING', ...(pressed ? { haltReason: null } : {}), ...(haltKind ? { haltKind } : {}) });
   },
   stopForGood(store: Store, pairId: string): void {
-    commands.stop(store, pairId);
-    const walled = (store.getPair(pairId)?.hedgeRejectStreak ?? 0) >= TUNING.HEDGE_REJECT_HALT;
-    store.updatePair(pairId, { haltKind: 'final-stop', ...(walled ? { hedgeNotBefore: HEDGE_HELD } : {}) });
+    commands.stop(store, pairId, 'final-stop');
   },
   /**
    * Re-peg the maker remainder. `pricePolicy` must be set to match WHAT the

@@ -606,9 +606,10 @@ export function useRebalance() {
 }
 
 export function rebalancePollMs(job: RebalanceJob | null, now: number): number {
+  const childLive = job?.child != null && job.child.mode !== 'DONE';
+  if (job?.kind === 'twap' && job.status === 'abandoned' && childLive) return 1_000;
   if (job?.status !== 'running') return 10_000;
   const twap = job.twap;
-  const childLive = job.child != null && job.child.mode !== 'DONE';
   if (!twap || childLive || job.pauseRequested || twap.nextAt == null) return 1_000;
   return Math.min(10_000, Math.max(1_000, twap.nextAt - now));
 }

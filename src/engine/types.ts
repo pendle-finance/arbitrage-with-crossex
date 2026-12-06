@@ -198,6 +198,7 @@ export interface Projection {
   makerOrder: OrderRow | null;
   lastHedge: OrderRow | null;
   hedgeReduceOnlyRefusals: number;
+  hedgeMisses: number;
   anyPending: boolean;
   anyQuarantined: boolean;
   /** The first order stuck on a status the decoder cannot classify (any leg).

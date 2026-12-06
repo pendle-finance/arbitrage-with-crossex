@@ -889,7 +889,7 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     expect(w.venue.truth().bTrue).toBe(0n);
   });
 
-  it('stop with a hedge in doubt waits for its result and sends no hedge for the rest', async () => {
+  it('stop with a hedge in doubt waits for its result, then hedges the rest if it filled', async () => {
     const w = await hedgeRefused();
     w.venue.nextCreate.push('unknown-delivered');
     w.venue.nextIocFill.push(0.5);
@@ -900,11 +900,12 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     await stopTwap(w);
     await tickFor(w, 300);
     expect(child(w, 1)!.mode).toBe('STOPPING');
+    expect(hedgeTries(w)).toBe(tries);
     w.venue.readsFail = false;
     await tickFor(w, 60);
     expect(child(w, 1)!.mode).toBe('DONE');
-    expect(hedgeTries(w)).toBe(tries);
-    expect(await legsFilled(w)).toEqual(['0.152', '0.076']);
+    expect(hedgeTries(w)).toBe(tries + 1);
+    expect(await legsFilled(w)).toEqual(['0.152', '0.152']);
   });
 
   it('stop with a hedge that never reached the venue ends once that is known', async () => {

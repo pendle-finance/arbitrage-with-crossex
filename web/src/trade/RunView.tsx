@@ -305,6 +305,11 @@ export function twapRunProps(job: RebalanceJob, now: number): RunViewProps {
     return { ...base, firstLine, rows: [], acts: null };
   }
 
+  if (job.kind === 'twap' && job.status === 'abandoned' && job.child) {
+    const firstLine = <div className="text-[12px] text-amber-300">{t('trade.twap.run.stopping', { i: slice })}</div>;
+    return { ...base, firstLine, rows: [{ label: sliceLabel, value: '' }, ...filledRows(), ...notHedgedRow()], acts: null };
+  }
+
   if (job.status === 'abandoned') {
     const doneKey = close ? 'closedEach' : 'openedEach';
     const leftKey = close ? 'notClosedEach' : 'notOpenedEach';
