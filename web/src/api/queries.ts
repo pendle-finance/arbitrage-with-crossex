@@ -15,6 +15,7 @@ import { del, fetchJson, patchJson, postJson, putJson } from './client';
 import { useTabActive } from '../components/TabBar';
 import { useToast } from '../components/Toast';
 import { uuid } from '../lib/uuid';
+import { stoppingTwap } from '../trade/twapJob';
 import type {
   AssetBorosMargin,
   AssetViewPrefs,
@@ -606,6 +607,7 @@ export function useRebalance() {
 }
 
 export function rebalancePollMs(job: RebalanceJob | null, now: number): number {
+  if (stoppingTwap(job)) return 1_000;
   if (job?.status !== 'running') return 10_000;
   const twap = job.twap;
   const childLive = job.child != null && job.child.mode !== 'DONE';

@@ -8,6 +8,7 @@ import { classifyGateError } from '../core/errors';
 import { roundToStep, sigFigsDirectional, stripZeros } from '../core/numbers';
 import { fx, fxCeilToStep, fxFloorToStep, fxMax, fxMin, fxMul, fxStr, FX_ZERO, type Fx } from './fx';
 import {
+  HEDGE_HELD,
   TUNING,
   type Action,
   type LegSpec,
@@ -19,6 +20,7 @@ import {
 
 export const OPEN_ORDER_CAP_REASON =
   'Gate refused the order: too many open orders on this market. Cancel some on Gate, then start again.';
+export const HEDGE_WALL_ALERT = 'Hedge orders keep failing. The position is not hedged. Check it on Gate.';
 /** A close reason counts as a post-only rejection (requote), not a user STOP. */
 export const POC_REASON = /POC|POST[-_ ]?ONLY|IMMEDIATE/i;
 
@@ -59,15 +61,22 @@ export function project(pair: PairRow, orders: OrderRow[]): Projection {
     }
   }
 
+  const hedges = orders.filter((x) => x.leg === 'B').sort((x, y) => y.seq - x.seq);
   let hedgeReduceOnlyRefusals = 0;
-  for (const o of orders.filter((x) => x.leg === 'B').sort((x, y) => y.seq - x.seq)) {
+  for (const o of hedges) {
     if (!isRefusedFor(o, 'reduce-only-violation')) break;
     hedgeReduceOnlyRefusals++;
+  }
+  let hedgeMisses = 0;
+  for (const o of hedges) {
+    if (!endedUnfilled(o)) break;
+    hedgeMisses++;
   }
 
   const target = fx(pair.targetQty);
   return {
     hedgeReduceOnlyRefusals,
+    hedgeMisses,
     aFilled: fxStr(aFilled),
     aReserved: fxStr(aReserved),
     bFilled: fxStr(bFilled),
@@ -160,9 +169,12 @@ export function hasMarginRefusalLabel(order: OrderRow): boolean {
   return refusalCategory(order) === 'insufficient-margin';
 }
 
+function endedUnfilled(o: OrderRow): boolean {
+  return (o.state === 'DEAD' || o.state === 'CLOSED') && fx(o.cumQty) === FX_ZERO;
+}
+
 function isRefusedFor(o: OrderRow | null, category: string): boolean {
-  if (!o || (o.state !== 'DEAD' && o.state !== 'CLOSED') || fx(o.cumQty) > FX_ZERO) return false;
-  return refusalCategory(o) === category;
+  return o !== null && endedUnfilled(o) && refusalCategory(o) === category;
 }
 
 function isRefusedForMargin(o: OrderRow | null): boolean {
@@ -328,7 +340,13 @@ export function decide(pair: PairRow, p: Projection, now: number, ctx: DecideCtx
     pair.b?.reduceOnly === true &&
     pair.hedgeRejectStreak >= TUNING.STOP_HEDGE_GIVE_UP &&
     p.hedgeReduceOnlyRefusals >= TUNING.STOP_HEDGE_GIVE_UP;
-  if (!hedgeGaveUp && now >= pair.hedgeNotBefore && hedgeSized !== null && hedgeSized > FX_ZERO && pair.b) {
+  const hedgeEnded =
+    pair.mode === 'STOPPING' &&
+    pair.haltKind === 'final-stop' &&
+    (pair.hedgeNotBefore === HEDGE_HELD ||
+      p.hedgeMisses >= TUNING.HEDGE_REJECT_HALT ||
+      pair.hedgeRejectStreak >= TUNING.STOP_HEDGE_GIVE_UP);
+  if (!hedgeGaveUp && !hedgeEnded && now >= pair.hedgeNotBefore && hedgeSized !== null && hedgeSized > FX_ZERO && pair.b) {
     if (pair.a.reduceOnly === true && pair.b.contract === pair.a.contract && m?.state === 'OPEN') {
       return { type: 'cancel', order: m };
     }
@@ -360,6 +378,10 @@ export function decide(pair: PairRow, p: Projection, now: number, ctx: DecideCtx
           report: report(pair, p, `${pair.haltReason ?? 'stopped'} (${why}; unhedged ${p.unhedged})`),
           alert: `The close stopped: ${pair.b.contract} refused ${p.hedgeReduceOnlyRefusals} reduce-only orders in a row, so its position may already be closed. Check both legs on Gate.`,
         };
+      }
+      if (hedgeEnded && hedgeSized !== FX_ZERO) {
+        if (!p.allSettled) return { type: 'idle', reason: 'waiting for orders to settle' };
+        return { type: 'finish', report: report(pair, p, pair.haltReason ?? 'stopped'), alert: HEDGE_WALL_ALERT };
       }
       return finishIfSettled(pair, p, pair.haltReason ?? 'stopped', hedgeSized);
     }

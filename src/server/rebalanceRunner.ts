@@ -11,7 +11,7 @@ import { REPEG_DEFAULT_BP, TIMEOUT_MIN_S, type DealRequest } from '../engine/cre
 import type { Store } from '../engine/db';
 import { hasMarginRefusalLabel, project } from '../engine/decide';
 import { commands, decodeStatus } from '../engine/loop';
-import { type PairMode, type PairRow } from '../engine/types';
+import { HEDGE_HELD, type PairMode, type PairRow } from '../engine/types';
 import { BOROS_CLOSE_FALLBACK_SLIPPAGE_PCT, closeBorosLegs, type BorosCloseDeps, type BorosSendMid } from './borosClose';
 import {
   arrivesFor,
@@ -531,7 +531,6 @@ export async function cancelRestingLead(deps: RunnerDeps, job: Job): Promise<voi
 }
 
 const FIX_WAIT_MS = STEP_TIMEOUT_MS;
-const HEDGE_HELD = Number.MAX_SAFE_INTEGER;
 
 async function waitEnded(deps: RunnerDeps, store: Store, id: string): Promise<PairRow> {
   const start = deps.now();

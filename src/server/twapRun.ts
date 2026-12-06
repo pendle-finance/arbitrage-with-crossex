@@ -326,7 +326,8 @@ export function markOpenGap(store: Store, job: Job): void {
 
 export async function stopLiveChild(deps: TwapRunDeps, job: Job, keepHalted = false): Promise<void> {
   const live = childrenOf(deps.store, job, { activeOnly: true }).filter((pair) => !keepHalted || pair.mode !== 'HALTED');
-  for (const pair of live) commands.stop(deps.store, pair.id);
+  const stop = job.kind === 'twap' && job.status === 'abandoned' ? commands.stopForGood : commands.stop;
+  for (const pair of live) stop(deps.store, pair.id);
   if (live.length > 0) deps.engineWake();
 }
 
