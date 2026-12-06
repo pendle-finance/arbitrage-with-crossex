@@ -281,7 +281,7 @@ export function CloseBorosForm({
   const agentBlocked = agent.isSuccess && !canTrade;
   const agentReason = t('pairTicket.closeBoros.agentReason');
 
-  const allDone = closable.length > 0 && done.length === closable.length;
+  const allDone = done.length > 0 && pending.length === 0;
   /**
    * What the venue still holds on legs that DID satisfy their request, split
    * by WHOSE it is.
@@ -295,7 +295,7 @@ export function CloseBorosForm({
    */
   const residualLines = (pick: (d: (typeof done)[number]) => number): { key: string; prefix: string; amount: number }[] => {
     const open = done.filter((d) => pick(d) > 0);
-    const same = open.length === closable.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
+    const same = open.length > 0 && open.length === closable.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
     if (same) return [{ key: 'all', prefix: '', amount: pick(open[0]) }];
     return open.map((d) => {
       const leg = closable.find((l) => l.marketId === d.marketId);
@@ -449,22 +449,22 @@ export function CloseBorosForm({
     }
   };
 
-  if (closable.length === 0) {
-    return <p className="text-[12px] text-ink-400">{t('pairTicket.closeBoros.noLegs')}</p>;
-  }
-
   if (allDone) {
     const unit = closable[0]?.collateral ?? '';
     return (
       <ResultBox
         tone="done"
-        title={t('pairTicket.closeBoros.closedDoneTitle', { count: closable.length })}
+        title={t('pairTicket.closeBoros.closedDoneTitle', { count: done.length })}
         lines={[
           ...residualYours.map((r) => `${r.prefix}${t('pairTicket.closeBoros.residualYours', { amount: `${sigGrouped(r.amount)} ${unit}` })}`),
           ...residualOthers.map((r) => `${r.prefix}${t('pairTicket.closeBoros.residualOthers', { amount: `${sigGrouped(r.amount)} ${unit}` })}`),
         ]}
       />
     );
+  }
+
+  if (closable.length === 0) {
+    return <p className="text-[12px] text-ink-400">{t('pairTicket.closeBoros.noLegs')}</p>;
   }
 
   const unit0 = closable[0]?.collateral ?? '';

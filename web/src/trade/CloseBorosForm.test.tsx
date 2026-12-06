@@ -9,6 +9,7 @@
  */
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { BorosCancelAndCloseResult, BorosPairRequest, StrategyLeg } from '../api/types';
 import { STRATEGY_STORAGE_KEY } from '../panels/HomeControls';
@@ -561,6 +562,52 @@ describe('CloseBorosForm — two legs close as one batch', () => {
       (within(screen.getByRole('list')).getByText(name).closest('li') as HTMLElement).querySelector('[data-step-dot]')?.getAttribute('data-step-dot');
     await waitFor(() => expect(dotOf('Hyperliquid')).toBe('done'));
     expect(dotOf('Gate')).toBe('pending');
+  });
+
+  const Refreshing = ({ after }: { after: StrategyLeg[] }) => {
+    const [legs, setLegs] = useState(pairLegs);
+    return (
+      <>
+        <button onClick={() => setLegs(after)}>refresh</button>
+        <CloseBorosForm legs={legs} />
+      </>
+    );
+  };
+
+  it('keeps the closed result when the closed legs leave the book', async () => {
+    server.use(...quoted(), executeReturns([legFill(MARKET, 'short'), legFill(OTHER, 'long')], []));
+    renderWithClient(<Refreshing after={[]} />);
+    await holdBoth();
+    await screen.findByText('2 positions closed', {}, { timeout: 3_000 });
+    fireEvent.click(screen.getByText('refresh'));
+    expect(screen.getByText('2 positions closed')).toBeInTheDocument();
+  });
+
+  it('a part-filled leg stays closable when the closed leg leaves the book', async () => {
+    const sent: { size: number }[] = [];
+    server.use(
+      ...quoted(),
+      executeReturns(
+        [
+          legFill(MARKET, 'short'),
+          legFill(OTHER, 'long', { filledSize: 0.004, shortfallSize: 0.006, failure: { code: 'insufficient-depth', message: 'book ran out' } }),
+        ],
+        [],
+      ),
+      http.post('/api/boros/pair/market/:id/cancel-and-close', async ({ request, params }) => {
+        sent.push({ market: Number(params.id), ...((await request.json()) as object) } as never);
+        return HttpResponse.json(env({ marketId: OTHER, cancelled: true, closed: true, fill: legFill(OTHER, 'long', { filledSize: 0.006 }) }));
+      }),
+    );
+    renderWithClient(<Refreshing after={[{ ...pairLegs()[1], notionalToken: 0.006 }]} />);
+    await holdBoth();
+    await screen.findByText(/0\.004/, {}, { timeout: 3_000 });
+    fireEvent.click(screen.getByText('refresh'));
+    expect(screen.queryByText(/positions? closed/i)).toBeNull();
+    await confirmClose();
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3_000 });
+    expect(sent[0]).toMatchObject({ market: OTHER, size: 0.006 });
+    expect(await screen.findByText('2 positions closed', {}, { timeout: 3_000 })).toBeInTheDocument();
   });
 
   it('a full close of two legs shows each leg going to zero, not one shared size', async () => {
