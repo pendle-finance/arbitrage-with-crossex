@@ -372,6 +372,8 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Stop on a TWAP ends a hedge the venue keeps refusing:** the app sent the refused hedge again
   every 3 s after Stop, with no limit. A hedge that works still finishes first. After 3 hedges in
   a row that fill nothing, no more are sent, and the stopped TWAP shows the size not hedged.
+- **Closing the filled leg of a halted slice keeps its hedge on hold:** a failed price read at
+  that moment could lift the hold, so the hedge could go out too.
 
 ## 1.7.10 — 2026-11-27
 
