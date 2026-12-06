@@ -398,6 +398,8 @@
     "clearsSome": "Clears part",
     "blocked": "Blocked",
     "unneeded": "Not needed: cash clears it",
+    "noProfit": "No profit to realize",
+    "notInPlan": "Not in this plan",
     "recommended": "Recommended",
     "interestDays": "{{days}} of interest"
   },

@@ -392,6 +392,8 @@
     "clearsSome": "还清部分",
     "blocked": "无法执行",
     "unneeded": "无需兑现：现金已够",
+    "noProfit": "没有可兑现的盈利",
+    "notInPlan": "当前方案不含此方式",
     "recommended": "推荐",
     "interestDays": "相当于 {{days}}利息"
   },

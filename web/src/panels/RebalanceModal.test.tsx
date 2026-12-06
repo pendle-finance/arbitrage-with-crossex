@@ -1652,6 +1652,30 @@ describe('RebalanceModal flow', () => {
     expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('cash short and no profit: the Realize row says there is no profit, not that the cash clears it', () => {
+    for (const realize of [rebalanceViews.cashShort.realize, null]) {
+      showOn({ ...rebalanceViews.cashShort, realize });
+      const row = methodRadio('Realize uPnL, then Convert');
+      expect(row).toBeDisabled();
+      expect(row).toHaveTextContent('No profit to realize');
+      expect(row).not.toHaveTextContent('Not needed');
+      expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+      cleanup();
+    }
+  });
+
+  it('cash short with profit the plan does not realize: the Realize row claims neither', () => {
+    const realize = rebalanceViews.recommendedRealize.realize;
+    for (const fullPlan of [rebalanceViews.cashShort.fullPlan, null]) {
+      showOn({ ...rebalanceViews.cashShort, realize, fullPlan });
+      const row = methodRadio('Realize uPnL, then Convert');
+      expect(row).toBeDisabled();
+      expect(row).toHaveTextContent('Not in this plan');
+      expect(row).not.toHaveTextContent(/No profit|Not needed/);
+      cleanup();
+    }
+  });
+
   it('an abandoned delever with a boros gap opens on its run, as the Delever dialog, with the close hold', async () => {
     showOn(extraRebalanceViews.deleverAbandonedGap);
     expect(heading()).toHaveTextContent('Delever');

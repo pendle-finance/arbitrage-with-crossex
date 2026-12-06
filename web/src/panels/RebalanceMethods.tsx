@@ -5,6 +5,7 @@ import type { EvenPlan, RebalanceView, RouteName } from '../api/types';
 import { Chip } from '../components/Chip';
 import { borrowTotalUsd, isRebalanceWallet } from '../lib/borrow';
 import { fmtUsd, num } from '../lib/fmt';
+import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { floorCents } from '../lib/ticks';
 import { costPartsUsd, daysText, DUST, ROUTE_LABEL } from './RebalanceHovers';
@@ -24,9 +25,9 @@ export type DebtRow = DebtPick & {
   /** The cost as days of the interest it stops, as the card reads it;
    * null when not known. */
   days: number | null;
-  /** Why it cannot run, when it cannot. */
+  /** Why it cannot run, or why the plan has no Realize. */
   reason: string | null;
-  /** Realizing first, when the cash alone already clears the debt. */
+  /** Realizing first, when the plan has no Realize. */
   unneeded: boolean;
 };
 
@@ -35,7 +36,7 @@ const ROUTES: readonly RouteName[] = ['loop', 'mix', 'convert'];
 /**
  * Every way to clear the debt, always in the same order: each route on the
  * cash already sendable, then each after realizing uPnL first. Realizing
- * first is greyed out when the cash alone clears it.
+ * first is greyed out when the plan has no Realize.
  */
 export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
   const borrow = borrowTotalUsd(view.buckets);
@@ -68,6 +69,8 @@ export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
       unneeded: false,
     }];
   });
+  const noProfit = view.realize === null || (view.realize?.all === null && view.realize.pools.length < 2);
+  const unplanned = cashClears === 1 ? t('accounts.rebalanceFlow.unneeded') : noProfit ? t('accounts.rebalanceFlow.noProfit') : t('accounts.rebalanceFlow.notInPlan');
   // Not needed, the realize rows still show, greyed, one per plain route.
   const realizeRoutes = needsRealize ? ROUTES.filter((route) => full.routes?.[route]) : ROUTES.filter((route) => route !== 'mix' && plan.routes[route]);
   const realize = realizeRoutes.map((route): DebtRow => {
@@ -83,7 +86,7 @@ export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
       clears: each && !refused ? (each.clearsBorrow ? 1 : 'part') : null,
       costUsd,
       days: picked ? full.days : daysOf(costUsd, 0),
-      reason: refused ? realizeBlockedReason(refused) : null,
+      reason: refused ? realizeBlockedReason(refused) : needsRealize ? null : unplanned,
       unneeded: !needsRealize,
     };
   });
@@ -148,7 +151,7 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
         const on = same(row, value) && !off;
         const label = row.realize ? t('accounts.rebalanceFlow.realizeThen', { route: ROUTE_LABEL[row.route] }) : ROUTE_LABEL[row.route];
         // Why a row cannot run, said in the row, not hidden in a hover.
-        const why = row.unneeded ? t('accounts.rebalanceFlow.unneeded') : row.clears === null ? row.reason : null;
+        const why = off ? row.reason : null;
         return (
           <button
             key={`${row.realize}:${row.route}`}
@@ -159,17 +162,19 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
             disabled={off}
             tabIndex={stop !== undefined && same(row, stop) ? 0 : -1}
             onClick={() => onChange({ realize: row.realize, route: row.route })}
-            className={`flex items-start gap-3 rounded-[5px] border px-3 py-2.5 text-left transition-colors ${
+            className={`flex items-start gap-3 ${why ? '' : 'sm:items-center'} rounded-[5px] border px-3 py-2.5 text-left transition-colors ${
               on ? 'border-info bg-info/10' : off ? 'cursor-not-allowed border-ink-800 opacity-50' : 'border-ink-700 hover:border-ink-500'
             }`}
           >
-            <span className={`mt-[3px] flex size-3.5 shrink-0 items-center justify-center rounded-full border ${on ? 'border-info' : 'border-ink-500'}`}>
-              {on && <span className="size-1.5 rounded-full bg-info" />}
+            <span className="flex h-5 shrink-0 items-center">
+              <span className={`flex size-3.5 items-center justify-center rounded-full border ${on ? 'border-info' : 'border-ink-500'}`}>
+                {on && <span className="size-1.5 rounded-full bg-info" />}
+              </span>
             </span>
             {/* On a narrow screen the status and the cost sit under the label. */}
-            <span className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
+            <span className={`flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:gap-3 ${why ? 'sm:items-baseline' : 'sm:items-center'}`}>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-semibold text-ink-50">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-[13px] font-semibold leading-5 text-ink-50">
                   {label}
                   {pick !== null && same(pick, row) && (
                     <Chip sm tone="green" className="font-semibold">
@@ -179,11 +184,11 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
                 </span>
                 {why && <span className="text-[11px] text-ink-400">{why}</span>}
               </span>
-              <span className="flex items-baseline gap-3 sm:contents">
-                <span className="num text-[12px] sm:w-28 sm:shrink-0 sm:text-right">
+              <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:contents">
+                <span className="num whitespace-nowrap text-[12px] sm:w-24 sm:shrink-0 sm:text-right">
                   {row.unneeded ? null : row.clears === 1 ? (
-                    <span className="inline-flex items-center gap-1 text-grass">
-                      <Check size={13} aria-hidden />
+                    <span className="text-grass">
+                      <Check size={13} aria-hidden className="mr-1 inline align-[-2px]" />
                       {t('accounts.rebalanceFlow.clears')}
                     </span>
                   ) : row.clears === null ? (
@@ -194,7 +199,7 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
                     </span>
                   )}
                 </span>
-                <span className="flex items-baseline gap-2 sm:w-24 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0">
+                <span className="flex items-baseline gap-2 whitespace-nowrap sm:w-36 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0">
                   <span className="num text-[13px] font-semibold text-ink-50">{row.costUsd !== null ? fmtUsd(row.costUsd) : '—'}</span>
                   {row.costUsd !== null && row.days !== null && (
                     <span className="num text-[11px] text-ink-400">{t('accounts.rebalanceFlow.interestDays', { days: daysText(row.days) })}</span>
