@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, within, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RebalanceJob } from '../api/types';
@@ -283,6 +283,18 @@ describe('RecoveryBanner', () => {
     });
     expect(await screen.findByText(/^TWAP stopped at slice .* · ETH pair open$/, {}, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.queryByText('TWAP done · ETH pair open')).not.toBeInTheDocument();
+  });
+
+  it('the stopped note waits until the slice has ended', async () => {
+    let job = twapJob();
+    server.use(http.get('/api/rebalance', () => HttpResponse.json(env({ ...makeRebalanceView(), job }))));
+    renderBanner([]);
+    await screen.findByText(/TWAP · ETH pair open/);
+    job = twapJob({ status: 'abandoned', child: { id: 'c', mode: 'STOPPING' } as never });
+    await waitFor(() => expect(screen.queryByText(/TWAP · ETH pair open/)).toBeNull(), { timeout: 4000 });
+    expect(screen.queryByText(/^TWAP stopped at slice/)).toBeNull();
+    job = twapJob({ status: 'abandoned', child: null });
+    expect(await screen.findByText(/^TWAP stopped at slice .* · ETH pair open$/, {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
   it('never deal keeps its band', async () => {
