@@ -9,7 +9,7 @@
  */
 import { classifyGateError } from '../core/errors';
 import { fx, fxStr } from './fx';
-import { POC_REASON, decide, project, sizeFor, type DecideCtx } from './decide';
+import { HEDGE_WALL_ALERT, POC_REASON, decide, project, sizeFor, type DecideCtx } from './decide';
 import type { Store } from './db';
 import {
   TUNING,
@@ -17,6 +17,7 @@ import {
   type Clock,
   type OrderRow,
   type OrderSnapshot,
+  type PairHaltKind,
   type PairRow,
   type VenuePort,
 } from './types';
@@ -244,7 +245,7 @@ function bumpHedgeWall(deps: LoopDeps, pair: PairRow, now: number): void {
     deps.store.alert(
       'error',
       pair.id,
-      'Hedge orders keep failing. The position is not hedged. Check it on Gate.',
+      HEDGE_WALL_ALERT,
       now,
     );
   }
@@ -667,11 +668,14 @@ export const commands = {
     const p = store.getPair(pairId);
     if (p && p.mode === 'OPENING') store.updatePair(pairId, { mode: 'CONVERTING' });
   },
-  stop(store: Store, pairId: string): void {
+  stop(store: Store, pairId: string, haltKind?: PairHaltKind): void {
     const p = store.getPair(pairId);
     if (!p || p.mode === 'DONE') return;
     const pressed = p.mode === 'OPENING' || p.mode === 'CONVERTING';
-    store.updatePair(pairId, { mode: 'STOPPING', ...(pressed ? { haltReason: null } : {}) });
+    store.updatePair(pairId, { mode: 'STOPPING', ...(pressed ? { haltReason: null } : {}), ...(haltKind ? { haltKind } : {}) });
+  },
+  stopForGood(store: Store, pairId: string): void {
+    commands.stop(store, pairId, 'final-stop');
   },
   /**
    * Re-peg the maker remainder. `pricePolicy` must be set to match WHAT the

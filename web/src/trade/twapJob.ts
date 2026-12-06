@@ -7,6 +7,9 @@ export function liveTwapJob(job: RebalanceJob | null | undefined): RebalanceJob 
   return job.status === 'running' || job.status === 'halted' ? job : null;
 }
 
+export const stoppingTwap = (job: RebalanceJob | null | undefined): boolean =>
+  job?.kind === 'twap' && job.status === 'abandoned' && job.child != null;
+
 export function liveRunJob(job: RebalanceJob | null | undefined): RebalanceJob | null {
   if (!job) return null;
   return job.status === 'running' || job.status === 'halted' ? job : null;

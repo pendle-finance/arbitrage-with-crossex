@@ -1480,7 +1480,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       const live = jobOr404(store, id);
       if (live.kind === 'twap' && (live.status === 'running' || live.status === 'halted')) {
         if (fixing) return conflict(reply, FIX_RUNNING);
-        await stopLiveChild(twapDeps(store), live);
+        await stopLiveChild(twapDeps(store), { ...live, status: 'abandoned' });
         const ended = jobOr404(store, id);
         ended.status = 'abandoned';
         if (ended.twap) ended.twap.nextAt = null;

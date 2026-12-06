@@ -13,7 +13,7 @@ import { OPEN_ORDER_CAP_REASON } from '../../src/engine/decide';
 import { fxStr, fx } from '../../src/engine/fx';
 import { commands, ORDER_ALLOWANCE_STOP, startLoop, tickPair } from '../../src/engine/loop';
 import { Store } from '../../src/engine/db';
-import { TUNING } from '../../src/engine/types';
+import { HEDGE_HELD, TUNING } from '../../src/engine/types';
 import { gateVenue } from '../../src/engine/venueGate';
 import {
   A_CONTRACT,
@@ -719,6 +719,90 @@ describe('review regressions', () => {
     const pair = w.store.getPair(w.pairId)!;
     expect(pair.mode).toBe('DONE'); // pre-fix: STOPPING bounced straight back to HALTED
     expect(JSON.parse(pair.reportJson!).bFilled).toBe('0.05');
+  });
+
+  it('stopForGood on a healthy pair cancels the maker, hedges what filled and ends', async () => {
+    const w = mkWorld();
+    await stepChecked(w);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    w.venue.nextCreate = ['reject:BALANCE_NOT_ENOUGH', 'reject:BALANCE_NOT_ENOUGH'];
+    commands.stopForGood(w.store, w.pairId);
+    await stepChecked(w, 12);
+    assertHonestReport(w);
+    expect(w.venue.liveOrder(A_CONTRACT)).toBeUndefined();
+    expect(fxStr(w.venue.truth().bTrue)).toBe('0.05');
+  });
+
+  it('stopForGood on a one-leg pair keeps what filled and ends', async () => {
+    const w = mkWorld({ b: null });
+    await stepChecked(w);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    commands.stopForGood(w.store, w.pairId);
+    await stepChecked(w, 6);
+    expect(JSON.parse(w.store.getPair(w.pairId)!.reportJson!)).toMatchObject({ aFilled: '0.05', unhedged: '0' });
+    expect(w.venue.createCalls).toHaveLength(1);
+  });
+
+  it('stopForGood with refused hedges counts a maker fill that lands during the cancel, then ends', async () => {
+    const w = mkWorld();
+    await stepChecked(w);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    w.venue.nextCreate = ['reject:BALANCE_NOT_ENOUGH', 'reject:BALANCE_NOT_ENOUGH', 'reject:BALANCE_NOT_ENOUGH'];
+    commands.stopForGood(w.store, w.pairId);
+    w.venue.nextCancelRace = [1];
+    await stepChecked(w, 12);
+    assertHonestReport(w);
+    expect(JSON.parse(w.store.getPair(w.pairId)!.reportJson!)).toMatchObject({ aFilled: '0.152', bFilled: '0', unhedged: '0.152' });
+    expect(w.store.listOrders(w.pairId).filter((o) => o.leg === 'B')).toHaveLength(TUNING.HEDGE_REJECT_HALT);
+  });
+
+  it.each([7_000, 20_000])('stopForGood still hedges when the hedge price is missing for %i ms', async (gapMs) => {
+    const w = mkWorld({ b: { minNotional: '10' } });
+    await stepChecked(w);
+    w.venue.refPrices.delete(B_CONTRACT);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    commands.stopForGood(w.store, w.pairId);
+    await stepChecked(w, Math.ceil(gapMs / TUNING.TICK_MS));
+    w.venue.refPrices.set(B_CONTRACT, '2500');
+    await stepChecked(w, 12);
+    assertHonestReport(w);
+    expect(fxStr(w.venue.truth().bTrue)).toBe('0.05');
+  });
+
+  it('stopForGood ends with the gap when the hedge price never comes back', async () => {
+    const w = mkWorld({ b: { minNotional: '10' } });
+    await stepChecked(w);
+    w.venue.refPrices.delete(B_CONTRACT);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    commands.stopForGood(w.store, w.pairId);
+    await stepChecked(w, Math.ceil(40_000 / TUNING.TICK_MS));
+    expect(w.store.getPair(w.pairId)!.mode).toBe('DONE');
+    expect(JSON.parse(w.store.getPair(w.pairId)!.reportJson!)).toMatchObject({ aFilled: '0.05', bFilled: '0', unhedged: '0.05' });
+    expect(w.store.listOrders(w.pairId).some((o) => o.leg === 'B')).toBe(false);
+  });
+
+  it('stopForGood ends after 3 hedges that never reached the venue', async () => {
+    const w = mkWorld();
+    await stepChecked(w);
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    w.venue.nextCreate = Array.from({ length: 6 }, (): CreateDirective => 'unknown-lost');
+    commands.stopForGood(w.store, w.pairId);
+    await stepChecked(w, Math.ceil((4 * TUNING.AMBIGUITY_MS) / TUNING.TICK_MS));
+    assertHonestReport(w);
+    expect(w.store.listOrders(w.pairId).filter((o) => o.leg === 'B')).toHaveLength(TUNING.HEDGE_REJECT_HALT);
+  });
+
+  it('stopForGood ends a halted pair whose hedge is held, with no hedge order', async () => {
+    const w = mkWorld();
+    await stepChecked(w);
+    const maker = w.venue.liveOrder(A_CONTRACT)!;
+    w.store.updatePair(w.pairId, { mode: 'HALTED', hedgeNotBefore: HEDGE_HELD });
+    w.venue.fill(maker.clientText, '0.05');
+    await stepChecked(w, 4);
+    commands.stopForGood(w.store, w.pairId);
+    await stepChecked(w, 12);
+    assertHonestReport(w);
+    expect(w.store.listOrders(w.pairId).some((o) => o.leg === 'B')).toBe(false);
   });
 
   it('[R4] a quarantined in-doubt order that the venue then purges resolves DEAD (quarantine cleared) and the pair recovers', async () => {

@@ -19,7 +19,7 @@ import { GOAL_LABEL } from '../panels/rebalanceCopy';
 import { useTradeFlow } from './TradeFlow';
 import { useOwnAccountNote } from './RunView';
 import { runShapeOf } from './RunViewBits';
-import { isTwapChildId, liveRunJob, liveTwapJob } from './twapJob';
+import { isTwapChildId, liveRunJob, liveTwapJob, stoppingTwap } from './twapJob';
 import { localizeServerText } from '../i18n/serverMessages';
 import { num, prettyVenue } from '../lib/fmt';
 
@@ -140,7 +140,7 @@ function useTwapEndNote(job: RebalanceJob | null | undefined) {
   useEffect(() => {
     if (!job?.twap) return;
     const { id } = job;
-    if (liveTwapJob(job)) {
+    if (liveTwapJob(job) || stoppingTwap(job)) {
       seenLive.current.add(id);
       return;
     }
