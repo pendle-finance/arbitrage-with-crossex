@@ -366,6 +366,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Move cash no longer stops after Gate sells all the USDC:** Gate shows the sold USDC in the
   balance for a second or more. Move cash now waits for the balance to drop before it looks
   for USDC left to sell, so it no longer stops with "did not sell all".
+- **Close Boros keeps its result after Positions refreshes:** the page could crash after a full
+  close. When one leg closed whole and the other in part, the form could say "Position closed"
+  with the rest still open. It now keeps the rest closable.
 
 ## 1.7.10 — 2026-11-27
 
