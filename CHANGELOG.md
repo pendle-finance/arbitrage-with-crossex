@@ -369,6 +369,9 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Close Boros keeps its result after Positions refreshes:** the page could crash after a full
   close. When one leg closed whole and the other in part, the form could say "Position closed"
   with the rest still open. It now keeps the rest closable.
+- **Stop on a TWAP ends a hedge the venue keeps refusing:** the app sent the refused hedge again
+  every 3 s after Stop, with no limit. A hedge that works still finishes first. After 3 hedges in
+  a row that fill nothing, no more are sent, and the stopped TWAP shows the size not hedged.
 
 ## 1.7.10 — 2026-11-27
 
