@@ -334,5 +334,11 @@
     "slippage": "滑点",
     "colTotal": "合计",
     "availableOf": "可用 {{usd}}"
+  },
+  "fixed": {
+    "title": "永续对冲（由第 1 步决定）",
+    "noVenue": "{{venue}} 在 CrossEx 上没有 {{coin}} 永续合约，此腿无法下单。",
+    "noLeg": "此策略有一条永续腿未指定交易所，无法下单。",
+    "changeHint": "如需修改币种、交易所或规模，请返回第 1 步。"
   }
 }

@@ -2098,9 +2098,33 @@ export function RollOverModal({
     setBusyState(b);
   };
   const [sent, setSent] = useState(false);
-  // Two steps: choose (mode, size, maturity), then review and confirm. All of
-  // it on one page read as too much at once (his call 2026-12-02).
-  const [step, setStep] = useState<'pick' | 'review'>('pick');
+
+  /**
+   * Two steps: choose (mode, size, maturity), then review and confirm. All of
+   * it on one page read as too much at once (his call 2026-12-02). The review
+   * reads its mode, size and maturity ONLY from this snapshot, taken when the
+   * trader moves on — never the pick's live state, whose defaults and
+   * maturity list keep moving — so it shows exactly what was chosen, and Back
+   * returns to the pick as it was. Max slippage is the review's own editor
+   * (his call 2026-12-07), seeded from the tolerance the pick settled on for
+   * this size, also frozen here.
+   */
+  const [plan, setPlan] = useState<{
+    openOnly: boolean;
+    target: RollTarget;
+    size: number;
+    exitSeedPct?: number;
+    entrySeedPct?: number;
+  } | null>(null);
+  const step: 'pick' | 'review' = plan ? 'review' : 'pick';
+  const toReview = () => {
+    if (target === null || !(simSize > 0) || size !== simSize || seeds === null) return;
+    // The trader took this size: no late default may move it on return.
+    setTouched(true);
+    setPicked(target.maturity);
+    setPlan({ openOnly, target, size: simSize, exitSeedPct: seeds.exit, entrySeedPct: seeds.entry });
+  };
+  const planPerpImUsd = plan && heldSize > 0 ? pairPerpImUsd * (plan.size / heldSize) : 0;
 
   return (
     <Modal
@@ -2243,54 +2267,52 @@ export function RollOverModal({
           <button
             type="button"
             className="btn-primary w-full"
-            disabled={target === null || !(simSize > 0) || size !== simSize || address === null || !ctx.data}
+            disabled={target === null || !(simSize > 0) || size !== simSize || seeds === null || address === null || !ctx.data}
             title={openOnly ? t('assetCard.roll.reviewOpenTitle') : t('assetCard.roll.reviewRollTitle')}
-            onClick={() => setStep('review')}
+            onClick={toReview}
           >
             {openOnly ? t('assetCard.roll.openNewMaturity') : t('assetCard.actions.rollOver')}
             <ArrowRight size={14} aria-hidden />
           </button>
           )
-        ) : target !== null && address !== null && ctx.data && simSize > 0 ? (
-          openOnly ? (
+        ) : plan !== null && address !== null && ctx.data ? (
+          plan.openOnly ? (
             <OpenOnlyReview
               pair={pair}
               base={base}
               yuLegs={yuLegs}
-              target={target}
-              size={simSize}
+              target={plan.target}
+              size={plan.size}
               collateral={collateral}
               address={address}
               nowSec={nowSec}
-              perpImUsd={perpImUsd}
+              perpImUsd={planPerpImUsd}
               rates={rollRates}
               markets={markets ?? []}
-              entrySeedPct={seeds?.entry}
-              settling={size !== simSize || seeds === null}
+              entrySeedPct={plan.entrySeedPct}
               onBusy={setBusy}
               onResult={setSent}
-              onBack={() => setStep('pick')}
+              onBack={() => setPlan(null)}
               onClose={onClose}
             />
           ) : (
             <RollReview
               pair={pair}
               yuLegs={yuLegs}
-              target={target}
-              size={simSize}
+              target={plan.target}
+              size={plan.size}
               collateral={collateral}
               address={address}
               ctx={ctx.data}
               oldMaturity={soonest}
               nowSec={nowSec}
-              perpImUsd={perpImUsd}
+              perpImUsd={planPerpImUsd}
               rates={rollRates}
-              exitSeedPct={seeds?.exit}
-              entrySeedPct={seeds?.entry}
-              settling={size !== simSize || seeds === null}
+              exitSeedPct={plan.exitSeedPct}
+              entrySeedPct={plan.entrySeedPct}
               onBusy={setBusy}
               onResult={setSent}
-              onBack={() => setStep('pick')}
+              onBack={() => setPlan(null)}
               onClose={onClose}
             />
           )
@@ -2381,7 +2403,6 @@ function RollReview({
   rates,
   exitSeedPct,
   entrySeedPct,
-  settling,
   onBusy,
   onResult,
   onBack,
@@ -2403,7 +2424,6 @@ function RollReview({
    * (no ladder quoted yet) falls back to the seed. */
   exitSeedPct?: number;
   entrySeedPct?: number;
-  settling: boolean;
   onBusy: (busy: boolean) => void;
   onResult: (shown: boolean) => void;
   /** Back to choosing the mode, size and maturity. */
@@ -2556,7 +2576,7 @@ function RollReview({
     Object.fromEntries(
       [...req.exit.legs.map((l) => `exit:${l.marketId}`), ...req.entry.legs.map((l) => `entry:${l.marketId}`)].map((k) => [k, ids.current[k]]),
     );
-  const canConfirm = rollReq !== null && blockers.length === 0 && !busy && !settling && out === null && canTrade;
+  const canConfirm = rollReq !== null && blockers.length === 0 && !busy && out === null && canTrade;
 
   const run = async () => {
     if (!rollReq) return;
@@ -2644,7 +2664,7 @@ function RollReview({
   }
 
   const blank = <span className="text-ink-500">{pending ? '…' : '—'}</span>;
-  const fundWaiting = pending || roll.isPlaceholderData || settling || roll.isError || stale;
+  const fundWaiting = pending || roll.isPlaceholderData || roll.isError || stale;
   const fundShort =
     (availableAfter !== null && availableAfter < 0) ||
     marginShort > 0 ||
@@ -2873,7 +2893,6 @@ function OpenOnlyReview({
   rates,
   markets,
   entrySeedPct,
-  settling,
   onBusy,
   onResult,
   onBack,
@@ -2893,7 +2912,6 @@ function OpenOnlyReview({
   /** The tolerance the pick page settled on for the entry at this size, in %
    * APR — wider than the per-market seed when the size needed it. */
   entrySeedPct?: number;
-  settling: boolean;
   onBusy: (busy: boolean) => void;
   onResult: (shown: boolean) => void;
   /** Back to choosing the mode, size and maturity. */
@@ -2970,7 +2988,7 @@ function OpenOnlyReview({
   // Two ids minted once and reused for every retry — a lost response replays
   // from the server's memo, a refusal executes again (as the pair ticket does).
   const ids = useRef<string[]>([]);
-  const canConfirm = req !== null && blockers.length === 0 && !busy && !settling && out === null && canTrade;
+  const canConfirm = req !== null && blockers.length === 0 && !busy && out === null && canTrade;
 
   const run = async () => {
     if (!req) return;
@@ -3080,7 +3098,7 @@ function OpenOnlyReview({
   };
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
   const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
-  const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || settling || stale;
+  const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || stale;
   const canFund = pairFundVerdict(openFunding, sim.data?.gate.blockers ?? [], fundWaiting);
   const price = coinPrice(collateral, simulation?.collateralPriceUsd);
   const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
@@ -6051,7 +6069,7 @@ export function AssetCard({
         <div className="mb-3 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-400">
           <span className="font-semibold">
             {t('assetCard.head.isBefore', { base: group.base })}{' '}
-            <HoverCard icon={false} label={t('assetCard.head.notSupported')}>{t('assetCard.head.supports', { coins: listCoins(supportedCoins) })}</HoverCard>
+            <HoverCard icon={false} label={t('assetCard.head.notSupported')}>{t('assetCard.head.supports', { coins: listCoins(supportedCoins), base: group.base })}</HoverCard>
           </span>
         </div>
       )}

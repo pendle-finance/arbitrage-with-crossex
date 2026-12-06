@@ -2185,12 +2185,13 @@ describe('RebalanceModal TWAP run', () => {
     expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
   });
 
-  it('a delever that finishes while open ends on the confirmation, with Done and View position', async () => {
+  it('a delever that finishes while open ends on the confirmation, with View position as its one way out', async () => {
     const { onClose, next } = showPolled([rebalanceViews.deleverRunning, rebalanceViews.deleverDone]);
     expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
     await next();
     expect(within(dialog()).getAllByText('Done').length).toBeGreaterThan(0);
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Done' }));
+    expect(within(dialog()).queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'View position' }));
     expect(onClose).toHaveBeenCalledTimes(1);
     const opened: unknown[] = [];
     const listen = (e: Event) => opened.push((e as CustomEvent).detail);

@@ -206,7 +206,9 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
   };
 
   const isLong = side === 'BUY';
-  const venueRules = (venues.data ?? []).filter((r) => r.base === base);
+  // keepPreviousData serves the last coin's rows while a new coin loads; none
+  // of those may be picked for this one.
+  const venueRules = venues.isPlaceholderData ? [] : (venues.data ?? []).filter((r) => r.base === base);
   const decorate = (acts: ActionInput[]): ActionInput[] =>
     twapOn ? acts.map((a) => (a.kind === 'open-limit' ? { ...a, pegToTouch: true } : a)) : acts;
 
@@ -216,6 +218,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
     <div className="flex flex-col gap-4">
       <CoinCombobox
         value={base}
+        search={{ minVenues: 1 }}
         aside={
           base && ref ? (
             <span className="num text-[11px] text-ink-400">
@@ -238,7 +241,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
         otherValue={null}
         onPick={(next) => setSymbol(next || null)}
         venues={venueRules}
-        loading={base !== null && venues.isPending}
+        loading={base !== null && (venues.isPending || venues.isPlaceholderData)}
       />
 
       <SegmentedToggle<'MARKET' | 'LIMIT'>

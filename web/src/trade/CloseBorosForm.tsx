@@ -145,7 +145,16 @@ export function CloseBorosForm({
   const [batchError, setBatchError] = useState<string | null>(null);
   const [rest, setRest] = useState<{ marketId: number; wei: bigint }[] | null>(null);
 
-  const closable = useMemo(() => legs.filter((l) => l.marketId !== undefined), [legs]);
+  /** The legs as they were when the close was sent. A leg this form closed
+   * drops out of the live book once Positions refreshes; without it the
+   * confirmation had nothing to report on, and the empty list crashed the
+   * page. Legs still open keep their live figures. */
+  const [sentLegs, setSentLegs] = useState<readonly CloseLeg[]>([]);
+  const closable = useMemo(() => {
+    const live = legs.filter((l) => l.marketId !== undefined);
+    const gone = sentLegs.filter((s) => s.marketId !== undefined && !live.some((l) => l.marketId === s.marketId));
+    return [...live, ...gone];
+  }, [legs, sentLegs]);
   const pending = useMemo(() => closable.filter((l) => !done.some((d) => d.marketId === l.marketId)), [closable, done]);
   const collaterals = [...new Set(closable.map((l) => (l.collateral ?? '').toUpperCase()))];
   const legsBlocked = collaterals.length > 1;
@@ -298,6 +307,7 @@ export function CloseBorosForm({
    */
   const residualLines = (pick: (d: (typeof done)[number]) => number): { key: string; prefix: string; amount: number }[] => {
     const open = done.filter((d) => pick(d) > 0);
+    if (open.length === 0) return [];
     const same = open.length === closable.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
     if (same) return [{ key: 'all', prefix: '', amount: pick(open[0]) }];
     return open.map((d) => {
@@ -390,6 +400,7 @@ export function CloseBorosForm({
     setPartial([]);
     setBatchError(null);
     if (legsBlocked) return;
+    setSentLegs(legs);
     onSent?.();
 
     if (atomic && closeReq) {

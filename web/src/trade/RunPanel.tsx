@@ -78,27 +78,21 @@ export function RunDoneHead({ outcome = 'done' }: { outcome?: Outcome }) {
   );
 }
 
-/** The confirmation's way out: Done, and View position where a position changed. */
+/** The confirmation's one way out: View position where a position changed
+ * (it also closes the window), else Done. */
 export function RunDoneActions({ onExit, viewPosition = true }: { onExit: () => void; viewPosition?: boolean }) {
   const { t } = useTranslation();
   return (
-    <div className={`grid gap-2 ${viewPosition ? 'grid-cols-2' : 'grid-cols-1'}`}>
-      <button type="button" className={viewPosition ? 'btn w-full' : 'btn btn-primary w-full'} onClick={onExit}>
-        {t('trade.run.done')}
-      </button>
-      {viewPosition && (
-        <button
-          type="button"
-          className="btn btn-primary w-full"
-          onClick={() => {
-            onExit();
-            openPositionsTab();
-          }}
-        >
-          {t('trade.run.viewPosition')}
-        </button>
-      )}
-    </div>
+    <button
+      type="button"
+      className="btn btn-primary w-full"
+      onClick={() => {
+        onExit();
+        if (viewPosition) openPositionsTab();
+      }}
+    >
+      {t(viewPosition ? 'trade.run.viewPosition' : 'trade.run.done')}
+    </button>
   );
 }
 

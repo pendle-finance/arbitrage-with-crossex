@@ -482,7 +482,8 @@ describe('TwapArea', () => {
         <StrategyWizard />
       </>,
     );
-    await screen.findByLabelText(/Size per leg/, undefined, { timeout: 4000 });
+    // The hedge itself is read-only on the perp step; how it fills is not.
+    await screen.findByRole('region', { name: 'The perp hedge, set by step 1' }, { timeout: 4000 });
     expect(await screen.findByRole('switch', { name: 'TWAP' })).toBeInTheDocument();
   });
 });

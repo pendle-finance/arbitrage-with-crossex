@@ -4,6 +4,7 @@
  * and the approximate APR.
  */
 import { describe, expect, it } from 'vitest';
+import { DUST_USD } from './grouping';
 import type { AssetBorosOpen, AssetGroup, AssetPerpOpen } from '../../api/types';
 import {
   borosKey,
@@ -930,7 +931,7 @@ describe('a roll that keeps the old legs: the further maturity takes the perps',
     expect(pendingAt(d, OLD)).toEqual([1, 2]);
   });
 
-  it('a later unit under the $50 dust line does not take the main pair\'s perps', () => {
+  it('a later unit under the $20 dust line does not take the main pair\'s perps', () => {
     // 0.001 ETH a side is $1.90.
     const d = deriveAsset(group({ perpOpen: perps(), borosOpen: [...singles(OLD, 10, 1), ...singles(NEW, 0.001, 11)] }), {}, 0, NOW);
     const old = d.pairs.find((p) => p.soonestMaturitySec === OLD);
@@ -1249,11 +1250,11 @@ describe('market-blind grouping in the model', () => {
   });
 
   it('B24 the open beside a tiny Boros leg offers it all, with the rest as room', () => {
-    const d = deriveAsset(book([gp('GATE', 'LONG', 1), gp('HYPERLIQUID', 'SHORT', 1)], [yu(1, 'GATE', 'LONG', 0.008, NOV)]), {}, 0, NOW);
+    const d = deriveAsset(book([gp('GATE', 'LONG', 1), gp('HYPERLIQUID', 'SHORT', 1)], [yu(1, 'GATE', 'LONG', 0.003, NOV)]), {}, 0, NOW);
     expect(cardsOf(d)).toEqual(['BM GATE/HYPERLIQUID - 1']);
-    expect(ungroupedOf(d)).toEqual(['1 0.008']);
+    expect(ungroupedOf(d)).toEqual(['1 0.003']);
     expect(d.perpOnly[0].missingLong).toBe(1);
-    expect(r6(d.perpOnly[0].heldElsewhereLong?.room ?? NaN)).toBe(0.992);
+    expect(r6(d.perpOnly[0].heldElsewhereLong?.room ?? NaN)).toBe(0.997);
     expect(d.perpOnly[0].missingShort).toBe(1);
   });
 
@@ -1393,15 +1394,17 @@ describe('sizes at scale', () => {
         ],
       });
     const rungs = [
-      ...[0.01, 1, 100, 2_400].map((qty) => ({ g: bookAt('ETH', 2_500, qty, qty, 'ETH'), qty, usd: qty * 2_500 })),
+      ...[0.003, 0.01, 1, 100, 2_400].map((qty) => ({ g: bookAt('ETH', 2_500, qty, qty, 'ETH'), qty, usd: qty * 2_500 })),
       ...[50, 5_000, 100_000, 1_000_000, 6_000_000].map((usd) => ({ g: bookAt('HYPE', 40, usd / 40, usd, 'USDT'), qty: usd / 40, usd })),
     ];
     for (const { g, qty, usd } of rungs) {
       const d = deriveAsset(g, {}, 0, NOW);
-      if (usd < 50) {
+      if (2 * usd < DUST_USD) {
         expect(d.pairs, `${usd}`).toEqual([]);
-        const [card] = d.perpOnly;
-        for (const leg of [card.long, card.short, ...d.pendingLegs]) {
+        expect(d.perpOnly, `${usd}`).toEqual([]);
+        const loose = [...d.unpairedPerps, ...d.pendingLegs];
+        expect(loose, `${usd}`).toHaveLength(4);
+        for (const leg of loose) {
           expect(leg.sizeBase, `${usd}`).toBe(qty);
           expect(leg.share, `${usd}`).toBe(1);
         }

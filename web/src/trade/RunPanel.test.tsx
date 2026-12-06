@@ -673,15 +673,16 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
   });
 
-  it('a DONE deal shows the Done head over its result, then Done and View position; no running heading', async () => {
+  it('a DONE deal shows the Done head over its result, then View position alone; no running heading', async () => {
     serveDeals({ d1: doneView('d1') });
     const { onExit, onEnded } = renderPanel({ kind: 'deal', ids: ['d1'] });
     expect(await screen.findByText(/^Opened 0\.05 ETH each/)).toBeInTheDocument();
-    expect(screen.getAllByText('Done')).toHaveLength(2); // the head and the button
+    expect(screen.getAllByText('Done')).toHaveLength(1); // the head; View position is the one button
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
     expect(screen.getByRole('button', { name: 'View position' })).toBeInTheDocument();
     expect(screen.queryByText('ETH pair open · maker + taker')).toBeNull();
     await waitFor(() => expect(onEnded).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View position' }));
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 
@@ -700,11 +701,11 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(opened).toEqual(['positions']);
   });
 
-  it('RunModal: Done closes the window', async () => {
+  it('RunModal: View position closes the window', async () => {
     serveDeals({ d1: doneView('d1') });
     const onClose = vi.fn();
     renderWithClient(<RunModal run={{ kind: 'deal', ids: ['d1'] }} onClose={onClose} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Done' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View position' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -725,7 +726,7 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(onEnded).not.toHaveBeenCalled();
     byId['b-b'] = close('b-b', 'DONE');
     expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
     expect(onEnded).toHaveBeenCalledTimes(1);
   });
 

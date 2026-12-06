@@ -2514,7 +2514,7 @@ describe('BorosPairTicket, a full fill with onExit', () => {
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
   }
 
-  it('replaces the whole ticket with the confirmation: Done head, the fill report, Done and View position', async () => {
+  it('replaces the whole ticket with the confirmation: Done head, the fill report, View position alone', async () => {
     const user = userEvent.setup();
     server.use(...handlers({ execute: fullExecute }));
     const onExit = vi.fn();
@@ -2527,7 +2527,8 @@ describe('BorosPairTicket, a full fill with onExit', () => {
     expect(screen.getByRole('status')).toBeInTheDocument(); // the fill report
     expect(screen.queryByRole('button', { name: /2 Boros market orders/i })).toBeNull();
     expect(onConfirmed).toHaveBeenLastCalledWith(true);
-    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    await user.click(viewPosition);
     expect(onExit).toHaveBeenCalledTimes(1);
   });
 

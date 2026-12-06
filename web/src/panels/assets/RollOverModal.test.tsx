@@ -739,6 +739,10 @@ describe('RollOverModal — the atomic roll', () => {
     const dialog = await armAndHold(user);
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
     await user.click(await within(dialog).findByRole('button', { name: 'Back' }));
+    // Back is the REVIEW, not the pick: the size and maturity stay fixed, and
+    // the max slippage is raised right here.
+    expect(within(dialog).queryByLabelText('Size to roll (ETH)')).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
     const [, entryMax] = within(dialog).getAllByTitle(/Change max slippage/);
     await user.click(entryMax);
     const entrySlip = within(dialog).getByLabelText('Re-entry max slippage, % APR');
@@ -749,6 +753,7 @@ describe('RollOverModal — the atomic roll', () => {
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
     await waitFor(() => expect(sent).toHaveLength(2), { timeout: 4_000 });
     expect(sent[1].entry.legs[0].slippageApr).toBeCloseTo(0.02, 9);
+    expect(sent[1].exit.legs[0].size).toBe(sent[0].exit.legs[0].size);
     expect(sent[1].clientOrderIds).toEqual(sent[0].clientOrderIds);
   });
 
@@ -850,6 +855,9 @@ describe('RollOverModal — the review page', () => {
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
 
+    // Max slippage is not on Choose: it is set on the review.
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
+
     // A roll IS a close of these legs: no box to tick, no acknowledgement blocker.
     await toReview(dialog);
     const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
@@ -863,11 +871,11 @@ describe('RollOverModal — the review page', () => {
     await user.click(exitMax);
     const exitSlip = within(dialog).getByLabelText('Exit max slippage, % APR');
     await user.clear(exitSlip);
-    await user.type(exitSlip, '1');
+    await user.type(exitSlip, '1.5');
     await waitFor(() => {
       const last = sims.at(-1)!;
-      expect(last.exit.legs[0].slippageApr).toBeCloseTo(0.01, 9);
-      expect(last.exit.legs[1].slippageApr).toBeCloseTo(0.01, 9);
+      expect(last.exit.legs[0].slippageApr).toBeCloseTo(0.015, 9);
+      expect(last.exit.legs[1].slippageApr).toBeCloseTo(0.015, 9);
       // Untouched, so still on its seed (the 1% fallback for these markets).
       expect(last.entry.legs[0].slippageApr).toBeCloseTo(0.01, 9);
     }, { timeout: 4_000 });
@@ -882,12 +890,74 @@ describe('RollOverModal — the review page', () => {
       expect(last.entry.legs[1].slippageApr).toBeCloseTo(0.02, 9);
     }, { timeout: 4_000 });
 
-    // The hold sends ONE roll, each batch at its own tolerance.
+    // The hold sends ONE roll, each batch at the tolerance set on the review.
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
-    expect(sent[0].exit.legs[0].slippageApr).toBeCloseTo(0.01, 9);
+    expect(sent[0].exit.legs[0].slippageApr).toBeCloseTo(0.015, 9);
+    expect(sent[0].exit.legs[1].slippageApr).toBeCloseTo(0.015, 9);
+    expect(sent[0].entry.legs[0].slippageApr).toBeCloseTo(0.02, 9);
     expect(sent[0].entry.legs[1].slippageApr).toBeCloseTo(0.02, 9);
+  });
+
+  it('a max slippage out of range on the review blocks the hold and says why', async () => {
+    const user = userEvent.setup();
+    install({});
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await toReview(dialog);
+    const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    const [, entryMax] = within(dialog).getAllByTitle(/Change max slippage/);
+    await user.click(entryMax);
+    const entrySlip = within(dialog).getByLabelText('Re-entry max slippage, % APR');
+    await user.clear(entrySlip);
+    await waitFor(() => expect(confirm).toBeDisabled(), { timeout: 4_000 });
+    await user.type(entrySlip, '2');
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+  });
+
+  it('the review fixes size and maturity as chosen — no box, no shares, no maturities — and Back keeps them', async () => {
+    const user = userEvent.setup();
+    const sims: RollBody[] = [];
+    install({ onRollSimulate: (b) => sims.push(b) });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const box = within(dialog).getByLabelText('Size to roll (ETH)');
+    await waitFor(() => expect(box).toHaveValue('100'), { timeout: 4_000 });
+    // A non-default choice: 50%.
+    await user.click(within(dialog).getByRole('radio', { name: '50%' }));
+    await toReview(dialog);
+
+    await waitFor(() => expect(sims.length).toBeGreaterThan(0), { timeout: 4_000 });
+    const last = sims.at(-1)!;
+    expect(last.exit.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_OLD, 50], [HL_OLD, 50]]);
+    expect(last.entry.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_NEW, 50], [HL_NEW, 50]]);
+    expect(rowText(region(dialog, 'Summary'), 'Size')).toMatch(/50 ETH/);
+    // No size box, no shares, no maturities: the only inputs are the
+    // slippage editors, closed until opened.
+    expect(within(dialog).queryByLabelText('Size to roll (ETH)')).not.toBeInTheDocument();
+    expect(within(dialog).queryAllByRole('textbox')).toHaveLength(0);
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
+    expect(within(dialog).getAllByTitle(/Change max slippage/)).toHaveLength(2);
+
+    // A bound raised on the review re-prices at the SAME size and markets.
+    await user.click(within(dialog).getAllByTitle(/Change max slippage/)[1]);
+    const entrySlip = within(dialog).getByLabelText('Re-entry max slippage, % APR');
+    await user.clear(entrySlip);
+    await user.type(entrySlip, '1.2');
+    await waitFor(() => {
+      const q = sims.at(-1)!;
+      expect(q.entry.legs.map((l) => [l.marketId, l.size, l.slippageApr])).toEqual([[GATE_NEW, 50, 0.012], [HL_NEW, 50, 0.012]]);
+      expect(q.exit.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_OLD, 50], [HL_OLD, 50]]);
+    }, { timeout: 4_000 });
+
+    // Back: the pick as the trader left it, with no slippage editor on it.
+    await user.click(within(dialog).getByRole('button', { name: 'Back' }));
+    expect(within(dialog).getByLabelText('Size to roll (ETH)')).toHaveValue('50');
+    const options = within(dialog).getAllByRole('radio', { name: /2026|2027/ });
+    expect(options.filter((o) => o.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
   });
 
   it('F-D: a new market that holds the other side asks for the tick, shows it, and sends it', async () => {
@@ -1181,6 +1251,70 @@ describe('RollOverModal — open only (keep old legs)', () => {
       warnings: [],
       replayed: false,
     });
+
+  it('open only: the review fixes the mode, size and maturity as chosen, the Open max slippage is set there and sent, and Back keeps the pick', async () => {
+    const user = userEvent.setup();
+    const sims: PairSimBody[] = [];
+    const opened: PairExecBody[] = [];
+    install({ onPairSimulate: (b) => sims.push(b) });
+    server.use(
+      http.post('/api/boros/pair/execute', async ({ request }) => {
+        const body = (await request.json()) as PairExecBody;
+        opened.push(body);
+        return HttpResponse.json(pairExecuteBody(body));
+      }),
+    );
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    const box = within(dialog).getByLabelText('Size to open (ETH)');
+    await user.clear(box);
+    await user.type(box, '30');
+    // No slippage editor on Choose.
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
+    await toReview(dialog);
+
+    await waitFor(() => {
+      const last = sims.filter((b) => b.intent === 'open').at(-1)!;
+      expect(last.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_NEW, 30], [HL_NEW, 30]]);
+    }, { timeout: 4_000 });
+    expect(rowText(region(dialog, 'Summary'), 'Size')).toMatch(/30 ETH/);
+    expect(within(dialog).queryByLabelText('Size to open (ETH)')).not.toBeInTheDocument();
+    expect(within(dialog).queryAllByRole('textbox')).toHaveLength(0);
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
+
+    // The Open bound is the review's: set here, priced and sent at 30.
+    await user.click(within(dialog).getByTitle(/Change max slippage/));
+    const slip = within(dialog).getByLabelText('Max slippage, % APR');
+    await user.clear(slip);
+    await user.type(slip, '1.7');
+    await waitFor(() => {
+      const last = sims.filter((b) => b.intent === 'open').at(-1)!;
+      expect(last.legs.map((l) => [l.marketId, l.size, l.slippageApr])).toEqual([[GATE_NEW, 30, 0.017], [HL_NEW, 30, 0.017]]);
+    }, { timeout: 4_000 });
+
+    // Back first: the pick as the trader left it, open-only at 30.
+    await user.click(within(dialog).getByRole('button', { name: 'Back' }));
+    expect(within(dialog).getByLabelText('Size to open (ETH)')).toHaveValue('30');
+    expect(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
+
+    // Forward again, raise the bound on the review, and send it.
+    await toReview(dialog);
+    const confirm = await within(dialog).findByRole('button', { name: 'Open new maturity' });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.click(within(dialog).getByTitle(/Change max slippage/));
+    const slip2 = within(dialog).getByLabelText('Max slippage, % APR');
+    // A fresh review starts from the seed the pick settled on.
+    expect(slip2).not.toHaveValue('1.7');
+    await user.clear(slip2);
+    await user.type(slip2, '1.8');
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+    await waitFor(() => expect(opened).toHaveLength(1), { timeout: 4_000 });
+    expect(opened[0].legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_NEW, 30], [HL_NEW, 30]]);
+    for (const l of opened[0].legs) expect(l.slippageApr).toBeCloseTo(0.018, 9);
+  });
 
   it('sends a pair OPEN at the target market ids and size, not a roll, and shows no exit', async () => {
     const user = userEvent.setup();

@@ -40,7 +40,7 @@ describe('GET /api/symbols', () => {
     const res = await app.inject({ method: 'GET', url: '/api/symbols?exchange=GATE', headers: HOST });
 
     const rows: SymbolRow[] = res.json().data;
-    expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_ETH_USDT']);
+    expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_ETH_USDT', 'GATE_FUTURE_SOL_USDT']);
   });
 
   it('a delisting row on a supported coin is dropped for being delisting, not for its coin', async () => {

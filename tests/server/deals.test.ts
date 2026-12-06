@@ -312,41 +312,29 @@ describe('POST /api/deals', () => {
     expect(w.store.getPair('deal-000001')!.limitPrice).toBe('2499.6');
   });
 
-  it('refuses a coin outside the supported set before it ever reads a venue rule', async () => {
+  it('lets a perp pair in any coin CrossEx lists past the coin check, not only the Boros coins', async () => {
+    // The perp tickets search every CrossEx coin; the old ETH/HYPE/BTC gate
+    // refused a SOL pair here with "This coin is not supported". This fake
+    // venue prices only ETH, so the deal reaches the position-size check and
+    // stops there — after the coin, which is what this pins.
     const w = mkApp();
     app = w.app;
+    const SOL_A = 'GATE_FUTURE_SOL_USDT';
+    const SOL_B = 'OKX_FUTURE_SOL_USDT';
+    const rules = simRules() as Array<Record<string, unknown>>;
+    mockGateGet('/rule/symbols', { body: [...rules, { ...rules[0], symbol: SOL_A }, { ...rules[0], symbol: SOL_B }] });
+    mockGateGet('/accounts', { fixture: 'account.json' });
+    const cap = (symbol: string) => ({ symbol, tiers: [{ max_risk_limit_value: '1000000000', leverage_max: '50' }] });
+    gate().get('/api/v4/crossex/rule/risk_limits').query(true).times(20).reply(200, [cap(SOL_A), cap(SOL_B)]);
     capReads();
     const res = await app.inject({
       method: 'POST',
       url: '/api/deals',
       headers: HOST,
-      payload: makerPayload({ a: { symbol: 'GATE_FUTURE_SOL_USDT', side: 'BUY' }, b: null }),
+      payload: makerPayload({ a: { symbol: SOL_A, side: 'BUY' }, b: { symbol: SOL_B, side: 'SELL' }, price: '150' }),
     });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({
-      ok: false,
-      error: {
-        category: 'symbol-invalid',
-        message: 'This coin is not supported. Pick ETH, HYPE or BTC.',
-        retryable: false,
-      },
-    });
-    expect(w.store.listPairs()).toHaveLength(0);
-  });
-
-  it('refuses when only the hedge leg is on an unsupported coin', async () => {
-    const w = mkApp();
-    app = w.app;
-    capReads();
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/deals',
-      headers: HOST,
-      payload: makerPayload({ b: { symbol: 'GATE_FUTURE_SOL_USDT', side: 'SELL' } }),
-    });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error.category).toBe('symbol-invalid');
-    expect(w.store.listPairs()).toHaveLength(0);
+    expect(res.body).not.toMatch(/not supported/);
+    expect(res.json().error).toMatchObject({ category: 'leverage', message: expect.stringContaining(SOL_A) });
   });
 
   it('rejects a same-contract pair, a bad qty, and a maker without a price (400, nothing created)', async () => {

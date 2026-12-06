@@ -15,7 +15,7 @@ import { TtlCache } from '../../src/server/cache';
 import { INTEREST_PAGE_SIZE } from '../../src/server/interestLedger';
 import { marketAcc, raw } from '../helpers/boros-fixtures';
 import { borosStub } from '../helpers/boros-stub';
-import { HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
+import { gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
 
 const ADDR = '0xB2684Cd15b0CF17050531C51d581A9dDc365f1ef';
 const NOW = Math.floor(Date.now() / 1000);
@@ -304,6 +304,48 @@ describe('GET /api/asset-view/:address', () => {
     expect((await get(`/api/boros/margin/${ADDR}`)).statusCode).toBe(200);
     expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
     expect(calls.filter((c) => c.includes('/market-acc-infos-by-root'))).toHaveLength(1);
+  });
+
+  it('after a trade, fresh=live re-reads the Gate positions and the Boros account, but leaves the Boros history on its cache', async () => {
+    // Forcing the Boros reads fresh on every post-trade refresh queued the
+    // view behind the 30-a-minute Boros pacer for minutes.
+    const calls: string[] = [];
+    let positionReads = 0;
+    app = makeTestApp({ borosFetch: borosStub(borosBodies(), calls) });
+    gate().persist().get('/api/v4/crossex/positions').query(true).reply(200, () => {
+      positionReads += 1;
+      return [];
+    });
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+
+    expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
+    const borosReads = calls.length;
+    expect(positionReads).toBe(1);
+    expect((await get(`/api/asset-view/${ADDR}?since=0&fresh=live`)).statusCode).toBe(200);
+    expect(positionReads).toBe(2);
+    // Only the account read (its positions per market) comes again; no history read.
+    const again = calls.slice(borosReads);
+    expect(again.length).toBeGreaterThan(0);
+    expect(again.every((c) => c.includes('/market-acc-infos-by-root') || c.includes('/active-positions'))).toBe(true);
+  });
+
+  it('shares one build between the same view asked twice while it builds', async () => {
+    let positionReads = 0;
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    gate().persist().get('/api/v4/crossex/positions').query(true).reply(200, () => {
+      positionReads += 1;
+      return [];
+    });
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+
+    const [a, b] = await Promise.all([get(`/api/asset-view/${ADDR}?since=0&fresh=live`), get(`/api/asset-view/${ADDR}?since=0&fresh=live`)]);
+    expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+    expect(a.json().data).toEqual(b.json().data);
+    expect(positionReads).toBe(1);
   });
 
   it('rejects a since in the future', async () => {
