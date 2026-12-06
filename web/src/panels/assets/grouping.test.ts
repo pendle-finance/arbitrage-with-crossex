@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { venueLegsOf } from '../../lib/spread';
 import { maximize } from './lp';
-import { groupBook, type GroupInput, type GroupResult } from './grouping';
+import { DUST_USD, groupBook, type GroupInput, type GroupResult } from './grouping';
 import { CASES, DATES, type GroupCase, VENUES, bookOf, cardKeyOf, cardsOf, marketIdOf, offersOf, otherWayOf, rowsOf, ungroupedOf, renameInput, renameResult, shuffle } from './grouping.cases';
 
 vi.mock('./lp', async (importOriginal) => {
@@ -174,7 +174,7 @@ describe('groupBook', () => {
         const result = groupBook(input);
         const legSizes = input.boros.map((b) => b.size);
         const hedged = result.cards.filter((c) => c.kind === 'hedged');
-        if (input.boros.every((b) => b.notionalUsd >= 50)) {
+        if (input.boros.every((b) => b.notionalUsd >= DUST_USD)) {
           expect(hedged.map((c) => c.size).sort((a, b) => b - a), `${size} ${split}`).toEqual([...new Set(legSizes)]);
         }
         for (const card of result.cards) {

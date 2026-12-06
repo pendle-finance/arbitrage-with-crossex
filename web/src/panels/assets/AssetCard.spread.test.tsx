@@ -458,7 +458,7 @@ describe('AssetCard with a spread leg', () => {
 
   it('a spread left over in Ungrouped is named as the spread, not its first venue', async () => {
     const user = userEvent.setup();
-    renderCard({ ...book([{ ...spreadLeg, sizeToken: 0.01, notionalUsd: 0.01 * PX }]), perpOpen: [] });
+    renderCard({ ...book([{ ...spreadLeg, sizeToken: 0.005, notionalUsd: 0.005 * PX }]), perpOpen: [] });
     await showPairs(user);
     await user.click(await screen.findByText('Ungrouped positions'));
     const close = screen.getByRole('button', { name: 'Close ETH Spread HL-GATE Short YU' });

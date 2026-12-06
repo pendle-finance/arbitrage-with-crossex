@@ -7,7 +7,6 @@
  */
 import type { FastifyInstance } from 'fastify';
 import type { VenueFeeRow } from '../../core/estimate/fees';
-import { COIN_NOT_SUPPORTED_TEXT, isSupportedCoin } from '../../core/coins';
 import { CoreError, type ErrorCategory } from '../../core/errors';
 import { formatRestPrice, parseSymbol } from '../../core/numbers';
 import { setLeverage } from '../../core/orders';
@@ -90,10 +89,6 @@ function liveCloseOn(deps: AppDeps, row: PairRow): string | null {
 export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
   if (!raw?.id) throw new CoreError('deal id is required');
   if (deps.engine!.store.getPair(raw.id)) return { id: raw.id, duplicate: true };
-  const legSymbols = [raw.a?.symbol, raw.b?.symbol].filter((s): s is string => Boolean(s));
-  if (legSymbols.some((s) => !isSupportedCoin(parseSymbol(s).base))) {
-    return { refusal: { code: 400, category: 'symbol-invalid', message: COIN_NOT_SUPPORTED_TEXT, retryable: false } };
-  }
   const locked = plainDealLock(deps, raw.id, 'start the deal');
   if (locked) return busyRefusal(locked);
   if (transferSettling(deps)) return busyRefusal(TRANSFER_SETTLING_TEXT);

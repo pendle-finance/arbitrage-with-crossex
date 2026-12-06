@@ -1,10 +1,12 @@
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAccount, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
 import type { ActionInput, DealRequest, PreviewResponse, RestEstimate } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
 import { SegmentedToggle } from '../components/SegmentedToggle';
+import { Chip } from '../components/Chip';
+import { TokenIcon, VenueIcon } from '../components/AssetIcon';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
 import { formatRestPrice } from '../lib/ticks';
@@ -16,7 +18,7 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, makerTwapImpact, pairModeFees, pairModeParts } from './previewBits';
-import { AffixedInput, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
+import { AffixedInput, EstimateRow, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
@@ -46,6 +48,24 @@ function restOffsetPrice(rest: RestEstimate, isBuy: boolean): number {
  * gate with room for a slow quote. */
 const QUOTE_POLL_MS = 5_000;
 
+/**
+ * A hedge another step already decided — the wizard's step 2. The ticket then
+ * shows the coin, the two venues and the size read-only, straight from this
+ * object (never from the prefill channel or the ticket's own state), so what
+ * it sends is exactly what step 1 did. The trader changes them by going back.
+ */
+export interface PairTicketFixed {
+  base: string;
+  longVenue: string | null;
+  shortVenue: string | null;
+  /** 'base' sends `qty` in the coin; 'usd' sends a USD `notional`. */
+  sizeUnit: 'base' | 'usd';
+  /** Per leg, in `sizeUnit`. */
+  size: number;
+  /** A line under the figures: where the size came from. */
+  note?: ReactNode;
+}
+
 export function PairTicket({
   onExecuted,
   onRunEnded,
@@ -53,6 +73,7 @@ export function PairTicket({
   onRunning,
   allowTwap = true,
   twoColumn = false,
+  fixed,
 }: {
   onExecuted?: () => void;
   /** The sent order's run ended (done or stopped). */
@@ -66,6 +87,8 @@ export function PairTicket({
   /** The wizard's dialog: the form left, the estimate and Execute in a
    * 460px column beside it. */
   twoColumn?: boolean;
+  /** Coin, venues and size set by an earlier step, shown read-only. */
+  fixed?: PairTicketFixed;
 } = {}) {
   const { t } = useTranslation();
   /** Once sent, the ticket shows the order's run in its place. */
@@ -74,10 +97,10 @@ export function PairTicket({
     onRunning?.(run !== null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run]);
-  const [base, setBase] = useState<string | null>(null);
-  const [longSym, setLongSym] = useState<string | null>(null);
-  const [shortSym, setShortSym] = useState<string | null>(null);
-  const [notionalStr, setNotionalStr] = useState('');
+  const [baseState, setBase] = useState<string | null>(null);
+  const [longSymState, setLongSym] = useState<string | null>(null);
+  const [shortSymState, setShortSym] = useState<string | null>(null);
+  const [notionalStrState, setNotionalStr] = useState('');
   /**
    * The unit the size box is in.
    *
@@ -93,11 +116,15 @@ export function PairTicket({
    * where 'base' was imposing exactly that needless conversion — the Boros
    * side is in dollars, so the perp box should be too. See sizeUnitForBase.
    */
-  const [sizeUnit, setSizeUnit] = useState<'base' | 'usd'>('usd');
+  const [sizeUnitState, setSizeUnit] = useState<'base' | 'usd'>('usd');
   /** True once the user picks the unit by hand — stop following the coin. */
   const [unitPinned, setUnitPinned] = useState(false);
   const [nonce, setNonce] = useState(0);
   const flow = useTradeFlowOptional();
+  // A fixed hedge owns these four; the ticket's own state is never read then.
+  const base = fixed ? fixed.base : baseState;
+  const sizeUnit = fixed ? fixed.sizeUnit : sizeUnitState;
+  const notionalStr = fixed ? (fixed.size > 0 ? fieldValue(fixed.size) : '') : notionalStrState;
   // Always opens on Maker + taker (his call): the cheaper way for most sizes.
   const [mode, setMode] = useState<ExecMode>('maker');
   const [makerPriceStr, setMakerPriceStr] = useState('');
@@ -127,6 +154,13 @@ export function PairTicket({
   }, [base, unitPinned]);
 
   const venues = useSymbolsByBase(base);
+  // Only the picked coin's venues: while a new coin loads, keepPreviousData
+  // still serves the last coin's rows, and those must never be pickable.
+  const baseVenues = venues.isPlaceholderData ? [] : (venues.data ?? []).filter((r) => r.base === base);
+  const venuesKnown = !!venues.data && !venues.isPlaceholderData;
+  const fixedSym = (venue: string | null) => (venue ? (baseVenues.find((r) => r.exchange === venue)?.symbol ?? null) : null);
+  const longSym = fixed ? fixedSym(fixed.longVenue) : longSymState;
+  const shortSym = fixed ? fixedSym(fixed.shortVenue) : shortSymState;
   const positions = usePositions();
   const account = useAccount();
   const longDetail = useSymbolDetail(longSym);
@@ -136,7 +170,7 @@ export function PairTicket({
   // Two phases keyed on the prefill nonce: set base+notional+mode immediately, then
   // resolve venue → symbol once the base's symbol rules arrive. A venue with no
   // CrossEx symbol stays unselected (the normal picker takes over).
-  const prefill = flow?.pairPrefill ?? null;
+  const prefill = fixed ? null : (flow?.pairPrefill ?? null);
   const [prefillDone, setPrefillDone] = useState(0);
   // The nonce whose base phase 2 has OBSERVED applied — phase 1's setBase
   // lands one commit later, so the very first phase-2 run still sees the old
@@ -472,8 +506,19 @@ export function PairTicket({
       }
     >
       <div className={twoColumn ? 'flex flex-col gap-4' : 'contents'}>
+      {fixed ? (
+        <FixedHedge
+          fixed={fixed}
+          longSym={longSym}
+          shortSym={shortSym}
+          venuesKnown={venuesKnown}
+          price={coinPx}
+        />
+      ) : (
+      <>
       <CoinCombobox
         value={base}
+        search={{ minVenues: 2 }}
         aside={
           base && coinPx !== null ? (
             <span className="num text-[11px] text-ink-400">
@@ -507,8 +552,8 @@ export function PairTicket({
         <PairVenues
           longSym={longSym}
           shortSym={shortSym}
-          venues={venues.data}
-          loading={venues.isPending}
+          venues={baseVenues}
+          loading={venues.isPending || venues.isPlaceholderData}
           onLong={(s) => setLongSym(s || null)}
           onShort={(s) => setShortSym(s || null)}
           onSwap={swapVenues}
@@ -570,6 +615,8 @@ export function PairTicket({
           </p>
         )}
       </div>
+      </>
+      )}
 
       <OrdersGroup
         value={mode}
@@ -691,5 +738,79 @@ export function PairTicket({
       />
       </div>
     </div>
+  );
+}
+
+/**
+ * The hedge a fixed ticket sends, read-only: coin, each leg's venue, the size
+ * per leg, and where that size came from. No control here can change it.
+ */
+function FixedHedge({
+  fixed,
+  longSym,
+  shortSym,
+  venuesKnown,
+  price,
+}: {
+  fixed: PairTicketFixed;
+  longSym: string | null;
+  shortSym: string | null;
+  venuesKnown: boolean;
+  price: number | null;
+}) {
+  const { t } = useTranslation();
+  const unit = fixed.sizeUnit === 'base' ? fixed.base : 'USDT';
+  const leg = (dir: 'long' | 'short', venue: string | null, sym: string | null) => (
+    <span className="flex min-w-0 items-center gap-2">
+      <Chip sm tone={dir === 'long' ? 'green' : 'red'} className="font-semibold">
+        {t(dir === 'long' ? 'common.longUpper' : 'common.shortUpper')}
+      </Chip>
+      {venue ? (
+        <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-50">
+          <VenueIcon venue={venue} size={16} />
+          {prettyVenue(venue)}
+          {sym && parseSymbol(sym).quote !== 'USDT' && <span className="text-[11px] text-ink-400">· {parseSymbol(sym).quote}</span>}
+        </span>
+      ) : (
+        <span className="text-[12px] text-ink-400">—</span>
+      )}
+    </span>
+  );
+  const missing = venuesKnown
+    ? ([
+        [fixed.longVenue, longSym],
+        [fixed.shortVenue, shortSym],
+      ] as const).filter(([venue, sym]) => !venue || !sym)
+    : [];
+  return (
+    <section aria-label={t('pairTicket.fixed.title')} className="flex flex-col gap-2.5 rounded-[5px] border border-ink-700 bg-wash/[0.04] px-3 py-2.5">
+      <span className="text-[11.5px] text-ink-300">{t('pairTicket.fixed.title')}</span>
+      <EstimateRow
+        label={t('common.coin')}
+        value={
+          <span className="inline-flex items-center gap-1.5">
+            <TokenIcon symbol={fixed.base} size={14} />
+            {fixed.base}
+            {price !== null && <span className="font-normal text-ink-400">{fmtUsd(price)}</span>}
+          </span>
+        }
+      />
+      <div className="grid grid-cols-2 gap-3">
+        {leg('long', fixed.longVenue, longSym)}
+        {leg('short', fixed.shortVenue, shortSym)}
+      </div>
+      <EstimateRow
+        label={t('pairTicket.pair.sizePerLeg')}
+        value={fixed.size > 0 ? `${sigGrouped(fixed.size)} ${unit}` : '—'}
+        strong
+      />
+      {fixed.note && <p className="text-[11.5px] leading-relaxed text-ink-300">{fixed.note}</p>}
+      {missing.map(([venue]) => (
+        <p key={venue ?? 'none'} role="alert" className="text-[11.5px] text-rose-300">
+          {venue ? t('pairTicket.fixed.noVenue', { venue: prettyVenue(venue), coin: fixed.base }) : t('pairTicket.fixed.noLeg')}
+        </p>
+      ))}
+      <span className="text-[11px] text-ink-400">{t('pairTicket.fixed.changeHint')}</span>
+    </section>
   );
 }

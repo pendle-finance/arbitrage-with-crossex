@@ -1146,7 +1146,7 @@ describe('PairTicket layout C', () => {
     expect(dealCalls[0].repegBehindBp).toBeNull();
   });
 
-  it('a sent pair shows its run in place of the form, then Done brings the form back', async () => {
+  it('a sent pair shows its run in place of the form, then View position brings the form back', async () => {
     const dealCalls: DealRequest[] = [];
     let mode: 'OPENING' | 'DONE' = 'OPENING';
     const onRunning = vi.fn();
@@ -1163,7 +1163,7 @@ describe('PairTicket layout C', () => {
     expect(onRunning).toHaveBeenLastCalledWith(true);
     expect(onRunEnded).not.toHaveBeenCalled();
     mode = 'DONE';
-    await userEvent.click(await screen.findByRole('button', { name: 'Done' }, { timeout: 4000 }));
+    await userEvent.click(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 }));
     expect(onRunEnded).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole('button', { name: 'Execute pair' })).toBeInTheDocument();
     expect(onRunning).toHaveBeenLastCalledWith(false);

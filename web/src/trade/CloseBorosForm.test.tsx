@@ -1,3 +1,4 @@
+import { useState } from 'react';
 /**
  * What a Boros close tells the card it took off the venue.
  *
@@ -239,7 +240,7 @@ describe('CloseBorosForm — saying that it landed', () => {
     expect(screen.queryByText(/close again to finish it/i)).toBeNull();
   });
 
-  it('with onDone, a full close ends on the confirmation: Done head, the closed box, Done and View position', async () => {
+  it('with onDone, a full close ends on the confirmation: Done head, the closed box, View position alone', async () => {
     server.use(...ready(), closeReturns({ closed: false, fill: fill(MINE), openSize: MINE + 1e-12 }));
     const onDone = vi.fn();
     renderWithClient(<CloseBorosForm legs={[leg()]} onDone={onDone} />);
@@ -247,9 +248,34 @@ describe('CloseBorosForm — saying that it landed', () => {
 
     expect(await screen.findByText(/^Position closed$/)).toBeInTheDocument();
     expect(armed()).toBeNull();
-    expect(screen.getAllByText('Done')).toHaveLength(2); // the head and the button
-    expect(screen.getByRole('button', { name: 'View position' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getAllByText('Done')).toHaveLength(1); // the head; View position is the one button
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View position' }));
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('the confirmation stays when the refresh drops the closed leg from the book', async () => {
+    // Positions refreshes once the close lands and the closed leg leaves the
+    // live book: the form used to lose the leg it reports on and crash the page.
+    server.use(...ready(), closeReturns({ closed: true, fill: fill(MINE), openSize: MINE }));
+    const onDone = vi.fn();
+    function Harness() {
+      const [legs, setLegs] = useState([leg()]);
+      return (
+        <>
+          <button type="button" onClick={() => setLegs([])}>
+            refresh
+          </button>
+          <CloseBorosForm legs={legs} onDone={onDone} />
+        </>
+      );
+    }
+    renderWithClient(<Harness />);
+    await confirmClose();
+    expect(await screen.findByText(/^Position closed$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+    expect(screen.getByText(/^Position closed$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'View position' }));
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 

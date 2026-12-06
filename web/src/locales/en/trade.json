@@ -66,7 +66,17 @@
   },
   "symbol": {
     "loadingVenues": "Loading venues…",
-    "pickCoin": "Pick a coin to see its venues"
+    "pickCoin": "Pick a coin to see its venues",
+    "other": "Other",
+    "otherPicked": "Other coin: {{coin}}",
+    "otherTitle": "Search every coin with perps on CrossEx",
+    "searchAria": "Search coins",
+    "searchPlaceholder": "Search coin (SOL, DOGE…)",
+    "loadingCoins": "Loading coins…",
+    "coinsFailed": "Could not load the CrossEx coin list. Close and try again.",
+    "noCoins": "No CrossEx perps listed.",
+    "noMatch": "No CrossEx perps for “{{q}}”",
+    "tooFewVenues": "Only on {{venues}} · a pair needs two venues"
   },
   "impact": {
     "bps": "{{value}} bps",
@@ -161,11 +171,14 @@
     "lopsided": "The Boros positions differ by {{size}}. Continue hedges only the matched size. The rest carries price risk until you complete or close it.",
     "continueAnyway": "Continue anyway — hedge the perps",
     "oneSided": "Only one Boros position is open, so nothing is locked and there is no shared size to hedge. Open the other one or close this one.",
-    "rateChanged": "The Boros positions changed. Go back and continue again to re-size the hedge.",
     "back": "‹ Back to Boros",
     "lockRate": "Lock the rate",
     "hedgePerps": "Hedge the perps",
-    "onVenue": "on {{venue}}"
+    "onVenue": "on {{venue}}",
+    "hedgeFull": "Boros filled {{filled}}; the perps hedge {{filled}}.",
+    "hedgePartial": "Boros filled {{filled}} of {{asked}}; the perps hedge {{filled}}.",
+    "hedgeResume": "Sized to the Boros position you hold.",
+    "noHedgeSize": "The Boros fill is in {{collateral}}, not {{coin}}, so the wizard cannot size the perps. Open them from the trade drawer."
   },
   "deal": {
     "modeConverting": "Executing at market…",

@@ -336,5 +336,11 @@
     "slippage": "Slippage",
     "colTotal": "Total",
     "availableOf": "{{usd}} available"
+  },
+  "fixed": {
+    "title": "The perp hedge, set by step 1",
+    "noVenue": "{{venue}} lists no {{coin}} perp on CrossEx, so this leg cannot be sent.",
+    "noLeg": "This strategy names no venue for one perp leg, so it cannot be sent.",
+    "changeHint": "To change the coin, venues or size, go back to step 1."
   }
 }

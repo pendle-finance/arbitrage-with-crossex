@@ -11,6 +11,7 @@ import { STRATEGY_STORAGE_KEY } from '../HomeControls';
 import { AssetCard } from './AssetCard';
 import { blockedReason, blockedReasons } from '../../test/blockedReason';
 import { deriveAsset } from './assetModel';
+import { DUST_USD } from './grouping';
 import type { BorosOpenPrefill } from '../../trade/TradeFlow';
 
 function renderCard(group: AssetGroup) {
@@ -292,7 +293,7 @@ describe('the card, by the grouping DoD', () => {
     const hl = usd / PX;
     const gate = Number((hl * 0.9996).toPrecision(8));
     const lighter = Number((hl - gate).toPrecision(8));
-    const ownCard = 2 * lighter * PX >= 50;
+    const ownCard = 2 * lighter * PX >= DUST_USD;
     const user = userEvent.setup();
     const seen = previewSpy();
     renderCard(groupOf([`H L ${hl}`, `G S ${gate}`, `LI S ${lighter}`, `H LONG ${hl} N`, `G SHORT ${gate} N`, `LI SHORT ${lighter} N`]));
@@ -393,7 +394,7 @@ describe('the card, by the grouping DoD', () => {
 
     it('a dust Wrong side leg does not block', async () => {
       const user = userEvent.setup();
-      renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.008 O']));
+      renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.005 O']));
       await showBundles(user);
       const opens = await waitFor(() => {
         const found = borosOpens();
@@ -430,7 +431,7 @@ describe('the card, by the grouping DoD', () => {
 
   it('blocked row names the Wrong side leg that blocks, not a small one before it', async () => {
     const user = userEvent.setup();
-    renderCard(groupOf(['G L 2', 'H S 2', 'H LONG 0.008 O', 'H LONG 2 N']));
+    renderCard(groupOf(['G L 2', 'H S 2', 'H LONG 0.005 O', 'H LONG 2 N']));
     await showPairs(user);
     const [card] = await waitFor(() => {
       const found = cardsTitled(/Boros positions missing/);
@@ -490,7 +491,7 @@ describe('the card, by the grouping DoD', () => {
     expect(tip).toHaveTextContent('Close it, then open the hedge.');
     first.unmount();
 
-    renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.008 O']));
+    renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.005 O']));
     await showPairs(user);
     await user.hover(await screen.findByText('Wrong side'));
     const free = await screen.findByRole('tooltip');

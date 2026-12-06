@@ -30,11 +30,11 @@ import { useBorosPairContext } from '../api/queries';
 import { Modal } from '../components/Modal';
 import { StepStrip } from '../components/StepStrip';
 import { isUsdCollateral } from '../lib/boros';
-import { prettyVenue, sig } from '../lib/fmt';
+import { prettyVenue, sig, sigGrouped } from '../lib/fmt';
 import { useActiveWallet } from '../panels/trackedAddress';
 import { BorosPairTicket } from './BorosPairTicket';
 import { PairResultReport, legSubmitted, marketName } from './BorosPairBits';
-import { PairTicket } from './PairTicket';
+import { PairTicket, type PairTicketFixed } from './PairTicket';
 import { useTradeFlow, type StrategyWizardIntent, type TradeFlowApi } from './TradeFlow';
 
 export function StrategyWizard() {
@@ -103,6 +103,9 @@ type StepOneBook = {
    * where that execution's realisedSpreadApr describes the book. */
   soleClean: boolean;
   fee: number | null;
+  /** What step 1 asked to put on, across its executions, in `collateral` —
+   * the "of" in "Boros filled 3.2 of 5 ETH". */
+  asked: number;
 };
 
 const EMPTY_SLOT: SlotFill = { size: 0, marketId: 0, execApr: null, baseline: null };
@@ -114,6 +117,7 @@ const EMPTY_BOOK: StepOneBook = {
   lastResult: null,
   soleClean: false,
   fee: null,
+  asked: 0,
 };
 
 
@@ -143,6 +147,39 @@ const foldLeg = (slot: SlotFill, leg: BorosLegFill, sizing: BorosLegSizing | nul
  * comparisons on the folded book can be off by ~1e-11 forever. */
 const EPS = 1e-9;
 
+/**
+ * The book, read out: total exposure, the part that cancels (hedged) and the
+ * part that does not (residual). Same-signed slots — a deliberate single-leg
+ * lock, say — have hedged 0 and read as all-residual, which is exactly what
+ * they are.
+ */
+function readBook(book: StepOneBook) {
+  const spreadSize = Math.abs(book.spread.size);
+  const exposure = Math.abs(book.a.size) + Math.abs(book.b.size) + spreadSize;
+  const residualSize = Math.abs(book.a.size + book.b.size);
+  const hedged = (exposure - spreadSize - residualSize) / 2 + spreadSize;
+  return { exposure, residualSize, hedged };
+}
+
+/**
+ * The perp hedge step 2 sends, from what step 1 actually FILLED — the book's
+ * hedged size — never from what was asked: a short fill hedged at the intended
+ * size is a new directional position wearing a hedge's name.
+ *
+ * ⚠ What `hedged` MEANS is a property of the market that traded. It is in the
+ * executed market's COLLATERAL, so that collateral — captured from the ticket
+ * that traded — is the only safe discriminator. A USD collateral is a dollar
+ * notional; a coin collateral (ETH, BTC: the coin itself) is a coin quantity,
+ * sent as `qty` with no price needed. Null when there is nothing to hedge, or
+ * a coin collateral that is not this coin (no honest conversion).
+ */
+function hedgeFromBook(book: StepOneBook, hedged: number, base: string): { sizeUnit: 'base' | 'usd'; size: number } | null {
+  if (!(hedged > EPS)) return null;
+  if (isUsdCollateral(book.collateral)) return { sizeUnit: 'usd', size: hedged };
+  if (book.collateral.toUpperCase() === base.toUpperCase()) return { sizeUnit: 'base', size: hedged };
+  return null;
+}
+
 function WizardBody({
   w,
   flow,
@@ -155,10 +192,6 @@ function WizardBody({
   const [step, setStep] = useState<Step>(w.initialStep ?? 1);
   /** Everything step 1 has executed, as one signed book — see StepOneBook. */
   const [book, setBook] = useState<StepOneBook>(EMPTY_BOOK);
-  /** The hedged size the perp ticket was last armed with. Continue re-arms
-   * ONLY when the book's hedged size differs — a Back → Continue round-trip
-   * with nothing new executed must not wipe the user's step-2 edits. */
-  const [lastArmedHedge, setLastArmedHedge] = useState<number | null>(null);
   /** Mirrors TradeRail's borosSeen: a visited step stays mounted, hidden. */
   const [perpSeen, setPerpSeen] = useState(w.initialStep === 2);
   /** The hedge went out (the perp run shows in step 2), and when it ended. */
@@ -170,24 +203,22 @@ function WizardBody({
    * response (and a partial fill's remediation) dies with the ticket. */
   const [executing, setExecuting] = useState(false);
 
-  const { prefillBorosOpen, prefillPair, closeWizard } = flow;
+  const { prefillBorosOpen, closeWizard } = flow;
 
-  // Arm step 1 the moment the wizard opens (or step 2 when resuming a
-  // boros-only position). Deliberately once per wizard identity — the body is
-  // keyed on it — so ticket edits are never fought by a re-arm.
+  // Arm step 1 the moment the wizard opens. Deliberately once per wizard
+  // identity — the body is keyed on it — so ticket edits are never fought by
+  // a re-arm. Step 2 takes no prefill: it reads the book (or, on a resume, the
+  // position) straight from this component — see `hedge` below.
   useEffect(() => {
-    if (!resuming) {
-      prefillBorosOpen({
-        base: w.base,
-        longVenue: w.borosLongVenue,
-        shortVenue: w.borosShortVenue,
-        maturity: w.maturity,
-        size: w.notionalUsd,
-        sizeBase: w.sizeBase,
-      });
-    } else {
-      armPerps(w.notionalUsd, w.sizeBase);
-    }
+    if (resuming) return;
+    prefillBorosOpen({
+      base: w.base,
+      longVenue: w.borosLongVenue,
+      shortVenue: w.borosShortVenue,
+      maturity: w.maturity,
+      size: w.notionalUsd,
+      sizeBase: w.sizeBase,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -195,15 +226,6 @@ function WizardBody({
     () => ({ base: w.base, longVenue: w.crossexLongVenue, shortVenue: w.crossexShortVenue }),
     [w.base, w.crossexLongVenue, w.crossexShortVenue],
   );
-
-  const armPerps = (notionalUsd: number, sizeBase?: number) =>
-    prefillPair({
-      base: w.base,
-      longVenue: w.crossexLongVenue,
-      shortVenue: w.crossexShortVenue,
-      notionalUsd,
-      ...(sizeBase !== undefined && sizeBase > 0 ? { sizeUnit: 'base' as const, sizeBase } : {}),
-    });
 
   /** Fold one accepted execution into the book. Replays never reach this —
    * the ticket skips `onExecuted` for them. */
@@ -236,7 +258,7 @@ function WizardBody({
       const wasEmpty = [base.a, base.b, base.spread].every((slot) => Math.abs(slot.size) <= EPS);
       const fold = (slot: SlotFill, i: number) =>
         result.legs[i] ? foldLeg(slot, result.legs[i], estimate?.legs[i]?.sizing ?? null) : slot;
-      return {
+      const next = {
         a: isSpread ? base.a : fold(base.a, 0),
         b: isSpread ? base.b : fold(base.b, 1),
         spread: isSpread ? fold(base.spread, 0) : base.spread,
@@ -245,56 +267,48 @@ function WizardBody({
         soleClean: wasEmpty && result.allLegsSubmitted && !result.partial,
         fee: fee ?? null,
       };
+      // This execution asked for each leg's fill plus its shortfall; on top of
+      // what the book already hedged (a completion or retry tops it up).
+      const askedNow = Math.max(0, ...result.legs.filter(legSubmitted).map((l) => Math.abs(l.filledSize) + Math.abs(l.shortfallSize)));
+      const asked = Math.max(readBook(base).hedged + askedNow, readBook({ ...next, asked: 0 }).hedged);
+      return { ...next, asked };
     });
 
-  // The book, read out: total exposure, the part that cancels (hedged) and
-  // the part that does not (residual). Same-signed slots — a deliberate
-  // single-leg lock, say — have hedged 0 and read as all-residual, which is
-  // exactly what they are.
-  const spreadSize = Math.abs(book.spread.size);
-  const exposure = Math.abs(book.a.size) + Math.abs(book.b.size) + spreadSize;
-  const residualSize = Math.abs(book.a.size + book.b.size);
-  const hedged = (exposure - spreadSize - residualSize) / 2 + spreadSize;
+  const { exposure, residualSize, hedged } = readBook(book);
   const stepOneDone = hedged > EPS && residualSize <= EPS * Math.max(1, exposure);
   const lopsided = !stepOneDone && hedged > EPS;
   const oneSided = !stepOneDone && hedged <= EPS && exposure > EPS;
 
+  /**
+   * Step 2's hedge — coin, venues, size — read from step 1's own state every
+   * render, never from a prefill, a default or another ticket: so step 2
+   * always shows and sends exactly what step 1 did. The perp ticket shows it
+   * read-only; changing any of it means going back. On a resume there is no
+   * step 1 here: the Boros position the wizard was opened on sizes it.
+   */
+  const fromBook = resuming ? null : hedgeFromBook(book, hedged, w.base);
+  const hedgeSize = resuming
+    ? w.sizeBase !== undefined && w.sizeBase > 0
+      ? { sizeUnit: 'base' as const, size: w.sizeBase }
+      : { sizeUnit: 'usd' as const, size: w.notionalUsd }
+    : fromBook;
+  const qty = (n: number) => `${sigGrouped(n)} ${book.collateral}`;
+  const partFill = !resuming && book.lastResult?.partial === true && book.asked > hedged + EPS;
+  const hedgeNote = resuming
+    ? t('trade.wizard.hedgeResume')
+    : fromBook
+      ? partFill
+        ? t('trade.wizard.hedgePartial', { filled: qty(hedged), asked: qty(book.asked) })
+        : t('trade.wizard.hedgeFull', { filled: qty(hedged) })
+      : null;
+  const fixed: PairTicketFixed | null = hedgeSize
+    ? { base: w.base, longVenue: w.crossexLongVenue, shortVenue: w.crossexShortVenue, ...hedgeSize, note: hedgeNote }
+    : null;
+
+  // Both buttons that lead here need a filled, hedged size; and not while a
+  // Boros order is in flight, whose answer would move the book under step 2.
   const continueToHedge = () => {
-    /**
-     * The hedge is sized from what step 1 actually FILLED — the book's hedged
-     * size — not what was asked: a short fill hedged at the intended size is a
-     * new directional position wearing a hedge's name. Both buttons that lead
-     * here are gated on `hedged > 0`, so there is always a real size.
-     *
-     * ⚠ What `hedged` MEANS is a property of the market that traded, not of
-     * what this wizard was told when it opened. It is denominated in the
-     * executed market's COLLATERAL, so that collateral — captured from the
-     * ticket that traded — is the only safe discriminator. Branching on
-     * `w.sizeBase !== undefined` asked "did the caller know a base quantity?",
-     * which is a different question: an ETH cohort whose collateral price was
-     * unavailable arrives with no `sizeBase`, and its ETH fill size was then
-     * armed as DOLLARS — a ~$9,000 rate leg hedged with a $2 perp pair.
-     */
-    if (lastArmedHedge === null || Math.abs(hedged - lastArmedHedge) > EPS) {
-      if (isUsdCollateral(book.collateral)) {
-        // USD-collateral: the Boros size IS the dollar figure.
-        armPerps(hedged);
-      } else if (w.sizeBase !== undefined && w.sizeBase > 0) {
-        // Token-collateral, and we know the intended quantity — scale the USD
-        // notional by how much of it actually filled.
-        armPerps(w.notionalUsd * (hedged / w.sizeBase), hedged);
-      } else {
-        /**
-         * Token-collateral with no conversion available (no `sizeBase`, so no
-         * price to scale by). `hedged` is a COIN quantity and must never be
-         * passed as dollars, so the perps keep the intent's USD figure and the
-         * user edits before executing — an approximate hedge they can see
-         * beats an exact-looking one off by the coin price.
-         */
-        armPerps(w.notionalUsd);
-      }
-      setLastArmedHedge(hedged);
-    }
+    if (executing || !(hedged > EPS)) return;
     setPerpSeen(true);
     setStep(2);
   };
@@ -404,7 +418,7 @@ function WizardBody({
           {stepOneDone ? (
             <div className="mx-auto flex w-full max-w-[560px] flex-col gap-4">
               <StepOneReceipt book={book} hedged={hedged} />
-              <button type="button" className="btn btn-primary w-full" onClick={continueToHedge}>
+              <button type="button" className="btn btn-primary w-full" disabled={executing} onClick={continueToHedge}>
                 {t('trade.wizard.rateLocked')}
                 <Check size={14} aria-hidden />
                 {t('trade.wizard.hedgeSuffix')}
@@ -432,7 +446,7 @@ function WizardBody({
                       size: `${sig(residualSize)}${book.collateral ? ` ${book.collateral}` : ''}`,
                     })}
                   </p>
-                  <button type="button" className="btn btn-primary w-full" onClick={continueToHedge}>
+                  <button type="button" className="btn btn-primary w-full" disabled={executing} onClick={continueToHedge}>
                     {t('trade.wizard.continueAnyway')}
                     <ChevronRight size={14} aria-hidden />
                   </button>
@@ -456,21 +470,17 @@ function WizardBody({
         {/* --- Step 2: the CrossEx perp hedge ----------------------------- */}
         {(step === 2 || perpSeen) && (
           <div hidden={step !== 2}>
-            {step === 2 &&
-              !resuming &&
-              lastArmedHedge !== null &&
-              Math.abs(hedged - lastArmedHedge) > EPS && (
-                // An execution that was still in flight when Continue was
-                // clicked has landed and moved the book. Re-arming here would
-                // wipe the user's edits — the exact bug the lastArmedHedge
-                // gate fixes — so say it instead and let them re-continue.
-                <p className="wiz-alert mb-4">
-                  {t('trade.wizard.rateChanged')}
-                </p>
-              )}
             {/* After Execute the ticket turns into the hedge's run, and
-                its confirmation is the wizard's last screen. */}
-            <PairTicket twoColumn onExecuted={() => setHedgeSent(true)} onRunEnded={() => setHedgeDone(true)} onExit={closeWizard} />
+                its confirmation is the wizard's last screen. With no hedge
+                to send (a coin collateral that is not this coin) it says so
+                instead of guessing a size. */}
+            {fixed ? (
+              <PairTicket twoColumn fixed={fixed} onExecuted={() => setHedgeSent(true)} onRunEnded={() => setHedgeDone(true)} onExit={closeWizard} />
+            ) : (
+              <p className="wiz-alert" role="alert">
+                {t('trade.wizard.noHedgeSize', { collateral: book.collateral, coin: w.base })}
+              </p>
+            )}
             {step === 2 && !resuming && !hedgeSent && (
               <button
                 type="button"

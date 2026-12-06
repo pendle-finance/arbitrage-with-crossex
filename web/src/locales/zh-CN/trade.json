@@ -65,7 +65,17 @@
   },
   "symbol": {
     "loadingVenues": "正在加载交易所…",
-    "pickCoin": "选择币种后显示可用交易所"
+    "pickCoin": "选择币种后显示可用交易所",
+    "other": "其他",
+    "otherPicked": "其他币种：{{coin}}",
+    "otherTitle": "搜索 CrossEx 上所有有永续合约的币种",
+    "searchAria": "搜索币种",
+    "searchPlaceholder": "搜索币种（SOL、DOGE…）",
+    "loadingCoins": "正在加载币种…",
+    "coinsFailed": "无法加载 CrossEx 币种列表。请关闭后重试。",
+    "noCoins": "CrossEx 暂无永续合约。",
+    "noMatch": "CrossEx 没有“{{q}}”的永续合约",
+    "tooFewVenues": "仅在 {{venues}} 上线 · 组合需要两个交易所"
   },
   "impact": {
     "bps": "{{value}} 基点",
@@ -160,11 +170,14 @@
     "lopsided": "两个 Boros 仓位相差 {{size}}。点击“继续”只会对冲匹配的规模，其余部分在您补齐或平仓前承担价格风险。",
     "continueAnyway": "仍然继续 — 对冲永续合约",
     "oneSided": "只开了一个 Boros 仓位，尚未锁定任何利差，也没有可对冲的共同规模。请开另一个仓位，或平掉这个仓位。",
-    "rateChanged": "Boros 仓位已变化。请返回并再次继续，以重新确定对冲规模。",
     "back": "‹ 返回 Boros",
     "lockRate": "锁定利率",
     "hedgePerps": "对冲永续合约",
-    "onVenue": "在 {{venue}}"
+    "onVenue": "在 {{venue}}",
+    "hedgeFull": "Boros 成交 {{filled}}；永续对冲 {{filled}}。",
+    "hedgePartial": "Boros 成交 {{filled}}（共 {{asked}}）；永续对冲 {{filled}}。",
+    "hedgeResume": "按你持有的 Boros 仓位规模对冲。",
+    "noHedgeSize": "Boros 成交以 {{collateral}} 计，而非 {{coin}}，向导无法确定永续规模。请从交易抽屉开仓。"
   },
   "deal": {
     "modeConverting": "正在按市价执行…",

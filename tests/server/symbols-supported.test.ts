@@ -24,13 +24,13 @@ const row = (symbol: string, exchange: string) => ({
   delist_time: '0',
 });
 
-describe('GET /api/symbols — supported coins', () => {
+describe('GET /api/symbols — every CrossEx coin', () => {
   let app: FastifyInstance;
   afterEach(async () => {
     await app?.close();
   });
 
-  it('keeps only the supported set', async () => {
+  it('lists every live perp coin, not only the Boros coins (the tickets search them all)', async () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', {
       body: [row('GATE_FUTURE_ETH_USDT', 'GATE'), row('GATE_FUTURE_BTC_USDT', 'GATE'), row('GATE_FUTURE_SOL_USDT', 'GATE')],
@@ -40,7 +40,6 @@ describe('GET /api/symbols — supported coins', () => {
 
     expect(res.statusCode).toBe(200);
     const rows: SymbolRow[] = res.json().data;
-    expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_BTC_USDT', 'GATE_FUTURE_ETH_USDT']);
-    expect(rows.every((r) => r.base !== 'SOL')).toBe(true);
+    expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_BTC_USDT', 'GATE_FUTURE_ETH_USDT', 'GATE_FUTURE_SOL_USDT']);
   });
 });

@@ -123,11 +123,44 @@ export function useCredentials() {
   });
 }
 
+/**
+ * After a trade ends, the venue can take a few seconds to book it, and the
+ * server caches positions: one re-read at the end can still see the old book,
+ * and the list would then wait for its next poll (30s on Positions). So the
+ * position feeds re-read now and again over the next 10s, bypassing the
+ * server cache while they do.
+ *
+ * Called when a deal's own poll sees it end (a fast close can start and end
+ * between two polls of the working list), when a deal leaves the working list
+ * (a ticket closed early, a run's child order), and after a Boros trade.
+ * Calling it again just restarts the schedule.
+ */
+const SETTLE_READS_MS = [0, 3_000, 10_000];
+let freshUntil = 0;
+let settleTimers: ReturnType<typeof setTimeout>[] = [];
+const settling = (): boolean => Date.now() < freshUntil;
+const freshQuery = (): string => (settling() ? '?fresh=1' : '');
+
+export function refreshAfterTrade(qc: QueryClient): void {
+  freshUntil = Date.now() + SETTLE_READS_MS[SETTLE_READS_MS.length - 1] + 1_000;
+  for (const timer of settleTimers) clearTimeout(timer);
+  settleTimers = SETTLE_READS_MS.map((ms) =>
+    setTimeout(() => {
+      void qc.invalidateQueries({ queryKey: qk.positions });
+      // A poll still in flight was asked before the trade: replace it. The
+      // server shares builds, so the dropped one adds no second build.
+      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      void qc.invalidateQueries({ queryKey: qk.account });
+      void qc.invalidateQueries({ queryKey: qk.openOrders });
+    }, ms),
+  );
+}
+
 export function useAccount() {
   const shown = useTabActive();
   return useQuery({
     queryKey: qk.account,
-    queryFn: () => fetchJson<CrossexAccount>('/account'),
+    queryFn: () => fetchJson<CrossexAccount>(`/account${freshQuery()}`),
     enabled: (query) => canFetch(shown, query),
     refetchInterval: shown ? 5_000 : false,
     placeholderData: keepPreviousData,
@@ -138,7 +171,7 @@ export function usePositions(enabled = true) {
   const shown = useTabActive();
   return useQuery({
     queryKey: qk.positions,
-    queryFn: () => fetchJson<PositionsResponse>('/positions'),
+    queryFn: () => fetchJson<PositionsResponse>(`/positions${freshQuery()}`),
     enabled: (query) => enabled && canFetch(shown, query),
     refetchInterval: shown ? 4_000 : false,
     placeholderData: keepPreviousData,
@@ -178,6 +211,9 @@ function assetViewSearch(since: number | undefined, legSince: string): string {
   const p = new URLSearchParams();
   if (since !== undefined) p.set('since', String(since));
   if (legSince) p.set('legSince', legSince);
+  // Settling after a trade: re-read the live position reads only. The Boros
+  // history reads share a 30-a-minute pacer and stay on their cache.
+  if (settling()) p.set('fresh', 'live');
   const s = p.toString();
   return s ? `?${s}` : '';
 }
@@ -497,6 +533,20 @@ export function useSymbolsByBase(base: string | null) {
   });
 }
 
+/**
+ * Every live CrossEx perp, every coin — the coin pickers' "Other" search.
+ * Fetched once the search opens, then kept: the listing changes rarely, and a
+ * client-side list is what lets the search filter as fast as the trader types.
+ */
+export function useAllPerps(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.symbols(''),
+    queryFn: () => fetchJson<SymbolRule[]>('/symbols'),
+    enabled,
+    staleTime: 300_000,
+  });
+}
+
 /** One symbol's rule + leverageMax (ticket leverage cap, tick snapping). */
 export function useSymbolDetail(symbol: string | null) {
   return useQuery({
@@ -536,10 +586,7 @@ export function useDealView(id: string | null) {
   useEffect(() => {
     if (!id || mode !== 'DONE' || settled.current === id) return;
     settled.current = id;
-    void qc.invalidateQueries({ queryKey: qk.positions });
-    void qc.invalidateQueries({ queryKey: ['assetView'] });
-    void qc.invalidateQueries({ queryKey: qk.account });
-    void qc.invalidateQueries({ queryKey: qk.openOrders });
+    refreshAfterTrade(qc);
   }, [id, mode, qc]);
 
   return query;
@@ -569,14 +616,27 @@ export function useDealCommand(command: 'convert' | 'repeg' | 'stop' | 'resume')
 
 /** Deals still working (the recovery banner + a tab-reload's way back in). */
 export function useActiveDeals() {
+  const qc = useQueryClient();
   const shown = useTabActive();
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.activeDeals,
     queryFn: () => fetchJson<DealView[]>('/deals?active=1'),
     enabled: (query) => canFetch(shown, query),
     refetchInterval: shown ? 5_000 : false,
     refetchIntervalInBackground: true,
   });
+  // A deal that leaves the working list has ended: refresh the position feeds
+  // even when its ticket was closed before the end, or it was a run's child.
+  const ids = (query.data ?? []).map((deal) => deal.pair.id).join(',');
+  const lastIds = useRef<string | null>(null);
+  useEffect(() => {
+    const before = lastIds.current;
+    lastIds.current = ids;
+    if (before === null || before === '') return;
+    const now = new Set(ids ? ids.split(',') : []);
+    if (before.split(',').some((id) => !now.has(id))) refreshAfterTrade(qc);
+  }, [ids, qc]);
+  return query;
 }
 
 /** Standing engine alerts (walls, quarantines, unresolved orders). */
@@ -918,9 +978,9 @@ export function useExecuteBorosPair() {
     // opened did not appear until some other refetch happened to pull it in.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
-      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      // Boros can take a few seconds to show the trade: re-read over the next 10s.
+      refreshAfterTrade(qc);
       // The header margin reads the same server entry the trade just refreshed.
-      // CrossEx positions are left alone: a Boros trade cannot change them.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
   });
@@ -954,9 +1014,9 @@ export function useExecuteBorosRoll() {
     // invalidated too.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
-      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      // Boros can take a few seconds to show the trade: re-read over the next 10s.
+      refreshAfterTrade(qc);
       // The header margin reads the same server entry the trade just refreshed.
-      // CrossEx positions are left alone: a Boros trade cannot change them.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
   });
@@ -1027,9 +1087,9 @@ export function useBorosCancelAndClose() {
     // user reloaded — the close had happened, the page just never re-asked.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
-      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      // Boros can take a few seconds to show the trade: re-read over the next 10s.
+      refreshAfterTrade(qc);
       // The header margin reads the same server entry the trade just refreshed.
-      // CrossEx positions are left alone: a Boros trade cannot change them.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
   });
