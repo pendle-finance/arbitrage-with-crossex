@@ -1406,17 +1406,23 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (action === 'boros-retry' && job.status === 'halted' && job.steps[job.stepIndex]?.addBack) return conflict(reply, ADD_BACK_FIRST);
       const working = resumeLock(job);
       if (working) return conflict(reply, working);
+      const statusBefore = job.status;
       if (job.userId !== null && (await currentUserId()) !== job.userId) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
       if (action === 'boros-retry' && !sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
       if (fixing) return reply.ok(await fixing);
+      // The account read can take seconds: check again what it may have changed.
+      const current = jobOr404(store, job.id);
+      if (current.status !== statusBefore) return conflict(reply, `rebalance ${current.id} is ${current.status}`);
+      const workingNow = resumeLock(current);
+      if (workingNow) return conflict(reply, workingNow);
       const run =
-        job.status === 'running' && inflight
+        current.status === 'running' && inflight
           ? new Promise<Job>((done, fail) => {
               queuedFix = { action, done, fail };
             })
-          : applyFix(runnerDeps(store), job, action);
+          : applyFix(runnerDeps(store), current, action);
       fixing = run;
       try {
         const fixed = await run;
@@ -1448,6 +1454,9 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (current?.id !== job.id || current.status !== 'halted') {
         return conflict(reply, 'This rebalance is no longer halted');
       }
+      // A fix or an abandon may have started during the account read.
+      if (fixing) return conflict(reply, FIX_RUNNING);
+      if (current.steps[current.stepIndex]?.addBack) return conflict(reply, ADD_BACK_FIRST);
       const lockedNow = resumeLock(current);
       if (lockedNow) return conflict(reply, lockedNow);
       if (current.kind === 'twap' && current.notHedgedQty > 0 && !deps.engine!.store.listPairs().some((pair) => isChildOf(current.id, pair.id) && pair.mode === 'HALTED')) {
