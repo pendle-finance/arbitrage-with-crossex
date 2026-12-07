@@ -24,6 +24,11 @@ describe('rebalancePollMs', () => {
     expect(rebalancePollMs(twapJob({}, null), NOW)).toBe(1_000);
   });
 
+  it('keeps 1 s while a stopped TWAP still hedges, then 10 s', () => {
+    expect(rebalancePollMs(twapJob({ status: 'abandoned', child: { mode: 'STOPPING' } as never }), NOW)).toBe(1_000);
+    expect(rebalancePollMs(twapJob({ status: 'abandoned' }), NOW)).toBe(10_000);
+  });
+
   it('keeps 1 s for a running rebalance and 10 s with no running job', () => {
     expect(rebalancePollMs({ id: 'r', kind: 'move', status: 'running' } as unknown as RebalanceJob, NOW)).toBe(1_000);
     expect(rebalancePollMs(twapJob({ status: 'halted' }), NOW)).toBe(10_000);
@@ -43,5 +48,10 @@ describe('twapPollMs', () => {
   it('polls as soon as the soonest running TWAP needs', () => {
     expect(twapPollMs([run('a'), run('b', {}, NOW + 3_000)], NOW)).toBe(3_000);
     expect(twapPollMs([run('a'), run('b', { child: { mode: 'OPENING' } as never })], NOW)).toBe(1_000);
+  });
+
+  it('keeps 1 s while a stopped TWAP still hedges, then 10 s', () => {
+    expect(twapPollMs([run('a', { status: 'abandoned', child: { mode: 'STOPPING' } as never })], NOW)).toBe(1_000);
+    expect(twapPollMs([run('a', { status: 'abandoned' })], NOW)).toBe(10_000);
   });
 });

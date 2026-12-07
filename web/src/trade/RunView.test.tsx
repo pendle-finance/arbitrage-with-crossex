@@ -526,6 +526,23 @@ describe('RunView, TWAP paused and ended', () => {
     expect(screen.queryByText('Hold to stop')).toBeNull();
   });
 
+  it('Stop with a live slice says it is still hedging, not stopped', () => {
+    const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '284.82', '1730.3')];
+    renderRun(job({ status: 'abandoned', legs }, { slice: 5, nextAt: null }));
+    expect(screen.getByText('Stopping: cancelling the slice 5 limit and hedging what filled')).toBeTruthy();
+    expect(screen.getByText('Running')).toBeTruthy();
+    expect(screen.queryByText(/^Stopped/)).toBeNull();
+  });
+
+  it('stopped with a gap says how much is not hedged', () => {
+    const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '284.82', '1730.3')];
+    const { unmount } = renderRun(job({ status: 'abandoned', child: null, legs }, { slice: 5, nextAt: null }));
+    expect(within(rowOf('Not hedged now')).getByText('4.20 ETH ($7,266)')).toBeTruthy();
+    unmount();
+    renderRun(job({ status: 'abandoned', child: null }, { slice: 5, nextAt: null }));
+    expect(screen.queryByText('Not hedged now')).toBeNull();
+  });
+
   it('done rows', () => {
     const legs = [leg('Gate', 'LONG', '693.64', '1730.02'), leg('Hyperliquid', 'SHORT', '693.64', '1730.35')];
     renderRun(

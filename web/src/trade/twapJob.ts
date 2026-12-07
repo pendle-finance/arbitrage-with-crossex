@@ -8,6 +8,11 @@ export function liveTwapJob<T extends SliceRunJob>(job: T | null | undefined): T
   return job.status === 'running' || job.status === 'halted' ? job : null;
 }
 
+/** A stopped TWAP whose last slice still hedges what filled: it ends once
+ * that slice has ended. */
+export const stoppingTwap = (job: SliceRunJob | null | undefined): boolean =>
+  job?.kind === 'twap' && job.status === 'abandoned' && job.child != null;
+
 export function liveRunJob<T extends SliceRunJob>(job: T | null | undefined): T | null {
   if (!job) return null;
   return job.status === 'running' || job.status === 'halted' ? job : null;

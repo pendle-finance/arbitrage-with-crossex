@@ -1139,6 +1139,17 @@ describe('twap slice lot and cap', () => {
 });
 
 describe('twap hedge wall while stopping', () => {
+  it('a slice created while Stop is pressed is stopped for good', async () => {
+    const job = startJob(ethOpen('60'));
+    const { createChild } = w.deps;
+    w.deps.createChild = async (req) => {
+      (w.jobs.read(job.id) as TwapJob).status = 'abandoned';
+      await createChild(req);
+    };
+    await pass(job);
+    expect(w.store.getPair(`${job.id}-s1-1`)).toMatchObject({ mode: 'STOPPING', haltKind: 'final-stop' });
+  });
+
   it('a pause whose hedge keeps failing halts the run as hedge-margin', async () => {
     const job = startJob(ethOpen('60'));
     await pass(job);

@@ -143,7 +143,7 @@ function mockVenueReads(w: World): void {
   }
 }
 
-function boot(from?: Pick<World, 'store' | 'venue' | 'clock' | 'jobs' | 'twaps' | 'dataDir' | 'gate'>): World {
+function boot(from?: Partial<Pick<World, 'store' | 'venue' | 'clock' | 'jobs' | 'twaps' | 'dataDir' | 'gate'>>): World {
   const dataDir = from?.dataDir ?? mkdtempSync(path.join(tmpdir(), 'twap-'));
   const store = from?.store ?? new Store(':memory:');
   const venue = from?.venue ?? new FakeVenue();
@@ -178,7 +178,7 @@ function boot(from?: Pick<World, 'store' | 'venue' | 'clock' | 'jobs' | 'twaps' 
     waiters,
     watch,
   };
-  if (!from) mockVenueReads(w);
+  if (!from?.gate) mockVenueReads(w);
   return w;
 }
 
@@ -877,6 +877,151 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     expect(again.venue.createCalls).toHaveLength(calls);
     expect(again.venue.truth().aTrue).toBe(fx('0.304'));
     expect(again.venue.truth().bTrue).toBe(0n);
+  });
+
+  const hedgeTries = (w: World, slice = 1): number => w.store.listOrders(childId(w, slice)).filter((order) => order.leg === 'B').length;
+
+  const legsFilled = async (w: World): Promise<string[]> =>
+    twapViewOf(job(w), await loadTwapChildren({ store: w.store, readFees: async () => ({}) }, job(w))).legs.map((leg) => leg.filledQty);
+
+  async function stopTwap(w: World): Promise<void> {
+    const res = await post(w, `twap/${job(w).id}/stop`);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(job(w).status).toBe('abandoned');
+  }
+
+  async function tickFor(w: World, seconds: number): Promise<void> {
+    for (let i = 0; i < seconds; i += 1) {
+      w.clock.advance(1_000);
+      for (const pair of w.store.listPairs({ activeOnly: true })) await tickPair(w.loop, pair.id);
+    }
+  }
+
+  async function fillThenRefuse(w: World, label: string): Promise<void> {
+    const id = childId(w, 1);
+    await tickPair(w.loop, id);
+    w.venue.nextCreate.push(...Array.from({ length: 500 }, () => `reject:${label}` as const));
+    w.venue.fill(w.venue.liveOrder(child(w, 1)!.a.contract)!.clientText, '0.152');
+  }
+
+  it('stop at a hedge wall sends no more hedges, ends the slice and lifts the locks', async () => {
+    const w = await hedgeRefused();
+    const tries = hedgeTries(w);
+    await stopTwap(w);
+    await tickFor(w, 60);
+    expect(hedgeTries(w)).toBe(tries);
+    expect(w.venue.truth().bTrue).toBe(0n);
+    expect(child(w, 1)!.mode).toBe('DONE');
+    expect(JSON.parse(child(w, 1)!.reportJson!)).toMatchObject({ aFilled: '0.152', bFilled: '0', unhedged: '0.152' });
+    expect(w.store.listAlerts({ unackedOnly: true }).map((row) => row.message)).toEqual(['Hedge orders keep failing. The position is not hedged. Check it on Gate.']);
+    expect(await legsFilled(w)).toEqual(['0.152', '0']);
+    w.gate.account = transferAccount;
+    w.cache.bust('account');
+    const moved = await post(w, 'transfer', HL_OUT);
+    expect(moved.statusCode, moved.body).toBe(202);
+  });
+
+  it('a new twap starts after a stop at a hedge wall', async () => {
+    const w = await hedgeRefused();
+    const stopped = job(w).id;
+    w.venue.nextCreate.push(...Array.from({ length: 50 }, () => 'reject:INSUFFICIENT_MARGIN' as const));
+    await stopTwap(w);
+    await tickFor(w, 10);
+    await start(w, { clientId: 'client-2' });
+    expect(job(w).id).not.toBe(stopped);
+  });
+
+  it('a healthy slice whose hedge hits the wall after stop ends with the gap shown', async () => {
+    const w = boot();
+    await start(w);
+    await fillThenRefuse(w, 'PRICE_LIMIT');
+    expect(hedgeTries(w)).toBe(0);
+    await stopTwap(w);
+    await tickFor(w, 120);
+    expect(hedgeTries(w)).toBe(3);
+    expect(child(w, 1)!.mode).toBe('DONE');
+    expect(await legsFilled(w)).toEqual(['0.152', '0']);
+    w.venue.nextCreate.length = 0;
+    await tickFor(w, 60);
+    expect(w.venue.truth().bTrue).toBe(0n);
+  });
+
+  it('stop with a hedge in doubt waits for its result, then hedges the rest if it filled', async () => {
+    const w = await hedgeRefused();
+    w.venue.nextCreate.push('unknown-delivered');
+    w.venue.nextIocFill.push(0.5);
+    await tickFor(w, 1);
+    const tries = hedgeTries(w);
+    expect(w.store.listOrders(childId(w, 1)).at(-1)).toMatchObject({ leg: 'B', state: 'PENDING' });
+    w.venue.readsFail = true;
+    await stopTwap(w);
+    await tickFor(w, 300);
+    expect(child(w, 1)!.mode).toBe('STOPPING');
+    expect(hedgeTries(w)).toBe(tries);
+    w.venue.readsFail = false;
+    await tickFor(w, 60);
+    expect(child(w, 1)!.mode).toBe('DONE');
+    expect(hedgeTries(w)).toBe(tries + 1);
+    expect(await legsFilled(w)).toEqual(['0.152', '0.152']);
+  });
+
+  it('stop with a hedge that never reached the venue ends once that is known', async () => {
+    const w = await hedgeRefused();
+    w.venue.nextCreate.push('unknown-lost');
+    await tickFor(w, 1);
+    const tries = hedgeTries(w);
+    await stopTwap(w);
+    await tickFor(w, 60);
+    expect(child(w, 1)!.mode).toBe('STOPPING');
+    await tickFor(w, 60);
+    expect(child(w, 1)!.mode).toBe('DONE');
+    expect(hedgeTries(w)).toBe(tries);
+    expect(w.venue.truth().bTrue).toBe(0n);
+  });
+
+  it.each([
+    { name: 'at the wall', tries: 0 },
+    { name: 'healthy', tries: 3 },
+  ])('a restart after stop still ends a slice that was $name', async ({ name, tries }) => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'twap-'));
+    const file = path.join(dataDir, 'deals.sqlite');
+    const w = boot({ dataDir, store: new Store(file) });
+    await start(w);
+    await fillThenRefuse(w, 'INSUFFICIENT_MARGIN');
+    if (name === 'at the wall') {
+      await tickFor(w, 12);
+      expect(child(w, 1)!.mode).toBe('HALTED');
+      await pass(w);
+    }
+    await stopTwap(w);
+    const before = hedgeTries(w);
+    await w.app.close();
+    w.store.close();
+    const again = boot({ ...w, store: new Store(file), jobs: new JobFile(dataDir), twaps: new TwapStore(dataDir) });
+    await again.app.ready();
+    await bootHaltTwap(twapDeps(again, async () => undefined), job(again));
+    await tickFor(again, 120);
+    expect(child(again, 1)!.mode).toBe('DONE');
+    expect(hedgeTries(again)).toBe(before + tries);
+    expect(job(again).status).toBe('abandoned');
+    expect(await legsFilled(again)).toEqual(['0.152', '0']);
+    again.store.close();
+  });
+
+  it('stop on a closing twap ends the reduce-only hedge at the wall', async () => {
+    const w = boot();
+    w.gate.positions = [longPosition(A_CONTRACT, '1.824'), { ...longPosition(B_CONTRACT, '-1.824'), position_side: 'SHORT' }];
+    await start(w, {}, { a: { symbol: A_CONTRACT, side: 'SELL', reduceOnly: true }, b: { symbol: B_CONTRACT, side: 'BUY', reduceOnly: true } });
+    await fillThenRefuse(w, 'PRICE_LIMIT');
+    await tickFor(w, 12);
+    expect(child(w, 1)!).toMatchObject({ mode: 'HALTED', b: { reduceOnly: true } });
+    await pass(w);
+    const tries = hedgeTries(w);
+    await stopTwap(w);
+    await tickFor(w, 60);
+    expect(hedgeTries(w)).toBe(tries);
+    expect(child(w, 1)!.mode).toBe('DONE');
+    expect(await legsFilled(w)).toEqual(['0.152', '0']);
   });
 
   async function childError(): Promise<World> {
