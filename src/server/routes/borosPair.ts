@@ -75,7 +75,10 @@ import {
   type RestingOrderMargin,
 } from '../../core/boros/pair';
 import { CoreError } from '../../core/errors';
+import { touchOf } from '../../core/estimate/books';
+import { openRefusal, shrinksHeld } from '../../core/openCheck';
 import { PLAN_NOTE, PLAN_SHARE } from '../../core/positionLimit';
+import { isOneWayMode } from '../../core/preflight';
 import type { AppDeps } from '../app';
 import {
   CLOSE_RUNNING,
@@ -93,6 +96,7 @@ import {
 } from '../borosClose';
 import { TTL } from '../cache';
 import { catchRateLimit, refuse } from '../errorReply';
+import { checkBookOf } from '../deepBook';
 import { perpLimitBreach } from '../perpLimit';
 import { livePerps } from './symbols';
 
@@ -550,10 +554,11 @@ export function createPairPricer(deps: AppDeps) {
 
   /**
    * A blocker when the perps that hedge this open would break their position
-   * limit. CrossEx refuses those perps only after the Boros legs have filled,
-   * which leaves the rate leg unhedged, so the open is refused before it.
+   * limit, have no price, or are priced too far apart to be one coin. They are
+   * refused only after the Boros legs have filled, which leaves the rate leg
+   * unhedged, so the open is refused before it.
    * The check uses PLAN_SHARE of the limit; the perps are checked again at
-   * the full limit when they are sent.
+   * the full limit, and against the depth of their books, when they are sent.
    */
   const hedgeLimitBlocker = async (
     hedge: HedgePlan,
@@ -587,7 +592,25 @@ export function createPairPricer(deps: AppDeps) {
         };
       }
       if (breach) return { code: 'perp-limit', message: HEDGE_LIMIT_UNREAD };
-      return null;
+      const book = (symbol: string) => checkBookOf(deps, symbol);
+      const { crossEx } = deps.getClients();
+      const refusal = await openRefusal(
+        {
+          book,
+          onlyShrinks: async (leg) => {
+            const positions = await deps.cache.get('positions', TTL.live, async () => (await crossEx.listCrossexPositions()).body);
+            const account = await deps.cache.get('account', TTL.live, async () => (await crossEx.getCrossexAccount()).body).catch(() => null);
+            return shrinksHeld(positions.value ?? [], leg) && account !== null && isOneWayMode(account.value.positionMode);
+          },
+        },
+        await Promise.all(
+          legs.map(async ({ contract, side }) => {
+            const mid = touchOf(await book(contract))?.mid ?? Number(await deps.engine!.venue.refPrice(contract));
+            return { symbol: contract, side, qty: notionalUsd / mid, canGoToMarket: false };
+          }),
+        ),
+      );
+      return refusal && { code: 'perp-limit', message: `${refusal.message} ${refusal.advice}` };
     } catch {
       return { code: 'perp-limit', message: HEDGE_LIMIT_UNREAD };
     }

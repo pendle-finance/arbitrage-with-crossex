@@ -36,7 +36,6 @@ describe('POST /api/preview keeps the last venue touch through a failed book fet
     mockGateGet('/rule/symbols', { fixture: 'rule-symbols.json', times: 3 });
     mockGateGet('/fee', { fixture: 'fee.json', times: 3 });
     mockGateGet('/positions', { body: [], times: 3 });
-    gate().get('/api/v4/spot/tickers').query(true).reply(200, [{ currency_pair: 'ETH_USDT', last: '2000' }]).persist();
     gate()
       .get(/\/api\/v4\/futures\/usdt\/contracts\//)
       .query(true)
@@ -45,6 +44,7 @@ describe('POST /api/preview keeps the last venue touch through a failed book fet
     gate()
       .get('/api/v4/futures/usdt/order_book')
       .query(true)
+      .times(2)
       .reply(200, { bids: [{ p: '1999.5', s: 100 }], asks: [{ p: '2000.5', s: 100 }] });
     gate().get('/api/v4/futures/usdt/order_book').query(true).reply(500, {}).persist();
 

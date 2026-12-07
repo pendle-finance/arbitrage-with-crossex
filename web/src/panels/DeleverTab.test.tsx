@@ -394,6 +394,26 @@ describe('DeleverTab steps', () => {
     expect(sizeBox()).toHaveValue('40.909');
   });
 
+  it('with debt, the default target lets Clear debt run, and the note says why', async () => {
+    const user = userEvent.setup();
+    serveLeverage();
+    server.use(
+      http.get('/api/account', () =>
+        HttpResponse.json(env({ marginBalance: '10000000', initialMargin: '9500000', availableMargin: '500000', assets: [{ coin: 'USDT', exchangeType: 'CROSSEX', liability: '30000' }] })),
+      ),
+    );
+    servePlan(deleverPlans.twentyPct);
+    show(openPairs.btc900);
+    const note = 'Default 88%: low enough to clear debt, which stops above 89.3%.';
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(targetBox()).toHaveValue('88');
+    expect(sizeBox()).toHaveValue('70');
+    await user.clear(targetBox());
+    await user.type(targetBox(), '80');
+    await user.click(screen.getByRole('button', { name: note }));
+    expect(targetBox()).toHaveValue('88');
+  });
+
   it('floors the prefilled size to the coarser lot of the two perps', async () => {
     serveLeverage(['0.001', '0.01']);
     servePlan(deleverPlans.twentyPct);

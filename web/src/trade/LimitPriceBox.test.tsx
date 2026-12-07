@@ -98,7 +98,7 @@ describe('MakerSettings', () => {
         repegBehindBp={5}
         repegLocked={false}
         onRepeg={() => {}}
-        marketSlippage={{ value: 0.5, onChange: () => {} }}
+        marketSlippage={{ value: '0.5', invalid: false, onChange: () => {} }}
       />
     );
   }

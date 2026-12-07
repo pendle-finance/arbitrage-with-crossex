@@ -161,6 +161,7 @@ describe('CloseBorosForm — reporting what it closed', () => {
     const held = await screen.findByRole('button', { name: /Close position/ });
     await new Promise((r) => setTimeout(r, 100));
     expect(held).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Closed');
   });
 });
 
@@ -758,11 +759,51 @@ describe('CloseBorosForm — steps', () => {
     const cost = screen.getByRole('region', { name: 'Summary' });
     expect(cost).not.toContainElement(steps);
     expect(steps.compareDocumentPosition(cost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Slippage is already in the est. rate and PnL: no dollar figure, no total.
-    expect(cost).toHaveTextContent(/SlippageEst\. (—|\d[\d.]*%) \/ Max \d[\d.]*% APRTrade fee/);
+    // Slippage is already in the est. rate and PnL: no total.
     expect(cost).not.toHaveTextContent('Total cost');
     // One market, one row.
     expect(within(steps).getByRole('listitem')).toHaveTextContent(/^1Close/);
+  });
+
+  it('shows the slippage in dollars beside its percent', async () => {
+    const maturity = Math.floor(Date.now() / 1000) + 60 * 86_400;
+    server.use(
+      versionHandler(),
+      agentReady(),
+      http.get('/api/boros/pair/context', () =>
+        HttpResponse.json(
+          env({
+            markets: [{ marketId: MARKET, name: 'Gate ETH', venue: 'Gate', base: 'ETH', tokenId: 2, collateral: 'ETH', maturity, midApr: 0.08, markApr: 0.08, currentSize: 3, collateralPriceUsd: 2_000 }],
+            spreadMarkets: [],
+            crossByToken: [],
+            isolatedByMarket: [],
+            defaultSlippageApr: 0.0025,
+            maxSlippageApr: 0.1,
+          }),
+        ),
+      ),
+      http.post('/api/boros/pair/simulate', () =>
+        HttpResponse.json(
+          env({
+            simulation: {
+              legs: [{ marketId: MARKET, estSlippageApr: 0.002, execApr: 0.078, shortfallSize: 0, estFillSize: 3, bookStatus: 'ok' }],
+              collateralPriceUsd: 2_000,
+              collateral: 'ETH',
+            },
+            gate: { blockers: [], warnings: [], requiresAcknowledgement: false, opposingLegs: [] },
+            eligibility: { eligible: true, code: null, reason: null },
+            simulatedAtMs: Date.now(),
+            gasBalanceUsd: null,
+          }),
+        ),
+      ),
+    );
+    renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 3, maturity }]} />);
+    const cost = await screen.findByRole('region', { name: 'Summary' });
+    // 3 ETH × $2,000 × 0.2% × 60 / 365.
+    await waitFor(() => expect(cost).toHaveTextContent(/Slippage.*0\.2%.*\$1\.97/));
+    fireEvent.click(screen.getByRole('radio', { name: '50%' }));
+    await waitFor(() => expect(cost).toHaveTextContent(/Slippage.*0\.2%.*\$0\.99/));
   });
 });
 
@@ -1122,8 +1163,9 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
     expect(chip).toBeInTheDocument();
     expect(screen.getAllByText('Closed')).toHaveLength(2);
     expect(screen.getByLabelText(/Close size, applied to all positions/)).toHaveValue(leftText);
+    expect(screen.queryByText('Close size · all positions')).toBeNull();
 
-    await holdAll();
+    await confirmClose();
     await waitFor(() => expect(raw).toHaveLength(2), { timeout: 3_000 });
     const retry = JSON.parse(raw[1]) as BorosPairRequest;
     expect(retry.legs).toHaveLength(1);

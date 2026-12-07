@@ -421,12 +421,12 @@ function BorosLegLine({
             className={`num whitespace-nowrap rounded px-1.5 py-px text-[11px] font-semibold ${
               receives ? 'bg-grass/10 text-grass' : 'bg-guava/10 text-guava'
             }`}
-            title={`${t('opportunities.card.afterImpact', { apr: fmtPct(rate, 1) }).replace(/<\/?v>/g, '')}\n${t(
+            title={`${t('opportunities.card.afterImpact', { apr: fmtPct(rate) }).replace(/<\/?v>/g, '')}\n${t(
               'opportunities.card.midTitle',
-              { mid: fmtPct(leg.midApr, 1) },
+              { mid: fmtPct(leg.midApr) },
             )}`}
           >
-            {t('opportunities.card.fixedApr', { apr: `${receives ? '' : '−'}${fmtPct(Math.abs(rate), 1)}` })}
+            {t('opportunities.card.fixedApr', { apr: `${receives ? '' : '−'}${fmtPct(Math.abs(rate))}` })}
           </span>
         )
       }
@@ -498,7 +498,7 @@ export function StrategyLegs({
   );
 }
 
-/** The trade's Net effect, the opened card's first line: "Locks a 5.0% funding
+/** The trade's Net effect, the opened card's first line: "Locks a 5.00% funding
  * spread at 10.8x effective leverage → 26.4% APR on $201k capital". */
 export function NetEffect({
   pair,
@@ -512,7 +512,7 @@ export function NetEffect({
     <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 rounded-lg bg-wash/[0.04] p-4 text-[12px] leading-[1.5] text-ink-200">
       <span className="mr-1 font-semibold text-ink-50">{t('opportunities.card.netEffect')}</span>
       <span className="whitespace-nowrap">
-        <Trans i18nKey="opportunities.card.netLocks" values={{ spread: fmtPct(pair.execSpreadApr, 1) }} components={{ b }} />
+        <Trans i18nKey="opportunities.card.netLocks" values={{ spread: fmtPct(pair.execSpreadApr) }} components={{ b }} />
       </span>
       {pair.effectiveLeverage !== null && Number.isFinite(pair.effectiveLeverage) && (
         <span className="whitespace-nowrap">
@@ -869,7 +869,7 @@ const OpportunityCard = memo(function OpportunityCard({
                 showing — it is what the trade captures. */}
             {pair.netFixedApr === null && Number.isFinite(pair.grossSpreadApr) && (
               <Stat label={t('opportunities.card.grossSpread')} title={t('opportunities.card.grossSpreadTitle')}>
-                <span className="text-gold">{fmtPct(pair.grossSpreadApr, 1)}</span>{' '}
+                <span className="text-gold">{fmtPct(pair.grossSpreadApr)}</span>{' '}
                 <span className="text-[10px] text-gold/80">{t('opportunities.card.grossOnly')}</span>
               </Stat>
             )}

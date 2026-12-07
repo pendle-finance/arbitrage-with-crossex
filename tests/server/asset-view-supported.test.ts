@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import nock from 'nock';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LedgerStore } from '../../src/server/ledgerStore';
 import { marketAcc, raw } from '../helpers/boros-fixtures';
@@ -152,6 +153,43 @@ describe('GET /api/asset-view/:address, supported coins and backfill', () => {
     expect(sol.perpOpen[0].upnlUsd).toBe(12);
     expect(sol.perpClosed[0].closedPnlUsd).toBe(-40);
     expect(data.assets.find((a: { base: string }) => a.base === 'ETH').supported).toBe(true);
+  });
+
+  it('a coin outside the set keeps its result in the total after it closes', async () => {
+    const dir = newDataDir();
+    const day = 86_400_000;
+    const at = (daysAgo: number): string => String(NOW * 1000 - daysAgo * day);
+    const eth = { ...perp('GATE_FUTURE_ETH_USDT', '10'), upnl: '12000', create_time: at(365) };
+    const solOpen = { ...perp('BYBIT_FUTURE_SOL_USDT', '500'), upnl: '-80000', create_time: at(5) };
+    const solClosed = {
+      ...closedRow('BYBIT_FUTURE_SOL_USDT'),
+      closed_pnl: '-80000',
+      create_time: at(5),
+      update_time: at(0),
+    };
+    const oldSol = {
+      ...closedRow('GATE_FUTURE_SOL_USDT'),
+      closed_pnl: '-30000',
+      create_time: at(300),
+      update_time: at(200),
+    };
+    const total = async (positions: unknown[], history: unknown[]): Promise<number> => {
+      nock.cleanAll();
+      await app?.close();
+      app = makeTestApp({ borosFetch: borosStub(borosBodies()), dataDir: dir });
+      mockGate(positions, history);
+      const { data } = (await get(`/api/asset-view/${ADDR}`)).json();
+      return data.assets.reduce(
+        (sum: number, a: { perpOpen: Array<{ upnlUsd: number }>; perpClosed: Array<{ closedPnlUsd: number }> }) =>
+          sum +
+          a.perpOpen.reduce((s, l) => s + l.upnlUsd, 0) +
+          a.perpClosed.reduce((s, l) => s + l.closedPnlUsd, 0),
+        0,
+      );
+    };
+    expect(await total([eth], [oldSol])).toBe(12_000);
+    expect(await total([eth, solOpen], [oldSol])).toBe(-98_000);
+    expect(await total([eth], [oldSol, solClosed])).toBe(-98_000);
   });
 
   it('flags backfilling', async () => {

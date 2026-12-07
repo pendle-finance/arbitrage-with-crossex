@@ -125,24 +125,37 @@ function CustomTakerBox({
   );
 }
 
+type MarketSlippage = { value: string; invalid: boolean; onChange: (v: string) => void };
+
 /** The worst a taker order may fill against the mid — the same cap on either way. */
-function SlippageSetting({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function SlippageSetting({ value, invalid, onChange }: MarketSlippage) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-col gap-1.5">
       <SettingLabel label={t('accounts.closePair.twap.marketSlippage')}>
         <span>{t('accounts.closePair.twap.marketSlippageHint')}</span>
       </SettingLabel>
-      <SegmentedToggle<string>
-        ariaLabel={t('accounts.closePair.twap.marketSlippage')}
-        fill
-        value={String(value)}
-        onChange={(v) => onChange(Number(v))}
-        options={(MARKET_SLIPPAGE_PCT as readonly number[])
-          .concat(MARKET_SLIPPAGE_PCT.includes(value as never) ? [] : [value])
-          .sort((a, b) => a - b)
-          .map((p) => ({ value: String(p), label: pct(p) }))}
-      />
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <SegmentedToggle<string>
+            ariaLabel={t('accounts.closePair.twap.marketSlippage')}
+            fill
+            value={value.trim() === '' ? '' : String(Number(value))}
+            onChange={onChange}
+            options={MARKET_SLIPPAGE_PCT.map((p) => ({ value: String(p), label: pct(p) }))}
+          />
+        </div>
+        <input
+          className={`input num !h-8 !w-16 px-2 !text-[12px] ${invalid ? '!border-rose-500/60' : ''}`}
+          inputMode="decimal"
+          aria-label={t('trade.close.slipAria')}
+          aria-invalid={invalid || undefined}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <span className="text-[11px] text-ink-400">%</span>
+      </div>
+      {invalid && <span className="text-[11px] text-rose-300">{t('trade.close.slipInvalid')}</span>}
     </div>
   );
 }
@@ -188,7 +201,7 @@ export function MakerSettings({
   repegBehindBp: number | null;
   repegLocked: boolean;
   onRepeg: (v: number | null) => void;
-  marketSlippage?: { value: number; onChange: (v: number) => void };
+  marketSlippage?: MarketSlippage;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -211,7 +224,7 @@ export function MakerSettings({
         repeg: repegText,
       })
     : t('pairTicket.makerSettings.foldValueSingle', { taker: takerText, repeg: repegText });
-  const slipPct = marketSlippage ? pct(marketSlippage.value) : null;
+  const slipPct = marketSlippage ? (marketSlippage.invalid ? '—' : pct(Number(marketSlippage.value))) : null;
   const shown =
     market && slipPct !== null
       ? t('pairTicket.makerSettings.slipOnly', { pct: slipPct })
@@ -223,7 +236,7 @@ export function MakerSettings({
 
   return (
     <FoldRow label={t('pairTicket.makerSettings.title')} summary={shown} open={open} onToggle={() => setOpen((v) => !v)}>
-      {marketSlippage && <SlippageSetting value={marketSlippage.value} onChange={marketSlippage.onChange} />}
+      {marketSlippage && <SlippageSetting {...marketSlippage} />}
       {!market && legs && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">

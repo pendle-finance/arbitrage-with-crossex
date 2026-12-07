@@ -128,6 +128,7 @@ interface Props {
   /** Fired after a successful 202 (e.g. bump the ticket's pairGroup nonce). */
   onExecuted?: () => void;
   onSent?: () => void;
+  onBusyChange?: (busy: boolean) => void;
   /** Stable identity of the USER'S intent — a change to it mints a fresh
    * basketId (so an edited order after a lost response isn't deduped against the
    * original). Defaults to the serialized actions. Callers whose `actions`
@@ -170,6 +171,7 @@ export function ExecuteControl({
   detail,
   onExecuted,
   onSent,
+  onBusyChange,
   intentKey,
   extraDisabled = false,
   previewOpts,
@@ -287,6 +289,12 @@ export function ExecuteControl({
     },
   });
 
+  const sending = execute.isPending || executeSplit.isPending || startTwap.isPending;
+  useEffect(() => {
+    onBusyChange?.(sending);
+    return () => onBusyChange?.(false);
+  }, [sending, onBusyChange]);
+
   // A CHANGED intent must mint a fresh basketId: an id retained after a lost-
   // response error would otherwise be reused with EDITED actions, which the
   // server dedupes against the original — silently dropping the edit and
@@ -368,9 +376,7 @@ export function ExecuteControl({
     !actions ||
     viewOnly ||
     extraDisabled ||
-    execute.isPending ||
-    executeSplit.isPending ||
-    startTwap.isPending ||
+    sending ||
     (twap?.blocked ?? false) ||
     previewMissing ||
     hasViolations ||
@@ -465,7 +471,7 @@ export function ExecuteControl({
         </p>
       ) : (
         <HoldToConfirmButton tone={tone} disabled={disabled} holdMs={holdMs} onConfirm={onConfirm} className={buttonClassName}>
-          {execute.isPending || executeSplit.isPending || startTwap.isPending ? (
+          {sending ? (
             <span className="inline-flex items-center gap-1.5">
               <Spinner className="h-3.5 w-3.5" /> {t('trade.execute.executing')}
             </span>

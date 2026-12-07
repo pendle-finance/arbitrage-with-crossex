@@ -70,6 +70,50 @@ describe('ClosePairForm — the slippage the user sets is the slippage sent', ()
     await waitFor(() => expect(slipOf(seen.at(-1)!)).toEqual([2, 2]), { timeout: 4000 });
   });
 
+  it('sends a typed slippage above the four choices, and stops a close over 10%', async () => {
+    const seen: ActionInput[][] = [];
+    server.use(...baseHandlers(), previewSpy(seen));
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
+    await pickMarket();
+    await pickSlippage('2%');
+    const box = screen.getByLabelText('Max slippage %');
+    expect(box).toHaveValue('2');
+    const slipOf = (as?: ActionInput[]) => as?.map((a) => (a.kind === 'close-position' ? a.slippagePct : undefined));
+    await userEvent.clear(box);
+    await userEvent.type(box, '5');
+    await waitFor(() => expect(slipOf(seen.at(-1))).toEqual([5, 5]), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByRole('button', { name: /Close both/ })).toBeEnabled(), { timeout: 4000 });
+    await userEvent.clear(box);
+    await userEvent.type(box, '11');
+    expect(screen.getByText('Must be above 0 and at most 10%')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Close both/ })).toBeDisabled());
+    expect(seen.some((as) => slipOf(as)?.includes(11))).toBe(false);
+  });
+
+  it('says a thin book with the leg details closed', async () => {
+    server.use(
+      ...baseHandlers(),
+      http.post('/api/preview', async ({ request }) => {
+        const { actions } = (await request.json()) as { actions: ActionInput[] };
+        return HttpResponse.json(
+          env<PreviewResponse>({
+            makerLeg: { auto: 'a', why: 'fees' },
+            previews: actions.map((a) =>
+              previewFor(a, {
+                qty: '1.89',
+                fillEstimate: { qty: '1.89', avgPrice: 80, worstPrice: 79, midPrice: 80.1, slippagePct: 0.1, source: 'venue-orderbook', confidence: 'high', venue: 'BYBIT', partialDepth: a.symbol.startsWith('BYBIT') },
+              }),
+            ),
+          }),
+        );
+      }),
+    );
+    renderWithClient(<ClosePairForm base="HYPE" legs={LEGS} />);
+    await pickMarket();
+    expect(await screen.findByText('Bybit: thin book — the estimate past the book is a guess', undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Leg details/ })).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('stays executable when availableMargin is NEGATIVE', async () => {
     // Both legs are reduce-only and require 0; 0 must not "exceed" a negative available.
     const seen: ActionInput[][] = [];

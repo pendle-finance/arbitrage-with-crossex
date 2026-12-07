@@ -596,13 +596,13 @@ export async function tickPair(deps: LoopDeps, pairId: string): Promise<Action> 
     touchA: needTouch ? await deps.venue.touch(pair.a.contract, pair.a.side, pair.a.tick) : null,
     bestA: needBest ? await deps.venue.best(pair.a.contract, pair.a.side, pair.a.tick) : null,
     // '0' (unused) when no hedge is owed; a real fetch only when one is.
-    refB: needRefB ? await deps.venue.refPrice(pair.b!.contract) : '0',
+    refB: needRefB ? ((await deps.venue.refPrice(pair.b!.contract)) ?? deps.store.avgFillPrice(pair.id, 'A') ?? pair.limitPrice) : '0',
     refA: needRefA ? await deps.venue.refPrice(pair.a.contract) : '0',
     maxClip: pair.maxClip ?? tuning(deps).MAX_CLIP,
   };
-  // A hedge that cannot be SIZED is a hedge wall like any other. refPrice()
-  // returns null on any failure — unsupported venue, a wrong native symbol, a
-  // venue outage, a book slower than the 2.5s timeout — and with a positive
+  // A hedge that cannot be SIZED is a hedge wall like any other. refB is null
+  // when the hedge venue gives no price and leg A, the same coin, has neither a
+  // fill price nor a limit price to stand in — and with a positive
   // min_notional (every CrossEx FUTURE symbol has one) sizeFor then answers
   // "cannot size safely". No B order is created, so no terminal is ever
   // observed, so bumpHedgeWall is never called from applySnapshot and

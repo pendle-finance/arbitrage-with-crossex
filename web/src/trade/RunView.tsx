@@ -15,6 +15,7 @@ import { spanText } from '../lib/span';
 import { dealSlippage } from './dealSlippage';
 import { FoldRow } from './FoldRow';
 import { EstimateRow } from './PairTicketBits';
+import { OUTCOME_TONE, outcomeOf, sameQty, twapLegs } from './runOutcome';
 import { stoppingTwap } from './twapJob';
 import {
   clockSpan,
@@ -196,7 +197,9 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   const makerFilled = filled[makerIdx] ?? 0;
   const makerAvg = Number(maker?.avgPrice ?? NaN);
   const usdOf = (qty: number): string => (Number.isFinite(makerAvg) ? usdText(qty * makerAvg) : '');
-  const gap = pair ? Math.abs((filled[0] ?? 0) - (filled[1] ?? 0)) : 0;
+  const even = pair && sameQty(filled[0] ?? 0, filled[1] ?? 0);
+  const gap = pair && !even ? Math.abs((filled[0] ?? 0) - (filled[1] ?? 0)) : 0;
+  const endTone = OUTCOME_TONE[outcomeOf(twapLegs(job))];
   const slice = twap?.slice ?? 0;
   const of = twap?.of ?? 0;
   const running = job.status === 'running';
@@ -225,7 +228,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
       const usd = usdOf(qty);
       return t(usd ? 'trade.twap.run.filledEachValue' : 'trade.twap.run.filledEachValueNoUsd', { done: qtyText(qty), total: qtyText(total), coin, usd });
     };
-    if (pair && filled[0] === filled[1]) return [{ label: t(close ? 'trade.twap.run.closedEach' : 'trade.twap.run.filledEach'), value: withUsd(makerFilled) }];
+    if (even) return [{ label: t(close ? 'trade.twap.run.closedEach' : 'trade.twap.run.filledEach'), value: withUsd(makerFilled) }];
     const venueKey = close ? 'trade.twap.run.closedVenue' : 'trade.twap.run.filledVenue';
     return legs.map((leg, i) => ({ label: t(venueKey, { venue: leg.name }), value: withUsd(filled[i] ?? 0) }));
   };
@@ -333,7 +336,11 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
 
   if (job.status === 'done') {
     const usd = usdOf(makerFilled);
-    const doneTitle = t(`trade.twap.run.${close ? 'doneClosed' : 'doneOpened'}${pair ? '' : 'One'}${usd ? '' : 'NoUsd'}`, { qty: qtyText(makerFilled), coin, usd });
+    const legFill = (leg: RunLegView) => {
+      const qty = Number(leg.filledQty);
+      return `${t(close ? 'trade.twap.run.closedVenue' : 'trade.twap.run.filledVenue', { venue: leg.name })} ${t(usdOf(qty) ? 'trade.twap.run.openedValue' : 'trade.twap.run.openedValueNoUsd', { qty: qtyText(qty), coin, usd: usdOf(qty) })}`;
+    };
+    const doneTitle = gap > 0 ? legs.map(legFill).join(' / ') : t(`trade.twap.run.${close ? 'doneClosed' : 'doneOpened'}${pair ? '' : 'One'}${usd ? '' : 'NoUsd'}`, { qty: qtyText(makerFilled), coin, usd });
     const doneRows: RunRow[] = [
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
@@ -345,7 +352,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     ];
     // What the run could not send: a rest under one lot of the market.
     const endNote = job.kind === 'twap' ? (job.endNote ?? null) : null;
-    const firstLine = <ResultBox tone="done" title={doneTitle} rows={toResultRows(doneRows)} lines={endNote ? [localizeServerText(endNote)] : undefined} />;
+    const firstLine = <ResultBox tone={job.kind === 'twap' ? endTone : 'done'} title={doneTitle} rows={toResultRows(doneRows)} lines={endNote ? [localizeServerText(endNote)] : undefined} />;
     return { ...base, firstLine, rows: [], acts: null };
   }
 
@@ -355,12 +362,20 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   }
 
   if (job.status === 'abandoned') {
-    const doneKey = close ? 'closedEach' : 'openedEach';
-    const leftKey = close ? 'notClosedEach' : 'notOpenedEach';
+    const doneOf = (qty: number, of: number) => t('trade.twap.run.qtyValue', { qty: `${qtyText(qty)} / ${qtyText(of)}`, coin });
+    const leftOf = (qty: number, of: number) => t('trade.twap.run.qtyValue', { qty: qtyText(Math.max(0, of - qty)), coin });
+    const sizeRows: RunRow[] = even
+      ? [
+          { label: t(close ? 'trade.twap.run.closedEach' : 'trade.twap.run.openedEach'), value: doneOf(makerFilled, total) },
+          { label: t(close ? 'trade.twap.run.notClosedEach' : 'trade.twap.run.notOpenedEach'), value: leftOf(makerFilled, total) },
+        ]
+      : legs.flatMap((leg, i) => [
+          { label: t(close ? 'trade.twap.run.closedVenue' : 'trade.twap.run.openedVenue', { venue: leg.name }), value: doneOf(filled[i] ?? 0, Number(leg.plannedQty)) },
+          { label: t(close ? 'trade.twap.run.notClosedVenue' : 'trade.twap.run.notOpenedVenue', { venue: leg.name }), value: leftOf(filled[i] ?? 0, Number(leg.plannedQty)) },
+        ]);
     const stopRows: RunRow[] = [
       { label: t('common.stopped'), value: fmtClock(job.updatedAt) },
-      { label: t(`trade.twap.run.${doneKey}`), value: t('trade.twap.run.qtyValue', { qty: `${qtyText(makerFilled)} / ${qtyText(total)}`, coin }) },
-      { label: t(`trade.twap.run.${leftKey}`), value: t('trade.twap.run.qtyValue', { qty: qtyText(Math.max(0, total - makerFilled)), coin }) },
+      ...sizeRows,
       ...avgRows(),
       ...slippageRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
@@ -368,7 +383,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
       ...costRows(true),
       ...(gap > 0 ? notHedgedRow() : []),
     ];
-    const result = <ResultBox tone="stop" title={t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
+    const result = <ResultBox tone={job.kind === 'twap' ? endTone : 'stop'} title={t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
     const borosGap = job.kind === 'delever' ? (job.borosGapYu ?? 0) : 0;
     if (borosGap <= 0) return { ...base, firstLine: result, rows: [], acts: null };
     const firstLine = (

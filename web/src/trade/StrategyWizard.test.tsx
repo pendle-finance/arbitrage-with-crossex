@@ -6,8 +6,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect, useRef } from 'react';
 import { describe, expect, it } from 'vitest';
-import type { ActionInput } from '../api/types';
-import { echoPreviewHandler, ETH_GATE, symbolHandlers } from '../test/fixtures';
+import type { ActionInput, DealRequest, PreviewResponse } from '../api/types';
+import { baseHandlers, echoPreviewHandler, ETH_GATE, makeDealView, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { StrategyWizard } from './StrategyWizard';
@@ -734,6 +734,182 @@ describe('StrategyWizard — leaving and closing are deliberate', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.getByText('Open this strategy')).toBeInTheDocument();
   }, 15_000);
+});
+
+describe('StrategyWizard: how the hedge ended', () => {
+  const HELD: StrategyWizardIntent = { ...INTENT, initialStep: 2, sizeBase: 100 };
+  const COIN_PX = 2_500;
+
+  const hedgeHandlers = (fills: Array<[long: number, short: number]>, deals: DealRequest[] = [], hang = false) => [
+    http.post('/api/preview', async ({ request }) => {
+      const { actions } = (await request.json()) as { actions: ActionInput[] };
+      const fees = { makerRate: 0.0002, takerRate: 0.0005, specialOverride: false, quote: 'USDT' };
+      return HttpResponse.json(
+        env<PreviewResponse>({
+          makerLeg: { auto: 'a', why: 'book' },
+          twapDefault: TWAP_OFF,
+          previews: actions.map((a, index) => {
+            const sized = a as { qty?: string; notional?: string };
+            const qty = String(sized.qty ?? Number(sized.notional) / COIN_PX);
+            return previewFor(a, {
+              index,
+              qty,
+              estNotional: 1_000,
+              leverage: { requested: 50, max: 50 },
+              ...(a.kind === 'open-limit'
+                ? { price: '2499', restEstimate: { bestBid: 2499, bestAsk: 2501, mid: 2500 }, fees: { ...fees, est: { maker: 0.2 } } }
+                : {
+                    fillEstimate: { qty, avgPrice: 2500.5, worstPrice: 2501, midPrice: 2500, slippagePct: 0.02, source: 'venue-orderbook', confidence: 'high', venue: 'GATE' },
+                    fees: { ...fees, est: { taker: 0.5 } },
+                  }),
+            });
+          }),
+        }),
+      );
+    }),
+    http.post('/api/deals', async ({ request }) => {
+      deals.push((await request.json()) as DealRequest);
+      if (hang) await new Promise(() => {});
+      return HttpResponse.json(env({ id: deals.at(-1)!.id }), { status: 202 });
+    }),
+    http.get('/api/books/:symbol', ({ params }) => HttpResponse.json(env({ symbol: String(params.symbol), bestBid: 2499, bestAsk: 2501, mid: 2500 }))),
+    http.get('/api/deals/:id', ({ params }) => {
+      const n = deals.findIndex((d) => d.id === params.id);
+      const [long, short] = fills[n]!;
+      const { a, b } = makeDealView().pair;
+      const legA = { ...a, side: deals[n]!.a.side };
+      const legB = { ...b!, side: legA.side === 'BUY' ? ('SELL' as const) : ('BUY' as const) };
+      const [aFilled, bFilled] = legA.side === 'BUY' ? [long, short] : [short, long];
+      return HttpResponse.json(
+        env(
+          makeDealView({
+            pair: { id: String(params.id), mode: 'DONE', targetQty: String(deals[n]!.qty), a: legA, b: legB },
+            projection: { aFilled: String(aFilled), bFilled: String(bFilled), unhedged: String(Math.max(0, aFilled - bFilled)) },
+          }),
+        ),
+      );
+    }),
+    ...agentHandlers(),
+    ...symbolHandlers([ETH_GATE, OKX_ETH]),
+    ...baseHandlers(),
+  ];
+
+  const hold = async () => {
+    const button = await screen.findByRole('button', { name: 'Execute pair' }, { timeout: 4000 });
+    await waitFor(() => expect(button).toBeEnabled(), { timeout: 4000 });
+    fireEvent.pointerDown(button);
+  };
+  const rest = (size: string) => screen.findByRole('button', { name: `Hedge the rest · ${size}` }, { timeout: 4000 });
+  const open = () => screen.queryByText('Finish this strategy') !== null;
+
+  it('3 of 10, then 4 of the 7 left, then 3 of 3: each try takes what is left, and only the last one ends it', async () => {
+    const deals: DealRequest[] = [];
+    server.use(...hedgeHandlers([[3, 3], [4, 4], [3, 3]], deals));
+    renderWizard({ ...HELD, sizeBase: 10 });
+    await hold();
+    const first = await rest('7 ETH');
+    expect(screen.getByText('Perps hedge 3 ETH of 10 ETH. The rest carries price risk until you hedge it.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+    fireEvent.click(first);
+    expect(await screen.findByText('3 ETH of 10 ETH is hedged. This order opens 7 ETH more on each leg.')).toBeInTheDocument();
+    await hold();
+    fireEvent.click(await rest('3 ETH'));
+    await hold();
+    expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(deals.map((d) => Number(d.qty))).toEqual([10, 7, 3]);
+    expect(new Set(deals.map((d) => d.id)).size).toBe(3);
+    expect(screen.queryByText(/price risk/)).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(open()).toBe(false));
+  }, 20_000);
+
+  it('a dollar size adds up the same way, though the fills are in coins', async () => {
+    const deals: DealRequest[] = [];
+    server.use(...hedgeHandlers([[1.2, 1.2], [1.6, 1.6]], deals));
+    renderWizard({ ...INTENT, initialStep: 2 });
+    await hold();
+    fireEvent.click(await rest('7,000 USDT'));
+    await hold();
+    expect(await rest('3,000 USDT')).toBeInTheDocument();
+    expect(deals.map((d) => Number(d.qty))).toEqual([4, 2.8]);
+  }, 20_000);
+
+  it('nothing filled: the same size can go again as a new order', async () => {
+    const deals: DealRequest[] = [];
+    server.use(...hedgeHandlers([[0, 0], [100, 100]], deals));
+    renderWizard(HELD);
+    await hold();
+    const again = await rest('100 ETH');
+    expect(screen.getByText(/perps not open: you carry price risk/)).toBeInTheDocument();
+    fireEvent.click(again);
+    await hold();
+    expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(deals.map((d) => Number(d.qty))).toEqual([100, 100]);
+    expect(deals[1]!.id).not.toBe(deals[0]!.id);
+  }, 20_000);
+
+  it('60 long and 40 short: the next order takes the 40 both legs still need', async () => {
+    server.use(...hedgeHandlers([[60, 40]]));
+    renderWizard(HELD);
+    await hold();
+    expect(await rest('40 ETH')).toBeInTheDocument();
+    expect(screen.getByText(/^Still to open: 40 ETH long, 60 ETH short\./)).toBeInTheDocument();
+  }, 15_000);
+
+  it('100 long and 40 short: names the missing leg by itself, offers no pair order, and neither Escape nor the X closes', async () => {
+    server.use(...hedgeHandlers([[100, 40]]));
+    renderWizard(HELD);
+    await hold();
+    expect(await screen.findByText('Still to open: 60 ETH short. This carries price risk until you hedge it.', undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Hedge the rest/ })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    expect(open()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    await waitFor(() => expect(open()).toBe(false));
+  }, 15_000);
+
+  it('the window is locked while the hedge is on its way to the server', async () => {
+    const deals: DealRequest[] = [];
+    server.use(...hedgeHandlers([], deals, true));
+    renderWizard(HELD);
+    await hold();
+    await waitFor(() => expect(deals).toHaveLength(1), { timeout: 4000 });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'close' })).toBeNull());
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(open()).toBe(true);
+    expect(screen.queryByText(/price risk/)).toBeNull();
+  }, 15_000);
+
+  it('a held position has no step 1 to change, so it does not say to go back', async () => {
+    server.use(...hedgeHandlers([]));
+    renderWizard(HELD);
+    await hedgeCard();
+    expect(screen.queryByText(/go back to step 1/)).toBeNull();
+  });
+
+  it('a clean step 1 cannot change, and Back goes away once the hedge is sent', async () => {
+    const deals: DealRequest[] = [];
+    server.use(...tradableHandlers(CLEAN_FILL), ...hedgeHandlers([], deals, true));
+    renderWizard(WIZ);
+    await confirmPair();
+    fireEvent.click(await screen.findByRole('button', { name: /Rate locked/ }, { timeout: 4000 }));
+    await hedgeCard();
+    expect(screen.queryByText(/go back to step 1/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Back to Boros/ })).toBeInTheDocument();
+    await hold();
+    await waitFor(() => expect(deals).toHaveLength(1), { timeout: 4000 });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Back to Boros/ })).toBeNull());
+  }, 20_000);
+
+  it('a step 1 with its legs apart can still change, so step 2 says to go back', async () => {
+    server.use(...tradableHandlers(PARTIAL_600), ...hedgeHandlers([]));
+    renderWizard(WIZ);
+    await confirmPair();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue anyway/ }, { timeout: 4000 }));
+    await hedgeCard();
+    expect(screen.getByText(/go back to step 1/)).toBeInTheDocument();
+  }, 20_000);
 });
 
 describe('StrategyWizard — token-collateral aggregate sizing', () => {

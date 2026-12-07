@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CrossexAccount, PositionsResponse } from '../api/types';
 import type { OpenPair } from './assets/pairs';
-import { closeTextOf, imPerCoinOf, imUsedAfter, leverageOf, sizeToTarget } from './leverageTarget';
+import { closeTextOf, DEBT_TARGET, imPerCoinOf, imUsedAfter, leverageOf, sizeToTarget } from './leverageTarget';
+import { IM_STOP } from './rebalanceImStop';
 
 const account = (marginBalance: number, initialMargin: number, availableMargin = marginBalance - initialMargin) =>
   ({ marginBalance: String(marginBalance), initialMargin: String(initialMargin), availableMargin: String(availableMargin) }) as CrossexAccount;
@@ -31,6 +32,17 @@ describe('leverage as CrossEx IM used, against a target', () => {
     } as unknown as PositionsResponse;
     // $16k at ETH's 25% and $16k at BTC's 10%.
     expect(leverageOf(account(40_000, 32_000), both)!.guideTarget).toBeCloseTo(32_000 / (16_000 * 1.25 + 16_000 * 1.1), 9);
+  });
+
+  it('with debt, a target over the Clear debt stop comes down to a whole percent a point under it', () => {
+    const btc = { positions: [position('GATE_FUTURE_BTC_USDT', 1, 16_000)], exposure: [{ base: 'BTC', legs: [{ symbol: 'GATE_FUTURE_BTC_USDT' }] }] } as unknown as PositionsResponse;
+    const owing = (liability: string) => ({ ...account(17_000, 16_000), assets: [{ coin: 'USDC', exchangeType: 'HYPERLIQUID', liability }] }) as CrossexAccount;
+    expect(DEBT_TARGET).toBe(0.88);
+    expect(DEBT_TARGET).toBeLessThanOrEqual(IM_STOP - 0.01);
+    expect(leverageOf(owing('15000'), btc)).toMatchObject({ guideTarget: DEBT_TARGET, forDebt: true });
+    expect(leverageOf(owing('5000'), btc)).toMatchObject({ guideTarget: 1 / 1.1, forDebt: false });
+    expect(leverageOf(owing('0'), btc)).toMatchObject({ guideTarget: 1 / 1.1, forDebt: false });
+    expect(leverageOf(owing('15000'), ETH)).toMatchObject({ guideTarget: 1 / 1.25, forDebt: false });
   });
 
   it('sizes a delever to land on target, and none at or under it', () => {

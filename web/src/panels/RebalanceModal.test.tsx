@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAccount, usePositions, useRebalance, useTransfer } from '../api/queries';
 import type { CrossexAccount, PositionsResponse, RebalanceStep, RebalanceView, TransferView } from '../api/types';
 import type { Pool, RebalanceBucket, RebalanceJob, RouteName, SliceOption } from '../api/types';
-import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, whaleRebalanceViews } from '../test/fixtures';
+import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, transferOf, whaleRebalanceViews } from '../test/fixtures';
 import { extraRebalanceViews, transferHandler, transferViews, twapFixtures, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
@@ -1578,6 +1578,20 @@ function showOn(view: RebalanceView, tab?: RebalanceTab) {
 
 /** A clearing method in the form's Method list, by the start of its name. */
 const methodRadio = (name: string) => within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { name: new RegExp(`^${name}`) });
+const showAllMethods = () => fireEvent.click(screen.getByRole('button', { name: 'Show all options' }));
+const methodNames = () =>
+  within(screen.getByRole('radiogroup', { name: 'Method' }))
+    .getAllByRole('radio')
+    .map((radio) => radio.textContent!.match(/^(Realize uPnL, then )?(Spot loop \+ Convert|Spot loop|Convert)/)![0]);
+/** Six ways to clear it: Spot loop blocked on the cash alone, Realize then Spot loop recommended. */
+const manyWays = (best: RouteName = 'loop'): RebalanceView => {
+  const base = rebalanceViews.recommendedRealize;
+  const { convert } = base.plans.repay.routes;
+  const loop = { ...convert, available: false, reason: 'Gate paused USDC transfers.' };
+  const repay = { ...base.plans.repay, routes: { loop, mix: convert, convert } };
+  const each = (costUsd: number) => ({ costUsd, debtLeftUsd: 0 });
+  return { ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, route: best, routes: { loop: each(21), mix: each(23), convert: each(24) } } };
+};
 const heading = () => within(dialog()).getByRole('heading');
 const boxOf = (label: string) => screen.getByText(label, { selector: 'span' }).closest('.card') as HTMLElement;
 const owner = rebalanceViews.ownerAccount;
@@ -1593,8 +1607,9 @@ describe('RebalanceModal flow', () => {
   it('no tabs: the goal, then every way to clear the debt, titled by the goal; no Delever among them', () => {
     showOn(owner);
     expect(heading()).toHaveTextContent('Clear debt');
+    showAllMethods();
     const methods = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
-    expect(methods.map((m) => m.textContent?.match(/^(Convert|Realize uPnL, then Convert)/)?.[0])).toEqual(['Convert', 'Realize uPnL, then Convert']);
+    expect(methods.map((m) => m.textContent?.match(/^(Convert|Realize uPnL, then Convert)/)?.[0])).toEqual(['Realize uPnL, then Convert', 'Convert']);
     expect(within(dialog()).queryByRole('radio', { name: /^Delever/ })).toBeNull();
     // The route is picked here: no second Route list.
     expect(screen.queryByRole('radiogroup', { name: 'Route' })).toBeNull();
@@ -1602,6 +1617,7 @@ describe('RebalanceModal flow', () => {
 
   it('each way says whether it clears the debt and what it costs', () => {
     showOn(owner);
+    showAllMethods();
     const realize = methodRadio('Realize uPnL, then Convert');
     expect(realize).toHaveTextContent(owner.fullPlan!.clearsBorrow ? 'Clears debt' : /Clears part|Blocked/);
     // The cost, then the same cost read as days of the debt's interest.
@@ -1626,6 +1642,7 @@ describe('RebalanceModal flow', () => {
   it('arrow keys move the pick between the ways that can run, with one tab stop', async () => {
     const user = userEvent.setup();
     showOn(owner);
+    showAllMethods();
     const radios = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
     const live = radios.filter((r) => !(r as HTMLButtonElement).disabled);
     expect(live.length).toBeGreaterThan(1);
@@ -1644,12 +1661,85 @@ describe('RebalanceModal flow', () => {
 
   it('realizing first, when the cash alone clears it, shows greyed out as unnecessary', () => {
     showOn(rebalanceViews.recommendedCashOnly);
+    showAllMethods();
     const realize = methodRadio('Realize uPnL, then Convert');
     expect(realize).toBeDisabled();
     // Why it is off is said in the row, not in a hover.
     expect(realize).toHaveTextContent('Not needed: cash clears it');
     expect(realize).not.toHaveAttribute('title');
     expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('the method list opens on the recommended way alone', () => {
+    showOn(manyWays());
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop']);
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveTextContent('Recommended');
+    expect(screen.getByRole('button', { name: 'Show all options' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('all options: the recommended way, then the ways that can run, then the greyed ones; a poll moves no row', async () => {
+    const { next } = showPolled([manyWays(), manyWays('mix')]);
+    showAllMethods();
+    const order = ['Realize uPnL, then Spot loop', 'Spot loop + Convert', 'Convert', 'Realize uPnL, then Spot loop + Convert', 'Realize uPnL, then Convert', 'Spot loop'];
+    expect(methodNames()).toEqual(order);
+    expect(methodRadio('Spot loop(?! \\+)')).toBeDisabled();
+    await next();
+    await waitFor(() => expect(methodRadio('Realize uPnL, then Spot loop \\+ Convert')).toHaveTextContent('Recommended'));
+    expect(methodNames()).toEqual(order);
+    expect(screen.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('a picked way stays in the closed list, and the arrow keys walk only the rows shown', async () => {
+    const user = userEvent.setup();
+    showOn(manyWays());
+    methodRadio('Realize uPnL, then Spot loop').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveAttribute('aria-checked', 'true');
+    showAllMethods();
+    await user.click(methodRadio('Convert'));
+    await user.click(screen.getByRole('button', { name: 'Show fewer' }));
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop', 'Convert']);
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+    methodRadio('Convert').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop']);
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveFocus();
+  });
+
+  it('with no way to recommend, every row shows with its reason and no button', () => {
+    const base = manyWays();
+    const off = { ...base.plans.repay.routes.convert, available: false, reason: 'Gate paused USDC transfers.' };
+    const repay = { ...base.plans.repay, routes: { loop: off, mix: null, convert: off }, recommended: null };
+    showOn({ ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, refused: { reason: 'no-margin', bp: null } } });
+    expect(methodNames()).toEqual(['Spot loop', 'Convert', 'Realize uPnL, then Spot loop', 'Realize uPnL, then Spot loop + Convert', 'Realize uPnL, then Convert']);
+    expect(methodRadio('Convert')).toHaveTextContent('Gate paused USDC transfers.');
+    expect(screen.queryByRole('button', { name: /Show all options|Show fewer/ })).toBeNull();
+  });
+
+  it('cash short and no profit: the Realize row says there is no profit, not that the cash clears it', () => {
+    for (const realize of [rebalanceViews.cashShort.realize, null]) {
+      showOn({ ...rebalanceViews.cashShort, realize });
+      showAllMethods();
+      const row = methodRadio('Realize uPnL, then Convert');
+      expect(row).toBeDisabled();
+      expect(row).toHaveTextContent('No profit to realize');
+      expect(row).not.toHaveTextContent('Not needed');
+      expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+      cleanup();
+    }
+  });
+
+  it('cash short with profit the plan does not realize: the Realize row claims neither', () => {
+    const realize = rebalanceViews.recommendedRealize.realize;
+    for (const fullPlan of [rebalanceViews.cashShort.fullPlan, null]) {
+      showOn({ ...rebalanceViews.cashShort, realize, fullPlan });
+      showAllMethods();
+      const row = methodRadio('Realize uPnL, then Convert');
+      expect(row).toBeDisabled();
+      expect(row).toHaveTextContent('Not in this plan');
+      expect(row).not.toHaveTextContent(/No profit|Not needed/);
+      cleanup();
+    }
   });
 
   it('an abandoned delever with a boros gap opens on its run, as the Delever dialog, with the close hold', async () => {
@@ -1679,7 +1769,7 @@ describe('RebalanceModal flow', () => {
     expect(heading()).toHaveTextContent('Clear debt');
   });
 
-  it('a Realize done in full is headed Done; one a profit stop or a refused transfer cut short, Partly filled', async () => {
+  it('a Realize done in full is headed Done; one a profit stop cut short, Partly filled', async () => {
     const running = rebalanceViews.ownerRealizeRunning;
     const done = rebalanceViews.ownerRealizeDone;
     const headOf = async (job: RebalanceJob) => {
@@ -1694,7 +1784,6 @@ describe('RebalanceModal flow', () => {
     const lead = done.job!.realize!.legs[0]!;
     const stop = { symbol: lead.symbol, exchange: lead.exchange, base: lead.base, side: lead.side, entry: 1, mark: 1, closedQty: 0.1, plannedQty: 0.2, at: 1 };
     expect(await headOf({ ...done.job!, profitStops: [stop] })).toBe('Partly filled');
-    expect(await headOf({ ...done.job!, then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The route changed.' } })).toBe('Partly filled');
   });
 
   it('Next after a Realize with no transfer of its own opens Move cash on the recommended route, not the Realize job\'s', async () => {
@@ -1715,15 +1804,91 @@ describe('RebalanceModal flow', () => {
       return text;
     };
     expect(await next({ ...done.job!, route: other, then: null })).toMatch(new RegExp(`^${label[repay.recommended as RouteName]}`));
-    expect(await next({ ...done.job!, route: repay.recommended as RouteName, then: { goal: 'repay', route: other, shownCostUsd: 1, state: 'refused', reason: 'The route changed.' } })).toMatch(
+    expect(await next({ ...done.job!, route: repay.recommended as RouteName, then: { goal: 'repay', route: other, shownCostUsd: 1, state: 'pending' } })).toMatch(
       new RegExp(`^${label[other]}`),
     );
+  });
+
+  it('View position is grey only while Next: Move cash is on screen', async () => {
+    const done = rebalanceViews.ownerRealizeDone;
+    const primary = async (view: RebalanceView) => {
+      const { next } = showPolled([rebalanceViews.ownerRealizeRunning, view]);
+      await next();
+      const position = await within(dialog()).findByRole('button', { name: 'View position' });
+      const shown = { next: within(dialog()).queryByRole('button', { name: 'Next: Move cash' }) !== null, blue: position.className.includes('btn-primary') };
+      cleanup();
+      return shown;
+    };
+    expect(await primary(done)).toEqual({ next: true, blue: false });
+    expect(await primary({ ...done, buckets: done.buckets.map((bucket) => ({ ...bucket, borrow: 0 })) })).toEqual({ next: false, blue: true });
   });
 
   it('a TWAP delever run shows its chip on the title line', () => {
     showOn(twapFixtures.normal.deleverRunning.rebalance);
     expect(heading()).toHaveTextContent('Delever');
     expect(within(dialog()).getAllByText('Running').length).toBeGreaterThan(0);
+  });
+
+  const REASON = 'Clear debt cannot move cash now. The debt is still open.';
+  const noCash = (over: Partial<RebalanceView> = {}): RebalanceView => {
+    const { repay } = owner.plans;
+    const idle = { ...repay.routes.convert, available: false, reason: REASON, costUsd: 0, steps: [] };
+    return { ...owner, plans: { ...owner.plans, repay: { ...repay, balanced: true, moves: 0, recommended: null, routes: { mix: null, loop: idle, convert: idle } } }, ...over };
+  };
+  const presetOf = (name: RegExp) => within(screen.getByRole('radiogroup', { name: 'Preset' })).getByRole('radio', { name });
+
+  it('with no cash and uPnL that pays, Clear debt opens on the Realize form, and again after a visit to Custom', () => {
+    showOn(noCash());
+    expect(presetOf(/Clear debt/)).toBeEnabled();
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('textbox', { name: 'Amount to realize' })).toBeInTheDocument();
+    fireEvent.click(presetOf(/Custom/));
+    expect(screen.queryByRole('textbox', { name: 'Amount to realize' })).toBeNull();
+    fireEvent.click(presetOf(/Clear debt/));
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('textbox', { name: 'Amount to realize' })).toBeInTheDocument();
+  });
+
+  it('with no cash and a refused Realize, the Realize rows show and say why', () => {
+    showOn(noCash({ fullPlan: { ...owner.fullPlan!, routes: {}, clearsBorrow: false, refused: { reason: 'no-margin', bp: null } } }));
+    expect(presetOf(/Clear debt/)).toBeEnabled();
+    expect(methodNames()).toEqual(['Spot loop', 'Convert', 'Realize uPnL, then Spot loop', 'Realize uPnL, then Convert']);
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent('no margin to reopen');
+    expect(methodRadio('Convert')).toHaveTextContent(REASON);
+  });
+
+  it('a row reads the share its route clears, and never 100% with debt left', () => {
+    const withLeft = (borrow: number, left: number): RebalanceView => {
+      const { convert } = owner.plans.repay.routes;
+      const usdt = (usd: number) => ({ cash: -usd, equity: -usd });
+      const after = convert.after.map((w) => (w.coin === 'USDT' ? { ...w, ...usdt(left) } : w));
+      const repay = { ...owner.plans.repay, routes: { mix: null, loop: null, convert: { ...convert, after } } };
+      return { ...owner, plans: { ...owner.plans, repay }, buckets: owner.buckets.map((b) => (b.coin === 'USDT' ? { ...b, ...usdt(borrow), borrow } : b)) };
+    };
+    for (const [left, text] of [[60_000, 'Clears 40%'], [200, 'Clears 99%']] as const) {
+      showOn(withLeft(100_000, left));
+      showAllMethods();
+      expect(methodRadio('Convert')).toHaveTextContent(text);
+      cleanup();
+    }
+  });
+
+  it('a Realize row that leaves debt open reads Clears part, also when that debt pays no interest', () => {
+    const full = owner.fullPlan!;
+    const rowAt = (debtLeftUsd: number) => {
+      showOn({ ...owner, fullPlan: { ...full, clearsBorrow: true, routes: { convert: { ...full.routes!.convert!, debtLeftUsd } } } });
+      const text = methodRadio('Realize uPnL, then Convert').textContent;
+      cleanup();
+      return text;
+    };
+    expect(rowAt(5_000)).toContain('Clears part');
+    expect(rowAt(0)).toContain('Clears debt');
+  });
+
+  it('with no cash and no Realize, Clear debt is off and its hover says the debt is open', () => {
+    showOn(noCash({ fullPlan: null }));
+    expect(presetOf(/Clear debt/)).toBeDisabled();
+    expect(presetOf(/Clear debt/)).toHaveAttribute('title', REASON);
   });
 
   it('a poll that finds no Realize needed falls back to the transfer, and no off row reads checked', async () => {
@@ -1823,7 +1988,7 @@ describe('RebalanceModal Move cash tab', () => {
   it('interest a month in move cash', () => {
     showOn(rebalanceViews.recommendedCashOnly, 'move');
     const row = screen.getByText('Interest a month').parentElement!.parentElement as HTMLElement;
-    expect(row.textContent).toMatch(/\$[\d,.]+.*\$0\.06/);
+    expect(row.textContent).toMatch(/\$28\.80.*\$0\.00/);
   });
 
   it('cash short line', async () => {
@@ -1837,6 +2002,7 @@ describe('RebalanceModal Move cash tab', () => {
     await userEvent.click(methodRadio('Realize uPnL, then Convert'));
     expect(methodRadio('Realize uPnL, then Convert')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('radiogroup', { name: 'Amount presets' })).toBeInTheDocument();
+    showAllMethods();
     await userEvent.click(methodRadio('Convert'));
     expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('radiogroup', { name: 'Amount presets' })).toBeNull();
@@ -2069,7 +2235,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
 
   it('a small Custom amount behind a preset past the book can start', async () => {
     const refused = rebalanceViews.realizeRefused;
-    const priced = { ...refused, realize: { ...refused.realize!, custom: owner.realize!.clearDebt } };
+    const priced = { ...refused, realize: { ...refused.realize!, custom: owner.realize!.clearDebt, transfers: { ...refused.realize!.transfers, custom: transferOf({ borrow: 7169.33, cash: 55.98 }, 500) } } };
     serve({});
     server.use(http.get('/api/rebalance', () => HttpResponse.json(env(priced))));
     renderWithClient(<RebalanceModal view={refused} onClose={vi.fn()} />);

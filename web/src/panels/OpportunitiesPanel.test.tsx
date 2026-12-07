@@ -460,7 +460,7 @@ describe('OpportunitiesPanel — collapse', () => {
     expect(
       netEffect.compareDocumentPosition(screen.getAllByText('Short ETH')[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(netEffect.textContent).toMatch(/Locks a 4\.4% funding spread/);
+    expect(netEffect.textContent).toMatch(/Locks a 4\.40% funding spread/);
     expect(netEffect.textContent).toMatch(/7\.0% APR on \$1\.5k capital/);
 
     // The waterfalls ARE the breakdown; the cost names live on their axes.

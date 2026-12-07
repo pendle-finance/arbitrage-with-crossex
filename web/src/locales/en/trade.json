@@ -76,7 +76,8 @@
     "coinsFailed": "Could not load the CrossEx coin list. Close and try again.",
     "noCoins": "No CrossEx perps listed.",
     "noMatch": "No CrossEx perps for “{{q}}”",
-    "tooFewVenues": "Only on {{venues}} · a pair needs two venues"
+    "tooFewVenues": "Only on {{venues}} · a pair needs two venues",
+    "noAlerts": "No Telegram alerts for {{coin}}."
   },
   "impact": {
     "bps": "{{value}} bps",
@@ -164,6 +165,11 @@
     "finishTitle": "Finish this strategy",
     "openTitle": "Open this strategy",
     "leaveWarning": "Rate locked, perps not open: you carry price risk. The Positions tab will offer to finish the hedge.",
+    "leaveShort": "Perps hedge {{done}} of {{size}}. The rest carries price risk until you hedge it.",
+    "leaveShortLegs": "Still to open: {{long}} long, {{short}} short. This carries price risk until you hedge it.",
+    "leaveShortOne": "Still to open: {{size}} {{side}}. This carries price risk until you hedge it.",
+    "hedgeRest": "Hedge the rest · {{size}}",
+    "hedgeRestNote": "{{done}} of {{size}} is hedged. This order opens {{rest}} more on each leg.",
     "leave": "Leave",
     "stay": "Stay",
     "rateLocked": "Rate locked",
@@ -382,6 +388,9 @@
       "closedEach": "Closed · each leg",
       "notOpenedEach": "Not opened · each leg",
       "notClosedEach": "Not closed · each leg",
+      "openedVenue": "Opened · {{venue}}",
+      "notOpenedVenue": "Not opened · {{venue}}",
+      "notClosedVenue": "Not closed · {{venue}}",
       "qtyValue": "{{qty}} {{coin}}",
       "fees": "Fees",
       "borosFees": "Boros fee and gas",

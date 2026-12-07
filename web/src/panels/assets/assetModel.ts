@@ -994,6 +994,7 @@ export function deriveAsset(
       // Direction of what to add: the Boros side follows the perp's sign
       // (a long perp is hedged by a long YU); the perp follows the YU's.
       const dir = leg === 'boros' ? v.perpSigned > 0 : v.borosSigned > 0;
+      if (leg === 'boros' && !group.supported) continue;
       gaps.push({
         venue: v.venue,
         action: leg === 'boros' ? (dir ? 'long-boros' : 'short-boros') : dir ? 'long-perp' : 'short-perp',
@@ -1515,8 +1516,8 @@ export function deriveAsset(
         imUsd: long.imUsd + short.imUsd + (y?.imUsd ?? 0),
         longYu: y?.side === 'LONG' ? y : null,
         shortYu: y?.side === 'SHORT' ? y : null,
-        missingLong: card.offer.long * f,
-        missingShort: card.offer.short * f,
+        missingLong: group.supported ? card.offer.long * f : 0,
+        missingShort: group.supported ? card.offer.short * f : 0,
         blockedLong: card.blocked.long,
         blockedShort: card.blocked.short,
         excludedNetsLong: card.offer.long > 0 ? excludedNetsOf(group.borosOpen, exclusions, card.longVenue, 'LONG') : [],

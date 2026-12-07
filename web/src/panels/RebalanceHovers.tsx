@@ -251,6 +251,16 @@ export interface Repay {
 export const borrowLeftOf = (bucket: RebalanceBucket, wallet: WalletAfter): number =>
   Math.max(0, bucket.borrow - Math.max(0, wallet.equity - bucket.equity));
 
+const leftAfter = (bucket: RebalanceBucket, route: RoutePlan): number => {
+  const after = route.after.find((w) => keyOf(w) === keyOf(bucket));
+  return after ? borrowLeftOf(bucket, after) : bucket.borrow;
+};
+
+export function clearedShareOf(buckets: RebalanceBucket[], route: RoutePlan): number {
+  const left = borrowingBuckets(buckets).reduce((sum, bucket) => sum + leftAfter(bucket, route), 0);
+  return left < DUST ? 1 : 1 - left / borrowTotalUsd(buckets);
+}
+
 export function interestAfterOf(bucket: RebalanceBucket, left: number): number {
   const chargedBefore = chargedBorrow(bucket, bucket.borrow);
   return chargedBefore > 0 ? (bucket.interestPerDayUsd * chargedBorrow(bucket, left)) / chargedBefore : 0;
@@ -258,11 +268,10 @@ export function interestAfterOf(bucket: RebalanceBucket, left: number): number {
 
 export function repayOf(buckets: RebalanceBucket[], route: RoutePlan): Repay {
   const parts = borrowingBuckets(buckets).flatMap((bucket) => {
-    const after = route.after.find((w) => keyOf(w) === keyOf(bucket));
     // Gate's borrow follows cash, not equity: a wallet in profit can owe more
     // than minus its equity. So, like the server, count what the move sends in
     // against the borrow, not the equity after it.
-    const left = after ? borrowLeftOf(bucket, after) : bucket.borrow;
+    const left = leftAfter(bucket, route);
     const amount = Math.max(0, bucket.borrow - left);
     return floorCents(amount) > 0 ? [{ bucket, amount, left }] : [];
   });

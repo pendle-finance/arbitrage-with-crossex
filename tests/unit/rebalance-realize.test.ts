@@ -409,7 +409,8 @@ describe('planRealize leg order', () => {
     const full = fullOf(twoLegs())!;
     expect(full.routes.convert).toBeDefined();
     for (const each of Object.values(full.routes)) expect(each!.costUsd).toBeGreaterThanOrEqual(full.realizeCostUsd);
-    expect(Object.values(full.routes).some((each) => each!.costUsd === full.costUsd && each!.clearsBorrow === full.clearsBorrow)).toBe(true);
+    expect(full.routes[full.route]!.costUsd).toBe(full.costUsd);
+    expect(full.routes[full.route]!.debtLeftUsd < 1).toBe(full.clearsBorrow);
   });
 
   it('switches leg when the first cannot fund its convert', () => {
@@ -863,7 +864,8 @@ describe('Realize TWAP default: the cheapest plan with time priced in', () => {
     const full = fullPlanOf(book.buckets, book.account, book.inputs, undefined, tab.clearDebtSlices)!;
     if (slices === null) expect(full.realizeCostUsd).toBeCloseTo(realizeTabEstimateOf(tab, 'clearDebt', tab.clearDebt, 'maker').totalUsd, 2);
     expect(full.clearsBorrow).toBe(true);
-    expect(full.routes[full.route]).toEqual({ costUsd: full.costUsd, clearsBorrow: full.clearsBorrow });
+    expect(full.routes[full.route]!.costUsd).toBe(full.costUsd);
+    expect(full.routes[full.route]!.debtLeftUsd).toBeLessThan(1);
   });
 
   it('a shorter slice interval costs less time, so Market slices at least as finely as Limit', () => {

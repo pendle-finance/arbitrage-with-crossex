@@ -13,6 +13,7 @@ import { localizeServerText } from '../i18n/serverMessages';
 import { dealSlippage } from './dealSlippage';
 import { LimitPriceBox } from './LimitPriceBox';
 import { DealBookImpact } from './PriceImpactGraph';
+import { dealLegs, OUTCOME_TONE, outcomeOf, positionSide } from './runOutcome';
 import { toResultRows, type RunRow, type RunViewProps } from './RunView';
 import { clockSpan, feeText, padTwo, qtyText, sideWord, SideText, SlipLabel, usdText } from './RunViewBits';
 
@@ -128,9 +129,6 @@ function DealActs({ dealId, mode, nothingRests }: { dealId: string; mode: DealPa
     </div>
   );
 }
-
-const positionSide = (leg: { side: 'BUY' | 'SELL'; reduceOnly?: boolean }): 'LONG' | 'SHORT' =>
-  (leg.side === 'BUY') !== (leg.reduceOnly === true) ? 'LONG' : 'SHORT';
 
 export function dealTitle(pair: DealPair): string {
   const coin = parseSymbol(pair.a.contract).base;
@@ -272,8 +270,7 @@ export function dealRunProps(
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
       { label: t('trade.twap.run.took'), value: clockSpan(Math.max(0, (view.endedAt ?? pair.createdAt) - pair.createdAt) / 1000) },
     ];
-    const doneTone = aFilled <= 0 ? 'stop' : unhedged > 0 || aFilled < total ? 'part' : 'done';
-    const firstLine = <ResultBox tone={doneTone} title={doneTitle} rows={toResultRows(rows)} />;
+    const firstLine = <ResultBox tone={OUTCOME_TONE[outcomeOf(dealLegs(view))]} title={doneTitle} rows={toResultRows(rows)} />;
     return { ...base, chip: null, progress: null, firstLine, rows: [], graph: null, priceBox: null, acts: null, footer: false };
   }
 

@@ -129,6 +129,7 @@ export function CoinCombobox({ value, coins: offered = QUICK_PICK_COINS, onSelec
         </div>
         {aside && <span className="ml-1.5">{aside}</span>}
       </div>
+      {search && otherPicked && <span className="text-[11px] text-ink-400">{t('trade.symbol.noAlerts', { coin: value })}</span>}
     </div>
   );
 }
@@ -301,7 +302,7 @@ function OtherCoin({ picked, minVenues, onSelect }: { picked: string | null; min
                         <TokenIcon symbol={o.base} size={16} />
                         <span className="truncate font-medium text-ink-50">{o.base}</span>
                       </span>
-                      <span className="min-w-0 truncate text-right text-[11px] text-ink-400" title={o.venues.map(prettyVenue).join(' · ')}>
+                      <span className={`min-w-0 text-right text-[11px] text-ink-400 ${ok ? 'truncate' : ''}`} title={o.venues.map(prettyVenue).join(' · ')}>
                         {ok
                           ? o.venues.map(prettyVenue).join(' · ')
                           : t('trade.symbol.tooFewVenues', { count: minVenues, venues: o.venues.map(prettyVenue).join(' · ') })}

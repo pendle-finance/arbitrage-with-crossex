@@ -2,12 +2,13 @@ import type { FastifyPluginCallback } from 'fastify';
 import type { ActionInput } from '../../core/actions';
 import { CoreError } from '../../core/errors';
 const MAX_ACTIONS = 20;
+import { isOneWayMode } from '../../core/preflight';
 import { previewActions, previewTwap, TWAP_DEFAULT_INPUT } from '../../core/preview';
 import type { VenueFeeRow } from '../../core/estimate/fees';
 import type { TwapInput } from '../../core/twap';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
-import { deepBookOf } from '../deepBook';
+import { checkBookOf, deepBookOf } from '../deepBook';
 
 const TWAP_NUMBER_KEYS = ['durationSec', 'intervalSec', 'slices'] as const;
 
@@ -48,8 +49,14 @@ export function previewRoutes(deps: AppDeps): FastifyPluginCallback {
         return rows ?? [];
       });
       const sliced = body?.twap !== undefined && body.twap !== null;
-      const previews = await previewActions({ clients, feeRows: feeRows.value }, actions, sliced);
-      const extras = await previewTwap({ feeRows: feeRows.value, book: (symbol) => deepBookOf(deps, symbol) }, previews, twapInput).catch(
+      const book = (symbol: string) => deepBookOf(deps, symbol);
+      const oneWay = () =>
+        deps.cache.get('account', TTL.live, async () => (await clients.crossEx.getCrossexAccount()).body).then(
+          ({ value }) => isOneWayMode(value.positionMode),
+          () => false,
+        );
+      const previews = await previewActions({ clients, feeRows: feeRows.value, book, checkBook: (symbol) => checkBookOf(deps, symbol), oneWay }, actions, sliced);
+      const extras = await previewTwap({ feeRows: feeRows.value, book }, previews, twapInput).catch(
         (err: unknown) => {
           if (err instanceof Error && err.message.startsWith('twap:')) throw new CoreError(err.message);
           throw err;

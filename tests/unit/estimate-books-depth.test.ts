@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { deepenBook, fetchDeepBook, type NormalizedBook, sigFigsWidth } from '../../src/core/estimate/books';
+import { deepenBook, estimatedNearMid, fetchDeepBook, type NormalizedBook, sigFigsWidth, visibleNearMid } from '../../src/core/estimate/books';
+import { bookMaxOf } from '../../src/core/preview';
+import { TtlCache } from '../../src/server/cache';
+import { checkBookOf, deepBookOf } from '../../src/server/deepBook';
 import { planRealize, type RealizeInput } from '../../src/core/rebalance/realize';
 import { FEE_ROWS } from './fixtures/realize-books';
 
@@ -137,5 +140,88 @@ describe('deep book reads', () => {
     });
     const deep = await fetchDeepBook('HYPERLIQUID', 'ETH', 'USDC');
     expect(deep?.asks).toHaveLength(20);
+  });
+});
+
+describe('the depth within 2% of mid', () => {
+  const ladder = (count: number, step: number, size: number) => ({
+    bids: range(count, (i): [string, string] => [String(100 - (i + 0.5) * step), String(size)]),
+    asks: range(count, (i): [string, string] => [String(100 + (i + 0.5) * step), String(size)]),
+  });
+  const limitOf = (url: string): number => Number(/limit=(\d+)/.exec(url)?.[1]);
+  const venueWith = (full: ReturnType<typeof ladder>, refuseDeep = false) => {
+    const asked: number[] = [];
+    vi.mocked(axios.get).mockReset();
+    vi.mocked(axios.get).mockImplementation(async (url: string) => {
+      const limit = limitOf(url);
+      asked.push(limit);
+      if (refuseDeep && limit > 100) throw new Error('Request failed with status code 429');
+      return { data: { bids: full.bids.slice(0, limit), asks: full.asks.slice(0, limit) } };
+    });
+    return asked;
+  };
+  const near = (book: NormalizedBook | null) => estimatedNearMid({ book, side: 'BUY' });
+
+  const checkBook = (symbol: string) => checkBookOf({ cache: new TtlCache() }, symbol);
+
+  it('the check reads 1000 levels and counts those within 2%', async () => {
+    const asked = venueWith(ladder(1000, 0.01, 5));
+    expect(near(await checkBook('BINANCE_FUTURE_ETH_USDT'))).toBe(200 * 5);
+    expect(asked).toEqual([1000]);
+  });
+
+  it('a refused 1000-level read falls back to the planner book, scaled to 2% at the density it shows', async () => {
+    const asked = venueWith(ladder(1000, 0.01, 5), true);
+    const book = await checkBook('BINANCE_FUTURE_ETH_USDT');
+    expect(asked).toEqual([1000, 100]);
+    expect(near(book)).toBeCloseTo((500 * 2) / 0.995, 6);
+    expect(visibleNearMid({ book, side: 'BUY' })).toBe(500);
+  });
+
+  it('a thin book of over 100 levels that ends before 2% is not scaled up', async () => {
+    venueWith(ladder(150, 0.005, 0.13));
+    const book = await checkBook('BINANCE_FUTURE_THIN_USDT');
+    expect(book?.cut).toBeUndefined();
+    expect(near(book)).toBeCloseTo(150 * 0.13, 6);
+  });
+
+  it('a book with fewer levels than asked is whole, so it is not scaled up', async () => {
+    venueWith(ladder(40, 0.001, 0.5), true);
+    expect(near(await checkBook('BINANCE_FUTURE_THIN_USDT'))).toBeCloseTo(20, 6);
+  });
+
+  it('the planner reads 100 levels, before and after the check has read 1000 in the same cache', async () => {
+    const full = ladder(1000, 0.01, 5);
+    const cache = new TtlCache();
+    for (const venue of ['BINANCE', 'ASTER', 'BYBIT', 'OKX']) {
+      vi.mocked(axios.get).mockReset();
+      vi.mocked(axios.get).mockImplementation(async (url: string) => {
+        if (url.includes('/instruments')) return { data: { data: [{ ctVal: '1' }] } };
+        const limit = Number(/(?:limit|sz)=(\d+)/.exec(url)?.[1]);
+        const [bids, asks] = [full.bids.slice(0, limit), full.asks.slice(0, limit)];
+        return { data: { bids, asks, result: { b: bids, a: asks }, data: [{ bids, asks }] } };
+      });
+      const symbol = `${venue}_FUTURE_ETH_USDT`;
+      expect((await checkBookOf({ cache }, symbol))?.asks, venue).toHaveLength(1000);
+      expect((await deepBookOf({ cache }, symbol))?.asks, venue).toHaveLength(100);
+      expect((await fetchDeepBook(venue, 'ETH', 'USDT'))?.asks, venue).toHaveLength(100);
+    }
+  });
+
+  it('an opening slice is capped at what the planner book shows within 2%, never scaled past it', () => {
+    const legOf = (asks: NormalizedBook['asks'], opens: boolean) => {
+      const book: NormalizedBook = { bids: [[99.9, 1]], asks, ts: 0, cut: { bids: true, asks: true } };
+      return { symbol: 'BINANCE_FUTURE_ETH_USDT', side: 'BUY' as const, book, mid: 100, opens };
+    };
+    expect(bookMaxOf([legOf([[100.1, 1], [100.5, 2]], true)])).toBe(3);
+    expect(bookMaxOf([legOf([[100.1, 1], [103, 2]], true)])).toBe(1);
+    expect(bookMaxOf([legOf([[100.1, 1], [103, 2]], false)])).toBe(3);
+    expect(bookMaxOf([{ ...legOf([[100.1, 1], [103, 2]], true), book: { bids: [], asks: [[100.1, 1], [103, 2]], ts: 0 } }])).toBe(3);
+  });
+
+  it('a level past 2% does not count', () => {
+    const book: NormalizedBook = { bids: [[99.9, 1]], asks: [[100.1, 1], [101.9, 2], [102.1, 1_000]], ts: 0 };
+    expect(near(book)).toBe(3);
+    expect(estimatedNearMid({ book: null, side: 'BUY' })).toBeNull();
   });
 });

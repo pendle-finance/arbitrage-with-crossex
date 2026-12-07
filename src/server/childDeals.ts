@@ -1,7 +1,7 @@
 import type { CrossexTrade } from 'gate-api';
 import { CoreError } from '../core/errors';
-import { depthOf, type NormalizedBook, touchOf } from '../core/estimate/books';
-import { legsTwapDefaultOf, makerLegOf, priceImpactOf, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../core/preview';
+import { type NormalizedBook, touchOf } from '../core/estimate/books';
+import { bookMaxOf, legsTwapDefaultOf, makerLegOf, priceImpactOf, qtyText, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../core/preview';
 import { planSlices, takerAfterCapSec, type TwapInput, type TwapLegRule, type TwapPlan, type TwapPlanResult } from '../core/twap';
 import { type DealRequest, REPEG_CHOICES_BP, REPEG_DEFAULT_BP, takerAfterCapText, TIMEOUT_MIN_S } from '../engine/create';
 import type { Store } from '../engine/db';
@@ -12,7 +12,7 @@ import { accountFeeRowsOf, cachedTradesOf, feeReadWithin, feeRowsWithin } from '
 import { deepBookOf } from './deepBook';
 import { INTEREST_PAGE_SIZE } from './interestLedger';
 import { createDeal } from './routes/deals';
-import type { Job } from './rebalanceJob';
+import { isFixChild, type Job } from './rebalanceJob';
 import type { TwapJob } from './twap/twapJob';
 import type { SliceEngine } from './slices/child';
 import { loadTwapChildren, type TwapJobView, twapViewOf } from './slices/view';
@@ -23,6 +23,7 @@ import { loadTwapChildren, type TwapJobView, twapViewOf } from './slices/view';
 export interface OrderLeg {
   symbol: string;
   side: 'BUY' | 'SELL';
+  opens?: boolean;
 }
 
 export type TradeRow = Pick<CrossexTrade, 'orderId' | 'qty' | 'fee' | 'feeCoin'>;
@@ -84,7 +85,7 @@ export async function autoMakerLeg(deps: AppDeps, a: OrderLeg, b: OrderLeg, qty:
   return makerLegOf(feeRows, legA, legB).auto;
 }
 
-export const qtyText = (qty: number): string => qty.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 });
+export { qtyText };
 
 function planOr400(totalQty: string, input: TwapInput, rules: TwapLegRule[], price: number, bookMaxQty: string | null): TwapPlanResult {
   try {
@@ -113,8 +114,8 @@ export async function twapPlanFor(deps: AppDeps, legs: OrderLeg[], totalQty: str
   const refPrice = touchOf(books[lead.symbol])?.mid ?? markUsd ?? Number(await deps.engine!.venue.refPrice(lead.symbol).catch(() => null));
   if (!(refPrice > 0)) throw new CoreError(`No price for ${lead.symbol}, so the TWAP is not planned. Try again.`);
   const legBooks = legs.map((leg) => legBookOf(leg, books[leg.symbol]));
-  const depths = legBooks.map(depthOf).filter((depth): depth is number => depth !== null);
-  const bookQty = depths.length ? qtyText(Math.min(...depths)) : null;
+  const bookMax = bookMaxOf(legBooks);
+  const bookQty = bookMax === null ? null : qtyText(bookMax);
   const result = planOr400(totalQty, input, twapRules, refPrice, bookQty);
   const priceImpact = result.plan ? priceImpactOf(legBooks, Number(totalQty), result.plan) : null;
   return { result, price: refPrice, rules: twapRules, bookQty, priceImpact, twapDefault: legsTwapDefaultOf(legBooks, Number(totalQty)) };
@@ -122,11 +123,12 @@ export async function twapPlanFor(deps: AppDeps, legs: OrderLeg[], totalQty: str
 
 const makerSymbolOf = (req: DealRequest): OrderLeg => (req.makerLeg === 'b' && req.b ? req.b : req.a);
 
-/** Sends one child deal, priced at the maker leg's best when it has no price. */
+/** Sends one child deal, priced at the maker leg's best when it has no price.
+ * A fix that only closes goes out with no book. */
 export function createChildFor(deps: AppDeps): (req: DealRequest) => Promise<void> {
   return async (req) => {
     let price = req.price;
-    if (price === undefined) {
+    if (price === undefined && !(req.execution === 'taker' && req.a.reduceOnly === true && isFixChild(req.id))) {
       const maker = makerSymbolOf(req);
       const rules = await readRules(deps);
       const tick = (rules.value.find((rule) => rule.symbol === maker.symbol) as { tickSize?: string } | undefined)?.tickSize;

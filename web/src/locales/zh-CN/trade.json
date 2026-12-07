@@ -75,7 +75,8 @@
     "coinsFailed": "无法加载 CrossEx 币种列表。请关闭后重试。",
     "noCoins": "CrossEx 暂无永续合约。",
     "noMatch": "CrossEx 没有“{{q}}”的永续合约",
-    "tooFewVenues": "仅在 {{venues}} 上线 · 组合需要两个交易所"
+    "tooFewVenues": "仅在 {{venues}} 上线 · 组合需要两个交易所",
+    "noAlerts": "{{coin}} 没有 Telegram 提醒。"
   },
   "impact": {
     "bps": "{{value}} 基点",
@@ -163,6 +164,11 @@
     "finishTitle": "完成此策略",
     "openTitle": "开启此策略",
     "leaveWarning": "利率已锁定，永续腿尚未开仓：您承担价格风险。持仓标签页会提供完成对冲的入口。",
+    "leaveShort": "永续已对冲 {{done}}，共 {{size}}。其余部分在对冲前承担价格风险。",
+    "leaveShortLegs": "尚需开仓：做多 {{long}}，做空 {{short}}。在对冲前承担价格风险。",
+    "leaveShortOne": "尚需开仓：{{side}} {{size}}。在对冲前承担价格风险。",
+    "hedgeRest": "对冲剩余部分 · {{size}}",
+    "hedgeRestNote": "已对冲 {{done}}，共 {{size}}。此订单每条腿再开 {{rest}}。",
     "leave": "离开",
     "stay": "留在此页",
     "rateLocked": "利率已锁定",
@@ -381,6 +387,9 @@
       "closedEach": "已平仓 · 每条腿",
       "notOpenedEach": "未开仓 · 每条腿",
       "notClosedEach": "未平仓 · 每条腿",
+      "openedVenue": "已开仓 · {{venue}}",
+      "notOpenedVenue": "未开仓 · {{venue}}",
+      "notClosedVenue": "未平仓 · {{venue}}",
       "qtyValue": "{{qty}} {{coin}}",
       "fees": "手续费",
       "borosFees": "Boros 手续费和 gas",

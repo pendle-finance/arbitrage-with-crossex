@@ -18,7 +18,7 @@ import { formatRestPrice } from '../lib/ticks';
 import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
-import { AffixedInput, EstimateCard, EstimateRow, LeverageValue, NoticeLine, perpFundVerdict, VenueSelect } from './PairTicketBits';
+import { AffixedInput, BeforeAfter, EstimateCard, EstimateRow, LeverageValue, NoticeLine, perpFundVerdict, VenueSelect } from './PairTicketBits';
 import { EstimateHeadline } from './EstimateHeadline';
 import {
   estimateMargin,
@@ -109,8 +109,9 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
   const sizeOk = Number.isFinite(sizeNum) && sizeNum > 0;
   const levMax = detail.data?.leverageMax ?? 0;
   const tick = detail.data?.tickSize ?? null;
-  const book = useVenueBook(symbol, Boolean(symbol));
-  const touch = side === 'BUY' ? book.data?.bestBid : book.data?.bestAsk;
+  const bookQuery = useVenueBook(symbol, Boolean(symbol));
+  const book = bookQuery.isPlaceholderData ? undefined : bookQuery.data;
+  const touch = side === 'BUY' ? book?.bestBid : book?.bestAsk;
 
   let autoPrice: string | null = null;
   if (symbol && tick && touch && touch > 0) {
@@ -122,11 +123,11 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
     autoPrice = formatRestPrice(heldAuto.current?.price ?? touch, side, symbol, tick);
   }
   const limitPrice = useMemo(() => {
-    if (typedPrice === null) return autoPrice;
+    if (twapOn || typedPrice === null) return autoPrice;
     const n = Number(typedPrice);
     if (!symbol || !tick || !Number.isFinite(n) || n <= 0) return null;
     return formatRestPrice(n, side, symbol, tick);
-  }, [typedPrice, autoPrice, symbol, tick, side]);
+  }, [twapOn, typedPrice, autoPrice, symbol, tick, side]);
 
   const action = useMemo<ActionInput | null>(() => {
     if (!symbol || !sizeOk) return null;
@@ -154,7 +155,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
   });
   const p = preview.previews?.[0];
   const estimating = preview.estimating;
-  const ref = p?.refPrice?.value ?? book.data?.mid;
+  const ref = p?.refPrice?.value ?? book?.mid;
   const twapPreview = twapOn ? (preview.data?.twap ?? null) : null;
   const impact = preview.data?.priceImpact ?? null;
   const twapWait = useTwapDefault(twap, type !== 'LIMIT' ? undefined : preview.data && preview.data.twapDefault, 'maker', type === 'LIMIT' && preview.data !== undefined && !preview.isPlaceholderData);
@@ -376,7 +377,16 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
                   {canFundShown ? (
                     <EstimateHeadline
                       label={<HoverCard label={t('pairTicket.result.marginRequired')} widthPx={260}>{t('trade.single.marginTitle')}</HoverCard>}
-                      sub={Number.isFinite(available) ? t('pairTicket.result.availableOf', { usd: fmtUsd(available) }) : undefined}
+                      sub={
+                        !Number.isFinite(available) ? undefined : margin?.confident && quoted && margin.gateRequired > 0 ? (
+                          <>
+                            {t('pairTicket.borosBits.availableMargin')}{' '}
+                            <BeforeAfter before={fmtUsd(available)} after={fmtUsd(available - margin.gateRequired)} tone={canFundOk === false ? 'text-guava' : 'text-ink-200'} />
+                          </>
+                        ) : (
+                          t('pairTicket.result.availableOf', { usd: fmtUsd(available) })
+                        )
+                      }
                       value={margin && margin.confident && quoted ? fmtUsd(margin.required) : '—'}
                       tone={canFundOk === false ? 'text-guava' : 'text-ink-50'}
                     />
@@ -402,7 +412,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
                     {/* The walk ran past the book: the tail of the size was priced at
                         the last level, so the price above is partly a guess. Said
                         inline — a tooltip is not a warning. */}
-                    {type === 'MARKET' && p.fillEstimate?.partialDepth && (
+                    {type === 'MARKET' && p.fillEstimate?.partialDepth && p.violations.length === 0 && (
                       <span className="text-[11px] text-amber-400">
                         {t('pairTicket.bits.partialDepth', { venue: prettyVenue(parseSymbol(p.symbol).exchange) })}
                       </span>

@@ -521,9 +521,10 @@ describe('ClosePopover — the conversion mark is latched at open', () => {
 describe('ClosePopover: TWAP', () => {
   const bigLeg = makeCrossexPosition({ positionQty: '150', markPrice: '1730', upnl: '4740.43' });
 
-  function twapPreviewHandler() {
+  function twapPreviewHandler(seen: ActionInput[] = []) {
     return http.post('/api/preview', async ({ request }) => {
       const { actions } = (await request.json()) as { actions: ActionInput[] };
+      seen.push(actions[0]);
       return HttpResponse.json(
         env<PreviewResponse>({
           previews: [
@@ -596,6 +597,20 @@ describe('ClosePopover: TWAP', () => {
       },
     });
     expect(screen.queryByText('Reduce-only IOC')).toBeNull();
+  });
+
+  it('takes a typed slippage with TWAP on, and shows one slippage box when it is over 10%', async () => {
+    const seen: ActionInput[] = [];
+    server.use(...baseHandlers(), twapPreviewHandler(seen));
+    renderWithClient(<ClosePopover position={bigLeg} onDismiss={() => {}} />);
+    await turnOnTwap();
+    fireEvent.click(await screen.findByRole('button', { name: /Order settings/ }));
+    fireEvent.change(screen.getByLabelText('Max slippage %'), { target: { value: '5' } });
+    await waitFor(() => expect(seen.at(-1)).toMatchObject({ slippagePct: 5 }), { timeout: 3_000 });
+    fireEvent.change(screen.getByLabelText('Max slippage %'), { target: { value: '11' } });
+    expect(await screen.findByText('Must be above 0 and at most 10%')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('Max slippage %')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Start TWAP close' })).toBeDisabled();
   });
 
   it('held leg tile and warning stay', async () => {

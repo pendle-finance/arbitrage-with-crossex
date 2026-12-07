@@ -1,9 +1,7 @@
 /**
- * POST /api/preview via makeTestApp + nock. Venue orderbooks are NOT mocked, so
- * fetchVenueBook fails against the disabled network and estimateFill degrades to the
- * reference+spread fallback — which we drive by mocking the Gate spot ticker
- * (resolveReferencePrice → /spot/tickers). Covers fill/fee estimates, an inline
- * (non-400) violation, and shared pair sizing.
+ * POST /api/preview via makeTestApp + nock: fill and fee estimates off each
+ * venue's own book, an inline (non-400) violation, shared pair sizing, and the
+ * check before an open.
  */
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -21,22 +19,17 @@ afterEach(async () => {
   nock.cleanAll();
 });
 
-/** Gate spot ticker for `pair` → drives resolveReferencePrice (times to absorb retries). */
-function mockSpotTicker(pair: string, last: string): void {
-  gate().get('/api/v4/spot/tickers').query(true).times(4).reply(200, [{ currency_pair: pair, last }]);
-}
-
 async function preview(actions: unknown[]): Promise<{ status: number; previews: PreviewResult[] }> {
   const res = await app.inject({ method: 'POST', url: '/api/preview', headers: HOST, payload: { actions } });
   return { status: res.statusCode, previews: res.json().data?.previews as PreviewResult[] };
 }
 
 describe('POST /api/preview', () => {
-  it('a market action gets a fillEstimate (reference+spread fallback) and a taker fee estimate', async () => {
+  it('a market action gets a fillEstimate off the book of its own venue and a taker fee estimate', async () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: RULES });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('ETH_USDT', '2000');
+    mockFlatBooks(2000);
 
     const { status, previews } = await preview([
       { kind: 'open-market', symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', qty: '0.05' },
@@ -44,18 +37,17 @@ describe('POST /api/preview', () => {
 
     expect(status).toBe(200);
     const p = previews[0];
-    expect(p.fillEstimate).toMatchObject({ source: 'reference+spread', confidence: 'low', venue: 'GATE' });
-    expect(p.fillEstimate!.avgPrice).toBeCloseTo(2000 * 1.001, 4); // BUY + 10bps default spread
-    // GATE future taker rate 0.00048; notional ≈ 0.05 × 2002.
+    expect(p.fillEstimate).toMatchObject({ source: 'venue-orderbook', confidence: 'high', venue: 'GATE', avgPrice: 2000.5 });
+    // GATE future taker rate 0.00048; notional = 0.05 × 2000.5.
     expect(p.fees?.takerRate).toBe(0.00048);
-    expect(p.fees?.est.taker).toBeCloseTo(0.05 * (2000 * 1.001) * 0.00048, 6);
+    expect(p.fees?.est.taker).toBeCloseTo(0.05 * 2000.5 * 0.00048, 6);
   });
 
   it('an open that takes the position past the largest CrossEx takes is a violation', async () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: RULES });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('ETH_USDT', '2000');
+    mockFlatBooks(2000);
     // 25x to $50M (5x past it, never reached). Holding 20,000 long = $40M.
     mockGateGet('/rule/risk_limits', { fixture: 'risk-limits.json' });
     mockGateGet('/positions', { body: [{ symbol: 'GATE_FUTURE_ETH_USDT', position_qty: '20000' }] });
@@ -78,7 +70,7 @@ describe('POST /api/preview', () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: RULES });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('ETH_USDT', '2000');
+    mockFlatBooks(2000);
     mockGateGet('/rule/risk_limits', { fixture: 'risk-limits.json' });
     // Holding 26,000 long = $52M, above the $49M limit; selling 1,000 leaves $50M.
     mockGateGet('/positions', { body: [{ symbol: 'GATE_FUTURE_ETH_USDT', position_qty: '26000' }] });
@@ -94,7 +86,7 @@ describe('POST /api/preview', () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: RULES });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('ETH_USDT', '2000');
+    mockFlatBooks(2000);
 
     // BINANCE_FUTURE_ETH_USDT: min_notional 20, lot/min_size 0.004 → 0.004×2000 = $8 < $20.
     const { status, previews } = await preview([
@@ -110,7 +102,7 @@ describe('POST /api/preview', () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: RULES });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('ETH_USDT', '2000');
+    mockFlatBooks(2000);
 
     const { status, previews } = await preview([
       { kind: 'open-market', symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', notional: '100', pairGroupId: 'pg' },
@@ -123,8 +115,8 @@ describe('POST /api/preview', () => {
     // 100 / 2000 = 0.05, on lot 0.01 for both legs.
     expect(previews[0].qty).toBe('0.05');
     expect(previews[1].qty).toBe(previews[0].qty); // shared sizing binds both legs
-    expect(previews[0].fillEstimate?.source).toBe('reference+spread');
-    expect(previews[1].fillEstimate?.source).toBe('reference+spread');
+    expect(previews[0].fillEstimate?.source).toBe('venue-orderbook');
+    expect(previews[1].fillEstimate?.source).toBe('venue-orderbook');
   });
 });
 
@@ -148,11 +140,20 @@ function mockBinanceBook(bids: BookLevel[], asks: BookLevel[]): void {
   nock('https://fapi.binance.com').get('/fapi/v1/depth').query(true).reply(200, { bids, asks }).persist();
 }
 
+function mockBybitBook(bids: BookLevel[], asks: BookLevel[]): void {
+  nock('https://api.bybit.com').get('/v5/market/orderbook').query(true).reply(200, { result: { b: bids, a: asks } }).persist();
+}
+
+function mockFlatBooks(mid: number): void {
+  for (const mockBook of [mockGateBook, mockBinanceBook, mockBybitBook]) {
+    mockBook([[String(mid - 0.5), '100000']], [[String(mid + 0.5), '100000']]);
+  }
+}
+
 function mockPairStack(): void {
   app = makeTestApp();
   mockGateGet('/rule/symbols', { fixture: RULES });
   mockGateGet('/fee', { fixture: 'fee.json' });
-  mockSpotTicker('ETH_USDT', '2000');
   mockGateBook([['1999.5', '500']], [['2000.5', '1'], ['2001.5', '1']]);
   mockBinanceBook([['1999.5', '1'], ['1998.5', '1'], ['1997.5', '100']], [['2000.5', '100']]);
 }
@@ -268,17 +269,16 @@ describe('POST /api/preview with twap', () => {
       fee: '0',
       initial_margin: '200',
     });
-    const closeStack = (coin: string, mark: string, held: Array<[string, string, string]>) => {
+    const closeStack = (mark: string, held: Array<[string, string, string]>) => {
       app = makeTestApp();
       mockGateGet('/rule/symbols', { body: held.map(([symbol, , lot]) => rule(symbol, lot)), times: 10 });
       mockGateGet('/fee', { fixture: 'fee.json', times: 10 });
       mockGateGet('/positions', { body: held.map(([symbol, qty]) => position(symbol, qty, mark)), times: 10 });
-      mockSpotTicker(`${coin}_USDT`, mark);
     };
     const close = (symbol: string, qty?: string) => ({ kind: 'close-position', symbol, slippagePct: 0.5, pairGroupId: 'pg', ...(qty ? { qty } : {}) });
 
     it('gate 4.40 against hyperliquid 4.03 btc plans 4.03 on both legs and leaves 0.37 on gate', async () => {
-      closeStack('BTC', '90000', [
+      closeStack('90000', [
         ['GATE_FUTURE_BTC_USDT', '4.4', '0.0001'],
         ['HYPERLIQUID_FUTURE_BTC_USDC', '-4.03', '0.00001'],
       ]);
@@ -296,7 +296,7 @@ describe('POST /api/preview with twap', () => {
     });
 
     it('a $6M book of 1,000.37 against 1,000 eth plans 1000 on both legs', async () => {
-      closeStack('ETH', '6000', [
+      closeStack('6000', [
         ['GATE_FUTURE_ETH_USDT', '1000.37', '0.001'],
         ['HYPERLIQUID_FUTURE_ETH_USDC', '-1000', '0.0001'],
       ]);
@@ -310,7 +310,7 @@ describe('POST /api/preview with twap', () => {
     });
 
     it('equal legs plan their whole size', async () => {
-      closeStack('BTC', '90000', [
+      closeStack('90000', [
         ['GATE_FUTURE_BTC_USDT', '4.03', '0.0001'],
         ['HYPERLIQUID_FUTURE_BTC_USDC', '-4.03', '0.00001'],
       ]);
@@ -318,6 +318,105 @@ describe('POST /api/preview with twap', () => {
       const { data } = await previewTwap([close('GATE_FUTURE_BTC_USDT'), close('HYPERLIQUID_FUTURE_BTC_USDC')]);
 
       expect(data.twap?.plan).toMatchObject({ slices: 12, sliceQty: '0.3358', lastQty: '0.3362' });
+    });
+  });
+
+  describe('the check before an open', () => {
+    const grouped = (qty: string) => pair(qty).map((leg) => ({ ...leg, pairGroupId: 'pg' }));
+    const violationsOf = (data: TwapResponse) => data.previews.map((p) => p.violations);
+    function stack(binance: [BookLevel[], BookLevel[]] | (() => void), held: unknown[] = [], accountStatus = 200): void {
+      app = makeTestApp();
+      mockGateGet('/rule/symbols', { fixture: RULES });
+      mockGateGet('/fee', { fixture: 'fee.json' });
+      mockGateGet('/positions', { body: held, times: 4 });
+      mockGateGet('/accounts', { body: { position_mode: 'SINGLE' }, status: accountStatus });
+      mockGateBook([['1999.5', '500']], [['2000.5', '500']]);
+      if (typeof binance === 'function') binance();
+      else mockBinanceBook(...binance);
+    }
+    const THIN: [BookLevel[], BookLevel[]] = [[['1999.5', '1'], ['1900', '500']], [['2000.5', '500']]];
+
+    it('puts the price gap on both legs, with a TWAP too', async () => {
+      const gap = { code: 'pair-price-gap', message: 'ETH is $2,000 on Gate but $900 on Binance. A pair needs both prices within 2%. Pick another venue.' };
+      for (const twap of [undefined, { durationSec: 3600, slices: 12 }]) {
+        stack([[['899.5', '500']], [['900.5', '500']]]);
+        const { status, data } = await previewTwap(grouped('1.2'), twap);
+        expect(status).toBe(200);
+        expect(violationsOf(data)).toEqual([[gap], [gap]]);
+        await app.close();
+        nock.cleanAll();
+      }
+    });
+
+    it('refuses a size past 2% of mid on both legs; a TWAP judges its slice instead', async () => {
+      stack(THIN);
+      const whole = await previewTwap(grouped('2.4'));
+      const thin = { code: 'exceeds-book-depth', message: 'Binance has about $2,000 of ETH orders within 2% of the price, less than this order. Lower the size or use a TWAP.' };
+      expect(violationsOf(whole.data)).toEqual([[thin], [thin]]);
+      await app.close();
+      nock.cleanAll();
+
+      stack(THIN);
+      const sliced = await previewTwap(grouped('2.4'), { durationSec: 3600, slices: 12 });
+      expect(violationsOf(sliced.data)).toEqual([[], []]);
+      expect(sliced.data.twap?.refusal).toBeNull();
+      await app.close();
+      nock.cleanAll();
+
+      stack(THIN);
+      const big = await previewTwap(grouped('2.4'), { intervalSec: 300, sliceQty: '1.2' });
+      expect(big.data.twap?.refusal?.text).toBe('Book too thin for 1.2 ETH a slice.');
+    });
+
+    describe('on a venue whose 1000-level read shows more than its 100-level read', () => {
+      const SHALLOW = { bids: [['1999.5', '1']], asks: [['2000.5', '1']] };
+      const WIDE = { bids: [['1999.5', '1'], ['1998.5', '500']], asks: [['2000.5', '1'], ['2001.5', '500']] };
+      const binanceWith = (status: number) => () => {
+        const depth = (limit: string) => nock('https://fapi.binance.com').persist().get('/fapi/v1/depth').query((q) => q.limit === limit);
+        depth('1000').reply(200, WIDE);
+        depth('100').reply(status, status === 200 ? SHALLOW : {});
+      };
+
+      it('only the check reads the 1000 levels: the default, the plan and the fill estimate do not', async () => {
+        stack(binanceWith(200));
+        const whole = await previewTwap(grouped('3'));
+        expect(violationsOf(whole.data)).toEqual([[], []]);
+        expect(whole.data.previews[1].fillEstimate).toMatchObject({ partialDepth: true, avgPrice: 1999.5 });
+        expect(whole.data.priceImpact?.whole).toBeNull();
+        expect(whole.data.twapDefault?.on).toBe(true);
+        await app.close();
+        nock.cleanAll();
+
+        stack(binanceWith(200));
+        const sliced = await previewTwap(grouped('3'), { intervalSec: 300, sliceQty: '1.5' });
+        expect(sliced.data.twap?.refusal?.text).toBe('Book too thin for 1.5 ETH a slice.');
+      });
+
+      it('a missing planner book is not filled in from the book the check kept', async () => {
+        const symbol = 'BINANCE_FUTURE_BTC_USDT';
+        for (let i = 0; i < 2; i += 1) {
+          stack(binanceWith(500));
+          const { data } = await previewTwap([{ kind: 'open-market', symbol, side: 'BUY', qty: '1' }]);
+          expect(data.previews[0].refPrice).toBeUndefined();
+          expect(data.twapDefault).toBeUndefined();
+          await app.close();
+          nock.cleanAll();
+        }
+      });
+    });
+
+    const OPPOSITE = [{ symbol: 'GATE_FUTURE_ETH_USDT', position_qty: '-3' }, { symbol: 'BINANCE_FUTURE_ETH_USDT', position_qty: '3' }];
+
+    it('a pair that only shrinks what is held gets no refusal', async () => {
+      stack(THIN, OPPOSITE);
+      const { data } = await previewTwap(grouped('2.4'));
+      expect(violationsOf(data)).toEqual([[], []]);
+    });
+
+    it('a pair opposite to what is held is refused when the account mode cannot be read', async () => {
+      stack(THIN, OPPOSITE, 500);
+      const { data } = await previewTwap(grouped('2.4'));
+      expect(violationsOf(data).flat().map(({ code }) => code)).toContain('exceeds-book-depth');
     });
   });
 

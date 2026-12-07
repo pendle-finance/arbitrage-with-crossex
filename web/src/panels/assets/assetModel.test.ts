@@ -76,6 +76,34 @@ const group = (over: Partial<AssetGroup>): AssetGroup => ({
 });
 
 describe('hedge status', () => {
+  it('a coin with no Boros markets asks for no Boros leg', () => {
+    const zec = (shortQty: number) =>
+      deriveAsset(
+        group({
+          base: 'ZEC',
+          supported: false,
+          priceUsd: 500,
+          perpOpen: [
+            perp({ symbol: 'BYBIT_FUTURE_ZEC_USDT', venue: 'BYBIT', side: 'LONG', qty: 100, notionalUsd: 50_000, markPrice: 500 }),
+            ...(shortQty > 0
+              ? [perp({ symbol: 'OKX_FUTURE_ZEC_USDT', venue: 'OKX', side: 'SHORT', qty: shortQty, notionalUsd: shortQty * 500, markPrice: 500 })]
+              : []),
+          ],
+        }),
+        {},
+        0,
+        NOW,
+      );
+    const even = zec(100);
+    expect(even.gaps).toEqual([]);
+    expect(even.perfect).toBe(true);
+    expect(even.perpOnly).toHaveLength(1);
+    expect(even.perpOnly[0]).toMatchObject({ missingLong: 0, missingShort: 0 });
+    const single = zec(0);
+    expect(single.gaps).toEqual([]);
+    expect(single.perfect).toBe(false);
+  });
+
   it("Hubert's canonical book: 1000 HL long + 600 OKX + 400 Gate shorts, each venue Boros-covered → perfect", () => {
     const g = group({
       perpOpen: [

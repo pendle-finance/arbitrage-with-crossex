@@ -180,8 +180,8 @@ function twapServiceOf(deps: AppDeps): TwapService {
     const store = requireTwaps();
     const seen = sameTwap(store, clientId);
     if (seen) return reply.code(202).ok({ id: seen.id });
-    const a = { symbol: deal.a.symbol, side: deal.a.side };
-    const b = deal.b ? { symbol: deal.b.symbol, side: deal.b.side } : null;
+    const a = { symbol: deal.a.symbol, side: deal.a.side, opens: deal.a.reduceOnly !== true };
+    const b = deal.b ? { symbol: deal.b.symbol, side: deal.b.side, opens: deal.b.reduceOnly !== true } : null;
     const legs = b ? [a, b] : [a];
     const want = { kind: 'twap' as const, symbols: legs.map((leg) => leg.symbol) };
     const locked = startLock(deps, want);

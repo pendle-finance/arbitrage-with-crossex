@@ -526,6 +526,51 @@ describe('RunView, TWAP paused and ended', () => {
     expect(screen.queryByText('Hold to stop')).toBeNull();
   });
 
+  it('stopped with the legs apart gives each venue its own rows', () => {
+    const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '284.82', '1730.3')];
+    renderRun(job({ status: 'abandoned', child: null, legs }, { slice: 5, nextAt: null }));
+    expect(within(rowOf('Opened · Gate')).getByText('289.02 / 693.64 ETH')).toBeTruthy();
+    expect(within(rowOf('Not opened · Gate')).getByText('404.62 ETH')).toBeTruthy();
+    expect(within(rowOf('Opened · Hyperliquid')).getByText('284.82 / 693.64 ETH')).toBeTruthy();
+    expect(within(rowOf('Not opened · Hyperliquid')).getByText('408.82 ETH')).toBeTruthy();
+    expect(screen.queryByText(/each leg/)).toBeNull();
+  });
+
+  it('a stopped one-leg run names its venue, not each leg', () => {
+    const { unmount } = renderRun(job({ status: 'abandoned', child: null, legs: [leg('Gate', 'LONG', '289.02', '1729.96')] }, { slice: 5, nextAt: null }));
+    expect(within(rowOf('Opened · Gate')).getByText('289.02 / 693.64 ETH')).toBeTruthy();
+    expect(screen.queryByText(/each leg/)).toBeNull();
+    unmount();
+    renderRun(job({ status: 'abandoned', child: null, legs: [leg('Gate', 'LONG', '289.02', '1729.96', true)] }, { slice: 5, nextAt: null }));
+    expect(within(rowOf('Closed · Gate')).getByText('289.02 / 693.64 ETH')).toBeTruthy();
+    expect(within(rowOf('Not closed · Gate')).getByText('404.62 ETH')).toBeTruthy();
+  });
+
+  it.each([
+    ['amber when part of it filled', '289.02', 'alert-amber'],
+    ['red when nothing filled', '0', 'alert-red'],
+  ])('a stopped run is %s', (_, filled, tone) => {
+    const legs = [leg('Gate', 'LONG', filled, '1729.96'), leg('Hyperliquid', 'SHORT', filled, '1730.3')];
+    const { container } = renderRun(job({ status: 'abandoned', child: null, legs }, { slice: 5, nextAt: null }));
+    expect(container.querySelector('.alert-amber, .alert-red, .alert-green')).toHaveClass(tone);
+  });
+
+  it('a done run with its legs apart is amber and names each leg', () => {
+    const legs = [leg('Gate', 'LONG', '693.64', '1730.02'), leg('Hyperliquid', 'SHORT', '690', '1730.35')];
+    const { container } = renderRun(job({ status: 'done', child: null, legs }, { slice: 12, nextAt: null }));
+    expect(container.querySelector('.alert-amber, .alert-red, .alert-green')).toHaveClass('alert-amber');
+    expect(screen.getByText(/Gate 693\.64 ETH .* \/ .*Hyperliquid 690\.00 ETH/)).toBeTruthy();
+    expect(screen.queryByText(/ETH each/)).toBeNull();
+  });
+
+  it('legs that differ only by float noise are even: green, and no not-hedged row', () => {
+    const legs = [leg('Gate', 'LONG', String(0.1 + 0.2), '1730.02'), leg('Hyperliquid', 'SHORT', '0.3', '1730.35')];
+    const { container } = renderRun(job({ status: 'done', child: null, legs }, { slice: 12, nextAt: null }));
+    expect(container.querySelector('.alert-amber, .alert-red, .alert-green')).toHaveClass('alert-green');
+    expect(screen.getByText(/^Opened 0\.30* ETH each/)).toBeTruthy();
+    expect(screen.queryByText('Not hedged now')).toBeNull();
+  });
+
   it('Stop with a live slice says it is still hedging, not stopped', () => {
     const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '284.82', '1730.3')];
     renderRun(job({ status: 'abandoned', legs }, { slice: 5, nextAt: null }));

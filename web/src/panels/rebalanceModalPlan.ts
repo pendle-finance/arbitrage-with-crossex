@@ -1,4 +1,5 @@
 import type { EvenPlan, GoalKind, Goal, RebalanceView, RouteName } from '../api/types';
+import { localizeServerText } from '../i18n/serverMessages';
 import { amountError } from '../lib/amount';
 import { borrowingBuckets } from '../lib/borrow';
 import { fmtUsd } from '../lib/fmt';
@@ -15,8 +16,10 @@ export type PresetPick = Preset | 'none';
 
 export const goalKey = (goal: Goal): string => (goal.kind === 'custom' ? `custom:${goal.from}>${goal.to}@${goal.amount}` : goal.kind);
 
+export const canClearDebt = (view: RebalanceView): boolean => !view.plans.repay.balanced || view.fullPlan?.needsRealize === true;
+
 export function initialGoal(view: RebalanceView): GoalKind {
-  if (borrowingBuckets(view.buckets).length > 0 && !view.plans.repay.balanced) return 'repay';
+  if (borrowingBuckets(view.buckets).length > 0 && canClearDebt(view)) return 'repay';
   const lead = defaultGoal(view);
   const other: Preset = lead === 'even' ? 'repay' : 'even';
   if (!view.plans[lead].balanced) return lead;
@@ -30,6 +33,7 @@ export const cashLimitedText = (plan: EvenPlan): string =>
 export function presetOffText(preset: Preset, plan: EvenPlan): string | undefined {
   if (!plan.balanced) return undefined;
   if (preset === 'even' && plan.noLegs) return PRESET_OFF.even;
+  if (preset === 'repay' && plan.routes.convert.reason) return localizeServerText(plan.routes.convert.reason);
   if (isCashLimitedEven(plan)) return cashLimitedText(plan);
   return preset === 'even' ? verdictBalanced() : PRESET_OFF.repay;
 }

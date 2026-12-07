@@ -22,6 +22,7 @@ import { RunDoneActions, RunDoneHead } from './RunPanel';
 import { Check, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { sigFigsDirectional } from '../lib/ticks';
+import { ApiError } from '../api/client';
 import type { BorosLegFill, BorosPairRequest, BorosSimulatedLeg, StrategyLeg } from '../api/types';
 import { SignedNumber } from '../components/SignedNumber';
 import { QueryError } from '../components/QueryError';
@@ -50,6 +51,9 @@ import { BorosLogInButton } from './BorosAgentSetup';
 import { localizeServerText } from '../i18n/serverMessages';
 
 const newOrderIds = (count: number): string[] => Array.from({ length: count }, (_, i) => `${i}-${uuid()}`);
+
+const mayHaveFilled = (err: unknown): boolean =>
+  !(err instanceof ApiError) || err.category === 'network' || err.category === 'venue-rejected';
 
 const WEI_DIGITS = 18;
 
@@ -92,6 +96,7 @@ export function CloseBorosForm({
   perpsUnhedged = null,
   underPicker = false,
   closed = false,
+  changed = false,
   onClosed,
   onSent,
   onDone,
@@ -100,6 +105,7 @@ export function CloseBorosForm({
   perpsUnhedged?: { qty: number; coin: string } | null;
   underPicker?: boolean;
   closed?: boolean;
+  changed?: boolean;
   onSent?: () => void;
   /**
    * What actually came off each market, so the caller can shrink a claim that
@@ -144,6 +150,7 @@ export function CloseBorosForm({
   /** A refusal of the two-leg batch as a whole — one reason, said once. */
   const [batchError, setBatchError] = useState<string | null>(null);
   const [rest, setRest] = useState<{ marketId: number; wei: bigint }[] | null>(null);
+  const [unsure, setUnsure] = useState(false);
 
   const closable = useMemo(() => legs.filter((l) => l.marketId !== undefined), [legs]);
   /** The legs this form sent a close for, as they were when sent. A closed
@@ -395,6 +402,7 @@ export function CloseBorosForm({
     setFailed([]);
     setPartial([]);
     setBatchError(null);
+    setUnsure(false);
     if (legsBlocked) return;
     setSentLegs((prev) => [...prev.filter((p) => !closable.some((l) => l.marketId === p.marketId)), ...closable]);
     onSent?.();
@@ -406,6 +414,7 @@ export function CloseBorosForm({
           legs: closeReq.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[closable.indexOf(pending[i])] })),
         });
         const fills = res.result.legs;
+        setUnsure(fills.some((f) => f.failure?.code === 'unknown'));
         const reason = fills[0]?.failure?.message;
         const refused = reason !== undefined && fills.every((f) => f.filledSize === 0 && f.failure?.message === reason);
         if (refused) {
@@ -420,10 +429,9 @@ export function CloseBorosForm({
             }),
           );
         }
-        // An outcome the venue never confirmed keeps its ids: a second hold
-        // is answered from the server's memo instead of closing twice.
-        if (!fills.some((f) => f.failure?.code === 'unknown')) setOrderIds(newOrderIds(closable.length));
+        setOrderIds(newOrderIds(closable.length));
       } catch (err) {
+        setUnsure(mayHaveFilled(err));
         setBatchError(err instanceof Error ? err.message : String(err));
       }
       return;
@@ -439,6 +447,7 @@ export function CloseBorosForm({
           slippageApr: slipPct / 100,
           ...(address ? { address } : {}),
         });
+        setUnsure(r.fill?.failure?.code === 'unknown');
         rearm([
           settle(
             l,
@@ -451,6 +460,7 @@ export function CloseBorosForm({
           ),
         ]);
       } catch (err) {
+        setUnsure(mayHaveFilled(err));
         setFailed((prev) => [
           ...prev,
           { marketId: id, message: err instanceof Error ? err.message : String(err) },
@@ -484,7 +494,11 @@ export function CloseBorosForm({
   }
 
   if (closable.length === 0) {
-    return <p className="text-[12px] text-ink-400">{t('pairTicket.closeBoros.noLegs')}</p>;
+    return closed ? (
+      <ResultBox tone="done" title={t('assetCard.row.closed')} />
+    ) : (
+      <p className="text-[12px] text-ink-400">{t('pairTicket.closeBoros.noLegs')}</p>
+    );
   }
 
   const unit0 = closable[0]?.collateral ?? '';
@@ -502,12 +516,20 @@ export function CloseBorosForm({
       q?.execApr != null && l.entryApr !== undefined && years !== null
         ? (l.side === 'LONG' ? q.execApr - l.entryApr : l.entryApr - q.execApr) * value * years
         : null;
-    return { l, q, value, estPnl };
+    const slipCost = q?.estSlippageApr != null && years !== null ? Math.max(0, q.estSlippageApr) * value * years : null;
+    return { l, q, value, estPnl, slipCost };
   });
   const totalPnl = legFacts.some((f) => f.estPnl !== null)
     ? legFacts.reduce((s, f) => s + (f.estPnl ?? 0), 0)
     : null;
   const pendingFacts = legFacts.filter((f) => pending.includes(f.l));
+  const slipCost = pendingFacts.some((f) => f.slipCost === null)
+    ? null
+    : pendingFacts.reduce((s, f) => s + (f.slipCost ?? 0), 0) * (inUsd ? (px as number) : 1);
+  const slipCostText =
+    slipCost === null ? null : inUsd ? fmtUsd(slipCost, slipCost < 100 ? 2 : 0) : fmtTokenQty(slipCost, unit0);
+  const closedSome = done.length > 0 || rest !== null;
+  const pairGone = (closed || changed) && !busy && !closedSome && !unsure;
   const atMax = closesAll;
   const legShared = (l: CloseLeg): boolean => {
     const open = Math.abs(rowOf(l.marketId)?.currentSize ?? 0);
@@ -605,6 +627,7 @@ export function CloseBorosForm({
   }
   for (const b of batchBlockers) notices.push({ key: `batch-${b.code}-${b.marketId ?? ''}`, tone: 'block', text: localizeServerText(b.message) });
   if (batchError) notices.push({ key: 'batch-error', tone: 'block', text: batchError });
+  if (unsure) notices.push({ key: 'unsure', tone: 'block', text: t('pairTicket.closeBoros.maybeClosed') });
   if (!loginLabel && unquoted) notices.push({ key: 'unquoted', tone: 'warn', text: t('pairTicket.closeBoros.unquoted', { slip: slipStr }) });
 
   const beforeAfter = (before: number, after: number) => `${sigGrouped(before)} ${unit0} → ${sigGrouped(after)} ${unit0}`;
@@ -630,8 +653,9 @@ export function CloseBorosForm({
 
   return (
     <div className="flex flex-col gap-4">
+      {pairGone && <ResultBox tone={changed ? 'part' : 'done'} title={t(changed ? 'assetCard.row.pairChanged' : 'assetCard.row.closed')} />}
       <CloseSizePresets
-        label={closable.length > 2 ? t('pairTicket.closeBoros.closeSizeAll') : closable.length > 1 ? t('pairTicket.closeBoros.closeSizeBoth') : t('pairTicket.closeBoros.closeSize')}
+        label={pending.length > 2 ? t('pairTicket.closeBoros.closeSizeAll') : pending.length > 1 ? t('pairTicket.closeBoros.closeSizeBoth') : t('pairTicket.closeBoros.closeSize')}
         inputLabel={t('pairTicket.closeBoros.sizeAria')}
         coin={unit0}
         max={maxCloseSize}
@@ -749,7 +773,8 @@ export function CloseBorosForm({
           <SlippageLine
             unit="apr"
             est={estSlippageApr}
-              max={slipInvalid ? null : slipPct / 100}
+            cost={slipCostText}
+            max={slipInvalid ? null : slipPct / 100}
             open={slipOpen}
             onToggle={() => setSlipOpen((v) => !v)}
             value={slipStr}
@@ -798,7 +823,8 @@ export function CloseBorosForm({
             (simReq !== null && !sim.data) ||
             anyBelowMin ||
             batchBlockers.length > 0 ||
-            closed
+            unsure ||
+            pairGone
           }
           onConfirm={run}
           className="w-full"
@@ -807,7 +833,7 @@ export function CloseBorosForm({
             t('pairTicket.closeBoros.closing')
           ) : (
             <>
-              {t('pairTicket.closeBoros.closeLegs', { count: closable.length })}
+              {t('pairTicket.closeBoros.closeLegs', { count: pending.length })}
               <ChevronRight size={14} aria-hidden />
             </>
           )}

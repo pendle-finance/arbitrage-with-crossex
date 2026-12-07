@@ -2,12 +2,12 @@ import { floorDecimalString, parseSymbol } from '../../core/numbers';
 import type { Clients } from '../../core/clients';
 import { fetchDeepBook, touchOf, type NormalizedBook } from '../../core/estimate/books';
 import type { BorosCloseCharge, BorosCloseCostInput } from '../../core/rebalance/delever';
-import { bucketsFrom, CONVERT_RATE, imUsedOf, MIN_TRANSFER, type PlannedStep, poolWallet, type Pool, type WalletAfter } from '../../core/rebalance/plan';
+import { bucketsFrom, CONVERT_RATE, imUsedOf, MIN_TRANSFER, type PlannedStep, poolWallet, type Pool, type RouteName, type WalletAfter } from '../../core/rebalance/plan';
 import { borrowImRateOf, imRatioOf, MIN_CONVERT_RATIO } from '../../core/rebalance/realize';
 import type { PairRow } from '../../engine/types';
 import type { BorosCloseDeps } from '../borosClose';
 import { TTL, type TtlCache } from '../cache';
-import { type FundsAt, HALT_TEXT, type HaltKind, type ImUsedRow, type Job, type JobFile, REOPEN_HALT, type RealizeJobLeg, SLICE_STEP, type Step } from '../rebalanceJob';
+import { type FundsAt, HALT_TEXT, type HaltKind, type ImUsedRow, type Job, type JobFile, type JobThen, REOPEN_HALT, type RealizeJobLeg, SLICE_STEP, type Step } from '../rebalanceJob';
 import { HEDGE_HELD, type SliceEngine } from '../slices/child';
 import { markOpenGap, sliceStepBehind } from '../slices/gap';
 import { setBorosGap } from './legs';
@@ -40,8 +40,8 @@ export interface RunnerDeps {
 /** The transfer after a Realize: its steps, or why it does not start, or
  * nothing left to move. */
 export type PlanNext =
-  | { kind: 'steps'; steps: PlannedStep[]; costUsd: number; amount: number; target: WalletAfter[]; routeImpactUsd: number; idleSaleUsd: number }
-  | { kind: 'refused'; reason: string }
+  | { kind: 'steps'; route: RouteName; steps: PlannedStep[]; costUsd: number; amount: number; debtLeftUsd: number; target: WalletAfter[]; routeImpactUsd: number; idleSaleUsd: number }
+  | { kind: 'refused'; reason: string; offer?: Pick<JobThen, 'route' | 'shownCostUsd' | 'shownMoveUsd'> }
   | { kind: 'nothing' };
 
 export interface BorosRunnerDeps {

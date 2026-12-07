@@ -9,8 +9,10 @@ import type { FastifyInstance } from 'fastify';
 import type { VenueFeeRow } from '../../core/estimate/fees';
 import { CoreError, type ErrorCategory } from '../../core/errors';
 import { formatRestPrice, parseSymbol } from '../../core/numbers';
+import { noPriceError, openRefusal, refusalError, shrinksHeld } from '../../core/openCheck';
 import { setLeverage } from '../../core/orders';
 import { LIMIT_NOTE } from '../../core/positionLimit';
+import { isOneWayMode } from '../../core/preflight';
 import { resolveDeal, type DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
 import { project } from '../../engine/decide';
@@ -20,8 +22,9 @@ import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { refuse } from '../errorReply';
+import { checkBookOf } from '../deepBook';
 import { perpLimitBreach } from '../perpLimit';
-import { childDeadlineCap, childRepegBp, plainDealLock } from '../runLocks';
+import { childDeadlineCap, childRepegBp, ownerOf, plainDealLock } from '../runLocks';
 import { cachedTradesOf, feeReadWithin, feeRowsWithin } from '../dealFees';
 import { feesOf, repegRefusalOf } from '../slices/view';
 import { positionLimitFor } from './leverage';
@@ -86,6 +89,11 @@ function liveCloseOn(deps: AppDeps, row: PairRow): string | null {
   return mine.find((c) => busy.has(c)) ?? null;
 }
 
+function restoresLeg(deps: AppDeps, id: string): boolean {
+  const owner = ownerOf(deps, id);
+  return owner !== null && (owner.store === 'rebalance' || !id.slice(owner.id.length + 1).startsWith('s'));
+}
+
 export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
   if (!raw?.id) throw new CoreError('deal id is required');
   if (deps.engine!.store.getPair(raw.id)) return { id: raw.id, duplicate: true };
@@ -110,8 +118,10 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
     body.execution === 'taker' && body.a?.symbol
       ? await deps.engine!.venue.refPrice(body.a.symbol.toUpperCase()).catch(() => null)
       : null;
+  const restores = restoresLeg(deps, raw.id);
+  const getReferencePrice = async (symbol: string) => Number(await deps.engine!.venue.refPrice(symbol));
   const row = await resolveDeal(clients, body, deps.engine!.clock.now(), {
-    preflight: { getAccount, getPositions },
+    preflight: { getAccount, getPositions, getReferencePrice, skipUnpriced: restores },
     refPriceA,
   });
 
@@ -132,20 +142,36 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
   }
 
   const reopensClosedSize = row.b !== null && row.a.reduceOnly === true && row.a.contract === row.b.contract;
+  const opening = legs.map(({ leg }) => leg).filter((leg) => !leg.reduceOnly && !reopensClosedSize);
+  const qty = Number(row.targetQty);
   const breach = await perpLimitBreach(
     deps,
-    legs.filter(({ leg }) => !leg.reduceOnly && !reopensClosedSize).map(({ leg }) => ({ contract: leg.contract, side: leg.side, qty: Number(row.targetQty) })),
-    { fresh: true },
+    opening.map(({ contract, side }) => ({ contract, side, qty })),
+    { fresh: true, skipUnpriced: restores },
   );
-  if (breach?.reason === 'no-price') {
-    throw new CoreError(`No price for ${breach.contract} to check the position size. Nothing was sent. Try again.`, 'leverage');
-  }
+  if (breach?.reason === 'no-price') throw noPriceError(breach.contract);
   if (breach) {
     throw new CoreError(
       `This deal takes ${breach.contract} to ${usd(breach.afterUsd)}, above its limit of ${usd(breach.maxUsd)} (${LIMIT_NOTE}). Nothing was sent.`,
       'leverage',
     );
   }
+  const refusal = restores
+    ? null
+    : await openRefusal(
+        {
+          book: (symbol) => checkBookOf(deps, symbol),
+          onlyShrinks: async (leg) =>
+            shrinksHeld(await getPositions(), leg) && (await getAccount().then((account) => isOneWayMode(account.positionMode), () => false)),
+        },
+        opening.map((leg) => ({
+          symbol: leg.contract,
+          side: leg.side,
+          qty,
+          canGoToMarket: leg === row.b || body.execution === 'taker' || row.deadlineAt !== null,
+        })),
+      );
+  if (refusal) throw refusalError(refusal, ownerOf(deps, raw.id) !== null);
 
   const applied: Array<{ contract: string; prev: number }> = [];
   const readLeverage = async (contract: string): Promise<number> => {

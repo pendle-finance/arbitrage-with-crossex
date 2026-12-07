@@ -1,18 +1,19 @@
 import { ArrowRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { usePositions, useRebalanceCommand, useRebalanceFix } from '../api/queries';
-import type { ImUsedRow, RebalanceFixAction, RebalanceJob } from '../api/types';
+import type { ImUsedRow, RebalanceFixAction, RebalanceJob, RebalanceView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { RunningIcon } from '../components/Spinner';
 import { ResultBox } from '../components/ResultBox';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
+import { borrowTotalUsd } from '../lib/borrow';
 import { fmtAbout, fmtUsd, num, prettyVenue, WALLET_SHORT } from '../lib/fmt';
 import { RunView } from '../trade/RunView';
 import { sideWord, SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
 import { spanText } from '../lib/span';
 import { markPriceOf, ProgressBar } from './RebalanceBits';
-import { ROUTE_LABEL } from './RebalanceHovers';
+import { DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { MoveJobView } from './RebalanceMoveJobView';
 import { inRoutePart, routePartOf } from './rebalanceJobSteps';
 import { poolCoin, poolKey, sideText, sizeText } from './rebalanceCopy';
@@ -55,6 +56,10 @@ export function realizeStepText(job: RebalanceJob): string | null {
   });
 }
 const pctText = (ratio: number): string => num(ratio * 100, 1);
+const debtLeftOf = (job: RebalanceJob, view: RebalanceView): number =>
+  inRoutePart(job) ? (job.then?.debtLeftUsd ?? 0) + (job.leftUsd ?? 0) : borrowTotalUsd(view.buckets);
+export const showsNext = (job: RebalanceJob, view: RebalanceView): boolean =>
+  isSliceJob(job) && job.status === 'done' && !(job.kind === 'delever' && job.twap) && debtLeftOf(job, view) >= DUST;
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
@@ -211,8 +216,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     );
   };
 
-  const nextMove = (borrowLeft: boolean) =>
-    borrowLeft ? (
+  const nextMove = () =>
+    showsNext(job, view) ? (
       <button type="button" className="btn-primary w-full gap-1.5" onClick={() => onTab?.('move')}>
         {sk('next')}
         <ArrowRight size={14} aria-hidden />
@@ -220,22 +225,28 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     ) : null;
 
   const then = delever ? null : (job.then ?? null);
-  const realizedBox = (lines: ReactNode[] = []) => (
+  const realizedBox = (lines: ReactNode[] = [], rows: RunProps['rows'] = []) => (
     <ResultBox
       tone={profitStopped(job) ? 'part' : 'done'}
       title={sk(profitStopped(job) ? 'realizedStopped' : 'realized', { amount: num(realized, 0), coin: cashCoin })}
       lines={[...(job.profitStops ?? []).map((stop) => sk('profitStop', { closed: sizeText(stop.closedQty), planned: sizeText(stop.plannedQty), coin: stop.base })), ...lines]}
-      rows={totalCostRows}
+      rows={[...totalCostRows, ...rows]}
     />
   );
 
   // Realize first (Clear debt): once the Realize is done, the same job moves
   // the cash by the route picked. Its steps show as a Move under the result.
   if (then && inRoutePart(job)) {
+    const whole: RunProps['rows'] =
+      job.status === 'done' && realCost !== null && job.routeCostUsd !== undefined
+        ? [{ label: t('accounts.realizeTab.totalWithTransfer'), value: sk('totalCost', { real: fmtUsd(realCost + job.routeCostUsd), est: fmtUsd(estCost + (then.costUsd ?? 0)) }) }]
+        : [];
     return (
       <>
-        {realizedBox()}
+        {realizedBox([], whole)}
         <MoveJobView {...props} job={routePartOf(job)} />
+        {showsNext(job, view) && <Line tone="num text-gold">{sk('debtLeft', { amount: fmtUsd(debtLeftOf(job, view)) })}</Line>}
+        {nextMove()}
       </>
     );
   }
@@ -255,13 +266,12 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   if (then?.state === 'planning' && halted) {
     return show({
       title: null,
-      firstLine: realizedBox([sk('thenPlanning', { route: ROUTE_LABEL[then.route] }), ...(paused ? [] : haltLine(job.haltReason))]),
+      firstLine: realizedBox([sk(paused ? 'thenPlanning' : 'thenRefused', { route: ROUTE_LABEL[then.route] }), ...(paused ? [] : haltLine(job.haltReason))]),
       acts: <Actions {...props} note="" resumeLabel={paused ? sk('resume') : undefined} abandonLabel={paused ? sk('abandon') : undefined} />,
     });
   }
 
   if (job.status === 'done') {
-    const borrowLeft = view.buckets.some((bucket) => bucket.borrow > 0);
     if (delever) {
       const account = job.imUsedStart?.[0]?.account;
       const start = imOf(job.imUsedStart, account);
@@ -280,21 +290,13 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
             ]}
           />
         ),
-        acts: nextMove(borrowLeft),
+        acts: nextMove(),
       });
     }
-    // Why it did not start is the server's ("The route changed."); what to do
-    // is ours. A reason that already says either is not said twice.
-    const thenLines =
-      then?.state === 'refused'
-        ? [...new Set([sk('thenRefused', { route: ROUTE_LABEL[then.route] }), ...(then.reason ? [localizeServerText(then.reason)] : []), sk('thenCheckNext')])]
-        : then?.state === 'nothing'
-          ? [sk('thenNothing')]
-          : [];
     return show({
       title: null,
-      firstLine: realizedBox(thenLines),
-      acts: nextMove(borrowLeft),
+      firstLine: realizedBox(then?.state === 'nothing' ? [sk('thenNothing')] : []),
+      acts: nextMove(),
     });
   }
 

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import nock from 'nock';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tickPair, type LoopDeps } from '../../src/engine/loop';
 import { Store } from '../../src/engine/db';
 import { TUNING } from '../../src/engine/types';
@@ -19,8 +19,14 @@ import { JobFile, newJob, newTransferJob, TransferFile } from '../../src/server/
 import { newTwapJob, TwapStore } from '../../src/server/twap/twapJob';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
+import { mockVenueBooks } from './helpers/venue-books';
 
 let app: FastifyInstance;
+let books: ReturnType<typeof mockVenueBooks>;
+
+beforeEach(() => {
+  books = mockVenueBooks();
+});
 
 const runningJob = () =>
   newJob(
@@ -67,6 +73,10 @@ function capReads(): void {
   gate().get('/api/v4/crossex/rule/risk_limits').query(true).times(20).reply(200, [cap(A_CONTRACT), cap(B_CONTRACT)]);
   gate().get('/api/v4/crossex/positions').query(true).times(20).reply(200, []);
   gate().get('/api/v4/crossex/open_orders').query(true).times(20).reply(200, []);
+}
+
+function legBLeverage(): void {
+  gate().get(`/api/v4/crossex/positions/leverage?symbols=${B_CONTRACT}`).reply(200, { [B_CONTRACT]: '10' });
 }
 
 function mkApp(): { app: FastifyInstance; store: Store; venue: FakeVenue; clock: VirtualClock; loop: LoopDeps } {
@@ -315,8 +325,8 @@ describe('POST /api/deals', () => {
   it('lets a perp pair in any coin CrossEx lists past the coin check, not only the Boros coins', async () => {
     // The perp tickets search every CrossEx coin; the old ETH/HYPE/BTC gate
     // refused a SOL pair here with "This coin is not supported". This fake
-    // venue prices only ETH, so the deal reaches the position-size check and
-    // stops there — after the coin, which is what this pins.
+    // venue prices only ETH, so the deal stops at the price of SOL — after the
+    // coin, which is what this pins.
     const w = mkApp();
     app = w.app;
     const SOL_A = 'GATE_FUTURE_SOL_USDT';
@@ -334,7 +344,7 @@ describe('POST /api/deals', () => {
       payload: makerPayload({ a: { symbol: SOL_A, side: 'BUY' }, b: { symbol: SOL_B, side: 'SELL' }, price: '150' }),
     });
     expect(res.body).not.toMatch(/not supported/);
-    expect(res.json().error).toMatchObject({ category: 'leverage', message: expect.stringContaining(SOL_A) });
+    expect(res.json().error).toMatchObject({ category: 'network', message: 'No SOL price on Gate right now. Nothing was sent. Try again.' });
   });
 
   it('rejects a same-contract pair, a bad qty, and a maker without a price (400, nothing created)', async () => {
@@ -449,6 +459,7 @@ describe('POST /api/deals', () => {
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     mockGateGet('/positions', { body: [], times: 5 });
+    legBLeverage();
     mockGateGet('/rule/risk_limits', { body: [{ symbol: A_CONTRACT, tiers: [{ max_risk_limit_value: '1000000000', leverage_max: '50' }] }] });
     gate().get(/positions\/leverage/).reply(200, { [A_CONTRACT]: '10' }); // previous value
     const levSets: unknown[] = [];
@@ -488,6 +499,7 @@ describe('POST /api/deals', () => {
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     mockGateGet('/positions', { body: [], times: 5 });
+    legBLeverage();
     mockGateGet('/rule/risk_limits', { body: [{ symbol: A_CONTRACT, tiers: [{ max_risk_limit_value: '1000000000', leverage_max: '50' }] }] });
     gate().get(/positions\/leverage/).reply(200, { [A_CONTRACT]: '10' });
     const levSets: unknown[] = [];
@@ -718,6 +730,7 @@ describe('POST /api/deals', () => {
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     mockGateGet('/positions', { body: [], times: 5 });
+    legBLeverage();
     mockGateGet('/rule/risk_limits', { body: [{ symbol: A_CONTRACT, tiers: [{ max_risk_limit_value: '1000000000', leverage_max: '50' }] }] });
     gate().get(/positions\/leverage/).reply(200, { [A_CONTRACT]: '10' });
     gate().get(/positions\/leverage/).reply(200, { [A_CONTRACT]: '20' });
@@ -751,6 +764,7 @@ describe('POST /api/deals', () => {
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     mockGateGet('/positions', { body: [], times: 5 });
+    legBLeverage();
     mockGateGet('/rule/risk_limits', { body: [{ symbol: A_CONTRACT, tiers: [{ max_risk_limit_value: '1000000000', leverage_max: '50' }] }] });
     let reads = 0;
     gate()
@@ -937,11 +951,82 @@ describe('POST /api/deals', () => {
 
     const res = await app.inject({ method: 'POST', url: '/api/deals', headers: HOST, payload: makerPayload() });
 
-    expect(res.statusCode, res.body).toBe(400);
-    expect(res.json().error.message).toBe(
-      `No price for ${A_CONTRACT} to check the position size. Nothing was sent. Try again.`,
-    );
+    expect(res.statusCode, res.body).toBe(502);
+    expect(res.json().error.message).toBe('No ETH price on Hyperliquid right now. Nothing was sent. Try again.');
     expect(w.store.listPairs()).toHaveLength(0);
+  });
+
+  describe('the check before an open', () => {
+    const accountIn = (mode: string) => ({ ...fixture<Record<string, unknown>>('account.json'), position_mode: mode });
+
+    async function send(payload: Record<string, unknown>, held: unknown[] = [], mode = 'SINGLE') {
+      const w = mkApp();
+      app = w.app;
+      mockGateGet('/rule/symbols', { body: simRules() });
+      mockGateGet('/accounts', { body: accountIn(mode), times: 5 });
+      mockGateGet('/positions', { body: held, times: 5 });
+      capReads();
+      const res = await app.inject({ method: 'POST', url: '/api/deals', headers: HOST, payload });
+      return { res, sent: w.store.listPairs().length };
+    }
+
+    it('refuses a pair whose venues price the name more than 2% apart', async () => {
+      books.OKX = { mid: 1100, qty: 1_000_000 };
+      const { res, sent } = await send(makerPayload());
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json().error.message).toBe(
+        'ETH is $2,500 on Hyperliquid but $1,100 on OKX. A pair needs both prices within 2%. Nothing was sent. Pick another venue.',
+      );
+      expect(sent).toBe(0);
+    });
+
+    it('refuses a leg the book cannot take within 2%, the hedge and the resting leg with a time to market', async () => {
+      books.OKX = { mid: 2500, qty: 0.1 };
+      const hedge = await send(makerPayload({ timeoutSec: null }));
+      expect(hedge.res.json().error.message).toBe(
+        'OKX has about $250 of ETH orders within 2% of the price, less than this order. Nothing was sent. Lower the size or use a TWAP.',
+      );
+      expect(hedge.sent).toBe(0);
+      await app.close();
+
+      books.OKX = { mid: 2500, qty: 100 };
+      books.HYPERLIQUID = { mid: 2500, qty: 0.1 };
+      const resting = await send(makerPayload());
+      expect(resting.res.json().error.message).toMatch(/^Hyperliquid has about \$250 of ETH orders/);
+      expect(resting.sent).toBe(0);
+      await app.close();
+
+      const never = await send(makerPayload({ timeoutSec: null }));
+      expect(never.res.statusCode, never.res.body).toBe(202);
+    });
+
+    it('counts the orders past the first 100 levels', async () => {
+      books.OKX = { mid: 2500, qty: 0.1, wideQty: 100 };
+      const { res, sent } = await send(makerPayload());
+      expect(res.statusCode, res.body).toBe(202);
+      expect(sent).toBe(1);
+    });
+
+    it.each([
+      ['passes in one-way mode', 'SINGLE', 202],
+      ['is refused in hedge mode, where it opens new positions', 'DUAL', 400],
+    ])('a pair opposite to what is held %s', async (_name, mode, status) => {
+      books.OKX = { mid: 1100, qty: 0.1 };
+      const held = [{ symbol: A_CONTRACT, position_qty: '-0.5' }, { symbol: B_CONTRACT, position_qty: '0.5' }];
+      const { res, sent } = await send(makerPayload(), held, mode);
+      expect(res.statusCode, res.body).toBe(status);
+      expect(sent).toBe(status === 202 ? 1 : 0);
+    });
+
+    it('never refuses a reduce-only close', async () => {
+      books.OKX = null;
+      books.HYPERLIQUID = null;
+      const { res } = await send(
+        makerPayload({ a: { symbol: A_CONTRACT, side: 'SELL', reduceOnly: true }, b: { symbol: B_CONTRACT, side: 'BUY', reduceOnly: true } }),
+        [{ symbol: A_CONTRACT, position_qty: '0.5' }, { symbol: B_CONTRACT, position_qty: '-0.5' }],
+      );
+      expect(res.statusCode, res.body).toBe(202);
+    });
   });
 
   it('creates a reduce-only close deal validated against the live position', async () => {

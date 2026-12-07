@@ -253,7 +253,7 @@ export function moneySteps(ctx: RunCtx) {
     const rest = job.steps.slice(job.stepIndex);
     const dropping = (step: Step): boolean => step.round !== null && sameMove(current)(step);
     const kept = [...job.steps.slice(0, job.stepIndex), ...rest.filter((step) => !dropping(step))];
-    if (roundStarted(current) || kept.length === 0) {
+    if (roundStarted(current) || !kept.some(isRouteStep)) {
       halt(reason);
       return;
     }
@@ -497,7 +497,7 @@ export function moneySteps(ctx: RunCtx) {
       return null;
     }
     if (moveJob && !converted && amount < target) {
-      if (amount < minimum && !job.steps.slice(0, job.stepIndex).some((earlier) => earlier.status === 'done')) {
+      if (amount < minimum && !job.steps.slice(0, job.stepIndex).some((earlier) => isRouteStep(earlier) && earlier.status === 'done')) {
         halt(HALT_TEXT.cashTooLow);
         return null;
       }

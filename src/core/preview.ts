@@ -4,13 +4,7 @@
  */
 import { resolveActions, type ActionInput, type PreviewResult } from './actions';
 import type { Clients } from './clients';
-import {
-  depthOf,
-  fetchVenueBook as realFetchVenueBook,
-  touchOf,
-  type fetchVenueBook,
-  type NormalizedBook,
-} from './estimate/books';
+import { depthOf, type NormalizedBook, symbolBook, touchOf, visibleNearMid } from './estimate/books';
 import { estimateFill, makerInputOf } from './estimate/fill';
 import { estimateFees, resolveFeeRates, type VenueFeeRow } from './estimate/fees';
 import { pickMakerLeg, type MakerLegPick } from './estimate/makerLeg';
@@ -24,14 +18,35 @@ interface PreviewDeps {
   /** The account's /crossex/fee rows (server caches them). */
   feeRows: VenueFeeRow[];
   /** Injectable for tests. */
-  fetchBook?: typeof fetchVenueBook;
+  book?: typeof symbolBook;
+  checkBook?: typeof symbolBook;
+  oneWay?: () => Promise<boolean>;
 }
 
-const TOUCH_KEEP_MS = 10_000;
-const lastTouch = new Map<string, { touch: NonNullable<ReturnType<typeof touchOf>>; at: number }>();
+const BOOK_KEEP_MS = 10_000;
+type LastBooks = Map<string, { book: NormalizedBook; at: number }>;
+const lastBooks: LastBooks = new Map();
+const lastCheckBooks: LastBooks = new Map();
+
+function keptBooks(read: typeof symbolBook, last: LastBooks): typeof symbolBook {
+  const reads = new Map<string, Promise<NormalizedBook | null>>();
+  const readKept = async (symbol: string): Promise<NormalizedBook | null> => {
+    const fresh = await read(symbol).catch(() => null);
+    if (touchOf(fresh)) last.set(symbol, { book: fresh!, at: Date.now() });
+    const kept = last.get(symbol);
+    return touchOf(fresh) ? fresh : kept && Date.now() - kept.at <= BOOK_KEEP_MS ? kept.book : fresh;
+  };
+  return (symbol) => {
+    const known = reads.get(symbol) ?? readKept(symbol);
+    reads.set(symbol, known);
+    return known;
+  };
+}
 
 export async function previewActions(deps: PreviewDeps, actions: ActionInput[], sliced = false): Promise<PreviewResult[]> {
-  const resolved = await resolveActions(deps.clients, actions, { mode: 'preview', sliced });
+  const book = keptBooks(deps.book ?? symbolBook, lastBooks);
+  const checkBook = deps.checkBook ? keptBooks(deps.checkBook, lastCheckBooks) : book;
+  const resolved = await resolveActions(deps.clients, actions, { mode: 'preview', sliced, book, checkBook, oneWay: deps.oneWay });
   return Promise.all(
     resolved.map(async (r): Promise<PreviewResult> => {
       const preview: PreviewResult = { ...r, warnings: [...r.warnings] };
@@ -42,7 +57,7 @@ export async function previewActions(deps: PreviewDeps, actions: ActionInput[], 
       if (crossesNow && r.qty && r.violations.length === 0) {
         const refPrice = r.refPrice?.value ?? r.closing?.mark;
         const est = await estimateFill(
-          { clients: deps.clients, fetchBook: deps.fetchBook },
+          { book },
           { symbol: r.symbol, side: r.side, qty: r.qty, refPrice },
         ).catch(() => null);
         if (est) {
@@ -66,12 +81,7 @@ export async function previewActions(deps: PreviewDeps, actions: ActionInput[], 
       // A POC leg doesn't cross — surface the venue's touch instead, so the
       // ticket can default/refresh the maker price to the top of the book.
       if (r.type === 'LIMIT' && r.tif === 'POC') {
-        const { exchange, base, quote } = parseSymbol(r.symbol);
-        const book = await (deps.fetchBook ?? realFetchVenueBook)(exchange, base, quote).catch(() => null);
-        const fresh = touchOf(book);
-        if (fresh) lastTouch.set(r.symbol, { touch: fresh, at: Date.now() });
-        const kept = lastTouch.get(r.symbol);
-        const touch = fresh ?? (kept && Date.now() - kept.at <= TOUCH_KEEP_MS ? kept.touch : null);
+        const touch = touchOf(await book(r.symbol));
         if (touch) preview.restEstimate = touch;
         else preview.warnings.push("No order book, so the maker price can't follow the market");
       }
@@ -127,11 +137,19 @@ export interface TwapLegBook {
   side: 'BUY' | 'SELL';
   book: NormalizedBook | null;
   mid: number | null;
+  opens?: boolean;
+}
+
+export function bookMaxOf(legs: TwapLegBook[]): number | null {
+  const depths = legs.map((leg) => ((leg.opens ? visibleNearMid(leg) : null) ?? depthOf(leg))).filter((depth): depth is number => depth !== null);
+  return depths.length ? Math.min(...depths) : null;
 }
 
 type SizedLegBook = TwapLegBook & { qty: number };
 
 export type TwapRuleRow = Partial<Record<'lotSize' | 'minSize' | 'minNotional' | 'maxMarketSize' | 'maxLimitSize', string>>;
+
+export const qtyText = (qty: number): string => qty.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 });
 
 const DECIMAL = /^\d*\.?\d+(?:[eE][+-]?\d+)?$/;
 
@@ -169,9 +187,8 @@ function twapPlanOf(previews: PreviewResult[], legs: TwapLegBook[], qty: string,
   const first = previews[0];
   const mark = first.refPrice?.value ?? first.closing?.mark ?? legs[0].mid ?? 0;
   if (!(mark > 0)) return null;
-  const depths = legs.map(depthOf).filter((depth): depth is number => depth !== null);
-  const bookMaxQty = depths.length ? String(Math.min(...depths)) : null;
-  const result = planSlices(qty, input, rules, mark, bookMaxQty);
+  const bookMax = bookMaxOf(legs);
+  const result = planSlices(qty, input, rules, mark, bookMax === null ? null : qtyText(bookMax));
   return result.ok ? { plan: result.plan, refusal: null } : { plan: result.plan, refusal: result.refusal };
 }
 
@@ -204,9 +221,9 @@ export async function previewTwap(
   const isPair = previews.length === 2;
   if (coins.size > 1 || (isPair && previews[0].side === previews[1].side)) return none;
   const legs = await Promise.all(
-    previews.map(async ({ symbol, side }): Promise<TwapLegBook> => {
+    previews.map(async ({ symbol, side, reduceOnly }): Promise<TwapLegBook> => {
       const book = await deps.book(symbol).catch(() => null);
-      return { symbol, side, book, mid: touchOf(book)?.mid ?? null };
+      return { symbol, side, book, mid: touchOf(book)?.mid ?? null, opens: !reduceOnly };
     }),
   );
   const qty = previews[0].qty;

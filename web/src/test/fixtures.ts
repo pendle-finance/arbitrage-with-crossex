@@ -41,6 +41,7 @@ import type {
   RealizePlan,
   RealizeRefusal,
   RealizeTab,
+  RealizeTransfer,
   RebalanceBucket,
   RebalanceJob,
   RebalancePlans,
@@ -2480,7 +2481,13 @@ function acctTab(b: BorrowBook, refused: RealizeRefusal | null, custom: number |
     pool: 'HYPERLIQUID', pools: ['HYPERLIQUID'], clearDebt, all, custom: null,
     slices: { clearDebt: wholeOf(clearDebt), all: wholeOf(all), custom: null },
     twapDefault: TWAP_OFF_TARGETS,
+    transfers: { clearDebt: refused ? null : transferOf(b, clearDebt ? b.realized : 0), all: refused ? null : transferOf(b, b.upnl), custom: null },
   };
+}
+
+export function transferOf(b: Pick<BorrowBook, 'borrow' | 'cash'>, realized: number): RealizeTransfer {
+  const moveUsd = r2(Math.min(b.borrow / 0.998, b.cash + realized));
+  return { recommended: 'convert', routes: { convert: { costUsd: r2(moveUsd * 0.002), moveUsd } } };
 }
 
 function acctFull(b: BorrowBook, refused: RealizeRefusal | null): FullPlan {
@@ -2494,7 +2501,7 @@ function acctFull(b: BorrowBook, refused: RealizeRefusal | null): FullPlan {
     needsRealize: b.borrow > b.cash && b.realized > 0, moveCostUsd, realizeCostUsd,
     interestPerMonthUsd: r2(perDayOf(b) * 30), refused,
     // The fixture plans hold the convert route only.
-    routes: { convert: { costUsd, clearsBorrow: cleared } },
+    routes: { convert: { costUsd, debtLeftUsd: cleared ? 0 : r2(b.borrow - moved * 0.998) } },
   };
 }
 
@@ -2506,7 +2513,7 @@ function acctBuckets(b: BorrowBook): RebalanceBucket[] {
 }
 
 function acctPlans(b: BorrowBook): RebalancePlans {
-  const moved = Math.min(b.cash, b.borrow);
+  const moved = r2(Math.min(b.cash, b.borrow / 0.998));
   const after: WalletAfter[] = [
     { coin: 'USDT', venue: 'CROSSEX', cash: r2(moved * (1 - 0.002) - b.borrow), equity: r2(moved * (1 - 0.002) - b.borrow) },
     { coin: 'USDC', venue: 'HYPERLIQUID', cash: r2(b.cash - moved), equity: r2(b.cash - moved + b.upnl) },

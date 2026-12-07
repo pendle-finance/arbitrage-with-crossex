@@ -35,10 +35,10 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   perps, Close one leg, Delever and Realize uPnL splits the order into timed slices: you pick the
   duration, the interval and the slice size. Each slice is one limit + hedge deal. A run view
   shows the slice count, the next slice, fills, average prices, slippage and fees, with Pause,
-  Resume and Hold to stop. A strip on every tab shows a running, paused or stopped TWAP, and the
-  tickets wait until it ends. Unequal close legs close the matched size and name what is left.
-- **Rebalance has three tabs: Move cash, Realize uPnL and Delever.** The Borrow card says "Reduce
-  borrow recommended" only when the whole plan costs less than 30 days of interest. Delever makes
+  Resume and Hold to stop. A strip on every tab shows a running, paused or stopped TWAP.
+  Unequal close legs close the matched size and name what is left.
+- **Rebalance has Clear debt, Manual transfer and Delever.** The debt card recommends Clear debt
+  only when the whole plan costs less than 30 days of interest. Delever makes
   a Fixed Rate Pair smaller: the perps first, then the Boros share.
 - **Large realizes and Delevers run in slices** of $25k to $100k, maker or market. A run never
   closes more than one slice plus one venue minimum at a time. A stopped run shows where the money
@@ -46,8 +46,7 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
 - **Ticket prices and fees group thousands** (2,866.53, not 2866.53).
 - **Gate's "too many open orders" refusal stops the order and says so.** Before, the terminal sent
   the order again every 90 s.
-- **A cleaner Rebalance popup.** The three tabs fill the top row, and a running job shows in its
-  tab. Move cash has two-line From and To cards and one head row for Route, Time and Est. cost.
+- **A cleaner Rebalance popup.** Move cash has two-line From and To cards and one head row for Route, Time and Est. cost.
   Each route shows its fee and price impact under the cost. The After card ends with "Pays back
   in N days". Realize uPnL picks its wallet and takes an amount box with Debt and All presets.
   The hold buttons read "Hold to move" and "Hold to realize".
@@ -374,6 +373,28 @@ with Limit + hedge for lower fees. The roll-over signal compares against what ho
   a row that fill nothing, no more are sent, and the stopped TWAP shows the size not hedged.
 - **Closing the filled leg of a halted slice keeps its hedge on hold:** a failed price read at
   that moment could lift the hold, so the hedge could go out too.
+- **New tickets and close windows:** "How to fill" cards, one cost table, and the order runs in the
+  same window until it says Done, Partly filled or Stopped. Limit + hedge is now called
+  Maker + taker. Roll over has two steps: choose, then review.
+- **Trade other coins:** the Pair and Single tickets search every CrossEx perp the app can price.
+  These coins get no Telegram alerts, and the ticket says so. A coin stays in Total PnL after its
+  last position closes.
+- **A check before every perp open, for every coin:** the app sizes each leg from its own venue's
+  order book. It refuses an open when a venue gives no price, when the two venues' prices are more
+  than 2% apart, or when the order does not fit in the book within 2% of the price. It never
+  refuses a close for these reasons.
+- **Clear debt is one list of methods:** each transfer route alone and after a Realize, with its
+  cost, the days of interest it equals and the share of the debt it clears. The recommended one
+  shows first. After a Realize, the transfer starts on its own. If it now costs more than shown, it
+  stops, and Resume accepts the new cost.
+- **Delever is one page, sized to an IM-used target.** With debt, the default target is low enough
+  for Clear debt to run after it.
+- **The strategy wizard hedges what Boros filled:** step 2 takes the coin, venues and size from
+  step 1. If the hedge ends short, it shows the amount still open and "Hedge the rest".
+- **Up to 10 TWAPs run at once** on different markets. Clear debt and a TWAP never run together.
+- **Positions refresh right after a trade:** at once, then after 3 and 10 seconds.
+- **Opportunities shows Boros rates with 2 decimals:** a spread rate of 2.43% no longer reads 2.4%.
+- **New user guide** in English and Chinese, with diagrams.
 
 ## 1.7.10 — 2026-11-27
 

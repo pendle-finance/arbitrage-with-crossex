@@ -493,6 +493,7 @@ describe('twap halts', () => {
     w.refuse = new CoreError('Not enough free margin', 'insufficient-margin');
     const read = await advance(job, T0 + 15 * MIN);
     expect(read).toMatchObject({ status: 'halted', haltKind: 'refused', haltReason: 'Gate refused slice 4: not enough margin' });
+    expect(read.twap).toMatchObject({ sliceIndex: 3, slices: 12 });
   });
 
   it('a maker refused for margin on the venue halts as refused', async () => {
@@ -550,7 +551,7 @@ describe('twap halts', () => {
     expect(read).toMatchObject({ haltKind: 'hedge-margin', haltReason: 'Hyperliquid refused the hedge in slice 1' });
   });
 
-  it('a failed book read at slice start retries the same slice on the next pass', async () => {
+  it('a failed book read at slice start retries the same slice 20 s later', async () => {
     const job = startJob(ethOpen('60'));
     w.refuse = new CoreError('No best price for GATE_FUTURE_ETH_USDT, so the slice was not sent.', 'network');
     const missed = await pass(job);
@@ -558,7 +559,10 @@ describe('twap halts', () => {
     expect(missed.twap?.sliceIndex).toBe(0);
     expect(w.store.listAlerts()).toHaveLength(0);
     w.refuse = null;
-    at(T0 + 2000);
+    at(T0 + 19_000);
+    await pass(job);
+    expect(ids()).toHaveLength(1);
+    at(T0 + 20_000);
     const read = await pass(job);
     expect(read.status).toBe('running');
     expect(read.twap?.sliceIndex).toBe(1);
@@ -570,11 +574,12 @@ describe('twap halts', () => {
     const job = startJob(ethOpen('60'));
     w.refuse = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
     await pass(job);
-    at(T0 + 2000);
+    at(T0 + 20_000);
     await pass(job);
-    at(T0 + 4000);
+    at(T0 + 40_000);
     const read = await pass(job);
     expect(read).toMatchObject({ status: 'halted', haltKind: 'error' });
+    expect(read.twap?.sliceIndex).toBe(0);
     expect(ids()).toHaveLength(3);
     expect(w.store.listAlerts()).toHaveLength(1);
   });
