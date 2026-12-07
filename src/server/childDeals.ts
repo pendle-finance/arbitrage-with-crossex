@@ -12,7 +12,7 @@ import { accountFeeRowsOf, cachedTradesOf, feeReadWithin, feeRowsWithin } from '
 import { deepBookOf } from './deepBook';
 import { INTEREST_PAGE_SIZE } from './interestLedger';
 import { createDeal } from './routes/deals';
-import type { Job } from './rebalanceJob';
+import { isFixChild, type Job } from './rebalanceJob';
 import type { TwapJob } from './twap/twapJob';
 import type { SliceEngine } from './slices/child';
 import { loadTwapChildren, type TwapJobView, twapViewOf } from './slices/view';
@@ -123,11 +123,12 @@ export async function twapPlanFor(deps: AppDeps, legs: OrderLeg[], totalQty: str
 
 const makerSymbolOf = (req: DealRequest): OrderLeg => (req.makerLeg === 'b' && req.b ? req.b : req.a);
 
-/** Sends one child deal, priced at the maker leg's best when it has no price. */
+/** Sends one child deal, priced at the maker leg's best when it has no price.
+ * A fix that only closes goes out with no book. */
 export function createChildFor(deps: AppDeps): (req: DealRequest) => Promise<void> {
   return async (req) => {
     let price = req.price;
-    if (price === undefined) {
+    if (price === undefined && !(req.execution === 'taker' && req.a.reduceOnly === true && isFixChild(req.id))) {
       const maker = makerSymbolOf(req);
       const rules = await readRules(deps);
       const tick = (rules.value.find((rule) => rule.symbol === maker.symbol) as { tickSize?: string } | undefined)?.tickSize;

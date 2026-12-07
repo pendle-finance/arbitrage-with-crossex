@@ -30,6 +30,7 @@ export const restBelowLotText = (rest: string, coin: string, legs: number): stri
 
 const sliceMisses = new Map<string, number>();
 const SLICE_MISS_HALT = 3;
+const SLICE_MISS_WAIT_MS = 20_000;
 
 export const childOf = (store: Store, job: TwapJob, slice: number): PairRow | null =>
   slice > 0 ? store.getPair(childIdFor(job.id, slice, 1)) : null;
@@ -179,7 +180,7 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
     const refusedOpen = isRefusedOpen(err) && !childOf(deps.store, target, slice);
     if ((refusedOpen || isRetryable(err)) && misses < SLICE_MISS_HALT && !childOf(deps.store, target, slice)) {
       sliceMisses.set(job.id, misses);
-      Object.assign(target.twap, before);
+      Object.assign(target.twap, before, { nextAt: now + SLICE_MISS_WAIT_MS });
       deps.jobs.write(target);
       return;
     }

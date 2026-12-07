@@ -863,6 +863,17 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     expect(w.venue.truth().bTrue).toBe(0n);
   });
 
+  it('fix unwind goes out when the venue gives no book', async () => {
+    const w = await hedgeRefused();
+    w.gate.positions = [longPosition(A_CONTRACT, '0.152')];
+    w.cache.bust('positions');
+    books.HYPERLIQUID = null;
+    w.venue.best = async () => null;
+    const res = await drive(w, post(w, `twap/${job(w).id}/fix`, { action: 'unwind' }));
+    expect(res.statusCode, res.body).toBe(200);
+    expect(w.store.getPair(`${job(w).id}-f1`)).toMatchObject({ mode: 'DONE', a: { side: 'SELL', reduceOnly: true } });
+  });
+
   it('resume after hedge-margin does not re-send the filled leg', async () => {
     const w = await hedgeRefused();
     w.gate.positions = [longPosition(A_CONTRACT, '0.152')];
@@ -1113,6 +1124,8 @@ describe('a slice refused before it is sent', { timeout: 30_000 }, () => {
     books.OKX = { mid: 2500, qty: 1_000_000 };
     w.cache.bust('book:');
     await pass(w);
+    expect(child(w, 2)).toBeNull();
+    await step(w);
     expect(child(w, 2)?.targetQty).toBe('0.152');
   });
 });
