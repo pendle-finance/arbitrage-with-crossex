@@ -1475,7 +1475,7 @@ describe('RollOverModal — open only (keep old legs)', () => {
     const suggested = await within(fund).findByText('Suggested top-up amount', undefined, { timeout: 4_000 });
     expect((suggested.closest('.justify-between') as HTMLElement).textContent).toMatch(/\+2\.5 ETH/);
     await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
-    expect(fund.textContent).toMatch(/^3Do you have enough margin\?/);
+    expect(fund.textContent).toMatch(/^2Do you have enough margin\?/);
     expect(rowText(fund, 'Margin required')).toBe('Margin requiredfor the new positions8 ETH ≈ $20,000');
     expect(rowText(fund, 'Available margin')).toMatch(/^Available margin900→895 ETH ≈ \$/);
   });

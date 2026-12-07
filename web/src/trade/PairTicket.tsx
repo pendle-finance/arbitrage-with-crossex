@@ -10,7 +10,7 @@ import { TokenIcon, VenueIcon } from '../components/AssetIcon';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
 import { formatRestPrice } from '../lib/ticks';
-import { fieldValue, fmtUsd, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
+import { fieldValue, fmtPrice, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
 import { useDebounced } from '../lib/useDebounced';
 import { uuid } from '../lib/uuid';
 import type { DealOpts } from './deal';
@@ -528,7 +528,7 @@ export function PairTicket({
         aside={
           base && coinPx !== null ? (
             <span className="num text-[11px] text-ink-400">
-              {base} {fmtUsd(coinPx)}
+              {base} {fmtPrice(coinPx)}
             </span>
           ) : undefined
         }
@@ -798,7 +798,7 @@ function FixedHedge({
           <span className="inline-flex items-center gap-1.5">
             <TokenIcon symbol={fixed.base} size={14} />
             {fixed.base}
-            {price !== null && <span className="font-normal text-ink-400">{fmtUsd(price)}</span>}
+            {price !== null && <span className="font-normal text-ink-400">{fmtPrice(price)}</span>}
           </span>
         }
       />

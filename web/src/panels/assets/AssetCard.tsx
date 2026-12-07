@@ -1763,11 +1763,11 @@ function EntryBatchBody({ sim, batch, liqWarn }: { sim: BorosPairSimulation; bat
 }
 
 /**
- * Card 3: whether the account carries the new positions. Green when it does,
+ * The margin card: whether the account carries the new positions. Green when it does,
  * amber when it is short — and then the one sentence that says so, which is
  * why the blocker box does not say it again.
  */
-function MarginCard({ ok, short, children }: { ok: boolean | null; short: string | null; children: ReactNode }) {
+function MarginCard({ step, ok, short, children }: { step: number; ok: boolean | null; short: string | null; children: ReactNode }) {
   const title = t('assetCard.review.canFund');
   const tone =
     ok === false
@@ -1778,7 +1778,7 @@ function MarginCard({ ok, short, children }: { ok: boolean | null; short: string
   return (
     <section aria-label={title} className={`flex flex-col gap-1.5 rounded-lg border px-3.5 py-3 ${tone}`}>
       <span className="flex items-center gap-2 text-[13px] font-semibold text-ink-50">
-        <StepBadge n={3} />
+        <StepBadge n={step} />
         {title}
         {ok === true && <Check role="img" aria-label={t('pairTicket.bits.canFundYes')} size={14} className="text-grass" />}
         {ok === false && <X role="img" aria-label={t('pairTicket.bits.canFundNo')} size={14} className="text-guava" />}
@@ -2775,7 +2775,7 @@ function RollReview({
         </BatchCard>
       </div>
 
-      <MarginCard ok={canFund} short={shortText}>
+      <MarginCard step={3} ok={canFund} short={shortText}>
         <EstimateRow
           label={t('assetCard.review.requiredMargin')}
           sub={t('assetCard.review.forNewLegs')}
@@ -3144,7 +3144,7 @@ function OpenOnlyReview({
         )}
       </BatchCard>
 
-      <MarginCard ok={canFund} short={shortText}>
+      <MarginCard step={2} ok={canFund} short={shortText}>
         <EstimateRow
           label={t('assetCard.review.requiredMargin')}
           sub={t('assetCard.review.forNewLegs')}

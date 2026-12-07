@@ -82,7 +82,7 @@ export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
       route,
       clears: each && !refused ? (each.debtLeftUsd < DUST ? 1 : 'part') : null,
       costUsd,
-      days: picked ? full.days : daysOf(costUsd, 0),
+      days: picked ? full.days : costUsd === null ? null : (each?.days ?? null),
       reason: refused ? realizeBlockedReason(refused) : needsRealize ? null : unplanned,
       unneeded: !needsRealize,
     };

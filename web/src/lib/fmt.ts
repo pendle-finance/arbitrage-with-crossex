@@ -135,6 +135,11 @@ export function fmtUsd(value: number | string, dp = 2): string {
   return `${n < 0 && !isZero ? '-' : ''}$${body}`;
 }
 
+export function fmtPrice(value: number): string {
+  if (!Number.isFinite(value) || value === 0 || Math.abs(value) >= 1) return fmtUsd(value);
+  return `$${padTwo(sigGrouped(Number(value.toPrecision(4))))}`;
+}
+
 /** Compact notionals ("$2.58M") so tight numeric columns never clip. */
 export function fmtUsdCompact(n: number): string {
   if (!Number.isFinite(n)) return '—';

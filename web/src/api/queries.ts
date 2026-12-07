@@ -151,6 +151,7 @@ export function refreshAfterTrade(qc: QueryClient): void {
       // A poll still in flight was asked before the trade: replace it. The
       // server shares builds, so the dropped one adds no second build.
       void qc.invalidateQueries({ queryKey: ['assetView'] });
+      void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       void qc.invalidateQueries({ queryKey: qk.account });
       void qc.invalidateQueries({ queryKey: qk.openOrders });
     }, ms),
@@ -933,7 +934,7 @@ export function useBorosPairContext(address: string | null, active = true) {
     queryKey: qk.borosPairContext(address ?? ''),
     queryFn: () =>
       fetchJson<BorosPairContext>(
-        `/boros/pair/context?address=${encodeURIComponent(address ?? '')}`,
+        `/boros/pair/context?address=${encodeURIComponent(address ?? '')}${settling() ? '&fresh=1' : ''}`,
       ),
     enabled: (query) => Boolean(address) && canFetch(shown, query),
     placeholderData: keepPreviousData,

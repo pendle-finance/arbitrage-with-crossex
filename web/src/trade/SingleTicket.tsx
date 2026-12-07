@@ -10,7 +10,7 @@ import {
 } from '../api/queries';
 import type { ActionInput, Side } from '../api/types';
 import { SegmentedToggle } from '../components/SegmentedToggle';
-import { fieldValue, fmtPct, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { fieldValue, fmtPct, fmtPrice, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { HoverCard } from '../components/HoverCard';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
@@ -223,7 +223,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
         aside={
           base && ref ? (
             <span className="num text-[11px] text-ink-400">
-              {base} {fmtUsd(ref)}
+              {base} {fmtPrice(ref)}
             </span>
           ) : undefined
         }

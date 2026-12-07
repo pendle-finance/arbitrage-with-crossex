@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { UnderlineTabs } from '../components/UnderlineTabs';
@@ -49,7 +49,10 @@ export function TradeRail({
   const [borosSeen, setBorosSeen] = useState(false);
   // A perp ticket showing its order's run stays mounted across a venue flip,
   // and its Pair / Single switch hides: swapping tickets would drop the run.
-  const [perpRunning, setPerpRunning] = useState(false);
+  const [perpRun, setPerpRun] = useState<TicketMode | null>(null);
+  const pairRunning = useCallback((running: boolean) => setPerpRun(running ? 'pair' : null), []);
+  const singleRunning = useCallback((running: boolean) => setPerpRun(running ? 'single' : null), []);
+  const perpRunning = perpRun !== null;
   const [borosConfirmed, setBorosConfirmed] = useState(false);
   const flow = useTradeFlowOptional();
 
@@ -105,10 +108,10 @@ export function TradeRail({
       <div>
         {(venue === 'perp' || perpRunning) && (
           <div hidden={venue !== 'perp'}>
-            {mode === 'single' ? (
-              <SingleTicket onExit={flow?.closeRail} onRunning={setPerpRunning} />
+            {(perpRun ?? mode) === 'single' ? (
+              <SingleTicket onExit={flow?.closeRail} onRunning={singleRunning} />
             ) : (
-              <PairTicket onExit={flow?.closeRail} onRunning={setPerpRunning} />
+              <PairTicket onExit={flow?.closeRail} onRunning={pairRunning} />
             )}
           </div>
         )}
