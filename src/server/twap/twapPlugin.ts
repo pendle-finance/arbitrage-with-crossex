@@ -1,5 +1,6 @@
 import { prettyVenue } from '../../../web/src/lib/fmt';
 import { parseSymbol } from '../../core/numbers';
+import { isRefusedOpen } from '../../core/openCheck';
 import { restPlan, sliceBoundsOf, takerAfterCapSec, TWAP_LIMITS } from '../../core/twap';
 import type { DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
@@ -175,12 +176,14 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
     void stopLiveChild(deps, target);
     if (target.status !== 'running') return;
     const misses = (sliceMisses.get(job.id) ?? 0) + 1;
-    if (isRetryable(err) && misses < SLICE_MISS_HALT && !childOf(deps.store, target, slice)) {
+    const refusedOpen = isRefusedOpen(err) && !childOf(deps.store, target, slice);
+    if ((refusedOpen || isRetryable(err)) && misses < SLICE_MISS_HALT && !childOf(deps.store, target, slice)) {
       sliceMisses.set(job.id, misses);
       Object.assign(target.twap, before);
       deps.jobs.write(target);
       return;
     }
+    if (refusedOpen) Object.assign(target.twap, before);
     if (isMarginRefusal(err)) {
       return haltTwap(deps, target, 'refused', `${prettyVenue(exchangeOf(makerOf(job).symbol))} refused slice ${slice}: not enough margin`);
     }

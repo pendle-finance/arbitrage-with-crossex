@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import axios from 'axios';
-import { ApiClient, CrossExApi, FuturesApi, SpotApi } from 'gate-api';
+import { ApiClient, CrossExApi, FuturesApi, SpotApi, Symbol as RuleSymbol } from 'gate-api';
 import { CoreError } from './errors';
 
 /** Hard HTTP deadline on every Gate call. The SDK's default axios instance has
@@ -15,6 +15,9 @@ const HTTP_TIMEOUT_MS = 15_000;
  * CCXT and Hummingbot use). Inert until Gate registers the id to us —
  * unregistered values are ignored server-side. */
 const GATE_CHANNEL_ID = 'boros';
+
+export type TaggedRule = RuleSymbol & { tag?: string };
+RuleSymbol.getAttributeTypeMap().push({ name: 'tag', baseName: 'tag', type: 'string' });
 
 export interface Clients {
   api: ApiClient;

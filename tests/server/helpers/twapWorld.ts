@@ -12,6 +12,7 @@ import { newTwapJob, type TwapJob, TwapStore } from '../../../src/server/twap/tw
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp } from './gate-nock';
 import { waitFor } from './rebalance';
+import { mockVenueBooks } from './venue-books';
 
 /** An app on a fake venue with the TWAP and rebalance stores, driven by hand:
  * each runner sleep parks until the test lets it go. */
@@ -42,6 +43,7 @@ export interface TwapWorld {
   loop: LoopDeps;
   gate: { rules: unknown[]; positions: unknown[] };
   waiters: Array<() => void>;
+  books: ReturnType<typeof mockVenueBooks>;
 }
 
 function mockVenueReads(w: TwapWorld): void {
@@ -89,6 +91,7 @@ export function bootTwapWorld(apps: FastifyInstance[]): TwapWorld {
     loop: { store, venue, clock },
     gate: { rules: [ruleRow(A_CONTRACT), ruleRow(B_CONTRACT)], positions: [] },
     waiters,
+    books: mockVenueBooks(),
   };
   mockVenueReads(w);
   return w;

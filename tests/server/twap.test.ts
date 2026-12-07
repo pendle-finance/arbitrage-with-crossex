@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import nock from 'nock';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Store } from '../../src/engine/db';
 import { fx, fxFloorToStep, fxStr } from '../../src/engine/fx';
 import { commands, tickPair, type LoopDeps } from '../../src/engine/loop';
@@ -15,6 +15,7 @@ import { bootHaltTwap, sleepHaltTwap, SleepWatch, type TwapEngineDeps } from '..
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
+import { mockVenueBooks } from './helpers/venue-books';
 
 const API = '/api/v4';
 const BOT_HOST = 'https://boros-bot-notification.pendle.finance';
@@ -24,6 +25,11 @@ const ERROR_TEXT = 'A TWAP stopped on an error. Orders and transfers wait until 
 const TWAP_CLASH_TEXT = 'A TWAP is trading ETH_USDC on Hyperliquid. Wait for it to end, or stop it.';
 
 const apps: FastifyInstance[] = [];
+let books: ReturnType<typeof mockVenueBooks>;
+
+beforeEach(() => {
+  books = mockVenueBooks();
+});
 
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
@@ -382,6 +388,15 @@ describe('TWAP start', { timeout: 30_000 }, () => {
     const res = await post(w, 'twap', startBody());
     expect(res.statusCode, res.body).toBe(400);
     expect(res.json().error.message).toMatch(/^Hyperliquid takes at least 0\.2 ETH \(\$[\d,.]+\) a slice\.$/);
+    expect(twapOrNull(w)).toBeNull();
+  });
+
+  it('start sizes a slice by the planner book, not by the deeper book of the open check', async () => {
+    const w = boot();
+    books.OKX = { mid: 2500, qty: 0.1, wideQty: 1_000_000 };
+    const res = await post(w, 'twap', startBody());
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.message).toBe('Book too thin for 0.152 ETH a slice.');
     expect(twapOrNull(w)).toBeNull();
   });
 
@@ -1046,6 +1061,95 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     expect(job(w).haltKind).toBe('error');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(w.gate.botCalls).toBe(0);
+  });
+});
+
+describe('a slice refused before it is sent', { timeout: 30_000 }, () => {
+  it.each([
+    ['the hedge book is too thin', { mid: 2500, qty: 0.01 }, 'OKX has about $25 of ETH orders within 2% of the price, less than this order. Nothing was sent.'],
+    ['the venues price it apart', { mid: 1100, qty: 1e6 }, 'ETH is $2,500 on Hyperliquid but $1,100 on OKX. A pair needs both prices within 2%. Nothing was sent. Pick another venue.'],
+    ['the hedge has no book', null, 'No ETH price on OKX right now. Nothing was sent. Try again.'],
+  ])('halts hedged when %s, and Resume sends the whole rest in the planned slices', async (_name, book, reason) => {
+    const w = boot();
+    await start(w, { durationSec: 3000, slices: 10 }, { qty: '1.520' });
+    await runFullSlices(w, 3);
+    books.OKX = book;
+    for (let i = 0; i < 40 && job(w).status === 'running'; i += 1) {
+      w.cache.bust('book:');
+      await step(w);
+    }
+    expect(job(w), stateOf(w)).toMatchObject({ status: 'halted', haltKind: 'error', haltReason: reason });
+    expect(child(w, 4)).toBeNull();
+    expect(fxStr(w.venue.truth().aTrue)).toBe('0.456');
+    expect(w.venue.truth().bTrue).toBe(w.venue.truth().aTrue);
+    expect(job(w).twap).toMatchObject({ sliceIndex: 3, slices: 10, sliceQty: '0.152' });
+
+    books.OKX = { mid: 2500, qty: 1_000_000 };
+    w.cache.bust('book:');
+    const resumed = await post(w, `twap/${job(w).id}/resume`);
+    expect(resumed.statusCode, resumed.body).toBe(200);
+    await settle(w);
+    for (let slice = 4; slice <= 10; slice += 1) {
+      await untilSlice(w, slice);
+      expect(child(w, slice)!.targetQty).toBe('0.152');
+      await fillChild(w, childId(w, slice));
+    }
+    for (let i = 0; i < 5 && job(w).status === 'running'; i += 1) await step(w);
+    expect(job(w).status).toBe('done');
+    expect(fxStr(w.venue.truth().aTrue)).toBe('1.52');
+    expect(w.venue.truth().bTrue).toBe(w.venue.truth().aTrue);
+  });
+
+  it('a book that is thin for one read is tried again, with no halt', async () => {
+    const w = boot();
+    await start(w, { durationSec: 3000, slices: 10 }, { qty: '1.520' });
+    await runFullSlices(w, 1);
+    while (w.clock.now() + 30_000 < job(w).twap.nextAt!) await step(w);
+    books.OKX = { mid: 2500, qty: 0.01 };
+    w.cache.bust('book:');
+    await step(w);
+    expect(child(w, 2)).toBeNull();
+    expect(job(w)).toMatchObject({ status: 'running', twap: { sliceIndex: 1 } });
+    books.OKX = { mid: 2500, qty: 1_000_000 };
+    w.cache.bust('book:');
+    await pass(w);
+    expect(child(w, 2)?.targetQty).toBe('0.152');
+  });
+});
+
+describe('a leg that restores a hedge goes out with no price at all', { timeout: 30_000 }, () => {
+  const noPrices = (w: World) => {
+    books.HYPERLIQUID = null;
+    books.OKX = null;
+    w.venue.refPrices.clear();
+  };
+  const oneLeg = (id: string) => ({ id, a: { symbol: A_CONTRACT, side: 'BUY' }, b: null, qty: '0.152', execution: 'taker' });
+
+  it.each(['realize', 'delever'] as const)('%s: the leg it puts back', async (kind) => {
+    const w = boot();
+    const run = {
+      ...newJob({ route: 'mix', steps: [], amount: 0, costUsd: 0, target: [], userId: null, kind }, w.clock.now()),
+      status: 'halted' as const,
+    };
+    w.jobs.write(run);
+    noPrices(w);
+    for (const id of [`${run.id}-s1-1`, `${run.id}-f1`]) {
+      const res = await post(w, 'deals', oneLeg(id));
+      expect(res.statusCode, res.body).toBe(202);
+      expect(w.store.getPair(id)?.a.reduceOnly).toBeFalsy();
+      w.store.updatePair(id, { mode: 'DONE' });
+    }
+  });
+
+  it('the unwind of a closing TWAP, but not its next slice', async () => {
+    const w = boot();
+    const twap = writeTwap(w, 'halted');
+    noPrices(w);
+    const unwind = await post(w, 'deals', oneLeg(`${twap.id}-f3`));
+    expect(unwind.statusCode, unwind.body).toBe(202);
+    const slice = await post(w, 'deals', oneLeg(`${twap.id}-s4-1`));
+    expect(slice.json().error.message).toBe('No ETH price on Hyperliquid right now. Nothing was sent. Try again.');
+    expect(w.store.getPair(`${twap.id}-s4-1`)).toBeNull();
   });
 });
 

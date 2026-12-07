@@ -17,7 +17,7 @@ describe('nativeSymbol', () => {
     expect(nativeSymbol('BYBIT', 'BTC', 'USDT')).toBe('BTCUSDT');
     expect(nativeSymbol('ASTER', 'ETH', 'USDT')).toBe('ETHUSDT');
     expect(nativeSymbol('OKX', 'BTC', 'USDT')).toBe('BTC-USDT-SWAP');
-    expect(nativeSymbol('KRAKEN', 'BTC', 'USD')).toBe('PF_BTCUSD');
+    expect(nativeSymbol('KRAKEN', 'BTC', 'USD')).toBe('PF_XBTUSD');
     expect(nativeSymbol('HYPERLIQUID', 'BTC', 'USDC')).toBe('BTC');
     expect(nativeSymbol('LIGHTER', 'ETH', 'USDC')).toBe('ETH');
   });

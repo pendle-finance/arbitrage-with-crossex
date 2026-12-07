@@ -216,6 +216,24 @@ describe('POST /api/boros/roll/execute with spread markets', () => {
     expect(res.json().data.result.status).toBe('rolled');
   });
 
+  it('a roll never reaches the hedge check, even when a hedge is put in its body', async () => {
+    const hedge = { base: 'ETH', longVenue: 'GATE', shortVenue: 'HYPERLIQUID' };
+    const makeBody = (tag: string) => rollBody([leg(SPREAD_OCT, 'long', 0.3)], [leg(SPREAD_NOV, 'short', 0.3)], tag);
+    makeApp([{ marketId: SPREAD_OCT, size: -0.3 }]);
+
+    const open = await post('/api/boros/pair/simulate', { address: ADDRESS, legs: makeBody('open').entry.legs, intent: 'open', hedge });
+    expect(open.json().data.gate.blockers.map((b: { code: string }) => b.code)).toContain('perp-limit');
+
+    const plain = makeBody('hedged');
+    const body = { ...plain, hedge, exit: { ...plain.exit, hedge }, entry: { ...plain.entry, hedge } };
+    const sim = await post('/api/boros/roll/simulate', body);
+    expect(sim.statusCode, sim.body).toBe(200);
+    expect(sim.json().data.entry.gate.blockers).toEqual([]);
+    expect(sim.json().data.gate.blockers).toEqual([]);
+    const res = await post('/api/boros/roll/execute', body);
+    expect(res.json().data.result.status).toBe('rolled');
+  });
+
   it('spread rolls into two singles', async () => {
     makeApp([{ marketId: SPREAD_NOV, size: -0.3 }]);
     const body = rollBody([leg(SPREAD_NOV, 'long', 0.3)], [leg(HL_DEC, 'short', 0.3), leg(GATE_DEC, 'long', 0.3)], 'a18');

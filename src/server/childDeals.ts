@@ -1,7 +1,7 @@
 import type { CrossexTrade } from 'gate-api';
 import { CoreError } from '../core/errors';
-import { depthOf, type NormalizedBook, touchOf } from '../core/estimate/books';
-import { legsTwapDefaultOf, makerLegOf, priceImpactOf, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../core/preview';
+import { type NormalizedBook, touchOf } from '../core/estimate/books';
+import { bookMaxOf, legsTwapDefaultOf, makerLegOf, priceImpactOf, qtyText, type TwapLegBook, twapRuleOf, type TwapRuleRow } from '../core/preview';
 import { planSlices, takerAfterCapSec, type TwapInput, type TwapLegRule, type TwapPlan, type TwapPlanResult } from '../core/twap';
 import { type DealRequest, REPEG_CHOICES_BP, REPEG_DEFAULT_BP, takerAfterCapText, TIMEOUT_MIN_S } from '../engine/create';
 import type { Store } from '../engine/db';
@@ -23,6 +23,7 @@ import { loadTwapChildren, type TwapJobView, twapViewOf } from './slices/view';
 export interface OrderLeg {
   symbol: string;
   side: 'BUY' | 'SELL';
+  opens?: boolean;
 }
 
 export type TradeRow = Pick<CrossexTrade, 'orderId' | 'qty' | 'fee' | 'feeCoin'>;
@@ -84,7 +85,7 @@ export async function autoMakerLeg(deps: AppDeps, a: OrderLeg, b: OrderLeg, qty:
   return makerLegOf(feeRows, legA, legB).auto;
 }
 
-export const qtyText = (qty: number): string => qty.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 });
+export { qtyText };
 
 function planOr400(totalQty: string, input: TwapInput, rules: TwapLegRule[], price: number, bookMaxQty: string | null): TwapPlanResult {
   try {
@@ -113,8 +114,8 @@ export async function twapPlanFor(deps: AppDeps, legs: OrderLeg[], totalQty: str
   const refPrice = touchOf(books[lead.symbol])?.mid ?? markUsd ?? Number(await deps.engine!.venue.refPrice(lead.symbol).catch(() => null));
   if (!(refPrice > 0)) throw new CoreError(`No price for ${lead.symbol}, so the TWAP is not planned. Try again.`);
   const legBooks = legs.map((leg) => legBookOf(leg, books[leg.symbol]));
-  const depths = legBooks.map(depthOf).filter((depth): depth is number => depth !== null);
-  const bookQty = depths.length ? qtyText(Math.min(...depths)) : null;
+  const bookMax = bookMaxOf(legBooks);
+  const bookQty = bookMax === null ? null : qtyText(bookMax);
   const result = planOr400(totalQty, input, twapRules, refPrice, bookQty);
   const priceImpact = result.plan ? priceImpactOf(legBooks, Number(totalQty), result.plan) : null;
   return { result, price: refPrice, rules: twapRules, bookQty, priceImpact, twapDefault: legsTwapDefaultOf(legBooks, Number(totalQty)) };

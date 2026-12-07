@@ -238,9 +238,30 @@ describe('unreadable pending order', () => {
   });
 });
 
+function noStandInPrice(w: ReturnType<typeof mkWorld>): void {
+  w.store.avgFillPrice = () => null;
+  w.store.updatePair(w.pairId, { limitPrice: null });
+}
+
+describe('hedge leg with no price of its own', () => {
+  it.each([
+    ['the fill price', false],
+    ['the limit price when the fill has no price', true],
+  ])('hedges at once on leg A: %s', async (_name, zeroFill) => {
+    const w = mkWorld({ b: { minNotional: '10' } });
+    await stepChecked(w);
+    if (zeroFill) w.store.avgFillPrice = () => null;
+    w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    w.venue.refPrices.delete(B_CONTRACT);
+    await stepChecked(w, 3);
+    expect(fxStr(w.venue.truth().bTrue)).toBe('0.05');
+    expect(w.store.getPair(w.pairId)!.hedgeRejectStreak).toBe(0);
+  });
+});
+
 describe('hedge leg unsizable (no reference price)', () => {
-  // refPrice() returns null on ANY failure, and every CrossEx FUTURE symbol has
-  // a positive min_notional, so sizeFor answers "cannot size safely". No B order
+  // The hedge has no price and leg A has none to stand in, and every CrossEx FUTURE
+  // symbol has a positive min_notional, so sizeFor answers "cannot size safely". No B order
   // is ever created — so no terminal is observed, bumpHedgeWall never fires from
   // applySnapshot, hedgeRejectStreak stays 0 and HEDGE_REJECT_HALT was
   // unreachable. Meanwhile OPENING did not gate on hedgeOwed, so leg A kept
@@ -251,6 +272,7 @@ describe('hedge leg unsizable (no reference price)', () => {
     const maker = w.venue.liveOrder(A_CONTRACT)!;
     w.venue.fill(maker.clientText, '0.05'); // 0.05 about to be unhedged
     w.venue.refPrices.delete(B_CONTRACT); // hedge book goes away BEFORE we observe it
+    noStandInPrice(w);
     await stepChecked(w); // observes the fill; the hedge cannot be sized
 
     expect(w.venue.truth().bTrue).toBe(fx('0')); // nothing hedged it
@@ -272,6 +294,7 @@ describe('hedge leg unsizable (no reference price)', () => {
     const maker = w.venue.liveOrder(A_CONTRACT)!;
     w.venue.fill(maker.clientText, '0.05');
     w.venue.refPrices.delete(B_CONTRACT); // before the fill is observed
+    noStandInPrice(w);
     await stepChecked(w, 2); // stalls, no hedge possible
     expect(w.venue.truth().bTrue).toBe(fx('0'));
 
@@ -774,6 +797,7 @@ describe('review regressions', () => {
     await stepChecked(w);
     w.venue.refPrices.delete(B_CONTRACT);
     w.venue.fill(w.venue.liveOrder(A_CONTRACT)!.clientText, '0.05');
+    noStandInPrice(w);
     commands.stopForGood(w.store, w.pairId);
     await stepChecked(w, Math.ceil(40_000 / TUNING.TICK_MS));
     expect(w.store.getPair(w.pairId)!.mode).toBe('DONE');
@@ -1392,6 +1416,7 @@ describe('maker + hedge close (both legs reduce-only)', () => {
     commands.stop(w.store, w.pairId);
     w.venue.fill(maker.clientText, '0.152');
     w.venue.refPrices.delete(B_CONTRACT);
+    noStandInPrice(w);
     await stepChecked(w, 200);
     expect(w.store.getPair(w.pairId)!.mode).toBe('STOPPING');
     expect(w.venue.createCalls.filter((c) => c.includes('.B')).length).toBe(0);
@@ -1717,7 +1742,7 @@ const dealClients = {
 } as unknown as Clients;
 
 const NOW = 1_700_000_000_000;
-const dealOpts = { preflight: { getReferencePrice: async () => null } };
+const dealOpts = { preflight: { skipUnpriced: true, getReferencePrice: async () => null } };
 
 function makerDeal(over?: Partial<DealRequest>): DealRequest {
   return {

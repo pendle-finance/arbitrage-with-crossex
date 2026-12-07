@@ -3,7 +3,8 @@
  * The preflight is the money-safety gate that stops a pair from opening one leg
  * when the account can only fund one (H1). Verifies: reduce-only legs never count,
  * market-leg pricing via the ref-price seam, the venue-leverage fallback, the
- * buffer/fee arithmetic, and fail-open on every read failure.
+ * buffer/fee arithmetic, the refusal of an opening leg with no price, and fail-open
+ * on an account or leverage read failure.
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { ResolvedAction } from '../../src/core/actions';
@@ -124,7 +125,7 @@ describe('preflightMargin', () => {
     await expect(
       preflightMargin(clients, legs, { getReferencePrice, getAccount: async () => acct(String(need - 1)) }),
     ).rejects.toBeInstanceOf(CoreError);
-    expect(getReferencePrice).toHaveBeenCalledWith('ETH_USDT');
+    expect(getReferencePrice).toHaveBeenCalledWith('GATE_FUTURE_ETH_USDT');
   });
 
   it('excludes reduce-only (close) legs entirely — a close is never blocked', async () => {
@@ -159,7 +160,7 @@ describe('preflightMargin', () => {
     expect(getPositionLeverage).toHaveBeenCalledWith(['GATE_FUTURE_ETH_USDT']);
   });
 
-  describe('fail-open (a read failure never blocks — only removes a failure mode)', () => {
+  describe('fail-open (an account or leverage read failure never blocks)', () => {
     const legs = [leg({ type: 'LIMIT', estNotional: 1_000_000, leverage: { requested: 1, max: 50 } })];
 
     it('account read throws → skip (resolves)', async () => {
@@ -174,15 +175,6 @@ describe('preflightMargin', () => {
       ).resolves.toBeUndefined();
     });
 
-    it('unpriceable market leg is exempted (not blocked)', async () => {
-      const mkt = [leg({ estNotional: 0, qty: '5', leverage: { requested: 1, max: 50 } })];
-      const getAccount = vi.fn(async () => acct('0.01'));
-      await expect(
-        preflightMargin(clients, mkt, { getReferencePrice: async () => null, getAccount }),
-      ).resolves.toBeUndefined();
-      expect(getAccount).not.toHaveBeenCalled(); // priced.length 0 → returned before the account read
-    });
-
     it('leverage read fails and leg has no requested leverage → exempted', async () => {
       const noLev = [leg({ type: 'LIMIT', estNotional: 1_000_000, leverage: undefined })];
       await expect(
@@ -191,6 +183,37 @@ describe('preflightMargin', () => {
           getAccount: async () => acct('0.01'),
         }),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('an opening leg with no price', () => {
+    const mkt = [leg({ estNotional: 0, qty: '5', leverage: { requested: 1, max: 50 } })];
+    const noPrice = { getReferencePrice: async () => null, getAccount: async () => acct('0.01') };
+
+    it('is refused: its margin cannot be judged', async () => {
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getPositions: async () => [] })).rejects.toMatchObject({
+        category: 'network',
+        message: 'No ETH price on Gate right now. Nothing was sent. Try again.',
+      });
+    });
+
+    it('a price read that throws is no price', async () => {
+      const getReferencePrice = async () => { throw new Error('429'); };
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getReferencePrice, getPositions: async () => [] })).rejects.toThrow('No ETH price');
+    });
+
+    it('passes when it restores a hedge', async () => {
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getPositions: async () => [], skipUnpriced: true })).resolves.toBeUndefined();
+    });
+
+    it('needs no price when it only shrinks a held position', async () => {
+      const getReferencePrice = vi.fn(async () => null);
+      const getPositions = async () => [{ symbol: 'GATE_FUTURE_ETH_USDT', positionQty: '-5' }];
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getReferencePrice, getPositions })).resolves.toBeUndefined();
+      expect(getReferencePrice).not.toHaveBeenCalled();
+      await expect(
+        preflightMargin(clients, mkt, { ...noPrice, getPositions, getAccount: async () => acct('0.01', 'DUAL') }),
+      ).rejects.toThrow('No ETH price');
     });
   });
 
