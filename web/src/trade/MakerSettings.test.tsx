@@ -129,6 +129,18 @@ describe('MakerSettings', () => {
     expect(await within(card).findByText('What is still unfilled then goes as a market order (4–5 bps, 0.04–0.05%, taker fee).')).toBeInTheDocument();
   });
 
+  it.each([
+    ['a pair', base.legs, "Worst taker fill of the first leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."],
+    ['one leg', null, 'Worst taker fill vs the mid price.'],
+  ])('says which fills the slippage cap covers on %s', async (_what, legs, text) => {
+    server.use(http.get('/api/fees', () => HttpResponse.json(env(fees))));
+    const user = userEvent.setup();
+    renderWithClient(<MakerSettings {...base} legs={legs} market marketSlippage={{ value: '0.5', invalid: false, onChange: () => {} }} />);
+    await user.click(screen.getByRole('button', { name: /Order settings/ }));
+    await user.hover(screen.getByText('Max slippage', { selector: 'span' }));
+    expect(await within(await screen.findByRole('tooltip')).findByText(text)).toBeInTheDocument();
+  });
+
   it('names the fee without a number when the venue rate is unknown', async () => {
     server.use(http.get('/api/fees', () => HttpResponse.json(env(fees))));
     const user = userEvent.setup();

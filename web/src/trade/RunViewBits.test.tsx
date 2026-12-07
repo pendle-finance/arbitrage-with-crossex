@@ -105,4 +105,16 @@ describe('TwapActs', () => {
     fireEvent.click(screen.getByText('Pause'));
     expect(await screen.findByText('Not now')).toBeTruthy();
   });
+
+  it.each([
+    ['rebalance', 'running', false],
+    ['rebalance', 'pausing', false],
+    ['rebalance', 'halted', true],
+    ['twap', 'running', true],
+    ['twap', 'pausing', true],
+    ['twap', 'halted', true],
+  ] as const)('a %s run that is %s offers Hold to stop: %s', (store, state, offered) => {
+    renderWithClient(<TwapActs jobId="j1" store={store} state={state} holds={null} borosHold={null} />);
+    expect(screen.queryByText('Hold to stop') !== null).toBe(offered);
+  });
 });

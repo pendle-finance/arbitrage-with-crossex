@@ -3,7 +3,7 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
-## 1.8.0 — 2026-11-19
+## 1.8.0 — 2026-12-07
 
 TLDR: Rebalance can turn a perp's open profit into cash, and Delever makes a pair smaller. Large
 moves run in slices. TWAP splits a perp open or close into timed slices. A perp pair can close

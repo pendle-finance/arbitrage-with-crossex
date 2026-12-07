@@ -504,6 +504,15 @@ describe('RebalanceModal run states', () => {
     expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
   });
 
+  it('a move started from the form that opened on Realize uPnL shows its run', async () => {
+    expect(rebalanceViews.ownerAccount.fullPlan?.needsRealize).toBe(true);
+    const { next } = showPolled([rebalanceViews.ownerAccount, { ...rebalanceViews.ownerAccount, job: rebalanceViews.accountARunning.job }]);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    await next();
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    expect(facts().Route).toBe('Spot loop');
+  });
+
   const doneWith = (edit: (b: RebalanceBucket) => RebalanceBucket, leftUsd: number) => {
     const running = rebalanceViews.accountARunning;
     const job = running.job!;
