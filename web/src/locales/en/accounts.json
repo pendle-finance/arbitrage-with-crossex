@@ -310,7 +310,8 @@
       "start": "Start TWAP close",
       "marketSlippage": "Max slippage",
       "marketSlippageHint": "Worst taker fill vs the mid price.",
-      "marketSlippageHintPair": "Worst taker fill of the first leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."
+      "marketSlippageHintPair": "Worst taker fill of the first leg vs the mid price. The hedge leg is a market order, inside the venue's price limit.",
+      "marketSlippageHintMaker": "Worst taker fill of the maker leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."
     }
   },
   "tracked": {

@@ -283,6 +283,17 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     expect(within(details).queryAllByText(/→ (?!0 [A-Z])/)).toHaveLength(0);
   });
 
+  it('at taker + taker, unequal legs go as two orders, and the Max slippage hover names no hedge leg', async () => {
+    server.use(heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.4', HYPERLIQUID_FUTURE_BTC_USDT: '4.03' }));
+    renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.4, 4.03)} allowTwap />);
+    await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    const details = await legDetails();
+    await waitFor(() => expect(within(details).getAllByText(/ → 0 BTC$/)).toHaveLength(2), { timeout: 4000 });
+    await userEvent.click(screen.getByRole('button', { name: /Order settings/ }));
+    await userEvent.hover(screen.getByText('Max slippage', { selector: 'span' }));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(/^Worst taker fill vs the mid price\.$/);
+  });
+
   it('with twap off, 25% of a 0.07 ETH pair floors both legs to the coarser lot, never one leg alone', async () => {
     const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
     server.use(heldPreviewHandler({ GATE_FUTURE_ETH_USDT: '0.07', HYPERLIQUID_FUTURE_ETH_USDT: '0.07' }, bodies));
@@ -385,6 +396,21 @@ describe('ClosePairForm, close perps with TWAP', () => {
     expect(within(slip).getByRole('radio', { name: '0.5%' })).toHaveAttribute('aria-checked', 'true');
     expect(await pnlTile()).toBeInTheDocument();
     expect(within(await afterCard()).queryByText(/Max slippage|Max 0\.5%/)).toBeNull();
+  });
+
+  it.each([
+    ['Maker + taker', 'the maker leg'],
+    ['Taker + taker', 'the first leg'],
+  ])('%s: the Max slippage hover says the cap is on %s', async (way, leg) => {
+    server.use(...baseHandlers(), previewHandler());
+    renderPlain();
+    await userEvent.click(await screen.findByRole('radio', { name: new RegExp(`^${way.replace('+', '\\+')}`) }));
+    expect(await pnlTile()).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Order settings/ }));
+    await userEvent.hover(screen.getByText('Max slippage', { selector: 'span' }));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      `Worst taker fill of ${leg} vs the mid price. The hedge leg is a market order, inside the venue's price limit.`,
+    );
   });
 
   it('size presets fill 50% and 100% of the closable size and show the percent', async () => {

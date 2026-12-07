@@ -125,15 +125,26 @@ function CustomTakerBox({
   );
 }
 
-type MarketSlippage = { value: string; invalid: boolean; onChange: (v: string) => void };
+const SLIPPAGE_HINT = {
+  order: 'accounts.closePair.twap.marketSlippageHint',
+  firstLeg: 'accounts.closePair.twap.marketSlippageHintPair',
+  makerLeg: 'accounts.closePair.twap.marketSlippageHintMaker',
+} as const;
+
+type MarketSlippage = {
+  value: string;
+  invalid: boolean;
+  onChange: (v: string) => void;
+  covers?: keyof typeof SLIPPAGE_HINT;
+};
 
 /** The worst a taker order may fill against the mid — the same cap on either way. */
-function SlippageSetting({ value, invalid, onChange, pair }: MarketSlippage & { pair: boolean }) {
+function SlippageSetting({ value, invalid, onChange, covers = 'order' }: MarketSlippage) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-col gap-1.5">
       <SettingLabel label={t('accounts.closePair.twap.marketSlippage')}>
-        <span>{t(pair ? 'accounts.closePair.twap.marketSlippageHintPair' : 'accounts.closePair.twap.marketSlippageHint')}</span>
+        <span>{t(SLIPPAGE_HINT[covers])}</span>
       </SettingLabel>
       <div className="flex items-center gap-1.5">
         <div className="min-w-0 flex-1">
@@ -236,7 +247,7 @@ export function MakerSettings({
 
   return (
     <FoldRow label={t('pairTicket.makerSettings.title')} summary={shown} open={open} onToggle={() => setOpen((v) => !v)}>
-      {marketSlippage && <SlippageSetting {...marketSlippage} pair={legs !== null} />}
+      {marketSlippage && <SlippageSetting {...marketSlippage} />}
       {!market && legs && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">

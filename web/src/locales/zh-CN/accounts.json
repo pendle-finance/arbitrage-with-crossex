@@ -306,7 +306,8 @@
       "start": "开始 TWAP 平仓",
       "marketSlippage": "最大滑点",
       "marketSlippageHint": "Taker 成交相对中间价的最差幅度。",
-      "marketSlippageHintPair": "第一腿 Taker 成交相对中间价的最差幅度。对冲腿为市价单，受交易所限价范围约束。"
+      "marketSlippageHintPair": "第一条腿 Taker 成交相对中间价的最差幅度。对冲腿为市价单，成交价不超出交易所的价格限制区间。",
+      "marketSlippageHintMaker": "挂单腿 Taker 成交相对中间价的最差幅度。对冲腿为市价单，成交价不超出交易所的价格限制区间。"
     }
   },
   "tracked": {
