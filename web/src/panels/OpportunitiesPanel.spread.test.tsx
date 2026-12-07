@@ -73,7 +73,7 @@ describe('OpportunitiesPanel — spread market', () => {
     await userEvent.click(toggles()[0]);
 
     const chip = screen.getByText(/ fixed$/);
-    expect(chip).toHaveTextContent(/^3\.4% fixed$/);
+    expect(chip).toHaveTextContent(/^3\.43% fixed$/);
     expect(chip.className).toContain('text-grass');
     expect(screen.getAllByTitle(/^Modeled minimum capital .+ across the 2 perps and the spread position$/)).toHaveLength(2);
     expect(screen.getByTitle('The minimum capital this trade posts across the 2 perps and the spread position.')).toBeInTheDocument();
