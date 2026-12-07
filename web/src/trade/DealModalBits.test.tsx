@@ -103,5 +103,18 @@ describe('venue reason line', () => {
     expect(linesText('OPENING', '0', '0')).toContain(REASON);
     expect(linesText('DONE', '0.4', '0.4')).toContain(REASON);
     expect(linesText('DONE', '0', '0')).toContain(REASON);
+    expect(linesText('DONE', '1', '0.4')).toContain(REASON);
+  });
+
+  it('follows the one leg of a single order', () => {
+    const single = (aFilled: string): string => {
+      const view = makeDealView({ pair: { mode: 'DONE', targetQty: '1', b: null }, projection: { aFilled, bFilled: '0', unhedged: aFilled }, orders: [rejected] });
+      const { container, unmount } = render(<>{dealRunProps(view, null, 0, []).lines.map((line, i) => <p key={i}>{line}</p>)}</>);
+      const text = container.textContent ?? '';
+      unmount();
+      return text;
+    };
+    expect(single('1')).not.toContain(REASON);
+    expect(single('0.4')).toContain(REASON);
   });
 });
