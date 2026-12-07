@@ -666,6 +666,9 @@ export function PairTicket({
         />
       )}
 
+      {/* In the popup Execute is pinned to the bottom edge: a card above that
+          changes height must never move it from under a held pointer. */}
+      <div className={twoColumn ? 'contents' : 'sticky bottom-0 z-10 bg-ink-950 pb-1 pt-2'}>
       <ExecuteControl
         scope="ticket-pair"
         actions={actions}
@@ -743,6 +746,7 @@ export function PairTicket({
           </div>
         }
       />
+      </div>
       </div>
     </div>
   );

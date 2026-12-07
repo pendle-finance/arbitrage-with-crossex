@@ -454,7 +454,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
         </>
       )}
 
-      <div className="flex flex-col gap-1.5">
+      <div className="sticky bottom-0 z-10 flex flex-col gap-1.5 bg-ink-950 pb-1 pt-2">
         <ExecuteControl
           scope="ticket-single"
           actions={actions}

@@ -487,6 +487,13 @@ describe('PairTicket execution modes', () => {
     expect(pair[1].pairGroupId).toBe(pair[0].pairGroupId);
   });
 
+  it('Execute sits in a footer pinned to the bottom of the popup', async () => {
+    server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [] }));
+    await setupTwoVenuePair();
+    const footer = screen.getByRole('button', { name: 'Execute pair' }).closest('.sticky');
+    expect(footer).toHaveClass('bottom-0');
+  });
+
   it('rests the maker on the leg the preview picks on Auto', async () => {
     const calls: ActionInput[][] = [];
     server.use(
