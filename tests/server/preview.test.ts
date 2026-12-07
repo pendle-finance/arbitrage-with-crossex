@@ -324,12 +324,12 @@ describe('POST /api/preview with twap', () => {
   describe('the check before an open', () => {
     const grouped = (qty: string) => pair(qty).map((leg) => ({ ...leg, pairGroupId: 'pg' }));
     const violationsOf = (data: TwapResponse) => data.previews.map((p) => p.violations);
-    function stack(binance: [BookLevel[], BookLevel[]] | (() => void), held: unknown[] = []): void {
+    function stack(binance: [BookLevel[], BookLevel[]] | (() => void), held: unknown[] = [], accountStatus = 200): void {
       app = makeTestApp();
       mockGateGet('/rule/symbols', { fixture: RULES });
       mockGateGet('/fee', { fixture: 'fee.json' });
       mockGateGet('/positions', { body: held, times: 4 });
-      mockGateGet('/accounts', { body: { position_mode: 'SINGLE' } });
+      mockGateGet('/accounts', { body: { position_mode: 'SINGLE' }, status: accountStatus });
       mockGateBook([['1999.5', '500']], [['2000.5', '500']]);
       if (typeof binance === 'function') binance();
       else mockBinanceBook(...binance);
@@ -405,10 +405,18 @@ describe('POST /api/preview with twap', () => {
       });
     });
 
+    const OPPOSITE = [{ symbol: 'GATE_FUTURE_ETH_USDT', position_qty: '-3' }, { symbol: 'BINANCE_FUTURE_ETH_USDT', position_qty: '3' }];
+
     it('a pair that only shrinks what is held gets no refusal', async () => {
-      stack(THIN, [{ symbol: 'GATE_FUTURE_ETH_USDT', position_qty: '-3' }, { symbol: 'BINANCE_FUTURE_ETH_USDT', position_qty: '3' }]);
+      stack(THIN, OPPOSITE);
       const { data } = await previewTwap(grouped('2.4'));
       expect(violationsOf(data)).toEqual([[], []]);
+    });
+
+    it('a pair opposite to what is held is refused when the account mode cannot be read', async () => {
+      stack(THIN, OPPOSITE, 500);
+      const { data } = await previewTwap(grouped('2.4'));
+      expect(violationsOf(data).flat().map(({ code }) => code)).toContain('exceeds-book-depth');
     });
   });
 

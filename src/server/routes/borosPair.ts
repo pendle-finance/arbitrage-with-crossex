@@ -600,7 +600,7 @@ export function createPairPricer(deps: AppDeps) {
           onlyShrinks: async (leg) => {
             const positions = await deps.cache.get('positions', TTL.live, async () => (await crossEx.listCrossexPositions()).body);
             const account = await deps.cache.get('account', TTL.live, async () => (await crossEx.getCrossexAccount()).body).catch(() => null);
-            return shrinksHeld(positions.value ?? [], leg) && (account === null || isOneWayMode(account.value.positionMode));
+            return shrinksHeld(positions.value ?? [], leg) && account !== null && isOneWayMode(account.value.positionMode);
           },
         },
         await Promise.all(

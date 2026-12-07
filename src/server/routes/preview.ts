@@ -53,7 +53,7 @@ export function previewRoutes(deps: AppDeps): FastifyPluginCallback {
       const oneWay = () =>
         deps.cache.get('account', TTL.live, async () => (await clients.crossEx.getCrossexAccount()).body).then(
           ({ value }) => isOneWayMode(value.positionMode),
-          () => true,
+          () => false,
         );
       const previews = await previewActions({ clients, feeRows: feeRows.value, book, checkBook: (symbol) => checkBookOf(deps, symbol), oneWay }, actions, sliced);
       const extras = await previewTwap({ feeRows: feeRows.value, book }, previews, twapInput).catch(

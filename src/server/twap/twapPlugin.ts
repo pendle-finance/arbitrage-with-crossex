@@ -177,14 +177,14 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
     void stopLiveChild(deps, target);
     if (target.status !== 'running') return;
     const misses = (sliceMisses.get(job.id) ?? 0) + 1;
-    const refusedOpen = isRefusedOpen(err) && !childOf(deps.store, target, slice);
-    if ((refusedOpen || isRetryable(err)) && misses < SLICE_MISS_HALT && !childOf(deps.store, target, slice)) {
+    const unsent = !childOf(deps.store, target, slice);
+    if (unsent && (isRefusedOpen(err) || isRetryable(err)) && misses < SLICE_MISS_HALT) {
       sliceMisses.set(job.id, misses);
       Object.assign(target.twap, before, { nextAt: now + SLICE_MISS_WAIT_MS });
       deps.jobs.write(target);
       return;
     }
-    if (refusedOpen) Object.assign(target.twap, before);
+    if (unsent) Object.assign(target.twap, before);
     if (isMarginRefusal(err)) {
       return haltTwap(deps, target, 'refused', `${prettyVenue(exchangeOf(makerOf(job).symbol))} refused slice ${slice}: not enough margin`);
     }

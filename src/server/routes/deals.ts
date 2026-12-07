@@ -162,7 +162,7 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
         {
           book: (symbol) => checkBookOf(deps, symbol),
           onlyShrinks: async (leg) =>
-            shrinksHeld(await getPositions(), leg) && (await getAccount().then((account) => isOneWayMode(account.positionMode), () => true)),
+            shrinksHeld(await getPositions(), leg) && (await getAccount().then((account) => isOneWayMode(account.positionMode), () => false)),
         },
         opening.map((leg) => ({
           symbol: leg.contract,

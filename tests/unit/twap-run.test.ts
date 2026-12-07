@@ -493,6 +493,7 @@ describe('twap halts', () => {
     w.refuse = new CoreError('Not enough free margin', 'insufficient-margin');
     const read = await advance(job, T0 + 15 * MIN);
     expect(read).toMatchObject({ status: 'halted', haltKind: 'refused', haltReason: 'Gate refused slice 4: not enough margin' });
+    expect(read.twap).toMatchObject({ sliceIndex: 3, slices: 12 });
   });
 
   it('a maker refused for margin on the venue halts as refused', async () => {
@@ -578,6 +579,7 @@ describe('twap halts', () => {
     at(T0 + 40_000);
     const read = await pass(job);
     expect(read).toMatchObject({ status: 'halted', haltKind: 'error' });
+    expect(read.twap?.sliceIndex).toBe(0);
     expect(ids()).toHaveLength(3);
     expect(w.store.listAlerts()).toHaveLength(1);
   });
