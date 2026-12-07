@@ -24,8 +24,11 @@ import {
 } from '../../core/rebalance/realize';
 import { oneOrderUsdOf, type SliceOption } from '../../core/rebalance/slices';
 import {
+  arrivesFor,
   bookLevels,
   bucketsFrom,
+  DEBT_STAYS_REASON,
+  DUST_USDC,
   EVEN_GOAL,
   floorCents,
   fullPlanOf,
@@ -287,7 +290,7 @@ function customGoalOf(input: { from?: unknown; to?: unknown; amount?: unknown })
 
 /** Why a plan has nothing to run, in the goal's own words. */
 function nothingText(plan: EvenPlan): string {
-  if (plan.goal.kind === 'repay') return NO_BORROW;
+  if (plan.goal.kind === 'repay') return plan.routes.convert.reason ?? NO_BORROW;
   if (plan.goal.kind === 'custom') return NOTHING_TO_MOVE;
   return plan.noLegs ? NO_LEGS : ALREADY_EVEN;
 }
@@ -297,30 +300,52 @@ const cents = (usd: number): number => Math.round(usd * 100);
 const costRoseTooMuch = (fresh: number, shown: number): boolean =>
   cents(fresh) - cents(shown) > Math.max(100, cents(shown) / 20);
 
-export const routeCostRoseText = (fresh: number, shown: number): string =>
-  `The transfer now costs ${formatMoney(fresh)} USD, more than the ${formatMoney(shown)} USD shown.`;
+interface RouteCost {
+  costUsd: number;
+  moveUsd: number;
+}
 
-/** Why the transfer after a Realize did not start when its route is gone.
- * The form adds its own "Check the new route, then press Next." */
+export const routeCostRoseText = (fresh: RouteCost, shown: RouteCost): string =>
+  `The transfer of ${formatMoney(fresh.moveUsd)} USD now costs ${formatMoney(fresh.costUsd)} USD. Shown before: ${formatMoney(shown.costUsd)} USD for ${formatMoney(shown.moveUsd)} USD. Press Resume to accept the new cost.`;
+
+const LATER_COST_ROOM = 0.0005;
+
+function laterCostRoseTooMuch(fresh: RouteCost, shown: RouteCost, flatFeesUsd: number): boolean {
+  const moveUsd = Math.min(fresh.moveUsd, shown.moveUsd);
+  const scaled = shown.moveUsd > 0 ? (shown.costUsd * moveUsd) / shown.moveUsd : shown.costUsd;
+  const fair = Math.max(scaled, Math.min(shown.costUsd, flatFeesUsd));
+  return cents(fresh.costUsd) > cents(fair + Math.max(1, moveUsd * LATER_COST_ROOM));
+}
+
+/** Why the transfer after a Realize did not start when its route is gone. */
 export const ROUTE_CHANGED_TEXT = 'The route changed.';
 
 /** The picked Clear debt route once the Realize before it is done: refused
- * when it is gone or now costs too much more than the form showed, nothing
- * when the debt is already clear. `plan` is the debt plan on the balances
+ * when it is closed, has no cash to move or now costs too much more than the
+ * trader last saw, nothing when the debt is already clear. A mix that is gone
+ * is only rounds or only a Convert now, so the recommended route stands in
+ * for it under the same cost limit. `plan` is the debt plan on the balances
  * now; `planFor` plans it with no perp, so it never realizes: a Realize that
  * ended short leaves less cash, and the route moves only what is there. */
-export function routeAfterRealize(plan: EvenPlan | undefined, then: Pick<JobThen, 'route' | 'shownCostUsd'>): PlanNext {
-  if (!plan || plan.balanced) return { kind: 'nothing' };
-  const picked = plan.routes[then.route];
-  if (!picked || !picked.available) return { kind: 'refused', reason: picked?.reason ?? ROUTE_CHANGED_TEXT };
-  if (picked.steps.length === 0) return { kind: 'nothing' };
-  if (then.shownCostUsd === null) return { kind: 'refused', reason: ROUTE_CHANGED_TEXT };
-  if (costRoseTooMuch(picked.costUsd, then.shownCostUsd)) return { kind: 'refused', reason: routeCostRoseText(picked.costUsd, then.shownCostUsd) };
+export function routeAfterRealize(plan: EvenPlan, then: Pick<JobThen, 'route' | 'shownCostUsd' | 'shownMoveUsd'>): PlanNext {
+  const refusedBy = (reason: string | null): PlanNext => ({ kind: 'refused', reason: reason ?? ROUTE_CHANGED_TEXT });
+  if (plan.balanced) return plan.routes.convert.reason === null ? { kind: 'nothing' } : refusedBy(plan.routes.convert.reason);
+  const route = plan.routes[then.route] ? then.route : (plan.recommended ?? then.route);
+  const picked = plan.routes[route];
+  if (!picked?.available) return plan.moves + plan.shortOfEven < DUST_USDC ? { kind: 'nothing' } : refusedBy(picked?.reason ?? null);
+  if (picked.steps.length === 0) return refusedBy(DEBT_STAYS_REASON);
+  const fresh = { costUsd: picked.costUsd, moveUsd: floorCents(picked.steps.reduce((total, step) => total + step.move, 0)) };
+  const shown = { costUsd: then.shownCostUsd ?? 0, moveUsd: then.shownMoveUsd ?? fresh.moveUsd };
+  const flatFeesUsd = picked.steps.reduce((total, step) => total + (step.kind === 'round' ? step.move - arrivesFor(step.from, step.to, step.move) : 0), 0);
+  if (laterCostRoseTooMuch(fresh, shown, flatFeesUsd)) {
+    return { kind: 'refused', reason: routeCostRoseText(fresh, shown), offer: { route, shownCostUsd: fresh.costUsd, shownMoveUsd: fresh.moveUsd } };
+  }
   return {
     kind: 'steps',
+    route,
     steps: picked.steps,
     costUsd: picked.costUsd,
-    amount: floorCents(picked.steps.reduce((total, step) => total + step.move, 0)),
+    amount: fresh.moveUsd,
     target: picked.after,
     routeImpactUsd: picked.priceImpactUsd,
     idleSaleUsd: picked.idleSale?.usdc ?? 0,
@@ -972,14 +997,17 @@ export function rebalanceRoutes(deps: AppDeps) {
       const repegBehindBp = repegOf({ repegBehindBp: askedTwap?.repegBehindBp });
       const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, key, plan, exec);
       if (costRoseTooMuch(estimate.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
+      const transfer = isRouteName(body.route) ? tab.transfers[key]?.routes[body.route] : undefined;
+      if (isRouteName(body.route) && (!transfer || costRoseTooMuch(transfer.costUsd, body.thenCostUsd as number))) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const live = livePerpsOf(view.perps);
       const notionalUsd = plan.legs.reduce((total, leg) => total + leg.qty * (live.find((perp) => perp.symbol === leg.symbol)?.markPrice ?? 0), 0);
       const livePerps = jobPerpsOf(view.perps);
       // Realize first (Clear debt): once done, the job moves the cash by the
       // route picked, if that route still costs about what the form showed.
-      const then: JobThen | null = isRouteName(body.route)
-        ? { goal: 'repay', route: body.route, shownCostUsd: body.thenCostUsd as number, state: 'pending' }
-        : null;
+      const then: JobThen | null =
+        isRouteName(body.route) && transfer
+          ? { goal: 'repay', route: body.route, shownCostUsd: body.thenCostUsd as number, shownMoveUsd: transfer.moveUsd, state: 'pending' }
+          : null;
       const capsUsd = capsUsdOf(view.perps, view.perpRules);
       const job = newJob(
         {

@@ -24,7 +24,7 @@ import { crossexImFull } from './rebalanceImStop';
 import { daysText, defaultGoal, DUST, fmtCoinOrUsd, isCashLimitedEven, keyOf, movesOf, paybackDays, pickedRoute } from './RebalanceHovers';
 import { costPartsUsd, planSteps, receivingBorrow, receivingHeld, ROUTE_NAME_CELL, RouteRow, sharedCoin, SpotLines } from './RebalanceHovers';
 import { adviceTone, Term, worthLine } from './RebalanceHovers';
-import { acceptedOf, cashLimitedText, CUSTOM_DEBOUNCE_MS, initialGoal, isStale, parsedAmount, PLAN_CHANGED_LABEL, plainOf, presetOffText, shownOrder } from './rebalanceModalPlan';
+import { acceptedOf, cashLimitedText, canClearDebt, CUSTOM_DEBOUNCE_MS, initialGoal, isStale, parsedAmount, PLAN_CHANGED_LABEL, plainOf, presetOffText, shownOrder } from './rebalanceModalPlan';
 import type { Accepted } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
 import { bestDebtPick, DebtOptions } from './RebalanceMethods';
@@ -80,6 +80,7 @@ export function MoveCashTab({
   // A poll that finds the debt no longer needs a Realize turns its rows off:
   // fall back to the plain transfer rather than keep an off row picked.
   const needsRealize = view.fullPlan?.needsRealize === true;
+  const realizeFirst = realizing || (needsRealize && view.plans.repay.balanced);
   const neededRealize = useRef(needsRealize);
   useEffect(() => {
     if (realizing && neededRealize.current && !needsRealize) onTab('move');
@@ -179,8 +180,8 @@ export function MoveCashTab({
       value: 'repay' as const,
       label: t('accounts.moveCash.clearDebt'),
       sub: borrowTotal >= MIN_BORROW ? fmtCoinOrUsd(borrowTotal, sharedCoin(borrowing)) : undefined,
-      disabled: view.plans.repay.balanced,
-      title: presetOffText('repay', view.plans.repay),
+      disabled: !canClearDebt(view),
+      title: canClearDebt(view) ? undefined : presetOffText('repay', view.plans.repay),
     },
     { value: 'even' as const, label: t('accounts.moveCash.balancePositions'), disabled: view.plans.even.balanced, title: presetOffText('even', view.plans.even) },
     { value: 'custom' as const, label: t('accounts.moveCash.custom') },
@@ -294,11 +295,11 @@ export function MoveCashTab({
           onChange={(next) => (next === 'custom' ? enterCustom() : pickGoal(next))}
         />
       </div>
-      {goal === 'repay' && !plan.balanced && (
+      {goal === 'repay' && canClearDebt(view) && (
         <DebtOptions
           view={view}
           plan={view.plans.repay}
-          value={realizing ? { realize: true, route: realizeRoute } : { realize: false, route: chosen ?? 'convert' }}
+          value={realizeFirst ? { realize: true, route: realizeRoute } : { realize: false, route: chosen ?? 'convert' }}
           onChange={(next) => {
             if (next.realize) setRealizeRoute(next.route);
             else choose(next.route);
@@ -306,7 +307,7 @@ export function MoveCashTab({
           }}
         />
       )}
-      {goal === 'repay' && realizing && realizeBody ? realizeBody(realizeRoute) : (
+      {goal === 'repay' && realizeFirst && realizeBody ? realizeBody(realizeRoute) : (
         <>
       <MoveCashWallets
         custom={goal === 'custom'}

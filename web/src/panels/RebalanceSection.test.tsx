@@ -359,7 +359,7 @@ describe('RebalanceSection verdict', () => {
   it('cash short with no uPnL says how much cash clears', async () => {
     await show(rebalanceViews.cashShort);
     expect(fullPlanOf(rebalanceViews.cashShort).needsRealize).toBe(false);
-    expect(line('Cash clears 600.00 of 2,000.00.')).toHaveClass('text-ink-400');
+    expect(line('Cash clears 598.80 of 2,000.00.')).toHaveClass('text-ink-400');
     expect(region().querySelector('.alert-blue, .alert-amber, .alert-red')).toBeNull();
   });
 

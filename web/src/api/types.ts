@@ -307,6 +307,12 @@ export interface RealizeTab {
   custom: RealizePlan | null;
   slices: Record<'clearDebt' | 'all' | 'custom', SliceOption | null>;
   twapDefault: Record<'clearDebt' | 'all' | 'custom', TwapDefault>;
+  transfers: Record<'clearDebt' | 'all' | 'custom', RealizeTransfer | null>;
+}
+
+export interface RealizeTransfer {
+  recommended: RouteName | null;
+  routes: Partial<Record<RouteName, { costUsd: number; moveUsd: number }>>;
 }
 
 export interface RealizeTwap extends TwapPlanPreview {
@@ -345,7 +351,7 @@ export interface FullPlan {
   /** The route the plan moves the cash by: the best one. */
   route?: RouteName;
   /** The same realize, then each route on its own. */
-  routes?: Partial<Record<RouteName, { costUsd: number; clearsBorrow: boolean }>>;
+  routes?: Partial<Record<RouteName, { costUsd: number; debtLeftUsd: number }>>;
 }
 
 export interface ImUsedRow {
@@ -636,14 +642,14 @@ export interface RebalanceJob {
 }
 
 /** The transfer a Realize hands on to once done (Clear debt, realize first):
- * `started` once its steps are on the job, `refused` (with why) or `nothing`
- * when the job ended without them. */
+ * `planning` while the route is planned, also when the job halted there,
+ * `started` once its steps are on the job, `nothing` when the debt was
+ * already clear. */
 export interface RebalanceThen {
   goal: 'repay';
   route: RouteName;
   shownCostUsd: number | null;
-  state: 'pending' | 'planning' | 'started' | 'refused' | 'nothing';
-  reason?: string | null;
+  state: 'pending' | 'planning' | 'started' | 'nothing';
   costUsd?: number;
   amount?: number;
 }
@@ -1285,7 +1291,7 @@ export interface FillEstimate {
   midPrice?: number;
   /** avg vs mid (or reference when no book), percent, signed against the taker. */
   slippagePct: number;
-  source: 'venue-orderbook' | 'gate-orderbook' | 'reference+spread' | 'mark';
+  source: 'venue-orderbook' | 'reference+spread' | 'mark';
   confidence: 'high' | 'medium' | 'low';
   venue: string;
   /** Book was thinner than qty — the tail is extrapolated at the last level. */
@@ -1322,6 +1328,8 @@ export interface Violation {
     | 'exceeds-max-position'
     | 'slippage-invalid'
     | 'ref-price-unavailable'
+    | 'pair-price-gap'
+    | 'exceeds-book-depth'
     | 'no-position'
     | 'qty-exceeds-position'
     | 'pair-legs-invalid'

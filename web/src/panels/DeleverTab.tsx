@@ -26,7 +26,8 @@ import { SLICE_HOVER } from './RebalanceHovers';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
 import { PlanSteps, realizeText, TotalCost, type CostRow, type PlanStep } from './RebalancePlanBits';
 import { useActiveWallet } from './trackedAddress';
-import { closeTextOf, imPerCoinOf, imUsedAfter, leverageOf, sizeToTarget } from './leverageTarget';
+import { closeTextOf, DEBT_TARGET, imPerCoinOf, imUsedAfter, leverageOf, sizeToTarget } from './leverageTarget';
+import { IM_STOP } from './rebalanceImStop';
 import { readJson, writeJson } from '../lib/storage';
 
 type Share = '10' | '20' | '30';
@@ -169,6 +170,7 @@ export function DeleverTab({
   // box left blank follows the guide.
   const [targetText, setTargetText] = useState<string | null>(storedTarget);
   const guide = lev?.guideTarget ?? null;
+  const debtNote = lev?.forDebt ? t('accounts.resize.debtNote', { pct: pctText(DEBT_TARGET * 100), stop: pctText(IM_STOP * 100) }) : null;
   const ownTarget = targetText !== null && targetText.trim() !== '' ? targetText : null;
   const targetBad = ownTarget !== null && targetOf(ownTarget) === null;
   const target = ownTarget !== null ? targetOf(ownTarget) : guide;
@@ -434,10 +436,10 @@ export function DeleverTab({
           {(targetBad || guide !== null) && (
             <p className="num flex flex-wrap items-center gap-x-2 text-[11.5px] text-ink-400">
               {targetBad && <span className="text-guava">{t('accounts.resize.targetBad')}</span>}
-              {ownTarget === null && guide !== null && t('accounts.resize.guideNote', { pct: pctText(guide * 100) })}
+              {ownTarget === null && guide !== null && (debtNote ?? t('accounts.resize.guideNote', { pct: pctText(guide * 100) }))}
               {ownTarget !== null && guide !== null && (
                 <button type="button" className="btn-link" onClick={() => editTarget(null)}>
-                  {t('accounts.resize.useGuide', { pct: pctText(guide * 100) })}
+                  {debtNote ?? t('accounts.resize.useGuide', { pct: pctText(guide * 100) })}
                 </button>
               )}
             </p>

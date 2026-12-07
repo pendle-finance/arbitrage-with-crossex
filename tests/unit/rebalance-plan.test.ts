@@ -26,6 +26,7 @@ import {
   buyableUsdc,
   buyCostUsdt,
   CONVERT_RATE,
+  DEBT_STAYS_REASON,
   fit,
   floorCents,
   fullPlanOf,
@@ -1818,6 +1819,8 @@ describe('planFor plans cash only', () => {
   });
 });
 
+const sumOf = (legs: RealizeLeg[]): number => legs.reduce((total, leg) => total + leg.realizedUsd, 0);
+
 describe('fullPlanOf', () => {
   const owner = ownerBook();
   const usdtPerDay = (buckets: ReturnType<typeof bucketsFrom>): number =>
@@ -1937,6 +1940,84 @@ describe('fullPlanOf', () => {
     const full = fullPlanOf(owner.buckets, owner.account, { ...owner.inputs, feeRows: [] });
     expect(full).toMatchObject({ needsRealize: true, clearsBorrow: false, realizeCostUsd: 0 });
     expect(full?.refused?.reason).toBe('no-fee-rate');
+  });
+
+  const noCash = (walletUpnl = 42_000) => {
+    const qty = 42_000 / 639;
+    return realizeBook({
+      usdt: { cash: -30_000, upnl: 0 },
+      usdc: { cash: 0, upnl: walletUpnl },
+      availableMargin: 20_000,
+      perps: [perp('HYPERLIQUID_FUTURE_ETH_USDC', -qty, ETH_MARK + 639, ETH_MARK), perp('GATE_FUTURE_ETH_USDT', qty, ETH_MARK, ETH_MARK)],
+      books: { HYPERLIQUID_FUTURE_ETH_USDC: HL_ETH, GATE_FUTURE_ETH_USDT: GATE_ETH },
+      notionalUsd: qty * ETH_MARK,
+    });
+  };
+
+  it('with no cash the cash plan has nothing to move and says the debt is open, and the full plan clears it by a realize', () => {
+    const book = noCash();
+    expect(planFor(book.buckets, book.account, book.inputs, REPAY_GOAL)).toMatchObject({ balanced: true, moves: 0, routes: { convert: { available: false, reason: DEBT_STAYS_REASON } } });
+    expect(fullPlanOf(book.buckets, book.account, book.inputs)).toMatchObject({ needsRealize: true, refused: null, clearsBorrow: true });
+  });
+
+  it('a debt wallet with equity over 0 moves nothing, and the plan still says the debt is open', () => {
+    const book = realizeBook({ usdt: { cash: 50_000, upnl: 0 }, usdc: { cash: -5_000, upnl: 6_000 }, availableMargin: 20_000, perps: [], books: {}, notionalUsd: 0 });
+    expect(planFor(book.buckets, book.account, book.inputs, REPAY_GOAL)).toMatchObject({ balanced: true, moves: 0, routes: { convert: { reason: DEBT_STAYS_REASON } } });
+  });
+
+  it('with no debt the repay plan gives no reason', () => {
+    const book = realizeBook({ usdt: { cash: 50_000, upnl: 0 }, usdc: { cash: 5_000, upnl: 0 }, availableMargin: 20_000, perps: [], books: {}, notionalUsd: 0 });
+    expect(planFor(book.buckets, book.account, book.inputs, REPAY_GOAL)).toMatchObject({ balanced: true, routes: { convert: { reason: null } } });
+  });
+
+  it('with no cash a refused realize still gives a full plan that names the refusal', () => {
+    const book = noCash();
+    const full = fullPlanOf(book.buckets, book.account, { ...book.inputs, feeRows: [] });
+    expect(full).toMatchObject({ needsRealize: true, clearsBorrow: false, refused: { reason: 'no-fee-rate' } });
+  });
+
+  it.each([50, 10_000, 250_000, 6_000_000])('each realize amount has its own transfer, and Clear debt costs what the full plan says (%d USD borrow)', (borrow) => {
+    const book = ownerShapeAt(borrow);
+    const inputs = { ...book.inputs, realizeExec: 'maker' as const };
+    const off = realizeTabOf(book.buckets, book.account, inputs, null)!;
+    const custom = sumOf(off.clearDebt!.legs) / 4;
+    const tab = realizeTabOf(book.buckets, book.account, inputs, custom)!;
+    const full = fullPlanOf(book.buckets, book.account, inputs, undefined, null)!;
+    const { clearDebt, custom: part } = tab.transfers;
+    for (const [name, route] of Object.entries(full.routes)) {
+      expect(clearDebt!.routes[name as 'convert']!.costUsd).toBeCloseTo(route!.costUsd - full.realizeCostUsd, 2);
+    }
+    expect(part!.routes.convert!.moveUsd).toBeLessThan(clearDebt!.routes.convert!.moveUsd * 0.3);
+    expect(part!.routes.convert!.costUsd).toBeLessThan(clearDebt!.routes.convert!.costUsd * 0.4);
+  });
+
+  it('a realize whose cash cannot leave the wallet, because other perps in it lose more, has no transfer', () => {
+    const book = noCash(-2_000);
+    const tab = realizeTabOf(book.buckets, book.account, { ...book.inputs, availableMargin: 1e6 }, 10_000)!;
+    expect(tab.custom).toMatchObject({ refused: null });
+    expect(tab.custom!.legs.length).toBeGreaterThan(0);
+    expect(tab.transfers.custom).toBeNull();
+  });
+
+  it('each route says the debt it leaves, also the part Hyperliquid lends free', () => {
+    const qty = 12_000 / 639;
+    const bookAt = (cash: number) =>
+      realizeBook({
+        usdt: { cash, upnl: 12_000 },
+        usdc: { cash: -30_000, upnl: 0 },
+        availableMargin: 60_000,
+        perps: [perp('GATE_FUTURE_ETH_USDT', qty, ETH_MARK - 639, ETH_MARK), perp('HYPERLIQUID_FUTURE_ETH_USDC', -qty, ETH_MARK, ETH_MARK)],
+        books: { HYPERLIQUID_FUTURE_ETH_USDC: HL_ETH, GATE_FUTURE_ETH_USDT: GATE_ETH },
+        notionalUsd: qty * ETH_MARK,
+      });
+    const part = bookAt(12_000);
+    const full = fullPlanOf(part.buckets, part.account, part.inputs)!;
+    expect(full).toMatchObject({ needsRealize: true, clearsBorrow: true, refused: null });
+    expect(full.routes[full.route]!.debtLeftUsd).toBeGreaterThan(6_000);
+    expect(full.routes[full.route]!.debtLeftUsd).toBeLessThan(6_100);
+    const whole = bookAt(20_100);
+    const cleared = fullPlanOf(whole.buckets, whole.account, whole.inputs)!;
+    expect(cleared.routes[cleared.route]!.debtLeftUsd).toBeLessThan(1);
   });
 
   it('a borrow that pays no interest has no full plan', () => {

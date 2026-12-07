@@ -11,7 +11,7 @@ import { DeleverTab } from './DeleverTab';
 import { MoveCashTab } from './MoveCashTab';
 import { RealizeTab } from './RealizeTab';
 import { isTwapRun, JobChip, RebalanceJobView } from './RebalanceJobView';
-import { profitStopped } from './RebalanceSliceJobView';
+import { profitStopped, showsNext } from './RebalanceSliceJobView';
 import { RunDoneActions, RunDoneHead } from '../trade/RunPanel';
 import { useRebalanceOpenState, useTransferPick, type RebalanceTab } from './rebalanceOpener';
 import { twapHoldsClearDebt } from './rebalanceCopy';
@@ -96,10 +96,10 @@ export function RebalanceModal({
     body =
       job.status === 'done' ? (
         <>
-          {/* A profit stop or a transfer that never started left part of it undone. */}
-          <RunDoneHead outcome={profitStopped(job) || job.then?.state === 'refused' ? 'part' : 'done'} />
+          {/* A profit stop left part of it undone. */}
+          <RunDoneHead outcome={profitStopped(job) ? 'part' : 'done'} />
           {jobView}
-          <RunDoneActions onExit={onClose} viewPosition={job.kind === 'realize' || job.kind === 'delever'} />
+          <RunDoneActions onExit={onClose} viewPosition={job.kind === 'realize' || job.kind === 'delever'} quiet={showsNext(job, view)} />
         </>
       ) : (
         jobView

@@ -333,23 +333,23 @@ export interface Job {
 }
 
 /** The transfer a Realize hands on to once it is done (Clear debt, realize
- * first): the route the trader picked and the route-only cost the form
- * showed. `planning` while the runner re-plans the route on fresh reads;
- * `started` once its steps are on the job; `refused` or `nothing` when the
- * job ended without them. */
+ * first): the route the trader picked, and the route-only cost and amount the
+ * trader last saw for it. `planning` while the runner re-plans the route on
+ * fresh reads, also when it halted there; `started` once its steps are on the
+ * job; `nothing` when the debt was already clear. */
 export interface JobThen {
   goal: 'repay';
   route: RouteName;
   shownCostUsd: number | null;
-  state: 'pending' | 'planning' | 'started' | 'refused' | 'nothing';
-  reason?: string | null;
+  shownMoveUsd?: number;
+  state: 'pending' | 'planning' | 'started' | 'nothing';
   since?: number;
   tries?: number;
   costUsd?: number;
   amount?: number;
 }
 
-const THEN_STATES: readonly string[] = ['pending', 'planning', 'started', 'refused', 'nothing'];
+const THEN_STATES: readonly string[] = ['pending', 'planning', 'started', 'nothing'];
 const THEN_ROUTES: readonly string[] = ['mix', 'loop', 'convert'];
 
 function isJobThen(value: unknown): value is JobThen {
@@ -364,7 +364,7 @@ function isJobThen(value: unknown): value is JobThen {
   );
 }
 
-const THEN_NUMBERS = ['since', 'tries', 'costUsd', 'amount'] as const;
+const THEN_NUMBERS = ['shownMoveUsd', 'since', 'tries', 'costUsd', 'amount'] as const;
 
 /** A saved hand-on with any number it carries that is not finite left out:
  * a planning window starts again, and a cost or amount is not shown. */

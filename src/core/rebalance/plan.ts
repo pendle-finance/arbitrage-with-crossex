@@ -938,7 +938,11 @@ function splitOf(book: Book): WalletShare[] {
   }));
 }
 
-const idleRoute = (book: Book): RoutePlan => ({ ...routePlan(book, startRun(book), null), available: false });
+export const DEBT_STAYS_REASON = 'Clear debt cannot move cash now. The debt is still open.';
+
+const debtStays = (book: Book): boolean => book.goal.kind === 'repay' && sum(POOLS.map((pool) => book.buckets[pool]?.borrow ?? 0)) >= DUST_USDC;
+
+const idleRoute = (book: Book): RoutePlan => ({ ...routePlan(book, startRun(book), debtStays(book) ? DEBT_STAYS_REASON : null), available: false });
 
 const targetRows = (book: Book): WalletTarget[] =>
   book.pools.map((pool) => ({ ...poolWallet(pool), equity: nearestCents(book.targets[pool]) }));
@@ -1138,13 +1142,15 @@ function repaidBy(route: RoutePlan, buckets: Bucket[]) {
       if (!bucket) return total;
       const receives = Math.max(0, (route.after.find(isWallet(wallet))?.cash ?? bucket.cash) - bucket.cash);
       const repaid = repayment(bucket, receives);
+      const left = Math.max(0, bucket.borrow - receives);
       return {
         savesPerDayUsd: total.savesPerDayUsd + repaid.savesPerDayUsd,
         marginFreedUsd: total.marginFreedUsd + repaid.marginFreedUsd,
-        chargedLeftUsd: total.chargedLeftUsd + chargedBorrow(bucket, Math.max(0, bucket.borrow - receives)),
+        leftUsd: total.leftUsd + left,
+        chargedLeftUsd: total.chargedLeftUsd + chargedBorrow(bucket, left),
       };
     },
-    { savesPerDayUsd: 0, marginFreedUsd: 0, chargedLeftUsd: 0 },
+    { savesPerDayUsd: 0, marginFreedUsd: 0, leftUsd: 0, chargedLeftUsd: 0 },
   );
 }
 
@@ -1287,11 +1293,16 @@ export interface FullPlan {
   /** The route the plan moves the cash by: the best one. */
   route: RouteName;
   /** The same realize, then each route on its own: what it costs in all and
-   * whether it clears. */
-  routes: Partial<Record<RouteName, { costUsd: number; clearsBorrow: boolean }>>;
+   * the debt it leaves. */
+  routes: Partial<Record<RouteName, { costUsd: number; debtLeftUsd: number }>>;
 }
 
 export type RealizeTarget = 'clearDebt' | 'all' | 'custom';
+
+export interface RealizeTransfer {
+  recommended: RouteName | null;
+  routes: Partial<Record<RouteName, { costUsd: number; moveUsd: number }>>;
+}
 
 export interface RealizeTab {
   pool: Pool;
@@ -1303,6 +1314,7 @@ export interface RealizeTab {
    * run sends when the amount goes as one order. */
   slices: Record<RealizeTarget, SliceOption | null>;
   twapDefault: Record<RealizeTarget, TwapDefault>;
+  transfers: Record<RealizeTarget, RealizeTransfer | null>;
   /** Clear debt's best run at Maker + taker: its TWAP slices, null for one
    * order. The debt plan prices this same run, so the form's default costs
    * what the plan says. Absent when no run is usable. */
@@ -1334,7 +1346,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
       ? searched()
       : { slices: pick, moves: planMoves(buckets, account, pick === null ? plain : slicedInputsOf(plain, pick), REPAY_GOAL) };
   const plan = chosen.moves;
-  if (plan.balanced) return null;
+  if (plan.balanced && plan.realize === null) return null;
   const routeName: RouteName = plan.routes[plan.recommended ?? 'convert'] ? (plan.recommended ?? 'convert') : 'convert';
   const route = plan.routes[routeName] ?? plan.routes.convert;
   const refused = plan.realize?.refused ?? null;
@@ -1359,7 +1371,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
       ROUTE_ORDER.flatMap((name) => {
         const each = plan.routes[name];
         if (!each?.available) return [];
-        return [[name, { costUsd: nearestCents(each.costUsd + realizeCostUsd), clearsBorrow: refused === null && repaidBy(each, buckets).chargedLeftUsd < DUST_USDC }]];
+        return [[name, { costUsd: nearestCents(each.costUsd + realizeCostUsd), debtLeftUsd: nearestCents(repaidBy(each, buckets).leftUsd) }]];
       }),
     ),
   };
@@ -2016,6 +2028,21 @@ export function realizeTabOf(
     return searchRunsOf(runOf(null, offPlan), runAt, (run) => shortfallOf(run.plan), scoring[exec], searchAt(target, exec), onOf, (runs) => runs.map((run) => run.reached));
   };
   const netOf = (plan: RealizePlan | null): number => sum((plan?.legs ?? []).map(realizedNetUsd));
+  const transferAfter = (plan: RealizePlan | null): RealizeTransfer | null => {
+    if (!debtOff || !plan || plan.refused !== null || plan.legs.length === 0) return null;
+    const after = planAfterRealize(buckets, account, inputs, { from: pool, moveUsd: 0, cashUsd }, plan);
+    if (after.moves === 0 && leftoverOf(after) >= DUST_USDC) return null;
+    const { recommended, routes } = after;
+    return {
+      recommended,
+      routes: Object.fromEntries(
+        ROUTE_ORDER.flatMap((name) => {
+          const route = routes[name];
+          return route?.available ? [[name, { costUsd: nearestCents(route.costUsd), moveUsd: floorCents(sum(route.steps.map((step) => step.move))) }]] : [];
+        }),
+      ),
+    };
+  };
   const none = { maker: [], market: [] };
   const clearRuns = clearDebt ? byExec(clearRunsOf) : none;
   const allRuns = all || twapIn ? byExec((exec) => runsUpTo('all', exec, Infinity, all, () => 0)) : none;
@@ -2027,6 +2054,7 @@ export function realizeTabOf(
     all,
     custom,
     slices: { clearDebt: leadSliceOf(clearDebt, inputs), all: leadSliceOf(all, inputs), custom: leadSliceOf(custom, inputs) },
+    transfers: { clearDebt: transferAfter(clearDebt), all: transferAfter(all), custom: transferAfter(custom) },
     ...(clearDebt ? { clearDebtSlices: bestRunOf(clearRuns.maker, targeted.maker)?.slices } : {}),
     twapDefault: {
       clearDebt: realizeTwapPickOf(clearRuns, (exec) => targeted[exec]),

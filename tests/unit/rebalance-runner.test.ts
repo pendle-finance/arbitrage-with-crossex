@@ -6852,13 +6852,21 @@ describe('job file defaults', () => {
   it('a saved transfer hand-on keeps its state and drops numbers that are not finite', () => {
     const dir = fs.mkdtempSync(path.join(tmpdir(), 'rebalance-'));
     const job = newJob({ route: 'loop', steps: [], amount: 0, costUsd: 0, target: [], userId: null, kind: 'realize', realize: realizeOf(realizeLeg()) }, 1_000_000);
-    const then = { goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'planning', since: 'soon', tries: null, costUsd: '2', amount: 1e400, reason: null };
+    const then = { goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'planning', since: 'soon', tries: null, costUsd: '2', amount: 1e400, shownMoveUsd: 'x' };
     fs.writeFileSync(path.join(dir, 'rebalance.json'), JSON.stringify({ ...job, status: 'halted', then }));
     const read = new JobFile(dir).read()!;
-    expect(read.then).toEqual({ goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'planning', reason: null });
-    const good = { ...then, since: 5, tries: 2, costUsd: 3.25, amount: 100 };
+    expect(read.then).toEqual({ goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'planning' });
+    const good = { ...then, since: 5, tries: 2, costUsd: 3.25, amount: 100, shownMoveUsd: 100 };
     fs.writeFileSync(path.join(dir, 'rebalance.json'), JSON.stringify({ ...job, status: 'halted', then: good }));
     expect(new JobFile(dir).read()!.then).toEqual(good);
+  });
+
+  it('a finished Realize saved with a refused transfer loads as a finished Realize', () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const job = newJob({ route: 'loop', steps: [], amount: 0, costUsd: 0, target: [], userId: null, kind: 'realize', realize: realizeOf(realizeLeg()) }, 1_000_000);
+    const then = { goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'refused', reason: 'The route changed.' };
+    fs.writeFileSync(path.join(dir, 'rebalance.json'), JSON.stringify({ ...job, status: 'done', then }));
+    expect(new JobFile(dir).read()).toMatchObject({ status: 'done', kind: 'realize', then: null });
   });
 
   it('a job file with the old missed-follow count loads, and the count is gone', () => {
@@ -10556,7 +10564,7 @@ describe('golden: Realize and Delever slices', () => {
 describe('Realize, then the transfer it hands on to', () => {
   const THEN: NonNullable<Job['then']> = { goal: 'repay', route: 'convert', shownCostUsd: 0.3, state: 'pending' };
   const routeSteps: PlannedStep[] = [{ ...convert(100), from: 'HYPERLIQUID', to: 'CROSSEX' }];
-  const planned: PlanNext = { kind: 'steps', steps: routeSteps, costUsd: 0.2, amount: 100, target: [], routeImpactUsd: 0, idleSaleUsd: 0 };
+  const planned: PlanNext = { kind: 'steps', route: 'convert', steps: routeSteps, costUsd: 0.2, amount: 100, target: [], routeImpactUsd: 0, idleSaleUsd: 0 };
   const thenRun = (planNext?: RunnerDeps['planNext'], venue = sliceVenue()) => {
     const h = sliceRun(venue, {
       exec: 'market',
@@ -10589,13 +10597,66 @@ describe('Realize, then the transfer it hands on to', () => {
     expect(job.totalCostUsd).toBe(plain.h.jobs.read()!.totalCostUsd);
   });
 
-  it('a route that is gone or now costs too much ends the job done with the reason, and sends nothing', async () => {
-    const { h } = thenRun(async () => ({ kind: 'refused', reason: 'The plan changed. Check the new route before you rebalance.' }));
+  it('a route that is closed halts with the reason and one alert, sends nothing, and Resume plans again', async () => {
+    const answers: PlanNext[] = [{ kind: 'refused', reason: 'Spot is closed.' }, planned];
+    const { h } = thenRun(async () => answers.shift()!);
     await h.run();
     const job = h.jobs.read()!;
-    expect(job).toMatchObject({ status: 'done', then: { state: 'refused', reason: 'The plan changed. Check the new route before you rebalance.' } });
+    expect(job).toMatchObject({ status: 'halted', paused: false, haltReason: 'Spot is closed.', then: { ...THEN, state: 'planning' } });
+    expect(bannerFor(job)).toMatch(/^Realized [\d,.]+ USDC\. The transfer stopped before it started\.$/);
     expect(shape(job)).toEqual([['Slices', 'realize', 'done']]);
+    expect(h.onHalt).toHaveBeenCalledTimes(1);
     expect(h.count('createCrossexConvertQuote')).toBe(0);
+    await h.resume();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+    expect(h.onHalt).toHaveBeenCalledTimes(1);
+    expect(h.count('createCrossexConvertOrder')).toBe(1);
+  });
+
+  it('a cost halt saves the offer its text names, one alert per halt, and Resume checks the fresh route against it', async () => {
+    const offerAt = (shownCostUsd: number): PlanNext => ({ kind: 'refused', reason: `costs ${shownCostUsd}`, offer: { route: 'convert', shownCostUsd, shownMoveUsd: 100 } });
+    const seen: unknown[] = [];
+    const answers = [offerAt(2), offerAt(4), planned];
+    const { h } = thenRun(async (job) => {
+      seen.push([job.then?.route, job.then?.shownCostUsd]);
+      return answers.shift()!;
+    });
+    h.jobs.read()!.then!.route = 'mix';
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: 'costs 2', then: { state: 'planning', route: 'convert', shownCostUsd: 2, shownMoveUsd: 100 } });
+    await h.resume();
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: 'costs 4', then: { state: 'planning', shownCostUsd: 4 } });
+    expect(h.onHalt).toHaveBeenCalledTimes(2);
+    await h.resume();
+    expect(seen).toEqual([['mix', 0.3], ['convert', 2], ['convert', 4]]);
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started', route: 'convert', costUsd: 0.2 } });
+  });
+
+  it('a route that stands in for the picked one is the one the job names', async () => {
+    const { h } = thenRun(async () => planned);
+    h.jobs.read()!.then!.route = 'mix';
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started', route: 'convert' } });
+  });
+
+  it.each([
+    ['Convert', routeSteps, 'Convert'],
+    ['Spot loop', [{ ...round(1, 100), from: 'HYPERLIQUID', to: 'CROSSEX' }] as PlannedStep[], 'From Hyperliquid'],
+  ])('a transfer whose first step (%s) finds no cash halts there, with one alert', async (_name, steps, at) => {
+    const venue = sliceVenue();
+    const roomy = venue.handlers.getCrossexAccount;
+    let empty = false;
+    venue.handlers.getCrossexAccount = (async (arg: never) => (empty ? withUsdtDebt(account({ hyperliquid: 0, marginBalance: 1e6, availableMargin: 1e9 })) : roomy(arg))) as Handler;
+    const { h } = thenRun(async () => {
+      empty = true;
+      return { ...planned, steps };
+    }, venue);
+    await h.run();
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'halted', stepIndex: 1, haltReason: HALT_TEXT.cashTooLow, then: { state: 'started' } });
+    expect(job.steps[1]).toMatchObject({ name: at, phase: 'route' });
+    expect(h.onHalt).toHaveBeenCalledTimes(1);
+    expect(h.count('createCrossexConvertOrder')).toBe(0);
   });
 
   it('a debt already cleared ends the job done with nothing to move', async () => {
@@ -10616,15 +10677,27 @@ describe('Realize, then the transfer it hands on to', () => {
     expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
   });
 
-  it('reads that keep failing refuse the transfer after about a minute', async () => {
+  it('reads that keep failing halt the transfer after about a minute, with one alert', async () => {
     const planNext = vi.fn(async (): Promise<PlanNext> => Promise.reject(new Error('connect ETIMEDOUT')));
     const { h } = thenRun(planNext);
     const start = h.clock.now();
     await h.run();
-    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'refused', reason: PLAN_NEXT_UNREAD } });
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: PLAN_NEXT_UNREAD, then: { state: 'planning' } });
+    expect(h.onHalt).toHaveBeenCalledTimes(1);
     expect(h.clock.now() - start).toBeGreaterThanOrEqual(PLAN_NEXT_MS);
     expect(planNext.mock.calls.length).toBeGreaterThan(2);
     expect(planNext.mock.calls.length).toBeLessThan(15);
+  });
+
+  it('Resume after reads that kept failing waits a full minute again, so one more failed read does not halt it', async () => {
+    const planNext = vi.fn(async (): Promise<PlanNext> => Promise.reject(new Error('connect ETIMEDOUT')));
+    const { h } = thenRun(planNext);
+    await h.run();
+    expect(h.jobs.read()!.status).toBe('halted');
+    planNext.mockRejectedValueOnce(new Error('connect ETIMEDOUT')).mockResolvedValue(planned);
+    await h.resume();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+    expect(h.onHalt).toHaveBeenCalledTimes(1);
   });
 
   it('a halt in the transfer says the Realize is done, and Resume goes on with the transfer', async () => {

@@ -5,7 +5,7 @@ import type { FullPlan, RebalanceJob, RebalanceView } from '../api/types';
 import { Chip } from '../components/Chip';
 import { FreshnessButton } from '../components/FreshnessIndicator';
 import { t } from '../i18n';
-import { borrowingBuckets, borrowTotalUsd, isRebalanceWallet } from '../lib/borrow';
+import { borrowingBuckets, borrowTotalUsd } from '../lib/borrow';
 import { floorCents } from '../lib/ticks';
 import { fmtAbout, fmtUsd, num } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
@@ -15,7 +15,7 @@ import { jobSeconds, jobSecondsLeft } from './rebalanceStepRows';
 import { abandonedGapText, hasLeftGap } from './rebalanceCardGap';
 import { inTransferPart, routePartOf } from './rebalanceJobSteps';
 import { CARD_LABEL, realizeBlockedReason, sizeText, twapHoldsClearDebt, verdictRateUnknown, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
-import { borrowFacts, daysText, DUST, Facts, hasUnknownRate, HYPERLIQUID_INTEREST_FREE_USDC, isFreeBorrow, WORTH_IT_DAYS, type VerdictTone } from './RebalanceHovers';
+import { borrowFacts, daysText, DUST, Facts, hasUnknownRate, HYPERLIQUID_INTEREST_FREE_USDC, isFreeBorrow, pickedRoute, repayOf, WORTH_IT_DAYS, type VerdictTone } from './RebalanceHovers';
 import { RebalanceInfo, roundCountOf, roundOf, ROUTE_LABEL } from './RebalanceHovers';
 import { crossexImFull } from './rebalanceImStop';
 import { useRebalanceOpener } from './rebalanceOpener';
@@ -113,8 +113,7 @@ function cashClearsLine(view: RebalanceView): string | null {
   const plan = view.fullPlan;
   if (!plan || plan.refused || plan.clearsBorrow || plan.needsRealize) return null;
   const borrow = borrowTotalUsd(view.buckets);
-  const spare = view.buckets.filter((b) => isRebalanceWallet(b) && floorCents(b.borrow) <= 0).reduce((sum, b) => sum + Math.max(0, b.cash), 0);
-  const cash = Math.min(borrow, floorCents(spare));
+  const cash = floorCents(repayOf(view.buckets, pickedRoute(view.plans.repay, plan.route ?? null).route).amount);
   return borrow - cash < DUST ? null : t('accounts.borrowCard.cashClears', { a: num(cash), b: num(borrow) });
 }
 

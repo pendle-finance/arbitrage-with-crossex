@@ -221,18 +221,14 @@ describe('SliceJobView, a Realize that hands on to its transfer', () => {
     expect(screen.getByRole('button', { name: /Resume/ })).toBeInTheDocument();
   });
 
-  it('says why the transfer did not start, and keeps Next while a borrow is left', () => {
-    show(realized, { then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The transfer now costs 1.51 USD, more than the 0.50 USD shown.' } });
-    expect(screen.getByText(/did not start\.$/)).toBeInTheDocument();
-    expect(screen.getByText('The transfer now costs 1.51 USD, more than the 0.50 USD shown.')).toBeInTheDocument();
-    expect(screen.getByText('Check the new route, then press Next.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Next: Move cash' })).toBeInTheDocument();
+  it('done: the Realize box totals both costs, real beside the estimate', () => {
+    show(realized, withRoute({ status: 'done', startedAt: REBALANCE_NOW - 5_000, doneAt: REBALANCE_NOW, qty: 499 }, { status: 'done', totalCostUsd: 10, estimate: { feeUsd: 8, impactUsd: 1, totalUsd: 9 }, routeCostUsd: 1.25 }));
+    expect(screen.getByText('Total cost, realize + transfer').parentElement).toHaveTextContent(/\$11\.25.*\$10\.00/);
   });
 
-  it('a route that changed says so once, then what to do, with no sentence twice', () => {
-    show(realized, { then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The route changed.' } });
-    const lines = ['The transfer (Convert) did not start.', 'The route changed.', 'Check the new route, then press Next.'];
-    for (const text of lines) expect(screen.getAllByText(text)).toHaveLength(1);
+  it('shows no total of both while the transfer runs', () => {
+    show(realized, withRoute({ status: 'running', startedAt: REBALANCE_NOW - 5_000 }, { status: 'running' }));
+    expect(screen.queryByText('Total cost, realize + transfer')).toBeNull();
   });
 
   it('running while it plans the transfer: says it starts on its own, nothing to press', () => {
@@ -246,17 +242,19 @@ describe('SliceJobView, a Realize that hands on to its transfer', () => {
     expect(screen.queryByRole('button', { name: /Resume|Next/ })).toBeNull();
   });
 
-  it('halted while it plans the transfer: the Realize result and the planning line, with Resume and Abandon', () => {
+  it('halted while it plans the transfer: the Realize result and why the transfer did not start, with Resume and Abandon', () => {
+    const reason = 'The transfer of 250,000.00 USD now costs 700.00 USD. Shown before: 526.00 USD for 250,000.00 USD. Press Resume to accept the new cost.';
     const job = realized.job!;
     show(realized, {
       status: 'halted',
-      haltReason: 'quote refused',
+      haltReason: reason,
       steps: job.steps.map((row) => ({ ...row, phase: 'realize' as const })),
       then: { goal: 'repay', route: 'convert', shownCostUsd: 1, state: 'planning', costUsd: 1, amount: 500 },
     });
     expect(screen.getByText(/^Realized [\d,]+ /)).toBeInTheDocument();
-    expect(screen.getByText('Realize done. Planning the transfer (Convert)…')).toBeInTheDocument();
-    expect(screen.getByText('quote refused')).toBeInTheDocument();
+    expect(screen.getByText('The transfer (Convert) did not start.')).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Next: Move cash' })).toBeNull();
     expect(screen.getByRole('button', { name: /Resume/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hold to abandon' })).toBeInTheDocument();
     expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();

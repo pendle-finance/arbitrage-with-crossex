@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAccount, usePositions, useRebalance, useTransfer } from '../api/queries';
 import type { CrossexAccount, PositionsResponse, RebalanceStep, RebalanceView, TransferView } from '../api/types';
 import type { Pool, RebalanceBucket, RebalanceJob, RouteName, SliceOption } from '../api/types';
-import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, whaleRebalanceViews } from '../test/fixtures';
+import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, transferOf, whaleRebalanceViews } from '../test/fixtures';
 import { extraRebalanceViews, transferHandler, transferViews, twapFixtures, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
@@ -1589,7 +1589,7 @@ const manyWays = (best: RouteName = 'loop'): RebalanceView => {
   const { convert } = base.plans.repay.routes;
   const loop = { ...convert, available: false, reason: 'Gate paused USDC transfers.' };
   const repay = { ...base.plans.repay, routes: { loop, mix: convert, convert } };
-  const each = (costUsd: number) => ({ costUsd, clearsBorrow: true });
+  const each = (costUsd: number) => ({ costUsd, debtLeftUsd: 0 });
   return { ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, route: best, routes: { loop: each(21), mix: each(23), convert: each(24) } } };
 };
 const heading = () => within(dialog()).getByRole('heading');
@@ -1769,7 +1769,7 @@ describe('RebalanceModal flow', () => {
     expect(heading()).toHaveTextContent('Clear debt');
   });
 
-  it('a Realize done in full is headed Done; one a profit stop or a refused transfer cut short, Partly filled', async () => {
+  it('a Realize done in full is headed Done; one a profit stop cut short, Partly filled', async () => {
     const running = rebalanceViews.ownerRealizeRunning;
     const done = rebalanceViews.ownerRealizeDone;
     const headOf = async (job: RebalanceJob) => {
@@ -1784,7 +1784,6 @@ describe('RebalanceModal flow', () => {
     const lead = done.job!.realize!.legs[0]!;
     const stop = { symbol: lead.symbol, exchange: lead.exchange, base: lead.base, side: lead.side, entry: 1, mark: 1, closedQty: 0.1, plannedQty: 0.2, at: 1 };
     expect(await headOf({ ...done.job!, profitStops: [stop] })).toBe('Partly filled');
-    expect(await headOf({ ...done.job!, then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The route changed.' } })).toBe('Partly filled');
   });
 
   it('Next after a Realize with no transfer of its own opens Move cash on the recommended route, not the Realize job\'s', async () => {
@@ -1805,15 +1804,91 @@ describe('RebalanceModal flow', () => {
       return text;
     };
     expect(await next({ ...done.job!, route: other, then: null })).toMatch(new RegExp(`^${label[repay.recommended as RouteName]}`));
-    expect(await next({ ...done.job!, route: repay.recommended as RouteName, then: { goal: 'repay', route: other, shownCostUsd: 1, state: 'refused', reason: 'The route changed.' } })).toMatch(
+    expect(await next({ ...done.job!, route: repay.recommended as RouteName, then: { goal: 'repay', route: other, shownCostUsd: 1, state: 'pending' } })).toMatch(
       new RegExp(`^${label[other]}`),
     );
+  });
+
+  it('View position is grey only while Next: Move cash is on screen', async () => {
+    const done = rebalanceViews.ownerRealizeDone;
+    const primary = async (view: RebalanceView) => {
+      const { next } = showPolled([rebalanceViews.ownerRealizeRunning, view]);
+      await next();
+      const position = await within(dialog()).findByRole('button', { name: 'View position' });
+      const shown = { next: within(dialog()).queryByRole('button', { name: 'Next: Move cash' }) !== null, blue: position.className.includes('btn-primary') };
+      cleanup();
+      return shown;
+    };
+    expect(await primary(done)).toEqual({ next: true, blue: false });
+    expect(await primary({ ...done, buckets: done.buckets.map((bucket) => ({ ...bucket, borrow: 0 })) })).toEqual({ next: false, blue: true });
   });
 
   it('a TWAP delever run shows its chip on the title line', () => {
     showOn(twapFixtures.normal.deleverRunning.rebalance);
     expect(heading()).toHaveTextContent('Delever');
     expect(within(dialog()).getAllByText('Running').length).toBeGreaterThan(0);
+  });
+
+  const REASON = 'Clear debt cannot move cash now. The debt is still open.';
+  const noCash = (over: Partial<RebalanceView> = {}): RebalanceView => {
+    const { repay } = owner.plans;
+    const idle = { ...repay.routes.convert, available: false, reason: REASON, costUsd: 0, steps: [] };
+    return { ...owner, plans: { ...owner.plans, repay: { ...repay, balanced: true, moves: 0, recommended: null, routes: { mix: null, loop: idle, convert: idle } } }, ...over };
+  };
+  const presetOf = (name: RegExp) => within(screen.getByRole('radiogroup', { name: 'Preset' })).getByRole('radio', { name });
+
+  it('with no cash and uPnL that pays, Clear debt opens on the Realize form, and again after a visit to Custom', () => {
+    showOn(noCash());
+    expect(presetOf(/Clear debt/)).toBeEnabled();
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('textbox', { name: 'Amount to realize' })).toBeInTheDocument();
+    fireEvent.click(presetOf(/Custom/));
+    expect(screen.queryByRole('textbox', { name: 'Amount to realize' })).toBeNull();
+    fireEvent.click(presetOf(/Clear debt/));
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('textbox', { name: 'Amount to realize' })).toBeInTheDocument();
+  });
+
+  it('with no cash and a refused Realize, the Realize rows show and say why', () => {
+    showOn(noCash({ fullPlan: { ...owner.fullPlan!, routes: {}, clearsBorrow: false, refused: { reason: 'no-margin', bp: null } } }));
+    expect(presetOf(/Clear debt/)).toBeEnabled();
+    expect(methodNames()).toEqual(['Spot loop', 'Convert', 'Realize uPnL, then Spot loop', 'Realize uPnL, then Convert']);
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent('no margin to reopen');
+    expect(methodRadio('Convert')).toHaveTextContent(REASON);
+  });
+
+  it('a row reads the share its route clears, and never 100% with debt left', () => {
+    const withLeft = (borrow: number, left: number): RebalanceView => {
+      const { convert } = owner.plans.repay.routes;
+      const usdt = (usd: number) => ({ cash: -usd, equity: -usd });
+      const after = convert.after.map((w) => (w.coin === 'USDT' ? { ...w, ...usdt(left) } : w));
+      const repay = { ...owner.plans.repay, routes: { mix: null, loop: null, convert: { ...convert, after } } };
+      return { ...owner, plans: { ...owner.plans, repay }, buckets: owner.buckets.map((b) => (b.coin === 'USDT' ? { ...b, ...usdt(borrow), borrow } : b)) };
+    };
+    for (const [left, text] of [[60_000, 'Clears 40%'], [200, 'Clears 99%']] as const) {
+      showOn(withLeft(100_000, left));
+      showAllMethods();
+      expect(methodRadio('Convert')).toHaveTextContent(text);
+      cleanup();
+    }
+  });
+
+  it('a Realize row that leaves debt open reads Clears part, also when that debt pays no interest', () => {
+    const full = owner.fullPlan!;
+    const rowAt = (debtLeftUsd: number) => {
+      showOn({ ...owner, fullPlan: { ...full, clearsBorrow: true, routes: { convert: { ...full.routes!.convert!, debtLeftUsd } } } });
+      const text = methodRadio('Realize uPnL, then Convert').textContent;
+      cleanup();
+      return text;
+    };
+    expect(rowAt(5_000)).toContain('Clears part');
+    expect(rowAt(0)).toContain('Clears debt');
+  });
+
+  it('with no cash and no Realize, Clear debt is off and its hover says the debt is open', () => {
+    showOn(noCash({ fullPlan: null }));
+    expect(presetOf(/Clear debt/)).toBeDisabled();
+    expect(presetOf(/Clear debt/)).toHaveAttribute('title', REASON);
   });
 
   it('a poll that finds no Realize needed falls back to the transfer, and no off row reads checked', async () => {
@@ -1913,7 +1988,7 @@ describe('RebalanceModal Move cash tab', () => {
   it('interest a month in move cash', () => {
     showOn(rebalanceViews.recommendedCashOnly, 'move');
     const row = screen.getByText('Interest a month').parentElement!.parentElement as HTMLElement;
-    expect(row.textContent).toMatch(/\$[\d,.]+.*\$0\.06/);
+    expect(row.textContent).toMatch(/\$28\.80.*\$0\.00/);
   });
 
   it('cash short line', async () => {
@@ -2160,7 +2235,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
 
   it('a small Custom amount behind a preset past the book can start', async () => {
     const refused = rebalanceViews.realizeRefused;
-    const priced = { ...refused, realize: { ...refused.realize!, custom: owner.realize!.clearDebt } };
+    const priced = { ...refused, realize: { ...refused.realize!, custom: owner.realize!.clearDebt, transfers: { ...refused.realize!.transfers, custom: transferOf({ borrow: 7169.33, cash: 55.98 }, 500) } } };
     serve({});
     server.use(http.get('/api/rebalance', () => HttpResponse.json(env(priced))));
     renderWithClient(<RebalanceModal view={refused} onClose={vi.fn()} />);

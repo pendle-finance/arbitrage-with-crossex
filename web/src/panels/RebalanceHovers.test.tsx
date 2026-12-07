@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { EvenPlan, GoalKind, RebalanceBucket, RebalanceView } from '../api/types';
 import { rebalanceViews, rebased } from '../test/fixtures';
-import { borrowFacts, defaultGoal, Facts, isNotWorthIt, isWorthIt, paybackDays, pickedRoute, realizeFeeUsd, realizeImpactUsd } from './RebalanceHovers';
+import { borrowFacts, clearedShareOf, defaultGoal, Facts, isNotWorthIt, isWorthIt, paybackDays, pickedRoute, realizeFeeUsd, realizeImpactUsd } from './RebalanceHovers';
 import { fmtUsd } from '../lib/fmt';
 import { costPartsUsd } from './RebalanceHovers';
 import { RebalanceInfo, roundOf, RouteRow, stopsPerDayOf, totalCostUsd, worthChip, worthLine } from './RebalanceHovers';
@@ -41,6 +41,20 @@ async function hoverRows(label: string): Promise<{ rows: { name: string; value: 
 }
 
 const rows = async (label: string) => (await hoverRows(label)).rows;
+
+describe('the share of the debt a route clears', () => {
+  const shareOf = (borrow: number, left: number): number => {
+    const hl = { ...rebalanceViews.twoBorrows.buckets.find((b) => b.venue === 'HYPERLIQUID')!, cash: -borrow, upnl: 0, equity: -borrow, borrow };
+    const after = [{ coin: hl.coin, venue: hl.venue, cash: -left, equity: -left }];
+    return clearedShareOf([hl], { ...rebalanceViews.twoBorrows.plans.repay.routes.convert, after });
+  };
+
+  it('counts all the debt, also the 10,000 USDC Hyperliquid lends free', () => {
+    expect(shareOf(30_000, 9_900)).toBeCloseTo(0.67, 9);
+    expect(shareOf(8_000, 2_000)).toBeCloseTo(0.75, 9);
+    expect(shareOf(30_000, 0)).toBe(1);
+  });
+});
 
 describe('borrow facts', () => {
   it('facts with no borrow: three facts, no Liquidation, no hovers on the figures', () => {

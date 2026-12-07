@@ -197,14 +197,14 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
 
   const oneOrder = !twapPlan && slice?.count === 1;
   const orderSec = perMode((mode) => (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : slice ? slice.seconds[mode] / Math.max(1, slice.count) : null));
-  // The transfer after it, as the debt plan prices it, so the total reads
-  // the same as the way picked above.
-  const full = view.fullPlan ?? null;
-  const thenPlan = route && full?.needsRealize ? full.routes?.[route] : undefined;
-  const thenUsd = thenPlan ? Math.max(0, thenPlan.costUsd - full!.realizeCostUsd) : null;
+  // The transfer after this amount's own realize. A route that is not open
+  // for it gives way to the best one that is, named and priced here.
+  const transfer = route ? ((amount === 'custom' ? fetched : (liveTab ?? tab))?.transfers[TWAP_TARGET[amount]] ?? null) : null;
+  const openRoute = route && transfer?.routes[route] ? route : (transfer?.recommended ?? null);
+  const thenUsd = (openRoute && transfer?.routes[openRoute]?.costUsd) ?? null;
   // The route goes to the server only with its cost, so a transfer is never
   // started at a price the trader did not see; without it this is a Realize.
-  const thenRoute = route && thenUsd !== null ? route : null;
+  const thenRoute = thenUsd !== null ? openRoute : null;
   // Each order card, the total and the method picked above all read the same
   // whole: the realize plus the transfer after it.
   const orderCost = perMode((mode) => (active ? costFor(active, mode).totalUsd + (thenUsd ?? 0) : null));

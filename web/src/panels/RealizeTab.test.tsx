@@ -687,9 +687,34 @@ describe('RealizeTab, realizing first to clear debt', () => {
     expect(sent[0]!.thenCostUsd).toBeCloseTo(thenUsd, 6);
   });
 
-  it('with no price for the route, it is a plain Realize: no route on the hold or in the body', async () => {
-    expect(full.routes!.loop).toBeUndefined();
-    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'loop');
+  it('a route that is not open for the amount gives way to the best one, named on the hold and sent', async () => {
+    expect(owner.realize!.transfers.clearDebt!.routes.mix).toBeUndefined();
+    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'mix');
+    const hold = await screen.findByRole('button', { name: 'Hold to realize, then Convert' });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.route).toBe('convert');
+  });
+
+  it('All prices its own transfer, not the one after Clear debt', async () => {
+    const realize = owner.realize!;
+    const own = { recommended: 'convert' as const, routes: { convert: { costUsd: 3.21, moveUsd: 1_605 } } };
+    const view = { ...owner, realize: { ...realize, transfers: { ...realize.transfers, all: own } } };
+    const { sent } = render(view, () => twapOf(realize.clearDebt!.legs, [12], 41.5), 'convert');
+    fireEvent.click(await screen.findByRole('radio', { name: /^All/ }));
+    const row = screen.getByText('Transfer after (Convert)').parentElement!.parentElement!;
+    await waitFor(() => expect(row).toHaveTextContent('3.21'));
+    const hold = await screen.findByRole('button', { name: 'Hold to realize, then Convert' });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ route: 'convert', thenCostUsd: 3.21 });
+  });
+
+  it('with no transfer for the amount, it is a plain Realize: no route on the hold or in the body', async () => {
+    const view = { ...owner, realize: { ...owner.realize!, transfers: { clearDebt: null, all: null, custom: null } } };
+    const { sent } = render(view, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'convert');
     const hold = await screen.findByRole('button', { name: 'Hold to realize' });
     expect(screen.queryByText(/^Transfer after/)).toBeNull();
     await waitFor(() => expect(hold).toBeEnabled());

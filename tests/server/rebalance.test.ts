@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeClients } from '../../src/core/clients';
 import { roundToStep } from '../../src/core/numbers';
 import type { NormalizedBook } from '../../src/core/estimate/books';
-import type { EvenPlan, PlannedStep, RoutePlan } from '../../src/core/rebalance/plan';
+import { DEBT_STAYS_REASON, type EvenPlan, type PlannedStep, type RoutePlan } from '../../src/core/rebalance/plan';
 import { type RealizeLeg, type RealizePlan, slicedEstimateOf } from '../../src/core/rebalance/realize';
 import type { SliceOption } from '../../src/core/rebalance/slices';
 import { HL_BTC, HL_ETH as HL_ETH_BOOK, OWNER_HL_ETH, ownerBook, perp, PERP_RULES, realizeBook, twoLegs, type RealizeBook } from '../unit/fixtures/realize-books';
@@ -18,10 +18,10 @@ import { borosStub } from '../helpers/boros-stub';
 import { gateVenue } from '../../src/engine/venueGate';
 import { GATE_HISTORY_FLOOR_MS } from '../../src/server/interestLedger';
 import { InterestFile } from '../../src/server/interestLedger';
-import { asRealize, convertSteps, gapsLeftBy, HALT_TEXT, JobFile, newJob, newTransferJob, TransferFile, type Job } from '../../src/server/rebalanceJob';
+import { asRealize, convertSteps, gapsLeftBy, HALT_TEXT, JobFile, newJob, newTransferJob, TransferFile, transferLockFor, type Job } from '../../src/server/rebalanceJob';
 import { BOROS_OTHER_WALLET_TEXT, LOOKUP_WINDOW_MS } from '../../src/server/rebalanceRunner';
 import type { BorosOrderClient } from '../../src/core/boros/orders';
-import { coinsChanged, isShownRealize, marginGrew, routeAfterRealize, routeCostRoseText } from '../../src/server/routes/rebalance';
+import { coinsChanged, isShownRealize, marginGrew, routeAfterRealize } from '../../src/server/routes/rebalance';
 import { gate, HOST, makeTestApp, mockGateGet, orderBody, TEST_KEY, TEST_SECRET } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
 import {
@@ -1299,11 +1299,32 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const { realize } = (await h.view()).data;
     const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd };
 
-    const res = await h.post('/api/rebalance', { ...ask, route: 'loop', thenCostUsd: 12.34 });
+    const { costUsd, moveUsd } = realize.transfers.clearDebt.routes.convert;
+
+    const res = await h.post('/api/rebalance', { ...ask, route: 'convert', thenCostUsd: costUsd });
 
     expect(res.statusCode).toBe(202);
-    expect(h.file()).toMatchObject({ route: 'loop', then: { goal: 'repay', route: 'loop', shownCostUsd: 12.34, state: 'pending' } });
+    expect(h.file()).toMatchObject({ route: 'convert', then: { goal: 'repay', route: 'convert', shownCostUsd: costUsd, shownMoveUsd: moveUsd, state: 'pending' } });
     await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
+  it('a realize refuses to start when its transfer already costs over the form, or its route is not open for this amount', async () => {
+    mockTwoLegs();
+    refuseSends();
+    const h = boot();
+    const customUsd = 9_300;
+    const custom = (await h.get(`/api/rebalance?realizeUsd=${customUsd}`)).json().data.realize;
+    const { costUsd } = custom.transfers.custom.routes.convert;
+    expect(costUsd).toBeGreaterThan(2);
+    expect(custom.transfers.custom.routes.mix).toBeUndefined();
+    const ask = { kind: 'realize', realizeTarget: 'custom', realizeUsd: customUsd, exec: 'maker', costUsd: custom.custom.estimates.maker.totalUsd };
+
+    for (const then of [{ route: 'convert', thenCostUsd: costUsd / 2 }, { route: 'mix', thenCostUsd: costUsd }]) {
+      const res = await h.post('/api/rebalance', { ...ask, ...then });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.label).toBe('PLAN_CHANGED');
+    }
+    expect(existsSync(path.join(h.dataDir, 'rebalance.json'))).toBe(false);
   });
 
   it('a realize refuses a route it does not know, and a known route with no route cost asks for a reload', async () => {
@@ -2401,28 +2422,112 @@ describe('the transfer a Realize hands on to', () => {
   const step = { round: null, kind: 'convert', buy: 0, move: 120.5, arrives: 120.25, borrowLeft: 0, seconds: 0, from: 'HYPERLIQUID', to: 'CROSSEX' } as const;
   const route = (over: Partial<RoutePlan> = {}): RoutePlan =>
     ({ available: true, reason: null, costUsd: 0.5, priceImpactUsd: 0.1, seconds: 0, rounds: 0, oneMoreRoundCostUsd: null, beyondBook: false, marginFreedUsd: 0, savesPerDayUsd: 0, after: [], steps: [step], idleSale: null, ...over }) as RoutePlan;
-  const planOf = (convert: RoutePlan, balanced = false): EvenPlan => ({ balanced, routes: { mix: null, loop: null, convert } }) as unknown as EvenPlan;
-  const then = { route: 'convert', shownCostUsd: 0.5 } as const;
+  const planOf = (convert: RoutePlan, over: Partial<EvenPlan> = {}): EvenPlan =>
+    ({ balanced: false, moves: 120.5, shortOfEven: 0, recommended: 'convert', routes: { mix: null, loop: null, convert }, ...over }) as unknown as EvenPlan;
+  const balanced = { balanced: true, moves: 0, recommended: null } as const;
+  const then = { route: 'convert', shownCostUsd: 0.5, shownMoveUsd: 120.5 } as const;
+  const started = { kind: 'steps', route: 'convert', steps: [step], costUsd: 0.5, amount: 120.5, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 };
+  const moving = (move: number, costUsd: number): RoutePlan => route({ costUsd, steps: [{ ...step, move }] });
 
   it('plans the picked route with its steps and cost', () => {
-    expect(routeAfterRealize(planOf(route()), then)).toEqual({ kind: 'steps', steps: [step], costUsd: 0.5, amount: 120.5, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 });
+    expect(routeAfterRealize(planOf(route()), then)).toEqual(started);
   });
 
-  it('refuses a route that is gone, with its reason', () => {
+  it('refuses a route that is closed, with its reason', () => {
     expect(routeAfterRealize(planOf(route({ available: false, reason: 'Not enough margin to move.' })), then)).toEqual({ kind: 'refused', reason: 'Not enough margin to move.' });
-    expect(routeAfterRealize(planOf(route()), { route: 'mix', shownCostUsd: 0.5 })).toEqual({ kind: 'refused', reason: 'The route changed.' });
+    const closedLoop = planOf(route(), { routes: { mix: null, loop: route({ available: false, reason: 'Spot is closed.' }), convert: route() } });
+    expect(routeAfterRealize(closedLoop, { ...then, route: 'loop' })).toEqual({ kind: 'refused', reason: 'Spot is closed.' });
   });
 
-  it('refuses a route that now costs more than $1 and 5% over what the form showed', () => {
-    expect(routeAfterRealize(planOf(route({ costUsd: 1.5 })), then)).toEqual({ kind: 'steps', steps: [step], costUsd: 1.5, amount: 120.5, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 });
-    expect(routeAfterRealize(planOf(route({ costUsd: 1.51 })), then)).toEqual({ kind: 'refused', reason: routeCostRoseText(1.51, 0.5) });
-    expect(routeCostRoseText(1.51, 0.5)).toBe('The transfer now costs 1.51 USD, more than the 0.50 USD shown.');
+  it('runs the recommended route, by its own name, when the mix is gone, under the same cost limit', () => {
+    expect(routeAfterRealize(planOf(route()), { ...then, route: 'mix' })).toEqual(started);
+    expect(routeAfterRealize(planOf(moving(120.5, 5)), { ...then, route: 'mix' })).toMatchObject({ kind: 'refused', offer: { route: 'convert', shownCostUsd: 5, shownMoveUsd: 120.5 } });
+    expect(routeAfterRealize(planOf(route(), { recommended: null, routes: { mix: null, loop: null, convert: route({ available: false }) } }), { ...then, route: 'mix' })).toEqual({ kind: 'refused', reason: 'The route changed.' });
   });
 
-  it('refuses when the form sent no route cost, and moves nothing once the debt is clear', () => {
-    expect(routeAfterRealize(planOf(route()), { route: 'convert', shownCostUsd: null })).toEqual({ kind: 'refused', reason: 'The route changed.' });
-    expect(routeAfterRealize(planOf(route(), true), then)).toEqual({ kind: 'nothing' });
-    expect(routeAfterRealize(planOf(route({ steps: [] })), then)).toEqual({ kind: 'nothing' });
-    expect(routeAfterRealize(undefined, then)).toEqual({ kind: 'nothing' });
+  it.each([
+    [50, 0.11, 1.11],
+    [10_000, 21, 26],
+    [250_000, 526, 651],
+    [250_000, 28, 153],
+    [6_000_000, 12_625, 15_625],
+  ])('a %d USD transfer shown at %d USD runs up to %d USD and halts one cent over', (move, shownCostUsd, limit) => {
+    const shown = { route: 'convert', shownCostUsd, shownMoveUsd: move } as const;
+    expect(routeAfterRealize(planOf(moving(move, limit)), shown)).toMatchObject({ kind: 'steps', costUsd: limit });
+    expect(routeAfterRealize(planOf(moving(move, limit + 0.01)), shown)).toMatchObject({ kind: 'refused', offer: { shownCostUsd: limit + 0.01, shownMoveUsd: move } });
+  });
+
+  it('scales the limit down when less moves, and never up when more does', () => {
+    const shown = { route: 'convert', shownCostUsd: 526, shownMoveUsd: 250_000 } as const;
+    expect(routeAfterRealize(planOf(moving(125_000, 325.5)), shown).kind).toBe('steps');
+    expect(routeAfterRealize(planOf(moving(125_000, 325.51)), shown).kind).toBe('refused');
+    expect(routeAfterRealize(planOf(moving(500_000, 651)), shown).kind).toBe('steps');
+    expect(routeAfterRealize(planOf(moving(500_000, 651.01)), shown).kind).toBe('refused');
+  });
+
+  it('names the new cost, and the offer it saves runs at that cost or a lower one, and halts again past its own limit', () => {
+    const shown = { route: 'convert', shownCostUsd: 526, shownMoveUsd: 250_000 } as const;
+    const halted = routeAfterRealize(planOf(moving(250_000, 700)), shown);
+    expect(halted).toEqual({
+      kind: 'refused',
+      reason: 'The transfer of 250,000.00 USD now costs 700.00 USD. Shown before: 526.00 USD for 250,000.00 USD. Press Resume to accept the new cost.',
+      offer: { route: 'convert', shownCostUsd: 700, shownMoveUsd: 250_000 },
+    });
+    const accepted = (halted as { offer: typeof shown }).offer;
+    expect(routeAfterRealize(planOf(moving(250_000, 700)), accepted)).toMatchObject({ kind: 'steps', costUsd: 700 });
+    expect(routeAfterRealize(planOf(moving(250_000, 526)), accepted)).toMatchObject({ kind: 'steps', costUsd: 526 });
+    expect(routeAfterRealize(planOf(moving(250_000, 825.01)), accepted)).toMatchObject({ kind: 'refused', offer: { shownCostUsd: 825.01 } });
+  });
+
+  it('a loop that shrank from 10,000 USD to 100 USD keeps room for the fees a round pays at any size', () => {
+    const loop = (costUsd: number) => {
+      const steps = [{ ...step, kind: 'round' as const, round: 1, from: 'CROSSEX' as const, to: 'LIGHTER' as const, move: 100 }];
+      return planOf(route(), { routes: { mix: null, loop: route({ costUsd, steps }), convert: route() } });
+    };
+    const shown = { route: 'loop', shownCostUsd: 2, shownMoveUsd: 10_000 } as const;
+    expect(routeAfterRealize(loop(1.04), shown).kind).toBe('steps');
+    expect(routeAfterRealize(loop(2.03), shown).kind).toBe('steps');
+    expect(routeAfterRealize(loop(2.04), shown).kind).toBe('refused');
+  });
+
+  it('a job saved with no shown amount checks its shown cost against what moves now', () => {
+    const shown = { route: 'convert', shownCostUsd: 526 } as const;
+    expect(routeAfterRealize(planOf(moving(250_000, 651)), shown).kind).toBe('steps');
+    expect(routeAfterRealize(planOf(moving(250_000, 651.01)), shown).kind).toBe('refused');
+  });
+
+  it('moves nothing only once the debt is under 1 USD, and refuses while it is open with no cash to move', () => {
+    const open = { kind: 'refused', reason: DEBT_STAYS_REASON };
+    expect(routeAfterRealize(planOf(route({ available: false }), balanced), then)).toEqual({ kind: 'nothing' });
+    expect(routeAfterRealize(planOf(route({ available: false, reason: DEBT_STAYS_REASON }), balanced), then)).toEqual(open);
+    expect(routeAfterRealize(planOf(route({ available: false, reason: DEBT_STAYS_REASON }), balanced), { ...then, route: 'mix' })).toEqual(open);
+    expect(routeAfterRealize(planOf(route({ steps: [] })), then)).toEqual(open);
+    expect(routeAfterRealize(planOf(route({ available: false, reason: 'Under the minimum.' }), { moves: 0.5 }), then)).toEqual({ kind: 'nothing' });
+  });
+
+  it('halted while it plans, the job holds the rebalance and transfer locks, and Abandon frees them', async () => {
+    mockRealizeAccount(ownerAccount());
+    refuseSends();
+    const h = boot();
+    const { realize } = (await h.view()).data;
+    const { costUsd } = realize.transfers.clearDebt.routes.convert;
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd, route: 'convert', thenCostUsd: costUsd };
+    expect((await h.post('/api/rebalance', ask)).statusCode).toBe(202);
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+    const job = h.jobs.read()!;
+    job.steps = job.steps.slice(0, 1).map((each) => ({ ...each, status: 'done' }));
+    Object.assign(job, { stepIndex: 0, haltKind: 'other', haltReason: DEBT_STAYS_REASON, notHedgedQty: 0, then: { ...job.then, state: 'planning' } });
+    h.jobs.write(job);
+    const lockOf = () => transferLockFor({ rebalance: h.jobs.read(), dealWorking: false });
+
+    expect(lockOf()).toBe('halted');
+    expect((await h.post('/api/rebalance', ask)).json().error.message).toBe(`rebalance ${job.id} is halted`);
+
+    expect((await h.post(`/api/rebalance/${job.id}/abandon`)).statusCode).toBe(200);
+
+    expect(h.file()).toMatchObject({ status: 'abandoned', then: { state: 'planning' } });
+    expect(lockOf()).toBeNull();
+    expect((await h.post('/api/rebalance', ask)).statusCode).toBe(202);
+    await waitFor(() => h.file().status === 'halted', 'the second halt');
   });
 });

@@ -3,12 +3,11 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EvenPlan, RebalanceView, RouteName } from '../api/types';
 import { Chip } from '../components/Chip';
-import { borrowTotalUsd, isRebalanceWallet } from '../lib/borrow';
 import { fmtUsd, num } from '../lib/fmt';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { floorCents } from '../lib/ticks';
-import { costPartsUsd, daysText, DUST, ROUTE_LABEL } from './RebalanceHovers';
+import { clearedShareOf, costPartsUsd, daysText, DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { realizeBlockedReason } from './rebalanceCopy';
 import { FoldToggle } from './RebalancePlanBits';
 
@@ -19,7 +18,7 @@ export interface DebtPick {
 }
 
 export type DebtRow = DebtPick & {
-  /** Share of the charged debt it clears, 0–1 ('part' when not known how
+  /** Share of the debt it clears, 0–1 ('part' when not known how
    * much); null when it cannot run. */
   clears: number | 'part' | null;
   costUsd: number | null;
@@ -40,10 +39,6 @@ const ROUTES: readonly RouteName[] = ['loop', 'mix', 'convert'];
  * first is greyed out when the plan has no Realize.
  */
 export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
-  const borrow = borrowTotalUsd(view.buckets);
-  const spare = view.buckets.filter((b) => isRebalanceWallet(b) && floorCents(b.borrow) <= 0).reduce((sum, b) => sum + Math.max(0, b.cash), 0);
-  const cash = Math.min(borrow, floorCents(spare));
-  const cashClears = borrow > 0 && !plan.balanced ? (borrow - cash < DUST ? 1 : cash / borrow) : null;
   const full = view.fullPlan ?? null;
   const needsRealize = full !== null && full.needsRealize;
   // Days of interest the way the card counts them: the cost over what the
@@ -63,7 +58,7 @@ export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
     return [{
       realize: false,
       route,
-      clears: blocked ? null : cashClears,
+      clears: blocked ? null : clearedShareOf(view.buckets, each),
       costUsd,
       days: daysOf(costUsd, each.savesPerDayUsd),
       reason: blocked && each.reason ? localizeServerText(each.reason) : null,
@@ -71,9 +66,10 @@ export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
     }];
   });
   const noProfit = view.realize === null || (view.realize?.all === null && view.realize.pools.length < 2);
-  const unplanned = cashClears === 1 ? t('accounts.rebalanceFlow.unneeded') : noProfit ? t('accounts.rebalanceFlow.noProfit') : t('accounts.rebalanceFlow.notInPlan');
+  const unplanned = plain.some((row) => row.clears === 1) ? t('accounts.rebalanceFlow.unneeded') : noProfit ? t('accounts.rebalanceFlow.noProfit') : t('accounts.rebalanceFlow.notInPlan');
   // Not needed, the realize rows still show, greyed, one per plain route.
-  const realizeRoutes = needsRealize ? ROUTES.filter((route) => full.routes?.[route]) : ROUTES.filter((route) => route !== 'mix' && plan.routes[route]);
+  const priced = needsRealize ? ROUTES.filter((route) => full.routes?.[route]) : [];
+  const realizeRoutes = priced.length > 0 ? priced : ROUTES.filter((route) => route !== 'mix' && plan.routes[route]);
   const realize = realizeRoutes.map((route): DebtRow => {
     const each = needsRealize ? full.routes?.[route] : undefined;
     const refused = needsRealize ? full.refused : null;
@@ -84,7 +80,7 @@ export function debtRows(view: RebalanceView, plan: EvenPlan): DebtRow[] {
     return {
       realize: true,
       route,
-      clears: each && !refused ? (each.clearsBorrow ? 1 : 'part') : null,
+      clears: each && !refused ? (each.debtLeftUsd < DUST ? 1 : 'part') : null,
       costUsd,
       days: picked ? full.days : daysOf(costUsd, 0),
       reason: refused ? realizeBlockedReason(refused) : needsRealize ? null : unplanned,
@@ -209,7 +205,7 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
                       <span className="text-guava">{t('accounts.rebalanceFlow.blocked')}</span>
                     ) : (
                       <span className="text-ink-300">
-                        {row.clears === 'part' ? t('accounts.rebalanceFlow.clearsSome') : t('accounts.rebalanceFlow.clearsPart', { pct: num(row.clears * 100, 0) })}
+                        {row.clears === 'part' ? t('accounts.rebalanceFlow.clearsSome') : t('accounts.rebalanceFlow.clearsPart', { pct: num(Math.min(99, Math.round(row.clears * 100)), 0) })}
                       </span>
                     )}
                   </span>
