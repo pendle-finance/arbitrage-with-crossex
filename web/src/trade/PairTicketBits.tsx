@@ -173,9 +173,11 @@ export function ResultGrid({ legs, rows, dim = false }: { legs: ResultLeg[]; row
             </th>
             {legs.map((l) => (
               <th key={`${l.venue}-${l.side}`} className="px-3 py-2 text-right font-normal">
-                <span className="inline-flex items-center gap-1.5">
-                  <VenueIcon venue={l.venue} size={14} />
-                  {prettyVenue(l.venue)}
+                <span className="inline-flex flex-wrap items-center justify-end gap-x-1.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <VenueIcon venue={l.venue} size={14} />
+                    {prettyVenue(l.venue)}
+                  </span>
                   <span className={`font-semibold ${l.side === 'LONG' ? 'text-grass' : 'text-guava'}`}>
                     {t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
                   </span>
@@ -203,6 +205,7 @@ export function ResultGrid({ legs, rows, dim = false }: { legs: ResultLeg[]; row
                 </td>
               ))}
               <td
+                colSpan={1 + legs.length - r.legs.length}
                 className={`num px-3 text-right ${r.part ? 'pb-1.5' : 'pb-1.5 pt-2'} ${r.strong ? 'text-[14px] font-semibold' : ''} ${
                   r.bad ? 'text-guava' : r.strong ? 'text-ink-50' : ''
                 }`}
@@ -683,7 +686,7 @@ export function SlippageCostHead({
   name: string;
   est: SlipPct;
   max: SlipPct;
-  /** Omitted on Boros, where slippage is never a cost of its own: it is
+  /** Omitted on the Boros open and the roll, where slippage is never a cost of its own: it is
    * already inside the estimated spread, rate or PnL. */
   cost?: string | null;
   onToggle: () => void;
@@ -992,61 +995,64 @@ type LegRowInput = {
   leverage?: string | null;
 };
 
+export function ThinBookNotice({ legs }: { legs: readonly (PreviewResult | undefined)[] }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {legs.map((p) =>
+        p?.fillEstimate?.partialDepth && p.violations.length === 0 ? (
+          <NoticeLine key={p.symbol} tone="warn">
+            {t('pairTicket.bits.partialDepth', { venue: prettyVenue(parseSymbol(p.symbol).exchange) })}
+          </NoticeLine>
+        ) : null,
+      )}
+    </>
+  );
+}
+
 function LegRow({ side, p, rests, venue: fallbackVenue, after, leverage, withLev, lean }: LegRowInput & { withLev: boolean; lean: boolean }) {
   const { t } = useTranslation();
   const venue = p ? parseSymbol(p.symbol).exchange : fallbackVenue;
   if (venue === undefined) return null;
   const isMaker = rests ?? (p ? isMakerLeg(p) : false);
   return (
-    <>
-      <tr className="border-t border-ink-700/60">
-        <td className="py-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-50">
-            <Chip sm tone={side === 'LONG' ? 'green' : 'red'} className="font-semibold">
-              {t(side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
+    <tr className="border-t border-ink-700/60">
+      <td className="py-1.5">
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-50">
+          <Chip sm tone={side === 'LONG' ? 'green' : 'red'} className="font-semibold">
+            {t(side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
+          </Chip>
+          <VenueIcon venue={venue} size={16} />
+          {prettyVenue(venue)}
+          {isMaker && (
+            <Chip sm tone="cyan" title={t('pairTicket.bits.makerChipHint')}>
+              {t('pairTicket.bits.maker')}
             </Chip>
-            <VenueIcon venue={venue} size={16} />
-            {prettyVenue(venue)}
-            {isMaker && (
-              <Chip sm tone="cyan" title={t('pairTicket.bits.makerChipHint')}>
-                {t('pairTicket.bits.maker')}
-              </Chip>
-            )}
-          </span>
+          )}
+        </span>
+      </td>
+      <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
+        {p?.fillEstimate ? padTwo(sigGrouped(p.fillEstimate.avgPrice)) : isMaker && p?.price ? padTwo(sigGrouped(p.price)) : '—'}
+      </td>
+      {!lean && (
+        <td className="num py-1.5 text-right text-[12px] text-ink-300">
+          {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
         </td>
-        <td className="num py-1.5 text-right text-[12.5px] text-ink-50">
-          {p?.fillEstimate ? padTwo(sigGrouped(p.fillEstimate.avgPrice)) : isMaker && p?.price ? padTwo(sigGrouped(p.price)) : '—'}
-        </td>
-        {!lean && (
-          <td className="num py-1.5 text-right text-[12px] text-ink-300">
-            {p?.fillEstimate ? <SlippageBadge est={p.fillEstimate} /> : isMaker && p ? t('pairTicket.bits.rests') : '—'}
-          </td>
-        )}
-        {!lean && (
-          <td className="num py-1.5 text-right text-[12px] text-ink-50">
-            {p?.fees ? (
-              <>
-                {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
-              </>
-            ) : (
-              '—'
-            )}
-          </td>
-        )}
-        {withLev && <td className="num py-1.5 text-right text-[12px] text-ink-50">{leverage ?? '—'}</td>}
-        {after !== undefined && <td className="num py-1.5 text-right text-[12px] text-ink-50">{after}</td>}
-      </tr>
-      {/* The walk ran past the book: the tail of the size was priced at the
-          last level, so the avg price and the badge above are partly invented.
-          Said inline, as the single ticket does — a tooltip is not a warning. */}
-      {p?.fillEstimate?.partialDepth && (
-        <tr>
-          <td colSpan={(lean ? 2 : 4) + (withLev ? 1 : 0) + (after === undefined ? 0 : 1)} className="pb-1 text-[10.5px] text-amber-400">
-            {t('pairTicket.bits.partialDepth', { venue })}
-          </td>
-        </tr>
       )}
-    </>
+      {!lean && (
+        <td className="num py-1.5 text-right text-[12px] text-ink-50">
+          {p?.fees ? (
+            <>
+              {sigGrouped(estFeeOf(p))} <span className="text-[10.5px] text-ink-400">{p.fees.quote}</span>
+            </>
+          ) : (
+            '—'
+          )}
+        </td>
+      )}
+      {withLev && <td className="num py-1.5 text-right text-[12px] text-ink-50">{leverage ?? '—'}</td>}
+      {after !== undefined && <td className="num py-1.5 text-right text-[12px] text-ink-50">{after}</td>}
+    </tr>
   );
 }
 
@@ -1164,7 +1170,21 @@ export function PairEstimate({
               strong: true,
               bad: fund.ok === false,
             },
-            { label: t('pairTicket.result.available'), legs: legs.map(() => ''), total: usdCell(fund.available), part: true },
+            {
+              label: t('pairTicket.result.available'),
+              legs: [],
+              total:
+                fund.available !== null && fund.gateRequired ? (
+                  <BeforeAfter
+                    before={tileUsd(fund.available)}
+                    after={tileUsd(fund.available - fund.gateRequired)}
+                    tone={fund.available < fund.gateRequired ? 'text-guava' : 'text-ink-200'}
+                  />
+                ) : (
+                  usdCell(fund.available)
+                ),
+              part: true,
+            },
             ...costRows(t, parts, legs.map((l) => l.p.symbol)),
             {
               label: t('pairTicket.result.leverage'),
@@ -1177,6 +1197,7 @@ export function PairEstimate({
         {fund.ok === false && fund.gateRequired !== null && (
           <NoticeLine tone="block">{t('pairTicket.result.shortMargin', { usd: tileUsd(fund.gateRequired) })}</NoticeLine>
         )}
+        {!twapOn && <ThinBookNotice legs={[legLong, legShort]} />}
         <DetailsFold aside={<EstimateAge dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError} />}>
           <LegTable
             lean

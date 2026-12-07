@@ -122,6 +122,28 @@ describe('ExecuteControl', () => {
     expect(calls[1].id).toBe(calls[0].id);
   });
 
+  it('reports a send while it waits for the server, and its end', async () => {
+    let answer: () => void = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const busy: boolean[] = [];
+    server.use(
+      ...baseHandlers(),
+      echoPreviewHandler({ overrides: { qty: '0.4' } }),
+      http.post('/api/deals', async () => {
+        await waiting;
+        return HttpResponse.json(env({ id: 'd1' }), { status: 202 });
+      }),
+    );
+    const onBusyChange = (b: boolean) => busy.push(b);
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} onBusyChange={onBusyChange} />);
+    await hold();
+    await waitFor(() => expect(busy.at(-1)).toBe(true));
+    answer();
+    await waitFor(() => expect(busy.at(-1)).toBe(false));
+  });
+
   it('a fresh (non-error) confirm mints a NEW deal id', async () => {
     const calls: DealRequest[] = [];
     server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls));

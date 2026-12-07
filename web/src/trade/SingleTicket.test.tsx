@@ -8,6 +8,7 @@ import {
   BTC_BINANCE,
   BTC_HYPERLIQUID,
   echoPreviewHandler,
+  ETH_GATE,
   previewFor,
   symbolHandlers,
   TWAP_OFF,
@@ -185,6 +186,35 @@ describe('SingleTicket', () => {
     expect(screen.getByRole('button', { name: 'Execute now' })).toBeEnabled();
   });
 
+  it('a refused Market order shows the refusal alone, not the thin-book line too', async () => {
+    server.use(
+      ...baseHandlers(),
+      ...btcSymbolHandlers(),
+      bookHandler(),
+      echoPreviewHandler({
+        overrides: {
+          fillEstimate: { qty: '0.0015', avgPrice: 65010.5, worstPrice: 65022, midPrice: 65000, slippagePct: 0.016, source: 'venue-orderbook', confidence: 'high', venue: 'BINANCE', partialDepth: true },
+          violations: [{ code: 'below-min-notional', message: 'notional 5.00 below venue min 10' }],
+        },
+      }),
+    );
+    renderWithClient(<SingleTicket />);
+    await pickBinanceBtc();
+    await marketMode();
+    await userEvent.type(screen.getByLabelText('Size'), '100');
+    expect(await screen.findByText(/below venue min 10/)).toBeInTheDocument();
+    expect(screen.queryByText(/thin book/)).toBeNull();
+  });
+
+  it('another coin with no venue yet does not show the last coin price', async () => {
+    server.use(...baseHandlers(), ...symbolHandlers([BTC_BINANCE, ETH_GATE]), bookHandler());
+    renderWithClient(<SingleTicket />);
+    await pickBinanceBtc();
+    expect(await screen.findByText('BTC $64,999.95')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'ETH' }));
+    expect(screen.queryByText(/^(BTC|ETH) \$/)).toBeNull();
+  });
+
   it('does not keep an action enabled off a stale preview while a size edit is estimating', async () => {
     server.use(
       ...baseHandlers(),
@@ -332,7 +362,7 @@ describe('SingleTicket: the Summary list', () => {
     const summary = await screen.findByRole('region', { name: 'Summary' });
     await waitFor(() => expect(valueOf(summary, 'Margin required')).toBe('$12.50'), { timeout: 4000 });
     expect(within(summary).getByText('$12.50').className).not.toContain('text-guava');
-    expect(within(summary).getByText('$4,200.00 available')).toBeInTheDocument();
+    expect(within(summary).getByText(/Available margin/)).toHaveTextContent('Available margin $4,200.00→$4,186.75');
     expect(screen.queryByText(/Not enough margin: needs/)).toBeNull();
   });
 
@@ -490,6 +520,19 @@ describe('SingleTicket with TWAP', () => {
     expect(screen.getByRole('radio', { name: 'Limit' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByRole('radio', { name: 'Market' })).toBeEnabled();
     expect(screen.queryByLabelText('Limit price')).toBeNull();
+  });
+
+  it('a price typed before TWAP went on is not sent with the TWAP', async () => {
+    const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
+    setup(bodies);
+    await pickBinanceBtc();
+    await userEvent.type(screen.getByLabelText('Size'), '100');
+    await userEvent.clear(screen.getByLabelText('Limit price'));
+    await userEvent.type(screen.getByLabelText('Limit price'), '50000');
+    await waitFor(() => expect(bodies.at(-1)?.actions[0]).toMatchObject({ price: '50000' }));
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    await waitFor(() => expect(bodies.at(-1)?.twap).toBeDefined());
+    expect(bodies.at(-1)?.actions[0]).toMatchObject({ price: '64999.9' });
   });
 
   it('picking Market with TWAP on sends a market order and no TWAP', async () => {

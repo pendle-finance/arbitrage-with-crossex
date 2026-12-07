@@ -277,7 +277,7 @@ export function ClosePairForm({
           repegBehindBp={repeg}
           repegLocked={false}
           onRepeg={(v) => setRepeg(v as RepegBp)}
-          marketSlippage={{ value: slip, onChange: (v) => setSlipStr(String(v)) }}
+          marketSlippage={{ value: slipStr, invalid: slipInvalid, onChange: setSlipStr }}
         />
       </OrdersGroup>
       <ClosePairCost

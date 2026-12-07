@@ -35,6 +35,7 @@ import { useActiveWallet } from '../panels/trackedAddress';
 import { BorosPairTicket } from './BorosPairTicket';
 import { PairResultReport, legSubmitted, marketName } from './BorosPairBits';
 import { PairTicket, type PairTicketFixed } from './PairTicket';
+import { leftAfter, type LegsLeft, nextSizeOf, type RunLeg, sameQty } from './runOutcome';
 import { useTradeFlow, type StrategyWizardIntent, type TradeFlowApi } from './TradeFlow';
 
 export function StrategyWizard() {
@@ -194,9 +195,10 @@ function WizardBody({
   const [book, setBook] = useState<StepOneBook>(EMPTY_BOOK);
   /** Mirrors TradeRail's borosSeen: a visited step stays mounted, hidden. */
   const [perpSeen, setPerpSeen] = useState(w.initialStep === 2);
-  /** The hedge went out (the perp run shows in step 2), and when it ended. */
-  const [hedgeSent, setHedgeSent] = useState(false);
-  const [hedgeDone, setHedgeDone] = useState(false);
+  const [hedgeRun, setHedgeRun] = useState<'form' | 'running' | 'ended'>('form');
+  const [left, setLeft] = useState<LegsLeft | null>(null);
+  const [retry, setRetry] = useState<{ n: number; size: number } | null>(null);
+  const [sendingHedge, setSendingHedge] = useState(false);
   /** Two-click close while leaving would strand a naked rate position. */
   const [leaveArmed, setLeaveArmed] = useState(false);
   /** A Boros execution is in flight — the modal must not be closable: the
@@ -294,7 +296,27 @@ function WizardBody({
     : fromBook;
   const qty = (n: number) => `${sigGrouped(n)} ${book.collateral}`;
   const partFill = !resuming && book.lastResult?.partial === true && book.asked > hedged + EPS;
-  const hedgeNote = resuming
+  const sizeText = (n: number) => `${sigGrouped(n)} ${hedgeSize?.sizeUnit === 'base' ? w.base : 'USDT'}`;
+  const hedgeTotal = hedgeSize?.size ?? 0;
+  const hedgeDone = left !== null && left.LONG === 0 && left.SHORT === 0;
+  const hedgeShort = hedgeRun === 'ended' && !hedgeDone;
+  const nothingHedged = left === null || (left.LONG === hedgeTotal && left.SHORT === hedgeTotal);
+  const shortText =
+    left === null || nothingHedged
+      ? t('trade.wizard.leaveWarning')
+      : sameQty(left.LONG, left.SHORT)
+        ? t('trade.wizard.leaveShort', { done: sizeText(hedgeTotal - left.LONG), size: sizeText(hedgeTotal) })
+        : left.LONG > 0 && left.SHORT > 0
+          ? t('trade.wizard.leaveShortLegs', { long: sizeText(left.LONG), short: sizeText(left.SHORT) })
+          : t('trade.wizard.leaveShortOne', {
+              size: sizeText(left.LONG + left.SHORT),
+              side: t(left.LONG > 0 ? 'common.longAction' : 'common.shortAction').toLowerCase(),
+            });
+  const hedgeNote = left !== null && retry && !nothingHedged
+    ? sameQty(left.LONG, left.SHORT)
+      ? t('trade.wizard.hedgeRestNote', { done: sizeText(hedgeTotal - left.LONG), size: sizeText(hedgeTotal), rest: sizeText(retry.size) })
+      : shortText
+    : resuming
     ? t('trade.wizard.hedgeResume')
     : fromBook
       ? partFill
@@ -302,8 +324,27 @@ function WizardBody({
         : t('trade.wizard.hedgeFull', { filled: qty(hedged) })
       : null;
   const fixed: PairTicketFixed | null = hedgeSize
-    ? { base: w.base, longVenue: w.crossexLongVenue, shortVenue: w.crossexShortVenue, ...hedgeSize, note: hedgeNote }
+    ? {
+        base: w.base,
+        longVenue: w.crossexLongVenue,
+        shortVenue: w.crossexShortVenue,
+        sizeUnit: hedgeSize.sizeUnit,
+        size: retry?.size ?? hedgeSize.size,
+        note: hedgeNote,
+        canChange: !resuming && !stepOneDone && left === null,
+      }
     : null;
+
+  const endHedgeRun = (legs: RunLeg[]) => {
+    setLeft((prev) => leftAfter(prev ?? { LONG: hedgeTotal, SHORT: hedgeTotal }, hedgeTotal, retry?.size ?? hedgeTotal, legs));
+    setHedgeRun('ended');
+  };
+  const restSize = hedgeShort && left !== null ? nextSizeOf(left) : 0;
+  const hedgeTheRest = () => {
+    setRetry({ n: (retry?.n ?? 0) + 1, size: restSize });
+    setLeaveArmed(false);
+    setHedgeRun('form');
+  };
 
   // Both buttons that lead here need a filled, hedged size; and not while a
   // Boros order is in flight, whose answer would move the book under step 2.
@@ -330,7 +371,7 @@ function WizardBody({
     // and backdrop clicks do nothing, because a held key's auto-repeat or a
     // double-click would otherwise arm and close in one perceived gesture.
     // Only the banner's explicit Leave button closes from here.
-    if (unhedgedRateOn && !hedgeSent) {
+    if (unhedgedRateOn && !hedgeDone && hedgeRun !== 'running') {
       setLeaveArmed(true);
       return;
     }
@@ -372,27 +413,29 @@ function WizardBody({
       title={title}
       aside={<WizardSteps step={step} locked={stepOneDone} hedged={hedgeDone} />}
       roomy
-      locked={executing}
+      locked={executing || sendingHedge}
       onClose={requestClose}
       widthClass="w-[1000px] max-w-[calc(100vw-32px)]"
     >
       <div className="flex flex-col gap-6">
-        {leaveArmed && !hedgeSent && (
+        {(hedgeShort || (leaveArmed && hedgeRun === 'form')) && (
           <div className="wiz-alert flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <span>
-              {t('trade.wizard.leaveWarning')}
+              {shortText}
             </span>
             <span className="flex shrink-0 gap-2">
               <button type="button" className="btn" onClick={closeWizard}>
                 {t('trade.wizard.leave')}
               </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setLeaveArmed(false)}
-              >
-                {t('trade.wizard.stay')}
-              </button>
+              {!hedgeShort && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setLeaveArmed(false)}
+                >
+                  {t('trade.wizard.stay')}
+                </button>
+              )}
             </span>
           </div>
         )}
@@ -475,13 +518,28 @@ function WizardBody({
                 to send (a coin collateral that is not this coin) it says so
                 instead of guessing a size. */}
             {fixed ? (
-              <PairTicket twoColumn fixed={fixed} onExecuted={() => setHedgeSent(true)} onRunEnded={() => setHedgeDone(true)} onExit={closeWizard} />
+              <PairTicket
+                key={retry?.n ?? 0}
+                twoColumn
+                fixed={fixed}
+                onBusyChange={setSendingHedge}
+                onExecuted={() => setHedgeRun('running')}
+                onRunEnded={endHedgeRun}
+                onExit={closeWizard}
+                runNext={
+                  restSize > 0 ? (
+                    <button type="button" className="btn btn-primary w-full" onClick={hedgeTheRest}>
+                      {t('trade.wizard.hedgeRest', { size: sizeText(restSize) })}
+                    </button>
+                  ) : undefined
+                }
+              />
             ) : (
               <p className="wiz-alert" role="alert">
                 {t('trade.wizard.noHedgeSize', { collateral: book.collateral, coin: w.base })}
               </p>
             )}
-            {step === 2 && !resuming && !hedgeSent && (
+            {step === 2 && !resuming && hedgeRun === 'form' && left === null && !sendingHedge && (
               <button
                 type="button"
                 className="mt-4 text-[12px] text-ink-300 transition-colors hover:text-ink-50"

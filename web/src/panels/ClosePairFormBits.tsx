@@ -5,7 +5,7 @@ import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
 import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, stripZeros } from '../lib/ticks';
-import { costRows, DetailsFold, LegTable, ResultGrid, tileUsd, usdCell } from '../trade/PairTicketBits';
+import { costRows, DetailsFold, LegTable, ResultGrid, ThinBookNotice, tileUsd, usdCell } from '../trade/PairTicketBits';
 import { type CostParts, PreviewFallback } from '../trade/previewBits';
 import { FieldLabel } from '../trade/SymbolCombobox';
 
@@ -185,6 +185,7 @@ export function ClosePairCost({
           <PreviewFallback isError={isError} error={error} />
         </div>
       )}
+      {!twapOn && <ThinBookNotice legs={rows.map((r) => r.p)} />}
       <DetailsFold>
         <LegTable
           lean

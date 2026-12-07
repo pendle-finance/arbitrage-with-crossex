@@ -131,6 +131,21 @@ describe('Other coin search', () => {
     expect(screen.getByRole('button', { name: 'Other' })).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it.each([
+    ['pair', PairTicket],
+    ['single', SingleTicket],
+  ])('the %s ticket says a searched coin has no Telegram alerts, and a quick coin says nothing', async (_, Ticket) => {
+    server.use(listing());
+    const user = userEvent.setup();
+    renderWithClient(<Ticket />);
+    await user.type(await openOther(user), 'sol');
+    expect(screen.queryByText(/No Telegram alerts/)).not.toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(screen.getByText('No Telegram alerts for SOL.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'ETH' }));
+    expect(screen.queryByText(/No Telegram alerts/)).not.toBeInTheDocument();
+  });
+
   it('arrows move, Enter picks the lit row, Escape closes without picking', async () => {
     server.use(listing());
     const user = userEvent.setup();
@@ -172,6 +187,7 @@ describe('Other coin search', () => {
     const wif = within(screen.getByRole('listbox', { name: 'Search coins' })).getByRole('option');
     expect(wif).toHaveAttribute('aria-disabled', 'true');
     expect(wif).toHaveTextContent('Only on Gate · a pair needs two venues');
+    expect(within(wif).getByText('Only on Gate · a pair needs two venues')).not.toHaveClass('truncate');
     await user.keyboard('{Enter}');
     await user.click(wif);
     expect(screen.queryByRole('button', { name: 'Other coin: WIF' })).not.toBeInTheDocument();

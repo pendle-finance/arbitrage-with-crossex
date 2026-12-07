@@ -6,7 +6,7 @@ import { baseHandlers, makeDealView, previewFor, twapFixtures, twapHandler } fro
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import i18n from '../i18n';
-import { RunModal, RunPanel, type RunRef } from './RunPanel';
+import { RunDoneActions, RunModal, RunPanel, type RunRef } from './RunPanel';
 import { TradeFlowProvider } from './TradeFlow';
 
 /** One filled order row — the report reads leg roles off these. */
@@ -730,6 +730,68 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(onEnded).toHaveBeenCalledTimes(1);
   });
 
+  const head = (text: string) => screen.queryByText(text, { selector: 'span.font-semibold' });
+
+  const singleClose = (id: string, filled: string) => {
+    const base = makeDealView();
+    return makeDealView({
+      pair: { id, mode: 'DONE', a: { ...base.pair.a, reduceOnly: true }, b: null },
+      projection: { aFilled: filled, bFilled: '0', unhedged: filled },
+    });
+  };
+
+  it('a filled single order is headed Done, though it has no hedge leg', async () => {
+    serveDeals({ d1: singleClose('d1', '0.05') });
+    const { onEnded } = renderPanel({ kind: 'deal', ids: ['d1'] });
+    expect(await screen.findByRole('button', { name: 'View position' })).toBeInTheDocument();
+    expect(head('Done')).toBeInTheDocument();
+    expect(head('Partly filled')).toBeNull();
+    expect(onEnded).toHaveBeenCalledWith([{ side: 'SHORT', asked: 0.05, filled: 0.05 }]);
+  });
+
+  it('a split close with one leg closed and the other not is headed Partly filled', async () => {
+    serveDeals({ 'b-a': singleClose('b-a', '0.05'), 'b-b': singleClose('b-b', '0') });
+    renderPanel({ kind: 'deal', ids: ['b-a', 'b-b'] });
+    expect(await screen.findByRole('button', { name: 'View position' })).toBeInTheDocument();
+    expect(head('Partly filled')).toBeInTheDocument();
+    expect(head('Stopped')).toBeNull();
+  });
+
+  it('a host can put its own button in place of View position', async () => {
+    serveDeals({ d1: doneView('d1') });
+    renderWithClient(<RunPanel run={{ kind: 'deal', ids: ['d1'] }} onExit={() => {}} next={<button type="button">Next</button>} />);
+    expect(await screen.findByRole('button', { name: 'Next' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+  });
+
+  it('View position is the main button, or a grey one when quiet', () => {
+    const view = renderWithClient(<RunDoneActions onExit={() => {}} />);
+    expect(screen.getByRole('button', { name: 'View position' })).toHaveClass('btn', 'btn-primary');
+    view.unmount();
+    renderWithClient(<RunDoneActions onExit={() => {}} quiet />);
+    expect(screen.getByRole('button', { name: 'View position' })).toHaveClass('btn');
+    expect(screen.getByRole('button', { name: 'View position' })).not.toHaveClass('btn-primary');
+  });
+
+  it('a stopped TWAP has no head and no button until its live slice has hedged', async () => {
+    const live = twapFixtures.normal.running.twap!;
+    const stopped = twapFixtures.normal.stopped.twap!;
+    expect(live.child).not.toBeNull();
+    expect(stopped.child).toBeNull();
+    let view: typeof live = { ...live, status: 'abandoned' };
+    server.use(...twapHandler(() => [view]), ...baseHandlers());
+    const { onEnded } = renderPanel({ kind: 'twap', jobId: live.id });
+    expect(await screen.findByText(/^Stopping: cancelling/)).toBeInTheDocument();
+    expect(head('Partly filled')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(onEnded).not.toHaveBeenCalled();
+    view = stopped;
+    expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 4000 })).toBeInTheDocument();
+    expect(head('Partly filled')).toBeInTheDocument();
+    expect(onEnded).toHaveBeenCalledTimes(1);
+    expect(onEnded.mock.calls[0][0]).toEqual(stopped.legs!.map((leg) => ({ side: leg.side, asked: Number(leg.plannedQty), filled: Number(leg.filledQty) })));
+  });
+
   it('a TWAP run shows the live run, then the confirmation once the job is done', async () => {
     const running = twapFixtures.normal.running.twap!;
     let view = running;
@@ -747,10 +809,10 @@ describe('RunPanel: the run in place, then its confirmation', () => {
   });
 
   it('a TWAP stopped with something filled is headed Partly filled', async () => {
-    const done = twapFixtures.normal.done.twap!;
-    expect(done.legs!.some((leg) => Number(leg.filledQty) > 0)).toBe(true);
-    server.use(...twapHandler([{ ...done, status: 'abandoned' as const }]), ...baseHandlers());
-    renderPanel({ kind: 'twap', jobId: done.id });
+    const stopped = twapFixtures.normal.stopped.twap!;
+    expect(stopped.legs!.every((leg) => Number(leg.filledQty) > 0 && Number(leg.filledQty) < Number(leg.plannedQty))).toBe(true);
+    server.use(...twapHandler([stopped]), ...baseHandlers());
+    renderPanel({ kind: 'twap', jobId: stopped.id });
     expect(await screen.findByText('Partly filled', { selector: 'span.font-semibold' }, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.queryByText('Done', { selector: 'span.font-semibold' })).toBeNull();
   });

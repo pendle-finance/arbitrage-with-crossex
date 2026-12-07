@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { VenueFees } from '../api/types';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
@@ -46,13 +46,36 @@ describe('MakerSettings', () => {
   });
 
   it('on the taker + taker way shows only the slippage cap', () => {
-    render(<MakerSettings {...base} market marketSlippage={{ value: 0.5, onChange: () => {} }} />);
+    render(<MakerSettings {...base} market marketSlippage={{ value: '0.5', invalid: false, onChange: () => {} }} />);
     const fold = screen.getByRole('button', { name: /Order settings/ });
     expect(fold).toHaveTextContent('Max slippage 0.5%');
     fireEvent.click(fold);
     expect(screen.getByRole('radiogroup', { name: 'Max slippage' })).toBeInTheDocument();
     expect(screen.queryByRole('radiogroup', { name: 'Maker leg' })).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'Taker after' })).toBeNull();
+  });
+
+  it('takes a typed slippage cap beside the four choices', () => {
+    const onChange = vi.fn();
+    render(<MakerSettings {...base} market marketSlippage={{ value: '3', invalid: false, onChange }} />);
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
+    const choices = within(screen.getByRole('radiogroup', { name: 'Max slippage' })).getAllByRole('radio');
+    expect(choices.map((c) => c.textContent)).toEqual(['0.2%', '0.5%', '1%', '2%']);
+    expect(choices.every((c) => c.getAttribute('aria-checked') === 'false')).toBe(true);
+    expect(screen.getByLabelText('Max slippage %')).toHaveValue('3');
+    fireEvent.change(screen.getByLabelText('Max slippage %'), { target: { value: '5' } });
+    expect(onChange).toHaveBeenLastCalledWith('5');
+    fireEvent.click(choices[2]);
+    expect(onChange).toHaveBeenLastCalledWith('1');
+  });
+
+  it('says why a typed slippage cap is refused', () => {
+    render(<MakerSettings {...base} market marketSlippage={{ value: '11', invalid: true, onChange: () => {} }} />);
+    const fold = screen.getByRole('button', { name: /Order settings/ });
+    expect(fold).toHaveTextContent('Max slippage —');
+    fireEvent.click(fold);
+    expect(screen.getByLabelText('Max slippage %')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Must be above 0 and at most 10%')).toBeInTheDocument();
   });
 
   it.each([

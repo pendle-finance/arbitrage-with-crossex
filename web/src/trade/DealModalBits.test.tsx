@@ -27,6 +27,30 @@ describe('deal done box tone', () => {
   });
 });
 
+describe('single order done box tone', () => {
+  const singleBox = (filled: string) => {
+    const view = makeDealView({ pair: { mode: 'DONE', targetQty: '1', b: null }, projection: { aFilled: filled, bFilled: '0', unhedged: filled } });
+    const { container } = render(<>{dealRunProps(view, null, 0, []).firstLine}</>);
+    return container.firstElementChild?.className ?? '';
+  };
+
+  it('is green when the whole order filled', () => {
+    expect(singleBox('1')).toContain('alert-green');
+  });
+
+  it.each(['OPENING', 'DONE'] as const)('has no not-hedged row while %s, though the server counts the whole fill there', (mode) => {
+    const view = makeDealView({ pair: { mode, targetQty: '1', b: null }, projection: { aFilled: '1', bFilled: '0', unhedged: '1' } });
+    const run = dealRunProps(view, null, 0, []);
+    const { container } = render(<>{run.firstLine}</>);
+    expect(container.textContent).not.toMatch(/not hedged/i);
+    expect(run.rows.map((r) => r.label)).not.toContain('Not hedged now');
+  });
+
+  it('is amber when part of it filled', () => {
+    expect(singleBox('0.4')).toContain('alert-amber');
+  });
+});
+
 describe('deal done headline', () => {
   const headline = (close: boolean, aFilled: string, bFilled: string) => {
     const base = makeDealView();

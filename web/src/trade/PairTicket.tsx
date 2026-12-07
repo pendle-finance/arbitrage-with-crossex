@@ -24,6 +24,7 @@ import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
 import { usePreviewDebounced } from './usePreview';
 import { useTakerAfter, useTwapTakerAfter } from './useTwapTakerAfter';
+import type { RunLeg } from './runOutcome';
 import { RunPanel, type RunRef } from './RunPanel';
 import { TRACKED_PRICE_TOLERANCE, withinTrackedDrift } from './trackedPriceDrift';
 
@@ -64,6 +65,7 @@ export interface PairTicketFixed {
   size: number;
   /** A line under the figures: where the size came from. */
   note?: ReactNode;
+  canChange?: boolean;
 }
 
 export function PairTicket({
@@ -71,18 +73,22 @@ export function PairTicket({
   onRunEnded,
   onExit,
   onRunning,
+  onBusyChange,
+  runNext,
   allowTwap = true,
   twoColumn = false,
   fixed,
 }: {
   onExecuted?: () => void;
   /** The sent order's run ended (done or stopped). */
-  onRunEnded?: () => void;
+  onRunEnded?: (legs: RunLeg[]) => void;
   /** Closes the host from the run's confirmation. Without it, Done brings
    * the form back. */
   onExit?: () => void;
   /** Whether the ticket is showing its order's run. */
   onRunning?: (running: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
+  runNext?: ReactNode;
   allowTwap?: boolean;
   /** The wizard's dialog: the form left, the estimate and Execute in a
    * 460px column beside it. */
@@ -420,7 +426,7 @@ export function PairTicket({
   // once a size is typed, else the long (or short) venue's own mid.
   const priceSym = longSym ?? shortSym;
   const priceBook = useVenueBook(priceSym, Boolean(priceSym) && !legLong && !legShort);
-  const coinPx = legLong?.refPrice?.value ?? legShort?.refPrice?.value ?? priceBook.data?.mid ?? null;
+  const coinPx = legLong?.refPrice?.value ?? legShort?.refPrice?.value ?? (priceBook.isPlaceholderData ? null : priceBook.data?.mid) ?? null;
 
   const swapVenues = () => {
     setLongSym(shortSym);
@@ -495,7 +501,7 @@ export function PairTicket({
     </>
   );
 
-  if (run) return <RunPanel run={run} onExit={onExit ?? (() => setRun(null))} onEnded={onRunEnded} />;
+  if (run) return <RunPanel run={run} onExit={onExit ?? (() => setRun(null))} onEnded={onRunEnded} next={runNext} />;
 
   return (
     <div
@@ -724,6 +730,7 @@ export function PairTicket({
         dealOpts={dealOpts}
         twap={twapControl}
         onExecuted={stageDone}
+        onBusyChange={onBusyChange}
         onRun={setRun}
         detail={
           <div className="flex flex-col gap-0.5">
@@ -810,7 +817,7 @@ function FixedHedge({
           {venue ? t('pairTicket.fixed.noVenue', { venue: prettyVenue(venue), coin: fixed.base }) : t('pairTicket.fixed.noLeg')}
         </p>
       ))}
-      <span className="text-[11px] text-ink-400">{t('pairTicket.fixed.changeHint')}</span>
+      {fixed.canChange && <span className="text-[11px] text-ink-400">{t('pairTicket.fixed.changeHint')}</span>}
     </section>
   );
 }

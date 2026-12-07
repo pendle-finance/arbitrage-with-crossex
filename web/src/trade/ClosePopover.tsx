@@ -436,7 +436,7 @@ export function ClosePopover({
               repegBehindBp={repegBehindBp}
               repegLocked={false}
               onRepeg={(bp) => setRepegBehindBp(bp as DealOpts['repegBehindBp'])}
-              marketSlippage={{ value: slip, onChange: (v) => setSlipStr(String(v)) }}
+              marketSlippage={{ value: slipStr, invalid: slipInvalid, onChange: setSlipStr }}
             />
           )}
 
@@ -527,7 +527,7 @@ export function ClosePopover({
           {/* With no action there is no estimate card to host the tolerance;
               it still has to be reachable, or an out-of-range band could never
               be corrected. */}
-          {!action && slipInvalid && (
+          {!action && slipInvalid && !twapOn && (
             <SlippageLine
               est={null}
               cost={null}

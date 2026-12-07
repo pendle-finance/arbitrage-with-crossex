@@ -63,6 +63,7 @@ function previewHandler(opts: {
   twapCalls?: TwapInput[];
   rules?: Record<string, SymbolRule>;
   twapOn?: boolean;
+  over?: (p: PreviewResult) => Partial<PreviewResult>;
 }) {
   const rates = opts.rates ?? {
     GATE: { maker: 0.0002, taker: 0.0005 },
@@ -119,7 +120,7 @@ function previewHandler(opts: {
     });
     return HttpResponse.json(
       env<PreviewResponse>({
-        previews,
+        previews: previews.map((p) => ({ ...p, ...opts.over?.(p) })),
         makerLeg: opts.makerLeg ?? { auto: 'a', why: 'book' },
         priceImpact: { whole: 12, sliced: 3, slicedLegs: [3] }, twapDefault: { ...TWAP_OFF, on: opts.twapOn === true },
         twap: planFor(twap ?? {}),
@@ -337,9 +338,42 @@ describe('PairTicket execution modes', () => {
     // the $4,200 free (whole dollars over $100); it can fund, so not red.
     await waitFor(() => expect(gridRow('Margin required').total).toBe('$120'), { timeout: 4000 });
     expect(gridRow('Margin required').legs).toEqual(['$100', '$20.00']);
-    expect(gridRow('Available').total).toBe('$4,200');
+    expect(gridRow('Available').total).toBe('$4,200→$4,072');
     expect(gridRow('Margin required').row.querySelector('.text-guava')).toBeNull();
     expect(screen.queryByText(/Not enough margin/)).not.toBeInTheDocument();
+  });
+
+  describe('a thin book', () => {
+    const thin = (violations: PreviewResult['violations'] = []) => (p: PreviewResult): Partial<PreviewResult> =>
+      p.fillEstimate ? { fillEstimate: { ...p.fillEstimate, partialDepth: true }, violations } : {};
+    const THIN = 'OKX: thin book — the estimate past the book is a guess';
+
+    it('is said with the leg details closed, and not with TWAP on', async () => {
+      server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [], over: thin() }));
+      await setupTwoVenuePair();
+      expect(await screen.findByText(THIN, undefined, { timeout: 4000 })).toBeInTheDocument();
+      expect(within(summary()).getByRole('button', { name: /^Leg details/ })).toHaveAttribute('aria-expanded', 'false');
+      await userEvent.click(twapSwitch());
+      await waitFor(() => expect(screen.queryByText(THIN)).toBeNull());
+    });
+
+    it('gives way to the refusal on the same leg', async () => {
+      const refusal = { code: 'exceeds-book-depth', message: 'OKX has too little depth for this size' } as unknown as PreviewResult['violations'][number];
+      server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls: [], over: thin([refusal]) }));
+      await setupTwoVenuePair();
+      expect((await screen.findAllByText(/OKX has too little depth for this size/, undefined, { timeout: 4000 })).length).toBeGreaterThan(0);
+      expect(screen.queryByText(THIN)).toBeNull();
+    });
+  });
+
+  it('another coin with no venue yet does not show the last coin price', async () => {
+    server.use(...baseHandlers(), ...symbolHandlers([ETH_GATE, ETH_OKX, BTC_BINANCE]), previewHandler({ calls: [] }));
+    renderWithClient(<PairTicket />);
+    await userEvent.click(await screen.findByRole('button', { name: 'ETH' }));
+    await pickOption(userEvent.setup(), 'Long venue', 'GATE_FUTURE_ETH_USDT');
+    expect(await screen.findByText('ETH $2,500.00')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'BTC' }));
+    expect(screen.queryByText(/^(BTC|ETH) \$/)).toBeNull();
   });
 
   it('while a new quote loads, the margin keeps the last figure and the grid dims, but Execute waits for the new quote', async () => {
