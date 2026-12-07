@@ -154,9 +154,9 @@ export function ClosePairModal({
       ) : (
         <div className="flex flex-col gap-4">
           {picker}
-          {/* Once a Boros close is sent its form reports the outcome; a perp close
-              that never became a run (a failed send) still needs this. */}
-          {gone && !(kind === 'boros' && sent) && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
+          {/* The Boros form says this itself; a perp close that never became a
+              run (a failed send) still needs it here. */}
+          {gone && kind === 'perps' && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
           {kind === 'perps' ? (
             <ClosePairForm
               key={picked.open.key}

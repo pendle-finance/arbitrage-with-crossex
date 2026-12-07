@@ -24,7 +24,7 @@ import {
   useRebate,
   type AssetPrefsPatch,
 } from '../../api/queries';
-import type { AssetViewPrefs } from '../../api/types';
+import type { AssetGroup, AssetViewPrefs } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { QueryError } from '../../components/QueryError';
 import { TableSkeleton } from '../../components/Skeleton';
@@ -119,9 +119,15 @@ export function AssetsHome() {
   );
   const windows = useAssetViewWindows(address, extraSinces, legSince);
 
+  const [windowOn, setWindowOn] = useState<AssetGroup | null>(null);
   const derived = useMemo(
     () =>
-      (data?.assets ?? [])
+      [
+        ...(data?.assets ?? []),
+        ...(data && windowOn && !data.assets.some((g) => g.base === windowOn.base)
+          ? [{ ...windowOn, perpOpen: [], borosOpen: [] }]
+          : []),
+      ]
         .map((g) => {
           const stored: number | undefined = prefs.sinceByAsset[g.base];
           const win = stored !== undefined ? windows.bySince.get(stored) : undefined;
@@ -142,7 +148,7 @@ export function AssetsHome() {
             derived: deriveAsset(group, prefs.exclusions, sinceSec, meta?.nowSec ?? 0, feeRows, rebate),
           };
         }),
-    [data, windows.bySince, windows.errorBySince, prefs.exclusions, prefs.sinceByAsset, feeRows, rebate],
+    [data, windowOn, windows.bySince, windows.errorBySince, prefs.exclusions, prefs.sinceByAsset, feeRows, rebate],
   );
   /**
    * "Hide inactive pairs": on by default, the list shows only assets with
@@ -156,7 +162,7 @@ export function AssetsHome() {
   // deposit covers them all whether or not their card is shown.
   const borosLegs = useMemo(() => derived.flatMap(({ group }) => group.borosOpen.map((leg) => ({ base: group.base, leg }))), [derived]);
   const inactive = derived.filter((a) => !assetIsActive(a.group, prefs.exclusions, data?.nowSec ?? 0));
-  const shown = hideInactive ? derived.filter((a) => !inactive.includes(a)) : derived;
+  const shown = hideInactive ? derived.filter((a) => !inactive.includes(a) || a.group.base === windowOn?.base) : derived;
 
   /* Where each coin's move liquidates the ACCOUNT. Needs margin balance,
      maintenance and the wallet equities, which the header already polls, so
@@ -413,6 +419,7 @@ export function AssetsHome() {
               defaultSinceSec={data.defaultSinceSec}
               backfilling={backfilling}
               supportedCoins={data.supportedCoins}
+              onWindow={(open) => setWindowOn((prev) => (open ? group : prev?.base === group.base ? null : prev))}
               onChangeSince={(sec) =>
                 save({ sinceByAsset: { [group.base]: sec !== undefined && sec >= 0 ? sec : null } })
               }

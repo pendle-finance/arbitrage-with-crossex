@@ -1206,19 +1206,19 @@ describe('RollOverModal — the review page', () => {
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    // $100 of fees less a $219.18 exit gain; the carry is $1,232.87.
+    // $1,232.87 of carry, less $100 of fees, plus a $219.18 exit gain.
     const option = () => within(dialog).getAllByRole('radio').find((r) => /left/.test(r.textContent ?? '')) as HTMLElement;
-    await waitFor(() => expect(option().textContent).toMatch(/\$1,352\.05-\$119\.18$/), { timeout: 4_000 });
+    await waitFor(() => expect(option().textContent).toMatch(/\$1,352\.05\$100\.00$/), { timeout: 4_000 });
     await toReview(dialog);
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
     const summary = region(dialog, 'Summary');
     expect(summary.textContent).toMatch(/^You lock\+?\d[\d.]*%45dNet of fees and exit PnL/);
     expect(summary.textContent).toMatch(/Size100 ETH/);
     expect(summary.textContent).toMatch(/Est\. profit at maturity\+?\$1,352\.05/);
-    expect(summary.textContent).toMatch(/Cost today\+?\$119\.18/);
+    expect(summary.textContent).toMatch(/Cost today[-−]\$100\.00/);
     await user.hover(within(summary).getByText('Cost today'));
     const card = await screen.findByRole('tooltip');
-    expect(card.textContent).toBe('Exit fee−$50.00Re-entry fee−$50.00Exit PnL+$219.18');
+    expect(card.textContent).toBe('Exit fee−$50.00Re-entry fee−$50.00');
     // The exit's PnL in its own card, the same figure.
     expect(rowText(region(dialog, 'Exit'), 'Est. total trade PnL')).toMatch(/\$219\.18$/);
   });
@@ -1417,14 +1417,13 @@ describe('RollOverModal — open only (keep old legs)', () => {
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    expect((await within(dialog).findAllByText('-$119.18', undefined, { timeout: 4_000 })).length).toBeGreaterThan(0);
+    expect((await within(dialog).findAllByText('$100.00', undefined, { timeout: 4_000 })).length).toBeGreaterThan(0);
 
     await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
     // The same $1,232.87 carry, less only the $50 opening fee.
     expect((await within(dialog).findAllByText('$1,182.88', undefined, { timeout: 4_000 })).length).toBeGreaterThan(0);
     expect(within(dialog).getAllByText('$50.00').length).toBeGreaterThan(0);
-    await waitFor(() => expect(within(dialog).queryByText('-$119.18')).not.toBeInTheDocument());
-    expect(within(dialog).queryByText('Exit PnL')).toBeNull();
+    await waitFor(() => expect(within(dialog).queryByText('$100.00')).not.toBeInTheDocument());
   });
 
   const openWithFunding = async (funding: BorosPairFunding[]) => {

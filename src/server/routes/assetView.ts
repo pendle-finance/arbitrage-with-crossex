@@ -60,7 +60,7 @@ import { currentRebateClient, loggedInRoot } from '../borosRebate';
 import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
 import { LedgerStore } from '../ledgerStore';
-import { earliestSupportedOpenMs, TrackingStartFile } from '../trackingStart';
+import { earliestCountedOpenMs, heldOtherCoins, TrackingStartFile } from '../trackingStart';
 
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
@@ -764,6 +764,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     }
 
     let defaultSinceSec: number | null = null;
+    let countedCoins: string[] = [];
     {
       const gateRows: Array<{ symbol?: string; createTime?: string; userId?: unknown }> = [
         ...perpPositions,
@@ -771,14 +772,21 @@ export function createAssetViewBuilder(deps: AppDeps) {
       ];
       const owner = gateRows.find((r) => r.userId !== undefined && r.userId !== null && r.userId !== '')?.userId;
       const userId = owner === undefined ? null : String(owner);
-      const saved = trackingStart.read();
-      if (saved && (userId === null || saved.userId === userId)) {
-        defaultSinceSec = Math.floor(saved.firstOpenMs / 1000);
-      } else if (perpAvailable && closedAvailable) {
-        const firstOpenMs = earliestSupportedOpenMs(gateRows);
-        if (firstOpenMs !== null) {
-          trackingStart.write({ userId: userId ?? '', firstOpenMs });
-          defaultSinceSec = Math.floor(firstOpenMs / 1000);
+      const file = trackingStart.read();
+      const saved = file && (userId === null || file.userId === userId) ? file : null;
+      const savedCoins = saved?.coins ?? [];
+      countedCoins = [...new Set([...savedCoins, ...heldOtherCoins(perpPositions)])];
+      const firstOpenMs =
+        saved?.firstOpenMs ?? (perpAvailable && closedAvailable ? earliestCountedOpenMs(gateRows, countedCoins) : null);
+      if (firstOpenMs !== null) {
+        defaultSinceSec = Math.floor(firstOpenMs / 1000);
+        const coins = userId !== null && countedCoins.length > savedCoins.length ? countedCoins : null;
+        if (!saved || coins) {
+          try {
+            trackingStart.write({ userId: userId ?? '', firstOpenMs, ...(coins ? { coins } : {}) });
+          } catch (err) {
+            console.warn(`[asset-view] could not save tracking-start.json (${(err as Error).message})`);
+          }
         }
       }
     }
@@ -1403,7 +1411,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     // Stable order: biggest live footprint first, then name.
     const assets = [...groups.values()]
-      .filter((g) => g.supported || g.perpOpen.length > 0 || g.borosOpen.length > 0)
+      .filter((g) => g.supported || countedCoins.includes(g.base) || g.borosOpen.length > 0)
       .sort((a, b) => {
         const foot = (g: AssetGroupOut): number =>
           g.perpOpen.reduce((s, l) => s + l.notionalUsd, 0) +

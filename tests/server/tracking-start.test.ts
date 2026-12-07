@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import nock from 'nock';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { borosStub } from '../helpers/boros-stub';
 import { HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
 
@@ -173,6 +174,78 @@ describe('the default start date', () => {
     expect(data.defaultSinceSec).toBeNull();
     expect(data.sinceSec).toBe(0);
     expect(fs.existsSync(startFile())).toBe(false);
+  });
+
+  it('starts at a held coin outside the set', async () => {
+    start();
+    const solOpen = '2026-07-01T00:00:00Z';
+    mockGate([perp('BYBIT_FUTURE_SOL_USDT', solOpen)], []);
+    const data = await get();
+    expect(data.defaultSinceSec).toBe(ms(solOpen) / 1000);
+    expect(saved()).toEqual({ userId: '1001', firstOpenMs: ms(solOpen), coins: ['SOL'] });
+
+    nock.cleanAll();
+    await app!.close();
+    app = makeTestApp({ borosFetch: borosStub(borosBodies), dataDir });
+    mockGate([perp('GATE_FUTURE_ETH_USDT', '2026-08-01T00:00:00Z')], [opened('BYBIT_FUTURE_SOL_USDT', solOpen)]);
+    const later = await get();
+    expect(later.defaultSinceSec).toBe(ms(solOpen) / 1000);
+    expect(saved()).toEqual({ userId: '1001', firstOpenMs: ms(solOpen), coins: ['SOL'] });
+  });
+
+  it('adds a held coin and keeps the date and the older coins', async () => {
+    start();
+    fs.writeFileSync(
+      startFile(),
+      JSON.stringify({ userId: '1001', firstOpenMs: ms(OWNER_FIRST_OPEN), coins: ['ZEC'] }),
+    );
+    mockGate([perp('BYBIT_FUTURE_SOL_USDT', '2026-06-01T00:00:00Z')], []);
+    await Promise.all([get(), get()]);
+    expect(saved()).toEqual({ userId: '1001', firstOpenMs: ms(OWNER_FIRST_OPEN), coins: ['ZEC', 'SOL'] });
+  });
+
+  it('a new Gate account drops the coins of the old one', async () => {
+    start();
+    fs.writeFileSync(
+      startFile(),
+      JSON.stringify({ userId: '999', firstOpenMs: ms(OWNER_FIRST_OPEN), coins: ['SOL'] }),
+    );
+    mockGate(
+      [perp('HYPERLIQUID_FUTURE_ETH_USDC', '2026-08-01T00:00:00Z', '1002')],
+      [opened('BYBIT_FUTURE_SOL_USDT', '2026-07-01T00:00:00Z', '1002')],
+    );
+    const data = await get();
+    expect(saved()).toEqual({ userId: '1002', firstOpenMs: ms('2026-08-01T00:00:00Z') });
+    expect(data.assets.map((a: { base: string }) => a.base)).toEqual(['ETH']);
+  });
+
+  it('saves no coin while the Gate user id is unknown', async () => {
+    start();
+    const solOpen = '2026-07-01T00:00:00Z';
+    mockGate([perp('BYBIT_FUTURE_SOL_USDT', solOpen, '')], []);
+    const data = await get();
+    expect(data.assets.map((a: { base: string }) => a.base)).toEqual(['SOL']);
+    expect(saved()).toEqual({ userId: '', firstOpenMs: ms(solOpen) });
+
+    const known = { userId: '1001', firstOpenMs: ms(OWNER_FIRST_OPEN) };
+    fs.writeFileSync(startFile(), JSON.stringify(known));
+    await get();
+    expect(saved()).toEqual(known);
+  });
+
+  it('a failed write still returns the view', async () => {
+    start();
+    const before = { userId: '1001', firstOpenMs: ms(OWNER_FIRST_OPEN) };
+    fs.writeFileSync(startFile(), JSON.stringify(before));
+    fs.mkdirSync(`${startFile()}.tmp`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockGate([perp('BYBIT_FUTURE_SOL_USDT', '2026-08-01T00:00:00Z')], []);
+    const data = await get();
+    expect(data.assets.map((a: { base: string }) => a.base)).toEqual(['SOL']);
+    expect(data.defaultSinceSec).toBe(Math.floor(ms(OWNER_FIRST_OPEN) / 1000));
+    expect(saved()).toEqual(before);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('tracking-start.json'));
+    warn.mockRestore();
   });
 
   it('reads history older than a year', async () => {

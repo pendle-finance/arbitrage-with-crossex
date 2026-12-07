@@ -179,6 +179,7 @@ interface Props {
   onChangeSince: (sec: number | undefined) => void;
   backfilling: boolean;
   supportedCoins: string[];
+  onWindow?: (open: boolean) => void;
   exclusions: Exclusions;
   /** value: the excluded slice ({qty, at?} in the leg's unit), 'all', or
    * undefined to include the whole leg again. */
@@ -1566,14 +1567,13 @@ function ReviewSummary({
   size: number;
   collateral: string;
   profitUsd: number | null;
-  /** Signed: exit PnL less the trade fees, so a cost reads negative. */
+  /** Signed: a cost reads negative. */
   todayUsd: number | null;
-  todayParts: Array<{ label: string; usd: number | null; signed?: boolean }>;
+  todayParts: Array<{ label: string; usd: number | null }>;
   perpExitUsd: number | null;
 }) {
   const dash = <span className="text-ink-600">{pending ? '…' : '—'}</span>;
-  const part = (usd: number | null, signed?: boolean): string =>
-    usd === null ? '—' : signed ? `${usd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(usd))}` : `−${fmtUsd(usd)}`;
+  const part = (usd: number | null): string => (usd === null ? '—' : `−${fmtUsd(usd)}`);
   return (
     <section aria-label={t('pairTicket.bits.summary')} className="rounded-lg border border-ink-700 bg-ink-850/40 px-4 py-3">
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -1601,7 +1601,7 @@ function ReviewSummary({
                   {todayParts.map((p) => (
                     <Fragment key={p.label}>
                       <span>{p.label}</span>
-                      <span className="num text-right">{part(p.usd, p.signed)}</span>
+                      <span className="num text-right">{part(p.usd)}</span>
                     </Fragment>
                   ))}
                 </span>
@@ -2217,7 +2217,7 @@ export function RollOverModal({
                   </span>
                   <span className="text-right">
                     <HoverCard label={t('pairTicket.borosBits.totalCost')} widthPx={280}>
-                      {openOnly ? t('assetCard.option.costOpenTitle') : t('assetCard.option.costRollTitle')}
+                      {t('assetCard.option.costTitle')}
                     </HoverCard>
                   </span>
                 </div>
@@ -2714,11 +2714,10 @@ function RollReview({
         size={size}
         collateral={collateral}
         profitUsd={figures.netByMaturityUsd}
-        todayUsd={figures.totalCostUsd !== null && figures.exitPnlUsd !== null ? figures.exitPnlUsd - figures.totalCostUsd : null}
+        todayUsd={figures.totalCostUsd !== null ? -figures.totalCostUsd : null}
         todayParts={[
           { label: t('assetCard.review.exitFee'), usd: figures.exitCostUsd },
           { label: t('assetCard.review.entryFee'), usd: figures.entryCostUsd },
-          { label: t('assetCard.review.exitPnl'), usd: figures.exitPnlUsd, signed: true },
         ]}
         perpExitUsd={figures.perpExitUsd}
       />
@@ -3278,9 +3277,9 @@ function RollOption({
 
   const entrySim = entry.data?.simulation;
   const exitSim = exit.data?.simulation;
-  // Est. profit = carry − Total cost, both from the one computation, so the
-  // two columns always reconcile.
-  const { netRate, netByMaturityUsd, allInCostUsd: costUsd } = rollFigures({ entrySim, exitSim, size, perpImUsd, maturity: target.maturity, heldLegs: yuLegs, nowSec, keepOld: openOnly, rates });
+  // Est. profit = carry − Total cost + exit PnL, all from the one
+  // computation, so the two columns always reconcile.
+  const { netRate, netByMaturityUsd, allCostUsd: costUsd } = rollFigures({ entrySim, exitSim, size, perpImUsd, maturity: target.maturity, heldLegs: yuLegs, nowSec, keepOld: openOnly, rates });
 
   const pending = exit.isPending || entry.isPending;
   /**
@@ -3369,6 +3368,7 @@ function PerpOnlyPairCard({
   pair,
   base,
   nowSec,
+  borosListed,
   listedSpread,
   excludedNet,
   excludeMenu,
@@ -3380,6 +3380,7 @@ function PerpOnlyPairCard({
   pair: PerpOnlyPair;
   base: string;
   nowSec: number;
+  borosListed: boolean;
   listedSpread: [string, string] | null;
   excludedNet: ExcludedNets;
   excludeMenu: ExcludeMenu;
@@ -3485,7 +3486,7 @@ function PerpOnlyPairCard({
     );
   };
   return (
-    <div className="overflow-x-auto rounded-lg border border-warning/40 bg-ink-950/40">
+    <div className={`overflow-x-auto rounded-lg border bg-ink-950/40 ${borosListed ? 'border-warning/40' : 'border-ink-700'}`}>
       <table className="w-full min-w-[880px] table-fixed border-collapse">
         <PairColGroup />
         <tbody>
@@ -3501,14 +3502,16 @@ function PerpOnlyPairCard({
                 }}
               >
                 <PairTitle longVenue={pair.longVenue} shortVenue={pair.shortVenue}>
-                <Chip
-                  sm
-                  tone="amber"
-                  className="!font-medium"
-                  title={t('assetCard.perpOnly.chipTitle')}
-                >
-                  {!spread && rowMissing(pair.longYu, pair.missingLong) && rowMissing(pair.shortYu, pair.missingShort) ? t('assetCard.perpOnly.legsMissing') : t('assetCard.perpOnly.legMissing')}
-                </Chip>
+                {borosListed && (
+                  <Chip
+                    sm
+                    tone="amber"
+                    className="!font-medium"
+                    title={t('assetCard.perpOnly.chipTitle')}
+                  >
+                    {!spread && rowMissing(pair.longYu, pair.missingLong) && rowMissing(pair.shortYu, pair.missingShort) ? t('assetCard.perpOnly.legsMissing') : t('assetCard.perpOnly.legMissing')}
+                  </Chip>
+                )}
                 </PairTitle>
                 {/* The maturity rides under the venues, as on a full pair. */}
                 <span className="num text-[11.5px] font-normal leading-none text-ink-400">
@@ -3528,7 +3531,7 @@ function PerpOnlyPairCard({
             <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium text-ink-50" title={t('assetCard.imTitle', { usd: exactUsd(pair.imUsd) })}>
               {fmtUsdCompact(pair.imUsd)}
             </td>
-            <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRateUntil')}>—</td>
+            <td className="px-3 text-right text-[13px] text-ink-600" title={t(borosListed ? 'assetCard.perpOnly.noRateUntil' : 'assetCard.perpOnly.noRate')}>—</td>
             <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRate')}>—</td>
             <td className="whitespace-nowrap pl-3 pr-4 text-right">
               <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
@@ -3588,8 +3591,8 @@ function PerpOnlyPairCard({
                   </tr>
                 ) : (
                   <>
-                    {yuRow(pair.longVenue, 'LONG', pair.longYu, pair.missingLong, pair.blockedLong, excludedNet.long)}
-                    {yuRow(pair.shortVenue, 'SHORT', pair.shortYu, pair.missingShort, pair.blockedShort, excludedNet.short)}
+                    {(borosListed || pair.longYu) && yuRow(pair.longVenue, 'LONG', pair.longYu, pair.missingLong, pair.blockedLong, excludedNet.long)}
+                    {(borosListed || pair.shortYu) && yuRow(pair.shortVenue, 'SHORT', pair.shortYu, pair.missingShort, pair.blockedShort, excludedNet.short)}
                   </>
                 )}
                 {pair.otherWay.map((y, i) => {
@@ -5426,6 +5429,7 @@ export function AssetCard({
   onExclude,
   legSince,
   onLegSince,
+  onWindow,
   liquidation = null,
 }: Props) {
   useTranslation();
@@ -5555,6 +5559,8 @@ export function AssetCard({
   const [rollOver, setRollOver] = useState<PairEstimate | null>(null);
   /** One leg's close, from its row's ✕. */
   const [closeLeg, setCloseLeg] = useState<CloseLegTarget | null>(null);
+  const windowOpen = [closePerps, closePerpOnly, closeBoros, closeBorosOnly, rollOver, closeLeg].some((w) => w !== null);
+  useEffect(() => onWindow?.(windowOpen), [windowOpen]);
   const excludedRef = useRef<HTMLDivElement>(null);
   // The close form realises each leg's uPnL off the live position.
   const positionsData = usePositions().data;
@@ -6038,7 +6044,9 @@ export function AssetCard({
               tone="neutral"
               className={HEAD_CHIP}
               title={
-                derived.grossPerp > 0 && derived.netPerp !== 0
+                !group.supported
+                  ? t('assetCard.head.hedgedPerps')
+                  : derived.grossPerp > 0 && derived.netPerp !== 0
                   ? `${t('assetCard.head.hedgedWithin', { tol: venues[0]?.unit === 'base' ? '0.1%' : '2%' })}\n${t('assetCard.head.residual')}\t${sideWord(derived.netPerp > 0 ? 'LONG' : 'SHORT')} ${compactSize(Math.abs(derived.netPerp), venues[0]?.unit ?? 'usd', group.base)}${venues[0]?.unit === 'base' && group.priceUsd > 0 ? ` ≈ ${fmtUsdCompact(Math.abs(derived.netPerp) * group.priceUsd)}` : ''}`
                   : t('assetCard.head.hedgedExact')
               }
@@ -6439,6 +6447,7 @@ export function AssetCard({
                   pair={p}
                   base={group.base}
                   nowSec={nowSec}
+                  borosListed={group.supported}
                   listedSpread={listedSpreadFor(p)}
                   excludedNet={excludedNetFor(p)}
                   excludeMenu={excludeMenu}
@@ -6616,6 +6625,7 @@ export function AssetCard({
                 warnings: [],
               },
             ]}
+            closed={!group.borosOpen.some((b) => b.marketId === closeLeg.leg.marketId)}
             onDone={() => setCloseLeg(null)}
           />
         </Modal>

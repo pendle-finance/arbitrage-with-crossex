@@ -319,7 +319,7 @@ describe('ClosePairModal', () => {
     closeModal('boros', () => entriesOf(BTC, HYPE));
     expect(screen.getByRole('button', { name: 'Close position' })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: 'Refetch' }));
-    expect(screen.getByRole('status')).toHaveTextContent('Closed');
+    expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('button', { name: 'Close position' })).toBeDisabled();
   });
 
