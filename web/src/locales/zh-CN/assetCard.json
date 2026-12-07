@@ -376,7 +376,7 @@
     "maturedOn": "{{date}} 已到期",
     "closedEarly": "已提前平仓。原定 {{date}} 到期",
     "closed": "已平仓",
-    "pairChanged": "此组合已变化。请关闭此窗口后重新打开。",
+    "pairChanged": "此组合已变化。请关闭此窗口，并查看持仓。",
     "peakTitle": "时间窗口内持有的最大规模。",
     "lockedFixed": "锁定固定利率：{{pct}}。",
     "noOpenFill": "此时间窗口内无开仓成交。",

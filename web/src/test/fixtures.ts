@@ -2496,12 +2496,13 @@ function acctFull(b: BorrowBook, refused: RealizeRefusal | null): FullPlan {
   const moveCostUsd = r2(moved * 0.002);
   const realizeCostUsd = cleared && b.realized > 0 ? acctRealize(b.realized).estimates!.maker.totalUsd : 0;
   const costUsd = r2(moveCostUsd + realizeCostUsd);
+  const days = cleared ? Math.ceil(costUsd / perDayOf(b)) : moved > 0 ? Math.ceil((costUsd * b.borrow) / (perDayOf(b) * moved * 0.998)) : null;
   return {
-    costUsd, days: cleared ? Math.ceil(costUsd / perDayOf(b)) : null, clearsBorrow: cleared,
+    costUsd, days: cleared ? days : null, clearsBorrow: cleared,
     needsRealize: b.borrow > b.cash && b.realized > 0, moveCostUsd, realizeCostUsd,
     interestPerMonthUsd: r2(perDayOf(b) * 30), refused,
     // The fixture plans hold the convert route only.
-    routes: { convert: { costUsd, debtLeftUsd: cleared ? 0 : r2(b.borrow - moved * 0.998) } },
+    routes: { convert: { costUsd, debtLeftUsd: cleared ? 0 : r2(b.borrow - moved * 0.998), days } },
   };
 }
 

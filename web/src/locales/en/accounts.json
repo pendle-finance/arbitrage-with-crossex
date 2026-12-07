@@ -576,6 +576,7 @@
     "thenPlanning": "Realize done. Planning the transfer ({{route}})…",
     "thenAuto": "Realize done. The transfer ({{route}}) starts on its own; nothing to do here. You can close this window.",
     "thenRefused": "The transfer ({{route}}) did not start.",
+    "thenNotSent": "Abandoned. The transfer ({{route}}) was not sent.",
     "debtLeft": "About {{amount}} of debt is left.",
     "thenNothing": "The debt is already clear. Nothing was moved.",
     "done": "Done",

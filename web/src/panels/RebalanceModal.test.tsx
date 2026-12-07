@@ -1589,7 +1589,7 @@ const manyWays = (best: RouteName = 'loop'): RebalanceView => {
   const { convert } = base.plans.repay.routes;
   const loop = { ...convert, available: false, reason: 'Gate paused USDC transfers.' };
   const repay = { ...base.plans.repay, routes: { loop, mix: convert, convert } };
-  const each = (costUsd: number) => ({ costUsd, debtLeftUsd: 0 });
+  const each = (costUsd: number) => ({ costUsd, debtLeftUsd: 0, days: 3 });
   return { ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, route: best, routes: { loop: each(21), mix: each(23), convert: each(24) } } };
 };
 const heading = () => within(dialog()).getByRole('heading');
@@ -1883,6 +1883,13 @@ describe('RebalanceModal flow', () => {
     };
     expect(rowAt(5_000)).toContain('Clears part');
     expect(rowAt(0)).toContain('Clears debt');
+  });
+
+  it('a Realize row that is not the plan run reads its own days of interest', () => {
+    const full = owner.fullPlan!;
+    const convert = { costUsd: full.costUsd + 5, debtLeftUsd: 0, days: 77 };
+    showOn({ ...owner, fullPlan: { ...full, routes: { convert } } });
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent(/77 days of interest$/);
   });
 
   it('with no cash and no Realize, Clear debt is off and its hover says the debt is open', () => {

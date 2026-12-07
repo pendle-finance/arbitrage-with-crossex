@@ -219,6 +219,10 @@ export function estimateMargin(
   for (const p of previews) {
     legs[p.symbol] = 0;
     if (p.reduceOnly) continue; // a close consumes no margin
+    if (!(p.estNotional > 0)) {
+      confident = false;
+      continue;
+    }
     // Case-normalized like every other position lookup here (core/actions.ts, create.ts).
     const pos = positions?.find((x) => (x.symbol ?? '').toUpperCase() === p.symbol.toUpperCase());
     const notional = p.estNotional * (canNet ? 1 - offsetFraction(p, pos) : 1);

@@ -351,7 +351,7 @@ export interface FullPlan {
   /** The route the plan moves the cash by: the best one. */
   route?: RouteName;
   /** The same realize, then each route on its own. */
-  routes?: Partial<Record<RouteName, { costUsd: number; debtLeftUsd: number }>>;
+  routes?: Partial<Record<RouteName, { costUsd: number; debtLeftUsd: number; days: number | null }>>;
 }
 
 export interface ImUsedRow {

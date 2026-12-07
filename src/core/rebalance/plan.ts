@@ -1294,7 +1294,7 @@ export interface FullPlan {
   route: RouteName;
   /** The same realize, then each route on its own: what it costs in all and
    * the debt it leaves. */
-  routes: Partial<Record<RouteName, { costUsd: number; debtLeftUsd: number }>>;
+  routes: Partial<Record<RouteName, { costUsd: number; debtLeftUsd: number; days: number | null }>>;
 }
 
 export type RealizeTarget = 'clearDebt' | 'all' | 'custom';
@@ -1359,7 +1359,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
   const perDayUsd = sum(buckets.filter(isPoolBucket).map((bucket) => bucket.interestPerDayUsd));
   return {
     costUsd,
-    days: repaid.savesPerDayUsd > 0 ? Math.ceil(Math.round((costUsd / repaid.savesPerDayUsd) * 1e6) / 1e6) : null,
+    days: interestDaysOf(costUsd, repaid.savesPerDayUsd),
     clearsBorrow: route.available && refused === null && repaid.chargedLeftUsd < DUST_USDC,
     needsRealize: plan.realize !== null,
     moveCostUsd,
@@ -1371,11 +1371,16 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
       ROUTE_ORDER.flatMap((name) => {
         const each = plan.routes[name];
         if (!each?.available) return [];
-        return [[name, { costUsd: nearestCents(each.costUsd + realizeCostUsd), debtLeftUsd: nearestCents(repaidBy(each, buckets).leftUsd) }]];
+        const pays = repaidBy(each, buckets);
+        const eachCostUsd = nearestCents(each.costUsd + realizeCostUsd);
+        return [[name, { costUsd: eachCostUsd, debtLeftUsd: nearestCents(pays.leftUsd), days: interestDaysOf(eachCostUsd, pays.savesPerDayUsd) }]];
       }),
     ),
   };
 }
+
+const interestDaysOf = (costUsd: number, savesPerDayUsd: number): number | null =>
+  savesPerDayUsd > 0 ? Math.ceil(Math.round((costUsd / savesPerDayUsd) * 1e6) / 1e6) : null;
 
 const ROUTE_ORDER: readonly RouteName[] = ['loop', 'mix', 'convert'];
 

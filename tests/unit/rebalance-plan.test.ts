@@ -2015,6 +2015,7 @@ describe('fullPlanOf', () => {
     expect(full).toMatchObject({ needsRealize: true, clearsBorrow: true, refused: null });
     expect(full.routes[full.route]!.debtLeftUsd).toBeGreaterThan(6_000);
     expect(full.routes[full.route]!.debtLeftUsd).toBeLessThan(6_100);
+    expect(full.routes[full.route]!.days).toBe(full.days);
     const whole = bookAt(20_100);
     const cleared = fullPlanOf(whole.buckets, whole.account, whole.inputs)!;
     expect(cleared.routes[cleared.route]!.debtLeftUsd).toBeLessThan(1);

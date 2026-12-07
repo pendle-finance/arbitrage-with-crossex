@@ -378,7 +378,7 @@
     "maturedOn": "Matured {{date}}",
     "closedEarly": "Closed early. Was due {{date}}",
     "closed": "Closed",
-    "pairChanged": "This pair changed. Close this window and open it again.",
+    "pairChanged": "This pair changed. Close this window and check Positions.",
     "peakTitle": "Largest size held in the window.",
     "lockedFixed": "Locked fixed rate: {{pct}}.",
     "noOpenFill": "No opening fill in this window.",

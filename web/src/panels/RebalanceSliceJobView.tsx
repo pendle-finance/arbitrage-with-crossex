@@ -16,6 +16,7 @@ import { markPriceOf, ProgressBar } from './RebalanceBits';
 import { DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { MoveJobView } from './RebalanceMoveJobView';
 import { inRoutePart, routePartOf } from './rebalanceJobSteps';
+import { canClearDebt } from './rebalanceModalPlan';
 import { poolCoin, poolKey, sideText, sizeText } from './rebalanceCopy';
 import { Actions, haltLine, StopBox, type JobViewProps } from './RebalanceJobBits';
 import type { RebalanceTab } from './rebalanceOpener';
@@ -58,8 +59,9 @@ export function realizeStepText(job: RebalanceJob): string | null {
 const pctText = (ratio: number): string => num(ratio * 100, 1);
 const debtLeftOf = (job: RebalanceJob, view: RebalanceView): number =>
   inRoutePart(job) ? (job.then?.debtLeftUsd ?? 0) + (job.leftUsd ?? 0) : borrowTotalUsd(view.buckets);
-export const showsNext = (job: RebalanceJob, view: RebalanceView): boolean =>
+const debtOpen = (job: RebalanceJob, view: RebalanceView): boolean =>
   isSliceJob(job) && job.status === 'done' && !(job.kind === 'delever' && job.twap) && debtLeftOf(job, view) >= DUST;
+export const showsNext = (job: RebalanceJob, view: RebalanceView): boolean => debtOpen(job, view) && canClearDebt(view);
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
@@ -225,9 +227,9 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     ) : null;
 
   const then = delever ? null : (job.then ?? null);
-  const realizedBox = (lines: ReactNode[] = [], rows: RunProps['rows'] = []) => (
+  const realizedBox = (lines: ReactNode[] = [], rows: RunProps['rows'] = [], stopped = false) => (
     <ResultBox
-      tone={profitStopped(job) ? 'part' : 'done'}
+      tone={stopped || profitStopped(job) ? 'part' : 'done'}
       title={sk(profitStopped(job) ? 'realizedStopped' : 'realized', { amount: num(realized, 0), coin: cashCoin })}
       lines={[...(job.profitStops ?? []).map((stop) => sk('profitStop', { closed: sizeText(stop.closedQty), planned: sizeText(stop.plannedQty), coin: stop.base })), ...lines]}
       rows={[...totalCostRows, ...rows]}
@@ -245,7 +247,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       <>
         {realizedBox([], whole)}
         <MoveJobView {...props} job={routePartOf(job)} />
-        {showsNext(job, view) && <Line tone="num text-gold">{sk('debtLeft', { amount: fmtUsd(debtLeftOf(job, view)) })}</Line>}
+        {debtOpen(job, view) && <Line tone="num text-gold">{sk('debtLeft', { amount: fmtUsd(debtLeftOf(job, view)) })}</Line>}
         {nextMove()}
       </>
     );
@@ -266,8 +268,16 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   if (then?.state === 'planning' && halted) {
     return show({
       title: null,
-      firstLine: realizedBox([sk(paused ? 'thenPlanning' : 'thenRefused', { route: ROUTE_LABEL[then.route] }), ...(paused ? [] : haltLine(job.haltReason))]),
+      firstLine: realizedBox([sk(paused ? 'thenPlanning' : 'thenRefused', { route: ROUTE_LABEL[then.route] }), ...(paused ? [] : haltLine(job.haltReason))], [], !paused),
       acts: <Actions {...props} note="" resumeLabel={paused ? sk('resume') : undefined} abandonLabel={paused ? sk('abandon') : undefined} />,
+    });
+  }
+
+  if (then?.state === 'planning' && abandoned) {
+    const debt = borrowTotalUsd(view.buckets);
+    return show({
+      title: null,
+      firstLine: realizedBox([sk('thenNotSent', { route: ROUTE_LABEL[then.route] }), ...(debt >= DUST ? [sk('debtLeft', { amount: fmtUsd(debt) })] : [])], [], true),
     });
   }
 

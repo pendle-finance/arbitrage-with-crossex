@@ -264,11 +264,36 @@ describe('SliceJobView, a Realize that hands on to its transfer', () => {
     expect(screen.getByText(/^Realized [\d,]+ /)).toBeInTheDocument();
     expect(screen.getByText('The transfer (Convert) did not start.')).toBeInTheDocument();
     expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Realized [\d,]+ /);
     expect(screen.queryByRole('button', { name: 'Next: Move cash' })).toBeNull();
     expect(screen.getByRole('button', { name: /Resume/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hold to abandon' })).toBeInTheDocument();
     expect(screen.queryByText(/^Slice \d+ of \d+$/)).toBeNull();
     expect(screen.queryByText('Not hedged now')).toBeNull();
+  });
+
+  it('abandoned while it plans the transfer: says the transfer was not sent and the debt left, with nothing to resume', () => {
+    const job = realized.job!;
+    show(realized, {
+      status: 'abandoned',
+      haltReason: 'The transfer now costs 700.00 USD. Press Resume to accept the new cost.',
+      steps: job.steps.map((row) => ({ ...row, phase: 'realize' as const })),
+      then: { goal: 'repay', route: 'convert', shownCostUsd: 1, state: 'planning', costUsd: 1, amount: 500 },
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Realized [\d,]+ /);
+    expect(screen.getByText('Abandoned. The transfer (Convert) was not sent.')).toBeInTheDocument();
+    expect(screen.getByText(/^About \$[\d,.]+ of debt is left\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Press Resume/)).toBeNull();
+    expect(screen.queryByText(/left$/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Resume|Abandon|abandon/ })).toBeNull();
+  });
+
+  it('done with debt left that Clear debt cannot pay: the amount shows, Next does not', () => {
+    const job = withRoute({ status: 'done', startedAt: REBALANCE_NOW - 5_000, doneAt: REBALANCE_NOW, qty: 499 }, { status: 'done' });
+    const stuck = { ...realized, fullPlan: null, plans: { ...realized.plans, repay: { ...realized.plans.repay, balanced: true } } };
+    show(stuck, { ...job, then: { ...job.then!, debtLeftUsd: 12_772 } });
+    expect(screen.getByText('About $12,772.00 of debt is left.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Next: Move cash/ })).toBeNull();
   });
 
   it('says nothing was moved when the debt was already clear', () => {

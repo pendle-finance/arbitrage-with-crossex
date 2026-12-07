@@ -11,6 +11,7 @@ import {
   fmtNotionalShort,
   fmtPct,
   fmtPctTrim,
+  fmtPrice,
   fmtSyncAge,
   fmtTokenQty,
   fmtUsd,
@@ -129,6 +130,18 @@ describe('fmtTokenQty', () => {
   it('floors dust instead of leaking exponential notation', () => {
     expect(fmtTokenQty(1e-7, 'BTC')).toBe('<0.000001 BTC');
     expect(fmtTokenQty(1e-12, 'BTC')).toBe('<0.000001 BTC');
+  });
+});
+
+describe('fmtPrice', () => {
+  it('shows cents from $1 up and four significant figures below', () => {
+    expect(fmtPrice(3000.129)).toBe('$3,000.13');
+    expect(fmtPrice(1)).toBe('$1.00');
+    expect(fmtPrice(0.5)).toBe('$0.50');
+    expect(fmtPrice(0.0037)).toBe('$0.0037');
+    expect(fmtPrice(0.000012345678)).toBe('$0.00001235');
+    expect(fmtPrice(0)).toBe('$0.00');
+    expect(fmtPrice(NaN)).toBe('—');
   });
 });
 
