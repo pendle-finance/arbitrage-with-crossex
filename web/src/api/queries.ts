@@ -934,7 +934,7 @@ export function useBorosPairContext(address: string | null, active = true) {
     queryKey: qk.borosPairContext(address ?? ''),
     queryFn: () =>
       fetchJson<BorosPairContext>(
-        `/boros/pair/context?address=${encodeURIComponent(address ?? '')}`,
+        `/boros/pair/context?address=${encodeURIComponent(address ?? '')}${settling() ? '&fresh=1' : ''}`,
       ),
     enabled: (query) => Boolean(address) && canFetch(shown, query),
     placeholderData: keepPreviousData,
