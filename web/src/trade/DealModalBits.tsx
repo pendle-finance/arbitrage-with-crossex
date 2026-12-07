@@ -224,7 +224,8 @@ export function dealRunProps(
       </span>,
     );
   }
-  const latestReason = [...orders].sort((x, y) => y.createdAt - x.createdAt).find((o) => o.venueReason);
+  const filledWhole = done && outcomeOf(dealLegs(view)) === 'done';
+  const latestReason = filledWhole ? undefined : [...orders].sort((x, y) => y.createdAt - x.createdAt).find((o) => o.venueReason);
   if (latestReason) lines.push(<span className="text-ink-400">{venueReasonText(latestReason.venueReason)}</span>);
   const refused = view.repegRefused ?? null;
   if (refused) lines.push(<span className="text-amber-300">{t('trade.twap.run.repegRefused', { venue: prettyVenue(refused) })}</span>);

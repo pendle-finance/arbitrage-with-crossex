@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import type { DealOrder } from '../api/types';
 import { makeDealView } from '../test/fixtures';
 import { dealRunProps } from './DealModalBits';
 
@@ -77,5 +78,30 @@ describe('deal done headline', () => {
 
   it('says each when both legs filled the same size', () => {
     expect(headline(false, '12', '12')).toMatch(/^Opened 12\.00 ETH each/);
+  });
+});
+
+describe('venue reason line', () => {
+  const REASON = 'Post only order would have immediately matched';
+  const rejected: DealOrder = {
+    pairId: 'p1', leg: 'A', seq: 1, clientId: 'p1-a1', kind: 'maker', side: 'BUY', qty: '1', price: '1489.2', tif: 'poc', state: 'DEAD',
+    venueOrderId: null, cumQty: '0', closeReason: null, cancelRequested: 0, quarantinedStatus: null, venueReason: REASON, createdAt: 1, resolvedAt: 2,
+  };
+  const linesText = (mode: 'OPENING' | 'DONE', aFilled: string, bFilled: string): string => {
+    const view = makeDealView({ pair: { mode, targetQty: '1' }, projection: { aFilled, bFilled, unhedged: '0' }, orders: [rejected] });
+    const { container, unmount } = render(<>{dealRunProps(view, null, 0, []).lines.map((line, i) => <p key={i}>{line}</p>)}</>);
+    const text = container.textContent ?? '';
+    unmount();
+    return text;
+  };
+
+  it('is gone once every leg filled in full', () => {
+    expect(linesText('DONE', '1', '1')).not.toContain(REASON);
+  });
+
+  it('stays while the order runs and when it ends short', () => {
+    expect(linesText('OPENING', '0', '0')).toContain(REASON);
+    expect(linesText('DONE', '0.4', '0.4')).toContain(REASON);
+    expect(linesText('DONE', '0', '0')).toContain(REASON);
   });
 });

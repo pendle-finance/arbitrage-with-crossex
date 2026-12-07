@@ -544,7 +544,7 @@ export function ClosePopover({
             />
           )}
 
-          <div className="sticky bottom-0 z-10 flex flex-col gap-1.5 bg-ink-950 pb-1 pt-2">
+          <div className="sticky bottom-0 z-10 flex flex-col gap-1.5 bg-ink-950 pb-1 pt-2 shadow-[0_2.5rem_0_0_theme(colors.ink.950)]">
             <ExecuteControl
               scope={`close-${position.symbol}`}
               actions={action && (!twapOn || twapPlan) ? [action] : null}
