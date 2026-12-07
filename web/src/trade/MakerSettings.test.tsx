@@ -130,12 +130,14 @@ describe('MakerSettings', () => {
   });
 
   it.each([
-    ['a pair', base.legs, "Worst taker fill of the first leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."],
-    ['one leg', null, 'Worst taker fill vs the mid price.'],
-  ])('says which fills the slippage cap covers on %s', async (_what, legs, text) => {
+    ['firstLeg', "Worst taker fill of the first leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."],
+    ['makerLeg', "Worst taker fill of the maker leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."],
+    ['order', 'Worst taker fill vs the mid price.'],
+    [undefined, 'Worst taker fill vs the mid price.'],
+  ] as const)('says which fills the slippage cap covers: %s', async (covers, text) => {
     server.use(http.get('/api/fees', () => HttpResponse.json(env(fees))));
     const user = userEvent.setup();
-    renderWithClient(<MakerSettings {...base} legs={legs} market marketSlippage={{ value: '0.5', invalid: false, onChange: () => {} }} />);
+    renderWithClient(<MakerSettings {...base} market marketSlippage={{ value: '0.5', invalid: false, onChange: () => {}, covers }} />);
     await user.click(screen.getByRole('button', { name: /Order settings/ }));
     await user.hover(screen.getByText('Max slippage', { selector: 'span' }));
     expect(await within(await screen.findByRole('tooltip')).findByText(text)).toBeInTheDocument();

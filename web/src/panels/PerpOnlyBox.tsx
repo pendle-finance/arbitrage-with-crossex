@@ -157,6 +157,8 @@ export function ClosePairForm({
     return { pnl: Number(live.upnl) * frac, earlier };
   };
   const previews = preview.previews;
+  const twoDeals = previews?.length === 2 && Number(previews[0].qty) !== Number(previews[1].qty);
+  const slipCovers = maker ? 'makerLeg' : twoDeals ? 'order' : 'firstLeg';
   const realized = previews?.map(realizedFor) ?? [];
   // Which leg is the hedge (market IOC) vs the band-carrying first leg: see the note at the top of this file.
   const sideOf = (symbol: string): 'LONG' | 'SHORT' => {
@@ -277,7 +279,7 @@ export function ClosePairForm({
           repegBehindBp={repeg}
           repegLocked={false}
           onRepeg={(v) => setRepeg(v as RepegBp)}
-          marketSlippage={{ value: slipStr, invalid: slipInvalid, onChange: setSlipStr }}
+          marketSlippage={{ value: slipStr, invalid: slipInvalid, onChange: setSlipStr, covers: slipCovers }}
         />
       </OrdersGroup>
       <ClosePairCost
