@@ -5,11 +5,12 @@
  *
  * All numbers arrive derived (assetModel.ts) — this file only renders.
  */
-import { cloneElement, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { cloneElement, createContext, Fragment, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { t } from '../../i18n';
 import { Modal } from '../../components/Modal';
 import type {
+  ActionInput,
   CrossexPosition,
   AssetBorosHistory,
   AssetBorosOpen,
@@ -40,10 +41,11 @@ import { Spinner } from '../../components/Spinner';
 import { Skeleton } from '../../components/Skeleton';
 import { microLabelClass } from '../../components/Th';
 import { SharePositionModal } from '../SharePositionModal';
-import { ClosePairForm } from '../PerpOnlyBox';
+import { ClosePairModal, ClosePerpOnlyModal, RollPairModal } from './ClosePairModal';
 import { BorosLogInButton } from '../../trade/BorosAgentSetup';
-import { CloseBorosForm } from '../../trade/CloseBorosForm';
+import { CloseBorosForm, seedBorosSlipPct } from '../../trade/CloseBorosForm';
 import { pickOpenMarkets } from '../../trade/BorosPairTicket';
+import { RunDoneActions, RunDoneHead } from '../../trade/RunPanel';
 import { ClosePopover } from '../../trade/ClosePopover';
 import { useTradeFlowOptional } from '../../trade/TradeFlow';
 import type { BorosOverlap } from '../../trade/borosOverlap';
@@ -56,10 +58,23 @@ import {
   useExecuteBorosPair,
   useExecuteBorosRoll,
   usePositions,
+  useRebate,
 } from '../../api/queries';
+import { loadControls } from '../OpportunitiesPanel';
+import { closeCosts } from '../ClosePairParts';
+import { legNotional } from '../../trade/previewBits';
+import { usePreviewDebounced } from '../../trade/usePreview';
+import { ApiError } from '../../api/client';
 import { HoldToConfirmButton } from '../../components/HoldToConfirmButton';
-import { AvailableMarginLines, BlockerList, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, PairCosts, PositionArithmetic, SpreadReadout, SuggestedTopUpLines } from '../../trade/BorosPairBits';
-import { EstimateCard, EstimateRow, SlippageLine, StepBadge } from '../../trade/PairTicketBits';
+import { StepStrip } from '../../components/StepStrip';
+import { AvailableMarginLines, BlockerList, borosFundShort, LegFillLine, legLetter, LiquidationLines, liqWarnOf, marketName, OpposingAcknowledgement, PairCosts, SpreadReadout, SuggestedTopUpLines } from '../../trade/BorosPairBits';
+import { pairFundVerdict } from '../../trade/pairFund';
+import { BeforeAfter, BeforeConfirm, EstimateCard, EstimateRow, fundAmountText, type FundShort, NoticeLine, SlippageLine, StepBadge } from '../../trade/PairTicketBits';
+import { StopBox } from '../RebalanceJobBits';
+import { ResultBox } from '../../components/ResultBox';
+import { FoldRow } from '../../trade/FoldRow';
+import { AmountPresets } from '../../components/AmountPresets';
+import { SegmentedToggle } from '../../components/SegmentedToggle';
 import { QueryError } from '../../components/QueryError';
 import { uuid } from '../../lib/uuid';
 import { useNow } from '../../lib/useNow';
@@ -77,9 +92,11 @@ import {
   sigGrouped,
   parseDateLocal,
   prettyVenue,
+  fieldValue,
 } from '../../lib/fmt';
 import { lineDetail, lineLabel, unknownLabel, type LiquidationLine } from '../../lib/liquidation';
 import {
+  closedRowSeveralCloses,
   type AssetDerived,
   type ExclusionEntry,
   type Exclusions,
@@ -102,7 +119,6 @@ import {
   exclusionQty,
   keptSlice,
   perpKey,
-  pairBorosCloseLegs,
   pairCanRoll,
   pairRollDue,
   pairTimelineAxis,
@@ -110,23 +126,45 @@ import {
   type TimelineAxis,
   pairLockedSpread,
   pairPerpCloseLegs,
-  entryAprOf,
-  perpOnlyCloseLegs,
   type BorosOnlyPair,
   sizeIn,
 } from './assetModel';
 import { DUST_USD, sameSize } from './grouping';
+import { daysLeftText, openPairKey, pairKey } from './pairs';
+import { useRebalanceOpener } from '../rebalanceOpener';
+import { PairTitle } from '../../components/PairTitle';
 import { DropdownMenu } from '../../components/DropdownMenu';
 import { exclusionAfter, legVenueName } from './excludeLeg';
 import { daysToMaturity, knownRate } from '../../lib/boros';
 import { rebatedSettleApr } from '../../lib/rebate';
 import { useDebounced } from '../../lib/useDebounced';
-import { AssetBars } from './AssetBars';
+import { AssetBars, pnlParts } from './AssetBars';
+import { PnlBreakdown } from '../../components/PnlBreakdown';
+import { CountBadge } from '../../components/CountBadge';
 import { SinceChip } from './SinceChip';
-import { fitAtBand, fitLegsAtBand, maxRollSize, planBatch, suggestedRollSize, type BatchLimit } from './rollSizing';
+import {
+  ROLL_OPPORTUNITY_SHARE,
+  exitLegBodies,
+  fitAtBand,
+  fitLegsAtBand,
+  inRollUnits,
+  maxRollSize,
+  pairRollGeometry,
+  planBatch,
+  rollFigures,
+  exitPnlOf,
+  rollOpportunities,
+  rollPart,
+  rollRebateApr,
+  suggestedRollSize,
+  type BatchLimit,
+  type RollOpportunity,
+  type RollProbeResult,
+  type RollRateInputs,
+} from './rollSizing';
 import { useRollPublisher, useRollSignalsOptional } from '../rollSignal';
 import { localizeServerText } from '../../i18n/serverMessages';
-import { ArrowDown, ArrowLeft, ArrowRight, ChartColumnDecreasing, ChartPie, Check, ChevronDown, MoreHorizontal, RotateCw, Share } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ChartColumnDecreasing, Check, ChevronDown, MoreHorizontal, RotateCw, Share, X } from 'lucide-react';
 
 interface Props {
   group: AssetGroup;
@@ -141,6 +179,7 @@ interface Props {
   onChangeSince: (sec: number | undefined) => void;
   backfilling: boolean;
   supportedCoins: string[];
+  onWindow?: (open: boolean) => void;
   exclusions: Exclusions;
   /** value: the excluded slice ({qty, at?} in the leg's unit), 'all', or
    * undefined to include the whole leg again. */
@@ -347,12 +386,6 @@ const exactUsd = (usd: number): string => fmtUsd(usd);
 const exactSize = (size: number, unit: 'base' | 'usd', base: string): string =>
   unit === 'base' ? exactQty(size, base) : exactUsd(size);
 
-/** "16d left" / "matured" — the term in the unit a trader thinks in. */
-const daysLeftText = (maturitySec: number, nowSec: number): string => {
-  const days = daysToMaturity(maturitySec, nowSec);
-  return days > 0 ? t('assetCard.daysLeft', { days }) : t('assetCard.matured');
-};
-
 /** The pair's term as one bar on the asset's shared time axis: it starts when
  * the pair was hedged and ends at maturity, the filled part is the time that
  * has passed, and the white tick is today, at the same point on every card.
@@ -488,10 +521,7 @@ function SectionTabs<T extends string>({
               }}
             >
               {o.label}
-              {/* The mock writes a tab's count as a plain number in brackets —
-                  it is a quantity, not a status, so it takes no tag. The one
-                  blue tag on this row is "N ready to roll", which IS news. */}
-              <span className="num font-normal">({o.count})</span>
+              <CountBadge n={o.count} active={active} />
             </button>
           );
         })}
@@ -712,6 +742,7 @@ function PairCard({
   borosOpen,
   defaultOpen,
   showRollNonce = 0,
+  onDelever,
   onClosePerps,
   onCloseBoros,
   onRollOver,
@@ -733,6 +764,7 @@ function PairCard({
   /** This card is the one "Show me" scrolls to — the first that can roll,
    * with `scroll-mt-36` clearing the sticky header and the column band. */
   focusOnShow?: boolean;
+  onDelever: () => void;
   onClosePerps: () => void;
   onCloseBoros: () => void;
   /** Opens the roll-over popup for this pair (offered until it matures). */
@@ -810,9 +842,10 @@ function PairCard({
       : null;
   /**
    * The share card says "I'm getting N% fixed APR" in public, so every number
-   * on it has to be one we know. Below `MIN_APR_CAPITAL_USD` the model
-   * withholds the APR on purpose, and a matured pair has no present tense —
-   * both once published as a confident 0.00%. StrategyCard had this guard
+   * on it has to be one we know. A pair with no locked rate (no capital, or
+   * a rate the model cannot quote) has no APR — APRs show at any capital
+   * since 2026-12-04 — and a matured pair has no present tense; both once
+   * published as a confident 0.00%. StrategyCard had this guard
    * (`canShare`) before the asset view replaced it.
    *
    * A `const`, not `pair.lockedAprFwd` inline: TS narrows an aliased condition
@@ -824,13 +857,12 @@ function PairCard({
 
   // ---- the roll signal ----------------------------------------------------
   /**
-   * Inside the window, each later maturity both venues list is probed at a
-   * FIFTH of the position: the entry legs alone (the round trip's fees are
-   * deliberately left out — the question is whether the market offers a
-   * better rate, not what today's exit costs), against the rate this row
-   * shows NET of the fees its own switches charge. A target that fills that
-   * fifth inside its tolerance at a better rate is an opportunity; the best
-   * one goes up to the banner (his call 2026-09-20).
+   * Inside the window, each later maturity both venues list is probed and
+   * priced net of the roll's own costs, against what holding still earns
+   * (`lockedAprFwd`). Fees already paid to open this pair are left out of
+   * that: rolling cannot get them back, so charging them to "keep" made a
+   * lower later rate look better. A target that fills inside its tolerance
+   * at a better rate is an opportunity; the best one goes up to the banner.
    */
   const rollAddress = useTrackedAddressOptional()?.address ?? null;
   const rollCtx = useBorosPairContext(rollDue ? rollAddress : null);
@@ -840,7 +872,7 @@ function PairCard({
   );
   // A pair with no rate (under $100, or a rate unknown) has nothing to compare
   // a probe against, so it sends none: each probe is a paid Boros simulate.
-  const probing = rollDue && netApr !== null;
+  const probing = rollDue && lockedAprFwd !== null;
   const probeTargets = useMemo(
     () => (probing && rollMarkets ? rollTargetsFor(rollMarkets, pair, base, soonest) : []),
     [probing, rollMarkets, pair, base, soonest],
@@ -850,8 +882,8 @@ function PairCard({
   // Results from before a no-rate spell must not price a later chip.
   if (!probing && Object.keys(probes).length > 0) setProbes({});
   const opportunities = useMemo(
-    () => rollOpportunities(probes, probeTargets, netApr, soonest),
-    [probes, probeTargets, netApr, soonest],
+    () => rollOpportunities(probes, probeTargets, lockedAprFwd, soonest),
+    [probes, probeTargets, lockedAprFwd, soonest],
   );
   const opportunity = opportunities[0] ?? null;
   const signalRef = useRef(onRollSignal);
@@ -904,9 +936,10 @@ function PairCard({
   // full-round pill was this app's own shape; dapp-nitro keeps the 5px radius
   // on every button, and reserves colour for what the action does.
   const pill = 'btn !h-[30px] !px-3 !text-[12px]';
+  const rollRates = useRollRateInputs(pair, rollMarkets, rollHeldSize, ROLL_PROBE_POLL_MS, probeTargets.length > 0, 'hold');
 
   return (
-    <div ref={rootRef} className="scroll-mt-36 overflow-x-auto rounded border border-wash/[0.16] bg-wash/[0.03]">
+    <div ref={rootRef} className="scroll-mt-36 overflow-x-auto rounded-lg bg-wash/[0.05]">
       {/* The roll probes render nothing; they only quote. */}
       {probeTargets.map((tg) => (
         <RollProbe
@@ -920,6 +953,7 @@ function PairCard({
           exitSlippageApr={seedSlipPctFor(rollMarkets ?? [], rollYuLegs.map((l) => l.marketId).filter((id): id is number => id !== undefined)) / 100}
           entrySlippageApr={seedSlipPctFor(rollMarkets ?? [], targetMarketIds(tg)) / 100}
           nowSec={nowSec}
+          rates={rollRates}
           onResult={(r) =>
             setProbes((prev) => {
               const cur = prev[tg.maturity];
@@ -947,18 +981,7 @@ function PairCard({
                   setOpen((v) => !v);
                 }}
               >
-                <span className="inline-flex min-w-0 flex-wrap items-center gap-[7px]">
-                <span className="inline-flex items-center gap-[6px]">
-                  <VenueIcon venue={pair.longVenue} size={18} />
-                  {prettyVenue(pair.longVenue)}
-                  <span className="text-[9.5px] font-semibold tracking-[0.1em] text-grass">{t('common.longUpper')}</span>
-                </span>
-                <span className="text-ink-600">/</span>
-                <span className="inline-flex items-center gap-[6px]">
-                  <VenueIcon venue={pair.shortVenue} size={18} />
-                  {prettyVenue(pair.shortVenue)}
-                  <span className="text-[9.5px] font-semibold tracking-[0.1em] text-guava">{t('common.shortUpper')}</span>
-                </span>
+                <PairTitle longVenue={pair.longVenue} shortVenue={pair.shortVenue}>
                 {rollDue && opportunity !== null && (
                   <Chip
                     sm
@@ -990,7 +1013,7 @@ function PairCard({
                   sm
                   legs={borosOpen.filter((b) => pair.legs.some((l) => l.kind === 'yu' && l.marketId === b.marketId))}
                 />
-                </span>
+                </PairTitle>
                 {/* One maturity per pair, by construction: a 4-leg unit settles
                     on a single day, and a laddered book is several rows. It
                     rides under the venues as the pair's own sub-line (the
@@ -1063,7 +1086,7 @@ function PairCard({
 
           {/* No Fees and no Matures column: fees are behind the row's popup,
               and the maturity is the timeline's right edge. */}
-          <div className="overflow-x-auto rounded border border-ink-700">
+          <div className="overflow-x-auto rounded-lg border border-wash/[0.08]">
             <table className="w-full border-collapse text-[12.5px]">
               <thead>
                 <tr>
@@ -1157,6 +1180,18 @@ function PairCard({
             <span className="inline-flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                className={pill}
+                // Not gated on the Boros login: like Close Boros, the dialog
+                // opens, shows the plan, and swaps its hold for Log in — no
+                // order can leave it without one.
+                disabled={pair.unit !== 'base'}
+                title={pair.unit !== 'base' ? t('assetCard.actions.closePerpsUsdTitle') : t('assetCard.actions.deleverTitle')}
+                onClick={onDelever}
+              >
+                {t('assetCard.actions.delever')}
+              </button>
+              <button
+                type="button"
                 className={`${pill} hover:!border-guava/60 hover:!text-guava`}
                 disabled={pair.unit !== 'base'}
                 title={
@@ -1208,7 +1243,7 @@ function PairCard({
           <p className="mb-3 text-[11.5px] text-ink-300">
             {t('assetCard.fees.intro')}
           </p>
-          <div className="flex flex-col rounded border border-ink-700">
+          <div className="flex flex-col rounded-lg border border-wash/[0.08]">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-ink-800 bg-wash/[0.03] px-3 py-2 text-xs">
               <span className={microLabelClass}>{t('assetCard.fees.charge')}</span>
               {feeSwitch(
@@ -1311,6 +1346,7 @@ function PairCard({
  * fell back to "waiting for a quote".
  */
 const ROLL_POLL_MS = 10_000;
+const QUOTE_WAIT_CODES: ReadonlySet<string> = new Set(['no-quote', 'stale-simulation']);
 /**
  * Longer than the ticket's 12 s (SIMULATION_MAX_AGE_MS): the roll polls every
  * 10 s, so 12 s would flag a slow poll as out of date. The send re-fetches
@@ -1320,44 +1356,8 @@ const ROLL_POLL_MS = 10_000;
 const ROLL_QUOTE_MAX_AGE_MS = 25_000;
 /** The ticket's cap on the tolerance, in % APR. */
 const ROLL_MAX_SLIP_PCT = 10;
-/** Used when no market on a batch reports a usable deviation cap — the same
- * fallback the close form takes (CloseBorosForm's FALLBACK_SLIPPAGE_PCT). */
-const ROLL_FALLBACK_SLIP_PCT = 1;
-/** The slider's shortcuts, as shares of the position. */
-const ROLL_SHARE_STEPS = [0.25, 0.5, 0.75, 1] as const;
-/** One key per pair, for the cards and the roll signals alike. */
-const pairKey = (p: Pick<PairEstimate, 'longVenue' | 'shortVenue' | 'soonestMaturitySec' | 'kind'>): string =>
-  `${p.longVenue}:${p.shortVenue}:${p.soonestMaturitySec}:${p.kind}`;
-
-/** Largest 1-significant-figure value at or below `x` (0.8208 → 0.8) — the
- * ticket's and the close form's own rounding, so the three seed alike. Down
- * rather than to-nearest: a seeded bound must stay inside the venue's cap. */
-function floorTo1Sf(x: number): number {
-  if (!Number.isFinite(x) || x <= 0) return 0;
-  const step = 10 ** Math.floor(Math.log10(x));
-  // toPrecision trims the binary noise `Math.floor(x / step) * step` leaves.
-  return Number((Math.floor(x / step) * step).toPrecision(12));
-}
-
-/**
- * The tolerance a batch is seeded with, in % APR: half each market's own
- * max rate deviation, averaged over the batch's markets, floored to one
- * significant figure — the same seed the ticket and the close form take
- * (`seedFor` there). The batch's worst case is twice it, i.e. the two legs'
- * combined deviation cap over two. The server's flat `defaultSlippageApr`
- * was 0.25% whatever the market, which on a normal book is tighter than the
- * fill and tripped "slippage past the bound" on rolls that were perfectly
- * fine (his catch 2026-09-18). Markets without a usable cap fall back to
- * the close form's 1%.
- */
 function seedSlipPctFor(markets: ReadonlyArray<BorosPairMarketRow>, ids: number[]): number {
-  const caps = ids
-    .map((id) => markets.find((m) => m.marketId === id)?.maxRateDeviationApr)
-    .filter((c): c is number => typeof c === 'number' && c > 0);
-  if (caps.length === 0) return ROLL_FALLBACK_SLIP_PCT;
-  const meanHalf = caps.reduce((sum, c) => sum + c / 2, 0) / caps.length;
-  const pctVal = floorTo1Sf(meanHalf * 100);
-  return pctVal > 0 ? pctVal : ROLL_FALLBACK_SLIP_PCT;
+  return seedBorosSlipPct(ids.map((id) => markets.find((m) => m.marketId === id)?.maxRateDeviationApr));
 }
 
 /**
@@ -1408,88 +1408,8 @@ function rollTargetsFor(
   return targets;
 }
 
-function pairExposure(pair: Pick<PairEstimate, 'longVenue' | 'shortVenue' | 'legs'>): { long: number; short: number } {
-  const sameVenue = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-  let long = 0;
-  let short = 0;
-  for (const l of pair.legs) {
-    if (l.kind !== 'yu') continue;
-    if (l.spreadVenues) {
-      long += l.sizeToken;
-      short += l.sizeToken;
-    } else if (sameVenue(l.venue, pair.longVenue)) long += l.sizeToken;
-    else if (sameVenue(l.venue, pair.shortVenue)) short += l.sizeToken;
-  }
-  return { long, short };
-}
-
-/** What a roll moves and what stays: the rate legs, the size held (the
- * larger venue's Boros exposure) and the perps' margin, which a roll
- * never touches. */
-function pairRollGeometry(pair: Pick<PairEstimate, 'longVenue' | 'shortVenue' | 'legs'>): {
-  yuLegs: PairLegDetail[];
-  heldSize: number;
-  exposure: { long: number; short: number };
-  pairPerpImUsd: number;
-} {
-  const yuLegs = pair.legs.filter((l) => l.kind === 'yu');
-  const perpLegs = pair.legs.filter((l) => l.kind === 'perp');
-  const exposure = pairExposure(pair);
-  return {
-    yuLegs,
-    heldSize: Math.max(exposure.long, exposure.short),
-    exposure,
-    pairPerpImUsd: perpLegs.reduce((t, l) => t + l.imUsd, 0),
-  };
-}
-
-/** The share of a pair the roll signal prices: "at least a fifth of the
- * position rolls at a better rate" is what makes an opportunity. */
-const ROLL_OPPORTUNITY_SHARE = 0.2;
-
-/** One maturity's answer from a probe: whether the roll the modal would
- * open on fills inside tolerance, the NET rate it locks, and that size. */
-interface RollProbeResult {
-  ok: boolean;
-  rate: number | null;
-  size: number;
-}
-
-/** The best maturity a pair could roll into at a better rate than it earns
- * today — the banner's reason to shout. */
-export interface RollOpportunity {
-  maturity: number;
-  /** The rate the modal opens on for this maturity: NET of the round trip,
-   * at the size it defaults to. */
-  rate: number;
-  /** What the pair earns now, net of the fees its row charges. */
-  current: number;
-  /** When the pair being held settles — the banner reads the two rates with
-   * the days each one runs for, so a bigger number over a shorter term
-   * cannot masquerade as the better deal. */
-  currentMaturity: number;
-  /** The size that rate is quoted at, collateral tokens. */
-  size: number;
-}
-
-function rollOpportunities(
-  probes: Record<number, RollProbeResult>,
-  targets: RollTarget[],
-  current: number | null,
-  currentMaturity: number,
-): RollOpportunity[] {
-  if (current === null) return [];
-  const found: RollOpportunity[] = [];
-  for (const t of targets) {
-    const r = probes[t.maturity];
-    if (!r || !r.ok || r.rate === null || !(r.rate > current)) continue;
-    found.push({ maturity: t.maturity, rate: r.rate, current, currentMaturity, size: r.size });
-  }
-  return found.sort((a, b) => b.rate - a.rate);
-}
-
 /**
- * One maturity, priced for the banner EXACTLY as the modal will price it.
+ * One maturity, priced for the banner as the modal prices it at the default settings.
  * Renders nothing; slow poll — it is a signal, the modal re-prices live.
  *
  * Two stages. First a quote at a FIFTH of the position: its ladders say how
@@ -1498,7 +1418,7 @@ function rollOpportunities(
  * to — the smaller of that and the position. A default under a fifth is no opportunity: the market cannot
  * take a meaningful slice. Then a quote AT that default size, both batches,
  * through the same `rollFigures` the option card uses, so the banner's rate
- * is the modal's opening headline to the decimal.
+ * is the modal's opening headline at the default settings.
  */
 function RollProbe({
   target,
@@ -1510,6 +1430,7 @@ function RollProbe({
   exitSlippageApr,
   entrySlippageApr,
   nowSec,
+  rates,
   onResult,
 }: {
   target: RollTarget;
@@ -1521,6 +1442,7 @@ function RollProbe({
   exitSlippageApr: number;
   entrySlippageApr: number;
   nowSec: number;
+  rates: RollRateInputs;
   onResult: (r: RollProbeResult) => void;
 }) {
   const reqs = (
@@ -1586,6 +1508,7 @@ function RollProbe({
     maturity: target.maturity,
     heldLegs: yuLegs,
     nowSec,
+    rates,
   });
   const cb = useRef(onResult);
   cb.current = onResult;
@@ -1596,20 +1519,306 @@ function RollProbe({
   }, [settled, ok, netRate, size]);
   return null;
 }
-/** What an open-only roll leaves: the perps hedge the later legs first, so
- * the old legs show as their own card with perps missing (mozzarella 2026-10-17). */
-function OpenOnlyNote({ oldMaturity, className }: { oldMaturity: number; className: string }) {
-  const old = fmtDateLocal(oldMaturity);
+const usdOrDash = (usd: number | null): string => (usd === null ? '—' : fmtUsd(usd));
+
+const coinPrice = (coin: string, px: number | null | undefined): Pick<FundShort, 'coin' | 'usdPerCoin'> => ({
+  coin,
+  usdPerCoin: px != null && px > 0 ? px : null,
+});
+
+const ROLL_SHARES =['25', '50', '75', '100'] as const;
+const ROLL_OPTION_GRID = 'grid grid-cols-[minmax(0,1fr)_6rem_7rem_5.5rem] items-center gap-x-3';
+type RollShare = (typeof ROLL_SHARES)[number];
+
+/** A Boros market's venue as the review names it: "Gate", or a spread's own
+ * "HL-GATE" kept as the venue lists it. */
+const legVenueLabel = (venue: string): string => (venue.includes('-') ? venue : prettyVenue(venue));
+
+/** One batch's tolerance and how the review labels its editor. */
+interface RollBatch {
+  slip: BatchSlip;
+  /** Legs the batch sends: the Max shown is the per-leg bound times this. */
+  legCount: number;
+  slipAria: string;
+  slipHint: string;
+}
+
+/**
+ * The review's top strip: the rate the roll locks, net, over how long, and
+ * the three figures behind it — the size, the profit by maturity, and what
+ * it costs today, with that cost's parts on hover.
+ */
+function ReviewSummary({
+  rate,
+  days,
+  sub,
+  pending,
+  size,
+  collateral,
+  profitUsd,
+  todayUsd,
+  todayParts,
+  perpExitUsd,
+}: {
+  rate: number | null;
+  days: number;
+  sub: string;
+  pending: boolean;
+  size: number;
+  collateral: string;
+  profitUsd: number | null;
+  /** Signed: a cost reads negative. */
+  todayUsd: number | null;
+  todayParts: Array<{ label: string; usd: number | null }>;
+  perpExitUsd: number | null;
+}) {
+  const dash = <span className="text-ink-600">{pending ? '…' : '—'}</span>;
+  const part = (usd: number | null): string => (usd === null ? '—' : `−${fmtUsd(usd)}`);
   return (
-    // The box (when the caller draws one) wraps the list, so its padding
-    // never fights the list's own indent: the bullets sat on the border.
-    <div className={`text-[11.5px] leading-relaxed ${className}`}>
-      <ul className="list-disc pl-4">
-        <li>{t('assetCard.roll.openOnly1', { old })}</li>
-        <li>{t('assetCard.roll.openOnly2', { old })}</li>
-        <li>{t('assetCard.roll.openOnly3', { old })}</li>
-      </ul>
+    <section aria-label={t('pairTicket.bits.summary')} className="rounded-lg border border-ink-700 bg-ink-850/40 px-4 py-3">
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <div className={microLabelClass}>{t('assetCard.review.youLock')}</div>
+          <div className="num mt-1 text-[26px] font-semibold leading-none tracking-[-0.02em]">
+            {rate !== null ? <SignedNumber value={rate} format={fmtPct} /> : dash}
+            <span className="ml-2 text-[13px] font-normal text-ink-300">{t('assetCard.review.days', { days })}</span>
+          </div>
+          <div className="mt-1.5 text-[11.5px] text-ink-400">{sub}</div>
+        </div>
+        <div className="grid grid-cols-3 gap-x-5">
+          <div title={t('assetCard.review.sizeTitle')}>
+            <div className={statLabel}>{t('common.size')}</div>
+            <div className={`${statValue} font-semibold text-ink-50`}>{exactQty(size, collateral)}</div>
+          </div>
+          <div title={t('assetCard.review.earnTitle')}>
+            <div className={statLabel}>{t('assetCard.estEarnings')}</div>
+            <div className={`${statValue} font-semibold`}>{profitUsd !== null ? <SignedNumber value={profitUsd} format={fmtUsd} /> : dash}</div>
+          </div>
+          <div>
+            <div className={statLabel}>
+              <HoverCard label={t('assetCard.review.costToday')} widthPx={240}>
+                <span className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+                  {todayParts.map((p) => (
+                    <Fragment key={p.label}>
+                      <span>{p.label}</span>
+                      <span className="num text-right">{part(p.usd)}</span>
+                    </Fragment>
+                  ))}
+                </span>
+              </HoverCard>
+            </div>
+            <div className={statValue}>{todayUsd !== null ? <SignedNumber value={todayUsd} format={fmtUsd} /> : dash}</div>
+          </div>
+        </div>
+      </div>
+      {perpExitUsd !== 0 && (
+        <div className="mt-3 border-t border-ink-800/80 pt-2">
+          <EstimateRow
+            label={
+              <HoverCard label={t('assetCard.roll.perpExit')} widthPx={280}>
+                {t('assetCard.roll.perpExitHint')}
+              </HoverCard>
+            }
+            value={usdOrDash(perpExitUsd)}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A batch's card frame: its number, name and maturity, the quote's age. */
+function BatchCard({
+  step,
+  label,
+  date,
+  dataUpdatedAt,
+  estimating,
+  isError,
+  children,
+}: {
+  step: number;
+  label: string;
+  date: number;
+  dataUpdatedAt: number;
+  estimating: boolean;
+  isError: boolean;
+  children: ReactNode;
+}) {
+  return (
+    // The card fills its grid cell, so Exit and Roll into stand the same height.
+    <section aria-label={label} className="flex min-w-0 flex-col [&>*]:flex-1">
+      <EstimateCard label={label} sub={fmtDateLocal(date)} step={step} dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={isError}>
+        {children}
+      </EstimateCard>
+    </section>
+  );
+}
+
+/** A batch's slippage, Est. / Max with its editor, and the venues whose fill
+ * sits past that Max — said here, next to the Max that fixes it. */
+function BatchSlipLine({ batch, sim }: { batch: RollBatch; sim: BorosPairSimulation | null }) {
+  const over = sim ? sim.legs.filter((l) => l.slippageExceeded).map((l) => legVenueLabel(l.venue)) : [];
+  return (
+    <div className="flex flex-col gap-1.5">
+      <SlippageLine
+        est={sim?.slippageApr ?? null}
+        max={batch.slip.apr * Math.max(1, batch.legCount)}
+        unit="apr"
+        open={batch.slip.open}
+        onToggle={batch.slip.onToggle}
+        value={batch.slip.str}
+        onChange={batch.slip.onChange}
+        invalid={batch.slip.invalid}
+        invalidText={t('assetCard.batch.slipInvalid', { max: ROLL_MAX_SLIP_PCT })}
+        inputAriaLabel={batch.slipAria}
+        hint={batch.slipHint}
+      />
+      {over.length > 0 && (
+        <p className="alert-amber text-[11px] leading-relaxed text-amber-100" role="alert">
+          {t('assetCard.batch.slipTooHigh', { venues: over.join(t('assetCard.andSep')) })}
+        </p>
+      )}
     </div>
+  );
+}
+
+/**
+ * Where each market's position ends up, current → resulting. One market (a
+ * spread, or one leg) is one line under the card's own name; two markets
+ * name each.
+ */
+function PositionAfterRows({ sim }: { sim: BorosPairSimulation }) {
+  const fig = (leg: BorosSimulatedLeg) => {
+    const after = leg.sizing.resultingSize;
+    const tone = after === 0 ? 'text-ink-100' : after > 0 ? 'text-emerald-300' : 'text-rose-300';
+    return (
+      <span title={t('assetCard.review.positionAfterHint')}>
+        {exactQty(Math.abs(leg.sizing.currentSize), sim.collateral)}
+        <span className="mx-1 text-ink-600">→</span>
+        <span className={`font-semibold ${tone}`}>{exactQty(Math.abs(after), sim.collateral)}</span>
+      </span>
+    );
+  };
+  if (sim.legs.length === 1) return <EstimateRow label={t('assetCard.review.positionAfter')} value={fig(sim.legs[0])} />;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[12px] text-ink-200">{t('assetCard.review.positionAfter')}</span>
+      {sim.legs.map((leg) => (
+        <EstimateRow key={leg.marketId} label={<span className="pl-3 text-ink-400">{legVenueLabel(leg.venue)}</span>} value={fig(leg)} />
+      ))}
+    </div>
+  );
+}
+
+/** The server's notes on a batch's quote, under the batch they are about. */
+function BatchReasons({ sim }: { sim: BorosPairSimulation }) {
+  if (sim.reasons.length === 0) return null;
+  return (
+    <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
+      {sim.reasons.map((r) => (
+        <li key={r}>· {localizeServerText(r)}</li>
+      ))}
+    </ul>
+  );
+}
+
+const CARD_RULE = 'flex flex-col gap-1.5 border-t border-ink-800/80 pt-2';
+
+/** What a card shows before its batch is priced: the tolerance still edits. */
+function BatchUnpriced({ pending, batch }: { pending: boolean; batch: RollBatch }) {
+  return (
+    <>
+      <span className="text-[11.5px] text-ink-500">{pending ? t('assetCard.batch.pricing') : t('assetCard.batch.noQuote')}</span>
+      <BatchSlipLine batch={batch} sim={null} />
+    </>
+  );
+}
+
+/**
+ * An OPENING batch's body — the roll's "Roll into" and the open-only "Open":
+ * the spread it locks, where it liquidates, the margin it posts and its fee,
+ * its tolerance, and where the positions end. Margin is the total only: a
+ * per-market split repeated it for a spread and is not what matters for two.
+ */
+function EntryBatchBody({ sim, batch, liqWarn }: { sim: BorosPairSimulation; batch: RollBatch; liqWarn: (leg: BorosSimulatedLeg) => boolean }) {
+  return (
+    <>
+      <SpreadReadout sim={sim} />
+      <div className={CARD_RULE}>
+        <LiquidationLines sim={sim} warn={liqWarn} />
+      </div>
+      <div className={CARD_RULE}>
+        <PairCosts sim={sim} />
+      </div>
+      <div className={CARD_RULE}>
+        <BatchSlipLine batch={batch} sim={sim} />
+      </div>
+      <div className={CARD_RULE}>
+        <PositionAfterRows sim={sim} />
+      </div>
+      <BatchReasons sim={sim} />
+    </>
+  );
+}
+
+/**
+ * The margin card: whether the account carries the new positions. Green when it does,
+ * amber when it is short — and then the one sentence that says so, which is
+ * why the blocker box does not say it again.
+ */
+function MarginCard({ step, ok, short, children }: { step: number; ok: boolean | null; short: string | null; children: ReactNode }) {
+  const title = t('assetCard.review.canFund');
+  const tone =
+    ok === false
+      ? 'border-amber-500/40 bg-amber-500/[0.05]'
+      : ok === true
+        ? 'border-emerald-500/25 bg-emerald-500/[0.03]'
+        : 'border-ink-700 bg-ink-850/40';
+  return (
+    <section aria-label={title} className={`flex flex-col gap-1.5 rounded-lg border px-3.5 py-3 ${tone}`}>
+      <span className="flex items-center gap-2 text-[13px] font-semibold text-ink-50">
+        <StepBadge n={step} />
+        {title}
+        {ok === true && <Check role="img" aria-label={t('pairTicket.bits.canFundYes')} size={14} className="text-grass" />}
+        {ok === false && <X role="img" aria-label={t('pairTicket.bits.canFundNo')} size={14} className="text-guava" />}
+      </span>
+      {children}
+      {ok === false && short && (
+        <p className="text-[11.5px] leading-relaxed text-amber-100" role="alert">
+          {short}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** A roll gate blocker the margin card already states: a margin code, or a
+ * venue refusal whose every line is about margin. */
+function isMarginBlocker(b: { code: string; message: string }): boolean {
+  if (b.code === 'cross-short-margin' || b.code === 'isolated-short-margin') return true;
+  if (b.code !== 'venue-refused') return false;
+  const lines = b.message
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && !/^The venue refuses this roll:?$/.test(l));
+  return lines.length > 0 && lines.every((l) => /margin/i.test(l));
+}
+
+/** The roll's "Before you confirm": what the cards above do not already say
+ * — blockers, warnings, and the flip acknowledgement, in one box. */
+function RollNotices({ blockers, warnings, ack }: { blockers: BorosPairBlocker[]; warnings: string[]; ack: ReactNode }) {
+  if (blockers.length === 0 && warnings.length === 0 && !ack) return null;
+  return (
+    <BeforeConfirm blocked={blockers.length > 0}>
+      <BlockerList plain blockers={blockers} />
+      {warnings.map((w) => (
+        <NoticeLine key={w} tone="warn">
+          {w}
+        </NoticeLine>
+      ))}
+      {ack && <div className="border-t border-ink-700/60 pt-2.5">{ack}</div>}
+    </BeforeConfirm>
   );
 }
 
@@ -1627,204 +1836,47 @@ function useAcknowledgement(legs: BorosPairLegBody[]): { checked: boolean; set: 
 /** The probe's poll: a signal for a banner, not a quote for an order. */
 const ROLL_PROBE_POLL_MS = 60_000;
 
-/** Everything one roll option states, from its two quotes. */
-interface RollFigures {
-  /** The APR the roll would earn on the capital it ties up, NET of the
-   * round trip (both batches' fees and the PnL of closing the old legs). */
-  netRate: number | null;
-  spreadApr: number | null;
-  netByMaturityUsd: number | null;
-  grossByMaturityUsd: number | null;
-  totalCostUsd: number | null;
-  exitCostUsd: number | null;
-  entryCostUsd: number | null;
-  exitPnlUsd: number | null;
-  capitalUsd: number | null;
-  newBorosImUsd: number | null;
-}
-
-/**
- * The roll's arithmetic, in ONE place: the option card and the banner's
- * probe both read it, so the rate the banner promises is the rate the
- * modal opens on (his catch 2026-09-20: the banner said 29% gross at a
- * fifth, the modal 20% net at the whole — two figures for one roll).
- */
-function rollFigures({
-  entrySim,
-  exitSim,
-  size,
-  perpImUsd,
-  maturity,
-  heldLegs,
-  nowSec,
-  keepOld = false,
-}: {
-  entrySim: BorosPairSimulation | undefined;
-  exitSim: BorosPairSimulation | undefined;
-  /** The size being rolled, in the collateral token. */
-  size: number;
-  /** The perp margin behind THIS size (the pair's, scaled by the share rolled). */
-  perpImUsd: number;
-  maturity: number;
-  heldLegs: ReadonlyArray<PairLegDetail>;
-  nowSec: number;
-  /** An open-only roll: the old legs stay open, so nothing is paid or
-   * realised closing them — only the new legs' opening fee counts. */
-  keepOld?: boolean;
-}): RollFigures {
-  const termYears = Math.max(0, maturity - nowSec) / SECONDS_IN_YEAR;
-
-  /**
-   * ⚠ Everything the simulation sizes is in COLLATERAL TOKENS, not dollars.
-   * `borosInitialMarginUsd` returns `N × rate × days/365 × kIM` in the units of
-   * N, and `simulateLeg` hands it `sizing.resultingSize` -- "collateral units
-   * in, collateral units out". So `marginRequiredTotal` is a TOKEN quantity
-   * despite the name, exactly as `costToCrossSize` is. Both are converted here
-   * through the simulation's own collateral price; when that price is unknown
-   * nothing is quoted, rather than publishing a figure in the wrong unit.
-   */
-  const px = entrySim?.collateralPriceUsd ?? exitSim?.collateralPriceUsd ?? null;
-  const usdOf = (tokens: number | null | undefined): number | null =>
-    tokens === null || tokens === undefined || px === null || !(px > 0) ? null : tokens * px;
-
-  // The margin this roll ADDS on the new markets, never the whole netted
-  // position's — see addedMarginOf.
-  const newBorosImUsd = usdOf(addedMarginOf(entrySim));
-  const capitalUsd = newBorosImUsd !== null ? perpImUsd + newBorosImUsd : null;
-
-  const exitCostUsd = keepOld ? 0 : usdOf(exitSim?.costToCrossSize);
-  const entryCostUsd = usdOf(entrySim?.costToCrossSize);
-  // Closing the old legs realises their remaining locked spread against
-  // today's book — money the roll makes or costs on day one, counted in
-  // the earnings and the rate alongside the fees (his call 2026-09-17).
-  const exitPnlUsd = keepOld ? 0 : usdOf(exitPnlOf(exitSim, heldLegs, nowSec).total);
-  const totalCostUsd =
-    exitCostUsd !== null && entryCostUsd !== null ? exitCostUsd + entryCostUsd : null;
-  const dragApr =
-    totalCostUsd !== null && capitalUsd !== null && capitalUsd > 0 && termYears > 0
-      ? totalCostUsd / capitalUsd / termYears
+function useRollRateInputs(
+  pair: PairEstimate,
+  markets: ReadonlyArray<BorosPairMarketRow> | undefined,
+  heldSize: number,
+  pollMs: number,
+  enabled: boolean,
+  basis: 'hold' | 'settings',
+): RollRateInputs {
+  const settings = loadControls();
+  const holdBasis = basis === 'hold';
+  const viewOnly = useActiveWallet().viewOnly;
+  const ownRebate = useRebate().data ?? null;
+  const rebate = viewOnly ? null : ownRebate;
+  const closing = enabled && !holdBasis && settings.exitMode === 'close';
+  const legs = closing ? pairPerpCloseLegs(pair) : [];
+  const actions: ActionInput[] | null =
+    legs.length === 2
+      ? legs.map((l) => ({ kind: 'close-position' as const, symbol: l.symbol, ...(l.partial ? { qty: fieldValue(l.qty) } : {}) }))
       : null;
-
-  /**
-   * The APR this roll would EARN, on the capital it ties up.
-   *
-   * `estSpreadApr` is a rate on NOTIONAL, and the notional being rolled is the
-   * BOROS leg's -- not `pair.notionalUsd`, which is the two PERP legs and runs
-   * several times larger. Scaling by the perp notional inflated the carry by
-   * that ratio before dividing by capital, which is how this read 20.49% while
-   * the card's own 30 Oct pair read 29.77% for the same maturity.
-   *
-   * Carry per year = spread x rolled notional; APR on capital = that / capital,
-   * then less the round-trip drag so the headline is a figure actually earned.
-   */
-  const rolledNotionalUsd = usdOf(size) ?? 0;
-  const spreadApr = entrySim?.estSpreadApr ?? null;
-  const carryPerYearUsd =
-    spreadApr !== null && rolledNotionalUsd > 0 ? spreadApr * rolledNotionalUsd : null;
-  const rateOnCapital =
-    carryPerYearUsd !== null && capitalUsd !== null && capitalUsd > 0
-      ? carryPerYearUsd / capitalUsd
+  const preview = usePreviewDebounced(`roll-exit-${legs.map((l) => l.symbol).join('-')}`, actions, { refetchInterval: pollMs });
+  const previews = preview.previews;
+  const maker = settings.entryMode === 'maker-hedge';
+  const auto = preview.data?.makerLeg?.auto;
+  const makerIdx = maker && auto ? (auto === 'a' ? 0 : 1) : null;
+  const fees = closeCosts(previews, maker, makerIdx, false).tradeCost;
+  const slippage =
+    previews?.length === 2
+      ? previews.reduce<number | null>((sum, p, i) => {
+          if (sum === null || i === makerIdx) return sum;
+          const notional = legNotional(p);
+          const pct = p.fillEstimate?.slippagePct;
+          return notional === null || pct === undefined ? null : sum + (Math.max(0, pct) / 100) * notional;
+        }, 0)
       : null;
-  const exitPnlApr =
-    exitPnlUsd !== null && capitalUsd !== null && capitalUsd > 0 && termYears > 0 ? exitPnlUsd / capitalUsd / termYears : null;
-  const netRate =
-    rateOnCapital !== null && dragApr !== null && exitPnlApr !== null ? rateOnCapital - dragApr + exitPnlApr : rateOnCapital;
-  /**
-   * What the roll is worth in dollars by the new maturity: the carry it earns
-   * over the term, less the fees paid to get into it. The percentage is the
-   * comparable figure; this is the one that reads as money.
-   */
-  const grossByMaturityUsd = carryPerYearUsd !== null ? carryPerYearUsd * termYears : null;
-  const netByMaturityUsd =
-    grossByMaturityUsd !== null && totalCostUsd !== null && exitPnlUsd !== null
-      ? grossByMaturityUsd - totalCostUsd + exitPnlUsd
-      : null;
-
+  const perpExitUsd = !closing || legs.length === 0 ? 0 : fees !== null && slippage !== null ? fees + slippage : null;
+  const settleOf = (id: number) => markets?.find((m) => m.marketId === id)?.settleFeeApr ?? 0;
   return {
-    netRate,
-    spreadApr,
-    netByMaturityUsd,
-    grossByMaturityUsd,
-    totalCostUsd,
-    exitCostUsd,
-    entryCostUsd,
-    exitPnlUsd,
-    capitalUsd,
-    newBorosImUsd,
+    perpExitUsd,
+    shareOf: (size) => (heldSize > 0 ? size / heldSize : 0),
+    rebateApr: (ids) => rollRebateApr(settleOf, holdBasis || settings.includeRebate ? rebate : null, ids),
   };
-}
-
-
-/**
- * The margin a trade ADDS, in collateral tokens — not what the resulting
- * position needs in total.
- *
- * ⚠ Boros nets to ONE position per (account, market), so `marginRequired` is
- * quoted on `sizing.resultingSize`: open 0.4 ETH on a market already holding
- * 42 and it answers for 42.4. Charging that whole figure as the trade's
- * capital made a 13% roll read almost the same capital as a 100% one — the
- * carry scaled with the size, the denominator did not, so the rate collapsed
- * (his catch 2026-09-18, the same class as the perp-margin bug on 09-17).
- *
- * IM is linear in notional at a fixed rate, so the increment is the resulting
- * margin scaled by the share of the position this trade opens. A leg that
- * opens nothing adds nothing; a leg opening its whole position adds all of it.
- */
-function addedMarginOf(sim: BorosPairSimulation | null | undefined): number | null {
-  if (!sim) return null;
-  let total = 0;
-  for (const leg of sim.legs) {
-    if (leg.marginRequired === null) return null;
-    const result = Math.abs(leg.sizing.resultingSize);
-    const delta = Math.abs(leg.sizing.deltaSize);
-    if (!(delta > 0)) continue;
-    total += result > 0 ? leg.marginRequired * Math.min(1, delta / result) : leg.marginRequired;
-  }
-  return total;
-}
-
-/** One leg of the exit as PnL: the rate the position locked against the
- * rate the book would close it at, over what is left of its life. */
-interface ExitPnlLeg {
-  venue: string;
-  side: 'LONG' | 'SHORT';
-  /** The rate the leg was entered at, sign included. */
-  lockedApr: number;
-  execApr: number | null;
-  /** Collateral units, before fees — null without an execution rate. */
-  pnl: number | null;
-}
-
-/**
- * The PnL of closing the pair's rate legs at the simulated rates, the way
- * CloseBorosForm quotes a close: (locked − exec) × size × years to
- * maturity, signed by the side held (a LONG gains when rates rose, a SHORT
- * when they fell), in COLLATERAL units and BEFORE fees — the fee is in
- * costToCrossSize, charged once. `PairLegDetail.lockedApr` is signed by
- * side (SHORT +, LONG −); `entryAprOf` recovers the rate the leg was entered
- * at, sign included — never its magnitude, or a leg entered at a negative
- * rate would be priced against the wrong number.
- */
-function exitPnlOf(
-  sim: BorosPairSimulation | null | undefined,
-  heldLegs: ReadonlyArray<PairLegDetail>,
-  nowSec: number,
-  /** `worst` prices each leg at the bound its order carries (mid ± the
-   * tolerance) instead of the book's estimate — the floor of what the exit
-   * can realise if every leg fills at its limit. */
-  at: 'exec' | 'worst' = 'exec',
-): { legs: ExitPnlLeg[]; total: number | null } {
-  const one = (s: BorosSimulatedLeg | undefined, l: PairLegDetail | undefined): ExitPnlLeg | null => {
-    if (!s || !l || l.lockedApr === null) return null;
-    const locked = entryAprOf(l.side, l.lockedApr);
-    const years = Math.max(0, l.maturity - nowSec) / SECONDS_IN_YEAR;
-    const rate = at === 'worst' ? s.worstApr : s.execApr;
-    const pnl = rate !== null ? (l.side === 'LONG' ? rate - locked : locked - rate) * s.estFillSize * years : null;
-    return { venue: l.venue, side: l.side, lockedApr: locked, execApr: rate, pnl };
-  };
-  const legs = (sim?.legs ?? []).map((s, i) => one(s, heldLegs[i])).filter((x): x is ExitPnlLeg => x !== null);
-  const total = legs.length > 0 && legs.every((x) => x.pnl !== null) ? legs.reduce((a, x) => a + (x.pnl ?? 0), 0) : null;
-  return { legs, total };
 }
 
 /** One roll option's four legs as last quoted; `key` changes only when their
@@ -1841,33 +1893,6 @@ type RollTarget =
 
 const targetMarketIds = (t: RollTarget): number[] =>
   'spreadMarketId' in t ? [t.spreadMarketId] : [t.longMarketId, t.shortMarketId];
-
-const rollPart = (own: number, size: number, heldSize: number): number =>
-  size >= heldSize ? own : size * (own / heldSize);
-
-function exitLegBodies({
-  pair,
-  slippageApr,
-  size,
-}: {
-  pair: Pick<PairEstimate, 'longVenue' | 'shortVenue' | 'legs'>;
-  slippageApr: number;
-  size: number;
-}): BorosPairLegBody[] | null {
-  const { yuLegs, heldSize } = pairRollGeometry(pair);
-  if (!(size > 0) || yuLegs.length === 0) return null;
-  const legs: BorosPairLegBody[] = [];
-  for (const l of yuLegs) {
-    if (l.marketId === undefined) return null;
-    legs.push({
-      marketId: l.marketId,
-      direction: l.side === 'LONG' ? 'short' : 'long',
-      slippageApr,
-      size: rollPart(l.sizeToken, size, heldSize),
-    });
-  }
-  return legs;
-}
 
 function entryLegBodies({
   target,
@@ -1889,14 +1914,6 @@ function entryLegBodies({
     { marketId: target.longMarketId, direction: 'long', slippageApr, size: rollPart(exposure.long, size, heldSize) },
     { marketId: target.shortMarketId, direction: 'short', slippageApr, size: rollPart(exposure.short, size, heldSize) },
   ];
-}
-
-function inRollUnits<L extends BorosSimulatedLeg>(legs: L[], bodies: BorosPairLegBody[] | null, heldSize: number): L[] {
-  return legs.map((l, i) => {
-    const ratio = bodies?.[i] && heldSize > 0 ? bodies[i].size / heldSize : 1;
-    if (!(ratio > 0) || ratio === 1 || !Array.isArray(l.depth)) return l;
-    return { ...l, depth: l.depth.map(([adverse, cum]): [number, number] => [adverse, cum / ratio]) };
-  });
 }
 
 function rollQuoteInUnits(pair: PairEstimate, target: RollTarget, quote: { exit: BorosSimulatedLeg[]; entry: BorosSimulatedLeg[] }) {
@@ -1921,11 +1938,15 @@ export function RollOverModal({
   pair,
   base,
   nowSec,
+  picker = null,
+  onSending,
   onClose,
 }: {
   pair: PairEstimate;
   base: string;
   nowSec: number;
+  picker?: ReactNode;
+  onSending?: () => void;
   onClose: () => void;
 }) {
   useTranslation();
@@ -1938,6 +1959,7 @@ export function RollOverModal({
   const { yuLegs, heldSize, pairPerpImUsd } = pairRollGeometry(pair);
 
   const targets = useMemo(() => rollTargetsFor(markets ?? [], pair, base, soonest), [markets, soonest, base, pair]);
+  const rollRates = useRollRateInputs(pair, markets, heldSize, ROLL_POLL_MS, true, 'settings');
 
   const [picked, setPicked] = useState<number | null>(null);
   const selected = picked ?? targets[0]?.maturity ?? null;
@@ -2025,6 +2047,9 @@ export function RollOverModal({
    */
   const perpImUsd = heldSize > 0 ? pairPerpImUsd * (simSize / heldSize) : 0;
   const pct = heldSize > 0 ? Math.round((size / heldSize) * 100) : 0;
+  const sizeLabel = openOnly ? t('assetCard.roll.sizeToOpen') : t('assetCard.roll.sizeToRoll');
+  const litShare: RollShare | null =
+    sizeOk && sizeStr.trim() !== '' ? (ROLL_SHARES.find((share) => Number(fmtSize(heldSize * (Number(share) / 100))) === parsedSize) ?? null) : null;
 
   /**
    * Each batch's tolerance FOLLOWS THE SIZE: the seed while the size fills
@@ -2051,191 +2076,248 @@ export function RollOverModal({
     sizeLimits.filter((l): l is BatchLimit => l !== null).sort((a, b) => a.maxSize - b.maxSize)[0] ?? null;
   const maxRoll = maxRollSize(sizeLimits);
 
-  const [step, setStep] = useState<'pick' | 'review'>('pick');
-  // The review page locks the modal while a batch is in flight.
-  const [busy, setBusy] = useState(false);
+  const seedKey = `${mode}:${selected}:${simSize}`;
+  const seedPlans = target !== null ? plansFor(target, simSize) : null;
+  const pctOf = (apr: number | undefined) => (apr === undefined ? undefined : +(apr * 100).toFixed(2));
+  const liveExitSeed = pctOf(seedPlans?.exit?.toleranceApr);
+  const liveEntrySeed = pctOf(seedPlans?.entry?.toleranceApr);
+  const [frozenSeeds, setFrozenSeeds] = useState<{ key: string; exit?: number; entry?: number } | null>(null);
+  useEffect(() => {
+    setFrozenSeeds((prev) => {
+      if (prev?.key !== seedKey) return { key: seedKey, exit: liveExitSeed, entry: liveEntrySeed };
+      const exit = prev.exit ?? liveExitSeed;
+      const entry = prev.entry ?? liveEntrySeed;
+      return exit === prev.exit && entry === prev.entry ? prev : { key: seedKey, exit, entry };
+    });
+  }, [seedKey, liveExitSeed, liveEntrySeed]);
+  const seeds = frozenSeeds?.key === seedKey ? frozenSeeds : null;
+
+  const [busy, setBusyState] = useState(false);
+  const setBusy = (b: boolean) => {
+    if (b) onSending?.();
+    setBusyState(b);
+  };
+  const [sent, setSent] = useState(false);
+
+  /**
+   * Two steps: choose (mode, size, maturity), then review and confirm. All of
+   * it on one page read as too much at once (his call 2026-12-02). The review
+   * reads its mode, size and maturity ONLY from this snapshot, taken when the
+   * trader moves on — never the pick's live state, whose defaults and
+   * maturity list keep moving — so it shows exactly what was chosen, and Back
+   * returns to the pick as it was. Max slippage is the review's own editor
+   * (his call 2026-12-07), seeded from the tolerance the pick settled on for
+   * this size, also frozen here.
+   */
+  const [plan, setPlan] = useState<{
+    openOnly: boolean;
+    target: RollTarget;
+    size: number;
+    exitSeedPct?: number;
+    entrySeedPct?: number;
+  } | null>(null);
+  const step: 'pick' | 'review' = plan ? 'review' : 'pick';
+  const toReview = () => {
+    if (target === null || !(simSize > 0) || size !== simSize || seeds === null) return;
+    // The trader took this size: no late default may move it on return.
+    setTouched(true);
+    setPicked(target.maturity);
+    setPlan({ openOnly, target, size: simSize, exitSeedPct: seeds.exit, entrySeedPct: seeds.entry });
+  };
+  const planPerpImUsd = plan && heldSize > 0 ? pairPerpImUsd * (plan.size / heldSize) : 0;
 
   return (
     <Modal
-      // Venues only: the maturity being left heads the Exit card, and the
-      // pick page states the days remaining on each option (his call
-      // 2026-09-18).
-      title={t('assetCard.roll.modalTitle', { long: prettyVenue(pair.longVenue), short: prettyVenue(pair.shortVenue) })}
+      title={t('assetCard.roll.title')}
+      aside={
+        <StepStrip
+          items={[
+            { label: t('assetCard.roll.stepChoose'), done: step === 'review', active: step === 'pick' },
+            { label: t('assetCard.roll.stepConfirm'), done: sent, active: step === 'review' && !sent },
+          ]}
+        />
+      }
       onClose={onClose}
       locked={busy}
-      // Wide enough for the review's two batches side by side.
-      widthClass="w-[780px] max-w-[calc(100vw-32px)]"
+      roomy
+      widthClass="w-[700px] max-w-[calc(100vw-32px)]"
     >
-      {step === 'review' && target !== null && address !== null && ctx.data ? (
-        openOnly ? (
-          <OpenOnlyReview
-            pair={pair}
-            base={base}
-            yuLegs={yuLegs}
-            target={target}
-            size={size}
-            collateral={collateral}
-            address={address}
-            nowSec={nowSec}
-            entrySeedPct={plans?.entry ? +(plans.entry.toleranceApr * 100).toFixed(2) : undefined}
-            onBack={() => setStep('pick')}
-            onBusy={setBusy}
-            onClose={onClose}
-          />
-        ) : (
-          <RollReview
-            pair={pair}
-            yuLegs={yuLegs}
-            target={target}
-            size={size}
-            collateral={collateral}
-            address={address}
-            ctx={ctx.data}
-            oldMaturity={soonest}
-            nowSec={nowSec}
-            perpImUsd={heldSize > 0 ? pairPerpImUsd * (size / heldSize) : 0}
-            exitSeedPct={plans?.exit ? +(plans.exit.toleranceApr * 100).toFixed(2) : undefined}
-            entrySeedPct={plans?.entry ? +(plans.entry.toleranceApr * 100).toFixed(2) : undefined}
-            onBack={() => setStep('pick')}
-            onBusy={setBusy}
-            onClose={onClose}
-          />
-        )
-      ) : (
-        <>
-          {/* Close the old legs and re-open, or open the new maturity and let
-              the old legs run to maturity (a double hedge). */}
-          <div className="mb-3">
-            <div className="inline-flex rounded-md border border-ink-700 p-0.5 text-[12px]" role="group" aria-label={t('assetCard.roll.modeAria')}>
-              {(
-                [
-                  ['reopen', t('assetCard.roll.modeReopen')],
-                  ['openOnly', t('assetCard.roll.modeOpenOnly')],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={mode === value}
-                  className={`rounded px-3 py-1 transition-colors ${mode === value ? 'bg-info/20 font-medium text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}
-                  onClick={() => setMode(value)}
-                >
-                  {label}
-                </button>
-              ))}
+      <div className="flex flex-col gap-4">
+        {step === 'pick' && (
+          <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
+            {picker}
+            <div className="order-stack">
+              <SegmentedToggle<'reopen' | 'openOnly'>
+                className="seg-info"
+                fill
+                ariaLabel={t('assetCard.roll.modeAria')}
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: 'reopen', label: t('assetCard.roll.modeReopen') },
+                  {
+                    value: 'openOnly',
+                    label: (
+                      <HoverCard
+                        wrapsControl
+                        widthPx={320}
+                        label={<span className="underline decoration-dotted underline-offset-4">{t('assetCard.roll.modeOpenOnly')}</span>}
+                      >
+                        <span className="flex flex-col gap-1 text-xs leading-snug">
+                          <span>{t('assetCard.roll.modeOpenOnlyHedge')}</span>
+                          <span>{t('assetCard.roll.modeOpenOnlyOld', { date: fmtDateLocal(soonest) })}</span>
+                        </span>
+                      </HoverCard>
+                    ),
+                  },
+                ]}
+              />
             </div>
-            {openOnly && <OpenOnlyNote oldMaturity={soonest} className="mt-2 text-ink-400" />}
-          </div>
 
-          {/* A slider for the share of the position, a box for the exact
-              figure — the same value, two grips. */}
-          <div className="mb-3 flex flex-wrap items-center gap-3 text-xs">
-            <span className={microLabelClass}>{openOnly ? t('assetCard.roll.sizeToOpen') : t('assetCard.roll.sizeToRoll')}</span>
-            <input
-              type="range"
-              className="min-w-[160px] flex-1 accent-info"
-              min={0}
-              max={heldSize}
-              step={heldSize > 0 ? heldSize / 200 : 1}
-              value={size}
-              onChange={(e) => setSize(fmtSize(Number(e.target.value)))}
-              aria-label={t('assetCard.roll.shareAria')}
-            />
-            <span className="num w-10 text-right text-ink-400">{pct}%</span>
-            <input
-              className={`input num w-32 !py-1.5 text-xs ${sizeStr !== '' && !sizeOk ? 'border-guava/60' : ''}`}
-              inputMode="decimal"
-              value={sizeStr}
-              onChange={(e) => setSize(e.target.value)}
-              aria-label={`${openOnly ? t('assetCard.roll.sizeToOpen') : t('assetCard.roll.sizeToRoll')} (${collateral})`}
-            />
-            <span className="text-ink-400">{collateral}</span>
-            {/* Four grips on the same value: a quarter, half, three
-                quarters, all. Each is a choice, so it counts as touching. */}
-            <span className="inline-flex gap-1" role="group" aria-label={t('assetCard.roll.shareShortcuts')}>
-              {ROLL_SHARE_STEPS.map((share) => (
-                <button
-                  key={share}
-                  type="button"
-                  className={`btn-ghost-xs num ${pct === Math.round(share * 100) && sizeOk ? '!text-ink-50' : ''}`}
-                  onClick={() => setSize(fmtSize(heldSize * share))}
-                  title={share === 1 ? t('assetCard.roll.wholePosition') : t('assetCard.roll.pctOfPosition', { pct: Math.round(share * 100) })}
-                >
-                  {Math.round(share * 100)}%
-                </button>
-              ))}
-            </span>
-          </div>
-
-          {/* Only what a tolerance cannot fix. A size that merely needs a
-              wider tolerance has been given one, silently. */}
-          {sizeLimit !== null && maxRoll !== null && (
-            <p role="alert" className="mb-3 rounded border border-amber-500/40 bg-amber-500/[0.05] px-3 py-2 text-[11.5px] leading-relaxed text-amber-100">
-              {sizeLimit.kind === 'liquidity'
-                ? t('assetCard.roll.tooBigLiquidity', { market: sizeLimit.marketName })
-                : t('assetCard.roll.tooBigRate', { market: sizeLimit.marketName })}{' '}
-              {t(openOnly ? 'assetCard.roll.mostOpens' : 'assetCard.roll.mostRolls', { qty: fmtTokenQty(maxRoll, collateral) })}{' '}
-              <button type="button" className="btn-link" onClick={() => setSize(fmtSize(suggestedRollSize(maxRoll, heldSize)))}>
-                {t(openOnly ? 'assetCard.roll.openInstead' : 'assetCard.roll.rollInstead', { qty: exactQty(suggestedRollSize(maxRoll, heldSize), collateral) })}
-              </button>
-            </p>
-          )}
-
-          {targets.length === 0 ? (
-            <div className="rounded border border-dashed border-ink-700 px-3 py-4 text-center text-xs text-ink-500">
-              {ctx.isLoading
-                ? t('assetCard.roll.loadingMaturities')
-                : t('assetCard.roll.noTarget')}
+            <div className="flex flex-col gap-1.5">
+              <span className={microLabelClass}>{sizeLabel}</span>
+              <AmountPresets<RollShare>
+                value={sizeStr}
+                onChange={setSize}
+                inputLabel={`${sizeLabel} (${collateral})`}
+                suffix={t('assetCard.roll.sizeSuffix', { coin: collateral, pct })}
+                bad={sizeStr !== '' && !sizeOk}
+                boxClassName="w-48"
+                presetsLabel={t('assetCard.roll.shareShortcuts')}
+                preset={litShare}
+                onPreset={(share) => setSize(fmtSize(heldSize * (Number(share) / 100)))}
+                presets={ROLL_SHARES.map((share) => ({ value: share, label: `${share}%` }))}
+                custom={{
+                  label: t('accounts.deleverTab.custom'),
+                  unit: '%',
+                  inputLabel: t('accounts.deleverTab.customPctAria'),
+                  max: 100,
+                  onApply: (share) => setSize(fmtSize(heldSize * (share / 100))),
+                }}
+              />
             </div>
+
+            {targets.length === 0 ? (
+              <div className="rounded border border-dashed border-ink-700 px-3 py-4 text-center text-xs text-ink-500">
+                {ctx.isLoading ? t('assetCard.roll.loadingMaturities') : t('assetCard.roll.noTarget')}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                <div className={`${ROLL_OPTION_GRID} pr-3 ${microLabelClass}`}>
+                  <span>{t('assetCard.roll.rollInto')}</span>
+                  <span className="text-right">
+                    <HoverCard label={t('assetCard.roll.fixedApr')} widthPx={260}>
+                      {t('assetCard.roll.fixedAprHint')}
+                    </HoverCard>
+                  </span>
+                  <span className="text-right">
+                    <HoverCard label={t('assetCard.roll.estProfit')} widthPx={260}>
+                      {openOnly ? t('assetCard.option.earnOpenTitle') : t('assetCard.option.earnRollTitle')}
+                    </HoverCard>
+                  </span>
+                  <span className="text-right">
+                    <HoverCard label={t('pairTicket.borosBits.totalCost')} widthPx={280}>
+                      {t('assetCard.option.costTitle')}
+                    </HoverCard>
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={t('assetCard.roll.rollInto')}>
+                  {targets.map((tg) => (
+                    <RollOption
+                      key={tg.maturity}
+                      target={tg}
+                      base={base}
+                      pair={pair}
+                      yuLegs={yuLegs}
+                      size={simSize}
+                      perpImUsd={perpImUsd}
+                      address={address}
+                      exitSlippageApr={plansFor(tg, simSize).exit?.toleranceApr ?? exitSlippageApr}
+                      entrySlippageApr={plansFor(tg, simSize).entry?.toleranceApr ?? entrySeedFor(tg)}
+                      nowSec={nowSec}
+                      rates={rollRates}
+                      openOnly={openOnly}
+                      selected={selected === tg.maturity}
+                      onSelect={() => setPicked(tg.maturity)}
+                      onLegs={(q) => setLegsBy((prev) => (prev[tg.maturity]?.key === q.key ? prev : { ...prev, [tg.maturity]: q }))}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sizeLimit !== null && maxRoll !== null && (
+              <p role="alert" className="alert-amber text-[11.5px] leading-relaxed text-amber-100">
+                {sizeLimit.kind === 'liquidity'
+                  ? t('assetCard.roll.tooBigLiquidity', { market: sizeLimit.marketName })
+                  : t('assetCard.roll.tooBigRate', { market: sizeLimit.marketName })}{' '}
+                {t(openOnly ? 'assetCard.roll.mostOpens' : 'assetCard.roll.mostRolls', { qty: fmtTokenQty(maxRoll, collateral) })}{' '}
+                <button type="button" className="btn-link" onClick={() => setSize(fmtSize(suggestedRollSize(maxRoll, heldSize)))}>
+                  {t(openOnly ? 'assetCard.roll.openInstead' : 'assetCard.roll.rollInstead', { qty: exactQty(suggestedRollSize(maxRoll, heldSize), collateral) })}
+                </button>
+              </p>
+            )}
+
+          </fieldset>
+        )}
+        {step === 'pick' ? (
+          // Not the confirm: it opens the review, where the order is checked
+          // and held. None while there is no later maturity to roll into.
+          targets.length === 0 ? null : (
+          <button
+            type="button"
+            className="btn-primary w-full"
+            disabled={target === null || !(simSize > 0) || size !== simSize || seeds === null || address === null || !ctx.data}
+            title={openOnly ? t('assetCard.roll.reviewOpenTitle') : t('assetCard.roll.reviewRollTitle')}
+            onClick={toReview}
+          >
+            {openOnly ? t('assetCard.roll.openNewMaturity') : t('assetCard.actions.rollOver')}
+            <ArrowRight size={14} aria-hidden />
+          </button>
+          )
+        ) : plan !== null && address !== null && ctx.data ? (
+          plan.openOnly ? (
+            <OpenOnlyReview
+              pair={pair}
+              base={base}
+              yuLegs={yuLegs}
+              target={plan.target}
+              size={plan.size}
+              collateral={collateral}
+              address={address}
+              nowSec={nowSec}
+              perpImUsd={planPerpImUsd}
+              rates={rollRates}
+              markets={markets ?? []}
+              entrySeedPct={plan.entrySeedPct}
+              onBusy={setBusy}
+              onResult={setSent}
+              onBack={() => setPlan(null)}
+              onClose={onClose}
+            />
           ) : (
-            <div className="flex flex-col gap-2">
-              {targets.map((tg) => (
-                <RollOption
-                  key={tg.maturity}
-                  target={tg}
-                  base={base}
-                  pair={pair}
-                  yuLegs={yuLegs}
-                  size={simSize}
-                  perpImUsd={perpImUsd}
-                  address={address}
-                  exitSlippageApr={plansFor(tg, simSize).exit?.toleranceApr ?? exitSlippageApr}
-                  entrySlippageApr={plansFor(tg, simSize).entry?.toleranceApr ?? entrySeedFor(tg)}
-                  nowSec={nowSec}
-                  openOnly={openOnly}
-                  selected={selected === tg.maturity}
-                  onSelect={() => setPicked(tg.maturity)}
-                  onLegs={(q) => setLegsBy((prev) => (prev[tg.maturity]?.key === q.key ? prev : { ...prev, [tg.maturity]: q }))}
-                />
-              ))}
-            </div>
-          )}
-
-          <div className="mt-4 flex items-center justify-end gap-2">
-            <button type="button" className="btn" onClick={onClose}>
-              {t('common.cancel')}
-            </button>
-            {/* Not the confirm: this opens the review, where the order is
-                checked and held. */}
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={target === null || !(size > 0) || address === null || !ctx.data}
-              title={
-                target === null
-                  ? t('assetCard.roll.pickMaturity')
-                  : openOnly
-                    ? t('assetCard.roll.reviewOpenTitle')
-                    : t('assetCard.roll.reviewRollTitle')
-              }
-              onClick={() => setStep('review')}
-            >
-              {openOnly ? t('assetCard.roll.openNewMaturity') : t('assetCard.actions.rollOver')}
-              <ArrowRight size={14} aria-hidden />
-            </button>
-          </div>
-        </>
-      )}
+            <RollReview
+              pair={pair}
+              yuLegs={yuLegs}
+              target={plan.target}
+              size={plan.size}
+              collateral={collateral}
+              address={address}
+              ctx={ctx.data}
+              oldMaturity={soonest}
+              nowSec={nowSec}
+              perpImUsd={planPerpImUsd}
+              rates={rollRates}
+              exitSeedPct={plan.exitSeedPct}
+              entrySeedPct={plan.entrySeedPct}
+              onBusy={setBusy}
+              onResult={setSent}
+              onBack={() => setPlan(null)}
+              onClose={onClose}
+            />
+          )
+        ) : null}
+      </div>
     </Modal>
   );
 }
@@ -2243,42 +2325,44 @@ export function RollOverModal({
 /** One side of a roll (its two legs) as the venue reported them, coloured by
  * the roll's single all-or-nothing verdict — a roll fills whole or not at all,
  * so both sides share one status rather than each carrying its own. */
-function RollLegReport({
-  label,
-  legs,
-  collateral,
-  tone,
-  nameOf,
-}: {
+function withoutRollStep(message: string): string {
+  for (const word of ['exit', 'reEntry'] as const) {
+    const prefix = t('errors.rollStep', { stepWord: t(`errors.word.${word}`), inner: '' });
+    if (message.startsWith(prefix)) return message.slice(prefix.length);
+  }
+  return message;
+}
+
+interface RollLegSection {
   label: string;
   legs: BorosLegFill[];
-  collateral: string;
-  tone: 'green' | 'amber' | 'rose';
   /** The market each fill traded. A spread is one position, so "Leg A" would
    * name a second leg that does not exist. */
   nameOf?: (marketId: number) => string | null;
-}) {
-  const box =
-    tone === 'green'
-      ? 'border-emerald-500/25 bg-emerald-500/5'
-      : tone === 'amber'
-        ? 'border-amber-500/30 bg-amber-500/[0.04]'
-        : 'border-rose-500/30 bg-rose-500/[0.04]';
+}
+
+const legFilled = (fill: BorosLegFill): boolean => fill.failure === null && fill.filledSize > 0;
+
+const legsCount = (legs: BorosLegFill[]): string => t('assetCard.review.legsCount', { ok: legs.filter(legFilled).length, total: legs.length });
+
+function RollLegReport({ sections, collateral }: { sections: RollLegSection[]; collateral: string }) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className={`rounded-lg border px-3 py-2.5 ${box}`} role="status">
-      <span className="text-[12px] font-semibold text-ink-100">{label}</span>
-      <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] text-ink-300">
-        {legs.map((fill, i) => (
-          <LegFillLine key={fill.marketId} label={nameOf?.(fill.marketId) ?? t('assetCard.legLetterLabel', { letter: legLetter(i) })} fill={fill} collateral={collateral} />
-        ))}
-      </div>
-    </div>
+    <FoldRow label={t('assetCard.review.legs')} summary={null} open={open} onToggle={() => setOpen((v) => !v)}>
+      {sections.map(({ label, legs, nameOf }) => (
+        <div key={label}>
+          <span className="text-[12px] font-semibold text-ink-100">{label}</span>
+          <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] text-ink-300">
+            {legs.map((fill, i) => (
+              <LegFillLine key={fill.marketId} label={nameOf?.(fill.marketId) ?? t('assetCard.legLetterLabel', { letter: legLetter(i) })} fill={fill} collateral={collateral} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </FoldRow>
   );
 }
 
-/** One batch of the roll, read exactly as the ticket reads a pair: the
- * spread readout, the costs, the position arithmetic, the simulator's own
- * notes — so a roll is two of the same thing the trader already knows. */
 /** One batch's tolerance, as the review page holds it: the typed percent,
  * whether it is usable, and whether its editor is open. */
 interface BatchSlip {
@@ -2289,196 +2373,6 @@ interface BatchSlip {
   onToggle: () => void;
   /** The batch's per-leg tolerance as an APR fraction. */
   apr: number;
-}
-
-function BatchSection({
-  label,
-  sub,
-  sim,
-  dataUpdatedAt,
-  estimating,
-  pending,
-  error,
-  onRetry,
-  exitPnl,
-  slip,
-  step,
-  heading,
-  liqWarn = true,
-}: {
-  label: string;
-  /** False when the margin left free after the batch already carries the
-   * new legs to the suggested liquidation rate. */
-  liqWarn?: boolean;
-  /** What the card's header SAYS, when that differs from the batch's name
-   * (`label` still names it in the tolerance box and the blockers). */
-  heading?: string;
-  sub: string;
-  step?: number;
-  sim: BorosPairSimulation | null;
-  dataUpdatedAt: number;
-  estimating: boolean;
-  pending: boolean;
-  error: unknown;
-  onRetry: () => void;
-  /** For the EXIT: the PnL of closing, shown in place of a spread —
-   * a close locks nothing, it realises what was locked. */
-  exitPnl?: { legs: ExitPnlLeg[]; total: number | null };
-  slip: BatchSlip;
-}) {
-  // The server's own per-leg verdict: the fill sits past the bound, so that
-  // leg would be refused before the wire. Said here, on the batch it is
-  // about, rather than as one line about "the roll".
-  const exceeded = sim ? sim.legs.filter((l) => l.slippageExceeded) : [];
-  const [more, setMore] = useState(false);
-  /** A quiet label/value line for the folded detail. */
-  const Row = ({ label, value, title }: { label: string; value: string; title?: string }) => (
-    <div className="flex items-baseline justify-between gap-3" title={title}>
-      <span className="pl-3 text-[11.5px] text-ink-400">{t('assetCard.batch.labelMargin', { label })}</span>
-      <span className="num text-[12px] text-ink-300">{value}</span>
-    </div>
-  );
-  const slipLine = (
-    <SlippageLine
-      est={sim?.slippageApr !== null && sim?.slippageApr !== undefined ? fmtPct(sim.slippageApr) : null}
-      max={fmtPct(slip.apr * 2)}
-      unit="APR"
-      open={slip.open}
-      onToggle={slip.onToggle}
-      value={slip.str}
-      onChange={slip.onChange}
-      invalid={slip.invalid}
-      invalidText={t('assetCard.batch.slipInvalid', { max: ROLL_MAX_SLIP_PCT })}
-      inputAriaLabel={t('assetCard.batch.slipAria', { label })}
-      title={t('assetCard.batch.slipTitle', { max: slip.str })}
-      hint={t('assetCard.batch.slipHint')}
-    />
-  );
-  return (
-    <EstimateCard label={heading ?? label} sub={sub} step={step} dataUpdatedAt={dataUpdatedAt} estimating={estimating} isError={Boolean(error)}>
-      {error ? (
-        <QueryError title={t('assetCard.batch.cantPrice', { label: label.toLowerCase() })} error={error} onRetry={onRetry} />
-      ) : sim ? (
-        <>
-          {exitPnl ? (
-            <ExitPnlReadout sim={sim} exitPnl={exitPnl} between={slipLine} />
-          ) : (
-            <SpreadReadout sim={sim} />
-          )}
-          {exceeded.length > 0 && (
-            <p
-              className="alert-amber text-[11px] leading-relaxed text-amber-100"
-              role="alert"
-              title={t('assetCard.batch.exceededTitle')}
-            >
-              {t('assetCard.batch.slipTooHigh', { venues: exceeded.map((l) => prettyVenue(l.venue)).join(t('assetCard.andSep')) })}
-            </p>
-          )}
-          {/* The batch's headline, where the new legs liquidate, the margin
-              it moves and its fee, then its tolerance, are the decision;
-              where each position ends up and which bucket carries what are
-              the detail, folded until asked for — the two cards were a wall
-              of figures. */}
-          {!exitPnl && (
-            <div className="flex flex-col gap-1 border-t border-ink-800/80 pt-2">
-              <LiquidationLines sim={sim} warn={() => liqWarn} />
-            </div>
-          )}
-          <div className="border-t border-ink-800/80 pt-2">
-            <PairCosts sim={sim} freeing={Boolean(exitPnl)} />
-          </div>
-          {!exitPnl && <div className="border-t border-ink-800/80 pt-2">{slipLine}</div>}
-          <button
-            type="button"
-            className="self-start text-[11px] text-ink-400 underline decoration-dotted underline-offset-2 hover:text-ink-200"
-            aria-expanded={more}
-            onClick={() => setMore((v) => !v)}
-          >
-            {more ? t('assetCard.batch.less') : t('assetCard.batch.details')} {more ? '‹' : '›'}
-          </button>
-          {more && (
-            <>
-              {!exitPnl && (
-                <div className="flex flex-col gap-1 border-t border-ink-800/80 pt-2">
-                  {sim.legs.map((l) => (
-                    <Row
-                      key={l.marketId}
-                      label={l.venue}
-                      title={t('assetCard.batch.legImTitle')}
-                      value={l.marginRequired !== null ? fmtTokenQty(l.marginRequired, sim.collateral) : '—'}
-                    />
-                  ))}
-                </div>
-              )}
-              <PositionArithmetic sim={sim} />
-              {sim.reasons.length > 0 && (
-                <ul className="flex flex-col gap-1 border-t border-ink-800/80 pt-2 text-[10.5px] leading-relaxed text-ink-400">
-                  {sim.reasons.map((r) => (
-                    <li key={r}>· {localizeServerText(r)}</li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <span className="text-[11.5px] text-ink-500">{pending ? t('assetCard.batch.pricing') : t('assetCard.batch.noQuote')}</span>
-          {slipLine}
-        </>
-      )}
-    </EstimateCard>
-  );
-}
-
-/** The exit's headline: what closing realises, per leg and in total —
- * locked rate → execution rate, priced in dollars where the collateral
- * has a price, else in the token. Before fees; PairCosts has those. */
-function ExitPnlReadout({
-  sim,
-  exitPnl,
-  between,
-}: {
-  sim: BorosPairSimulation;
-  exitPnl: { legs: ExitPnlLeg[]; total: number | null };
-  /** Rendered under the headline, before the per-leg lines (the slippage line). */
-  between?: React.ReactNode;
-}) {
-  const px = sim.collateralPriceUsd;
-  const money = (n: number) =>
-    px !== null && px > 0 ? <SignedNumber value={n * px} format={fmtUsd} /> : <SignedNumber value={n} format={(v) => fmtTokenQty(v, sim.collateral)} />;
-  const plain = (n: number) =>
-    px !== null && px > 0 ? fmtUsd(n * px) : fmtTokenQty(n, sim.collateral);
-  /**
-   * The per-leg split, as hover text. The total is the figure a roll is
-   * judged on; which venue contributed what — and the rate move behind it —
-   * is detail, so it rides on the label rather than taking two rows (his
-   * call 2026-09-18).
-   */
-  const breakdown = exitPnl.legs
-    .map(
-      (l) =>
-        `${prettyVenue(l.venue)} · ${fmtPct(l.lockedApr)} → ${l.execApr !== null ? fmtPct(l.execApr) : '—'}\t${
-          l.pnl !== null ? plain(l.pnl) : '—'
-        }`,
-    )
-    .join('\n');
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-baseline justify-between gap-3">
-        <span
-          className="cursor-help text-[12.5px] text-ink-50"
-          title={`${t('assetCard.exitPnl.title')}${
-            breakdown ? `\n${breakdown}` : ''
-          }`}
-        >
-          {t('assetCard.exitPnl.label')} <span className="text-ink-400">ⓘ</span>
-        </span>
-        <span className="num text-lg font-semibold">{exitPnl.total !== null ? money(exitPnl.total) : <span className="text-ink-500">—</span>}</span>
-      </div>
-      {between}
-    </div>
-  );
 }
 
 /**
@@ -2506,10 +2400,12 @@ function RollReview({
   oldMaturity,
   nowSec,
   perpImUsd,
+  rates,
   exitSeedPct,
   entrySeedPct,
-  onBack,
   onBusy,
+  onResult,
+  onBack,
   onClose,
 }: {
   pair: PairEstimate;
@@ -2521,15 +2417,17 @@ function RollReview({
   ctx: BorosPairContext;
   oldMaturity: number;
   nowSec: number;
-  /** The perp margin behind THIS size — the capital base of the headline. */
   perpImUsd: number;
+  rates: RollRateInputs;
   /** The tolerance the pick page settled on for each batch at this size, in
    * % APR — wider than the per-market seed when the size needed it. Absent
    * (no ladder quoted yet) falls back to the seed. */
   exitSeedPct?: number;
   entrySeedPct?: number;
-  onBack: () => void;
   onBusy: (busy: boolean) => void;
+  onResult: (shown: boolean) => void;
+  /** Back to choosing the mode, size and maturity. */
+  onBack: () => void;
   onClose: () => void;
 }) {
   const agent = useBorosAgent();
@@ -2589,10 +2487,22 @@ function RollReview({
   };
   // The report page reads the execute response, not the quote — so once the
   // roll has been sent the poll stops rather than re-pricing a closed pair.
-  const [out, setOut] = useState<{ payload: BorosRollExecuteResponse } | { error: string } | null>(null);
+  const [out, setOut] = useState<{ payload: BorosRollExecuteResponse } | { error: string; refused: boolean } | null>(null);
+  useEffect(() => onResult(out !== null), [out, onResult]);
   const roll = useBorosRollSimulation(rollReq, rollReq !== null && out === null, ROLL_POLL_MS);
   const exitSim = roll.data?.exit.simulation ?? null;
   const entrySim = roll.data?.entry.simulation ?? null;
+  const figures = rollFigures({
+    entrySim: entrySim ?? undefined,
+    exitSim: exitSim ?? undefined,
+    size,
+    perpImUsd,
+    maturity: target.maturity,
+    heldLegs: yuLegs,
+    nowSec,
+    rates,
+  });
+  const fixedApr = figures.netRate;
   const ackShown = roll.data?.entry.gate.requiresAcknowledgement === true;
   const pending = roll.isPending;
 
@@ -2614,9 +2524,7 @@ function RollReview({
   /** Deposit the new legs still need for the suggested liquidation rate,
    * after the margin the roll leaves free; null on an older server. */
   const suggestedTopUp = margin?.suggestedTopUp ?? null;
-  const px = exitSim?.collateralPriceUsd ?? entrySim?.collateralPriceUsd ?? null;
-  const usdNote = (tokens: number) =>
-    px !== null && px > 0 ? <span className="text-[11px] text-ink-400"> ≈ {fmtUsd(tokens * px)}</span> : null;
+  const price = coinPrice(collateral, exitSim?.collateralPriceUsd ?? entrySim?.collateralPriceUsd);
 
   // ---- blockers ---------------------------------------------------------
   /**
@@ -2678,7 +2586,7 @@ function RollReview({
       const payload = await executeRoll.mutateAsync({ ...rollReq, clientOrderIds: rollIds(rollReq) });
       setOut({ payload });
     } catch (e) {
-      setOut({ error: e instanceof Error ? e.message : String(e) });
+      setOut({ error: e instanceof Error ? e.message : String(e), refused: e instanceof ApiError && e.httpStatus === 409 });
     } finally {
       setBusy(false);
     }
@@ -2690,7 +2598,6 @@ function RollReview({
     const payload = 'payload' in out ? out.payload : null;
     const result = payload?.result ?? null;
     const status = result?.status ?? null;
-    const tone = status === 'rolled' ? 'green' : status === 'unknown' ? 'amber' : 'rose';
     /** The market a named leg trades, from the priced legs by key. */
     const legMarketName = (key: BorosRollLegKey): string | null => {
       if (!payload) return null;
@@ -2702,270 +2609,261 @@ function RollReview({
     const namedMarket = reason?.leg != null ? legMarketName(reason.leg) : null;
     const refusedText = reason ? (namedMarket ? `${namedMarket}: ${localizeServerText(reason.message)}` : localizeServerText(reason.message)) : '';
     const canRetry = 'error' in out || status === 'refused';
+    const canEdit = status === 'refused' || ('error' in out && out.refused);
+    const fillsOf = (prefix: string): BorosLegFill[] => (result ? Object.entries(result.legs).filter(([k]) => k.startsWith(prefix)).map(([, l]) => l) : []);
+    const exitFills = fillsOf('exit:');
+    const entryFills = fillsOf('entry:');
+    const rolled = status === 'rolled' && result !== null;
     return (
       <div className="flex flex-col gap-2">
+        {rolled && <RunDoneHead />}
+        {status === 'rolled' && result && (
+          <ResultBox
+            tone="done"
+            title={t('assetCard.review.rolled', { qty: exactQty(result.rolledSize, collateral), date: fmtDateLocal(target.maturity) })}
+            rows={[
+              { label: t('assetCard.review.stepOn', { step: t('assetCard.roll.exit'), date: fmtDateLocal(oldMaturity) }), value: legsCount(exitFills) },
+              { label: t('assetCard.review.stepOn', { step: t('assetCard.roll.reentry'), date: fmtDateLocal(target.maturity) }), value: legsCount(entryFills) },
+            ]}
+          />
+        )}
+        {status === 'refused' && <ResultBox tone="part" title={t('assetCard.review.nothingTraded', { reason: refusedText })} />}
+        {status === 'unknown' && <ResultBox tone="stop" title={t('assetCard.review.unknown')} />}
+        {'error' in out && <StopBox title={t('assetCard.review.notSent')} lines={[withoutRollStep(out.error)]} />}
         {result && (
-          <>
-            <RollLegReport label={t('assetCard.roll.exit')} legs={Object.entries(result.legs).filter(([k]) => k.startsWith('exit:')).map(([, l]) => l)} collateral={collateral} tone={tone} nameOf={(id) => legMarketName(`exit:${id}`)} />
-            <RollLegReport label={t('assetCard.roll.reentry')} legs={Object.entries(result.legs).filter(([k]) => k.startsWith('entry:')).map(([, l]) => l)} collateral={collateral} tone={tone} nameOf={(id) => legMarketName(`entry:${id}`)} />
-          </>
-        )}
-        {status === 'rolled' && (
-          <p className="text-[11.5px] text-ink-300" role="status">
-            {t('assetCard.review.rolled', { qty: exactQty(result!.rolledSize, collateral), date: fmtDateLocal(target.maturity) })}
-          </p>
-        )}
-        {status === 'refused' && (
-          <p className="rounded border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-200" role="alert">
-            {t('assetCard.review.nothingTraded', { reason: refusedText })}
-          </p>
-        )}
-        {status === 'unknown' && (
-          <p className="rounded border border-rose-500/30 bg-rose-500/[0.04] px-2.5 py-2 text-[11.5px] leading-relaxed text-rose-200" role="alert">
-            {t('assetCard.review.unknown')}
-          </p>
-        )}
-        {'error' in out && (
-          <p className="rounded-lg border border-rose-500/30 bg-rose-500/[0.04] px-3 py-2.5 text-[11.5px]" role="alert">
-            <span className="font-semibold text-rose-200">{t('assetCard.review.notSent')}</span>{' '}
-            <span className="text-rose-200/80">{out.error}</span>
-          </p>
+          <RollLegReport
+            sections={[
+              { label: t('assetCard.roll.exit'), legs: exitFills, nameOf: (id) => legMarketName(`exit:${id}`) },
+              { label: t('assetCard.roll.reentry'), legs: entryFills, nameOf: (id) => legMarketName(`entry:${id}`) },
+            ]}
+            collateral={collateral}
+          />
         )}
         {payload?.replayed && (
           <p className="text-[11px] text-ink-400" role="status">
             {t('assetCard.replayed')}
           </p>
         )}
-        <div className="mt-2 flex items-center justify-end gap-2">
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
-            {t('common.close')}
-          </button>
-          {canRetry && (
-            <HoldToConfirmButton tone="cyan" disabled={busy} onConfirm={run} title={t('assetCard.review.retryTitle')}>
-              {t('common.retry')}
-            </HoldToConfirmButton>
-          )}
-        </div>
+        {rolled && <RunDoneActions onExit={onClose} />}
+        {(canEdit || canRetry) && (
+          <div className="mt-2 flex items-center gap-2">
+            {canEdit && (
+              <button type="button" className="btn flex-1" onClick={() => setOut(null)} disabled={busy}>
+                {t('common.back')}
+              </button>
+            )}
+            {canRetry && (
+              <HoldToConfirmButton tone="cyan" compact className="flex-1" disabled={busy} onConfirm={run} title={t('assetCard.review.retryTitle')}>
+                {t('common.retry')}
+              </HoldToConfirmButton>
+            )}
+          </div>
+        )}
       </div>
     );
   }
 
-  /**
-   * The strip at the top answers the only question first: what does this
-   * roll lock, for how long, and what does it cost today — the SAME figures
-   * the option card showed, re-priced at these tolerances. The two batches
-   * under it are how it executes; the margin line is whether it can. Three
-   * ranks, so the page reads top-down instead of as one wall of
-   * simulation output (his call 2026-09-20).
-   */
-  const fig = rollFigures({ entrySim: entrySim ?? undefined, exitSim: exitSim ?? undefined, size, perpImUsd, maturity: target.maturity, heldLegs: yuLegs, nowSec });
-  const termDays = daysToMaturity(target.maturity, nowSec);
-  const dayOneUsd = fig.totalCostUsd !== null && fig.exitPnlUsd !== null ? fig.exitPnlUsd - fig.totalCostUsd : null;
-  const marginOk = marginNeed !== null && availableAfter !== null && marginShort === 0;
+  const blank = <span className="text-ink-500">{pending ? '…' : '—'}</span>;
+  const fundWaiting = pending || roll.isPlaceholderData || roll.isError || stale;
+  const fundShort =
+    (availableAfter !== null && availableAfter < 0) ||
+    marginShort > 0 ||
+    margin?.marginRefused === true ||
+    (roll.data?.gate.blockers ?? []).some((b) => b.code === 'cross-short-margin' || b.code === 'isolated-short-margin');
+  const canFund: boolean | null = fundWaiting ? null : fundShort ? false : availableAfter === null || margin === null ? null : true;
+  const fundGap = Math.max(marginShort, availableAfter !== null && availableAfter < 0 ? -availableAfter : 0);
+  const fundFrom = availableBefore ?? availableAfterExit;
+  /** The one shortfall sentence; the blocker box then leaves margin out. */
+  const shortText =
+    canFund === false
+      ? fundGap > 0
+        ? t('assetCard.review.short', { qty: fundAmountText(fundGap, { coin: collateral, usdPerCoin: null }, true) })
+        : t('assetCard.review.shortNoQty')
+      : null;
+  const exitBatch: RollBatch = {
+    slip: exitSlip,
+    legCount: rollExitLegs?.length ?? 0,
+    slipAria: t('assetCard.batch.slipAria', { label: t('assetCard.roll.exit') }),
+    slipHint: t('assetCard.batch.slipHint'),
+  };
+  const entryBatch: RollBatch = {
+    slip: entrySlip,
+    legCount: rollEntryLegs.length,
+    slipAria: t('assetCard.batch.slipAria', { label: t('assetCard.roll.reentry') }),
+    slipHint: t('assetCard.batch.slipHint'),
+  };
+  const exitPnl = exitPnlOf(exitSim, yuLegs, nowSec);
+  const px = exitSim?.collateralPriceUsd ?? entrySim?.collateralPriceUsd ?? null;
+  const usdOfToken = (n: number): string => (px !== null && px > 0 ? fmtUsd(n * px) : fmtTokenQty(n, collateral));
+  const cardAge = { dataUpdatedAt: roll.dataUpdatedAt, estimating: roll.isPlaceholderData, isError: roll.isError };
+  const cancelLine = (roll.data?.cancelOrdersOn.length ?? 0) > 0 && (
+    <EstimateRow
+      label={t('assetCard.roll.openOrders', { date: fmtDateLocal(oldMaturity) })}
+      value={size < pairRollGeometry(pair).heldSize ? t('assetCard.roll.cancelledPart') : t('assetCard.roll.cancelled')}
+    />
+  );
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="rounded-lg border border-ink-700 bg-ink-850/40 px-4 py-3">
-        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-          <div className="min-w-0">
-            <div className={microLabelClass}>{t('assetCard.review.youLock')}</div>
-            <div className="num mt-1 text-[26px] font-semibold leading-none tracking-[-0.02em]">
-              {fig.netRate !== null ? <SignedNumber value={fig.netRate} format={fmtPct} /> : <span className="text-ink-600">{pending ? '…' : '—'}</span>}
-              <span className="ml-2 text-[13px] font-normal text-ink-300">{t('assetCard.review.days', { days: termDays })}</span>
-            </div>
-            <div className="mt-1.5 text-[11.5px] text-ink-400">{t('assetCard.review.netOfFees')}</div>
-          </div>
-          <div className="grid grid-cols-3 gap-x-5">
-            <div title={t('assetCard.review.sizeTitle')}>
-              <div className={statLabel}>{t('common.size')}</div>
-              <div className={`${statValue} font-semibold text-ink-50`}>{exactQty(size, collateral)}</div>
-            </div>
-            <div title={t('assetCard.review.earnTitle')}>
-              <div className={statLabel}>{t('assetCard.estEarnings')}</div>
-              <div className={`${statValue} font-semibold`}>
-                {fig.netByMaturityUsd !== null ? <SignedNumber value={fig.netByMaturityUsd} format={fmtUsd} /> : <span className="text-ink-600">—</span>}
-              </div>
-            </div>
-            <div
-              title={`${t('assetCard.review.exitFee')}\t${fig.exitCostUsd !== null ? `−${fmtUsd(fig.exitCostUsd)}` : '—'}\n${t('assetCard.review.entryFee')}\t${fig.entryCostUsd !== null ? `−${fmtUsd(fig.entryCostUsd)}` : '—'}\n${t('assetCard.review.exitPnl')}\t${fig.exitPnlUsd !== null ? `${fig.exitPnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(fig.exitPnlUsd))}` : '—'}`}
-            >
-              <div className={statLabel}>{t('assetCard.review.costToday')}</div>
-              <div className={statValue}>
-                {dayOneUsd !== null ? <SignedNumber value={dayOneUsd} format={fmtUsd} /> : <span className="text-ink-600">—</span>}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      {roll.isError && <QueryError title={t('assetCard.review.quoteFailed')} error={roll.error} onRetry={() => roll.refetch()} />}
+      <ReviewSummary
+        rate={fixedApr}
+        days={daysToMaturity(target.maturity, nowSec)}
+        sub={t('assetCard.review.netOfFees')}
+        pending={pending}
+        size={size}
+        collateral={collateral}
+        profitUsd={figures.netByMaturityUsd}
+        todayUsd={figures.totalCostUsd !== null ? -figures.totalCostUsd : null}
+        todayParts={[
+          { label: t('assetCard.review.exitFee'), usd: figures.exitCostUsd },
+          { label: t('assetCard.review.entryFee'), usd: figures.entryCostUsd },
+        ]}
+        perpExitUsd={figures.perpExitUsd}
+      />
 
-      {/* The two batches side by side: how the roll executes — what closing
-          realises against what re-opening locks, each with its own
-          tolerance and the margin it moves. */}
+      {/* 1 then 2: the order the venue runs the batch in — what closing
+          realises beside what re-opening locks. */}
       <div className={microLabelClass}>{t('assetCard.review.howExecutes')}</div>
-      {/* Cancels are per market: a part roll also drops the kept part's orders. */}
-      {(roll.data?.cancelOrdersOn.length ?? 0) > 0 && (
-        <p className="text-[11px] text-ink-400">
-          {size < pairRollGeometry(pair).heldSize
-            ? t('assetCard.review.cancelPart', { date: fmtDateLocal(oldMaturity) })
-            : t('assetCard.review.cancelAll', { date: fmtDateLocal(oldMaturity) })}
-        </p>
-      )}
-      {/* 1 then 2: the order the two batches are sent in, a numbered disc
-          on each card. */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 [&>*]:min-w-0">
-        <BatchSection
-          label={t('assetCard.roll.exit')}
-          step={1}
-          sub={fmtDateLocal(oldMaturity)}
-          sim={exitSim}
-          dataUpdatedAt={roll.dataUpdatedAt}
-          estimating={roll.isPlaceholderData}
-          pending={pending}
-          error={roll.isError ? roll.error : null}
-          onRetry={() => roll.refetch()}
-          exitPnl={exitPnlOf(exitSim, yuLegs, nowSec)}
-          slip={exitSlip}
-        />
-        <BatchSection
-          label={t('assetCard.roll.reentry')}
-          // Reads as one phrase with the maturity beside it: "Roll into 2026-10-30".
-          heading={t('assetCard.roll.renewTo')}
-          step={2}
-          sub={fmtDateLocal(target.maturity)}
-          sim={entrySim}
-          dataUpdatedAt={roll.dataUpdatedAt}
-          estimating={roll.isPlaceholderData}
-          pending={pending}
-          error={roll.isError ? roll.error : null}
-          onRetry={() => roll.refetch()}
-          slip={entrySlip}
-          liqWarn={suggestedTopUp === null || suggestedTopUp > 0}
-        />
+        <BatchCard step={1} label={t('assetCard.roll.exit')} date={oldMaturity} {...cardAge}>
+          {exitSim ? (
+            <>
+              <EstimateRow
+                label={
+                  <HoverCard label={t('assetCard.review.tradePnl')} widthPx={300}>
+                    <span className="flex flex-col gap-1.5">
+                      <span>{t('assetCard.roll.exitPnlHint')}</span>
+                      {exitPnl.legs.length > 0 && (
+                        <span className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+                          {exitPnl.legs.map((l) => (
+                            <Fragment key={`${l.venue}-${l.side}`}>
+                              <span>
+                                {legVenueLabel(l.venue)} · {fmtPct(l.lockedApr)} → {l.execApr !== null ? fmtPct(l.execApr) : '—'}
+                              </span>
+                              <span className="num text-right">{l.pnl !== null ? usdOfToken(l.pnl) : '—'}</span>
+                            </Fragment>
+                          ))}
+                        </span>
+                      )}
+                    </span>
+                  </HoverCard>
+                }
+                value={figures.exitPnlUsd !== null ? <SignedNumber value={figures.exitPnlUsd} format={fmtUsd} /> : blank}
+                strong
+              />
+              <BatchSlipLine batch={exitBatch} sim={exitSim} />
+              <div className={CARD_RULE}>
+                <PairCosts sim={exitSim} freeing />
+                {cancelLine}
+              </div>
+              <div className={CARD_RULE}>
+                <PositionAfterRows sim={exitSim} />
+              </div>
+              <BatchReasons sim={exitSim} />
+            </>
+          ) : (
+            <BatchUnpriced pending={pending} batch={exitBatch} />
+          )}
+        </BatchCard>
+        <BatchCard step={2} label={t('assetCard.roll.rollInto')} date={target.maturity} {...cardAge}>
+          {entrySim ? (
+            <EntryBatchBody sim={entrySim} batch={entryBatch} liqWarn={() => suggestedTopUp === null || suggestedTopUp > 0} />
+          ) : (
+            <BatchUnpriced pending={pending} batch={entryBatch} />
+          )}
+        </BatchCard>
       </div>
 
-      {/* Margin: two numbers — what the new legs need, and what will be
-          there to pay for it once the exit has run. Green when it clears. */}
-      <div
-        className={`flex flex-col gap-1.5 rounded-lg border px-3.5 py-3 ${
-          marginShort > 0 ? 'border-amber-500/40 bg-amber-500/[0.05]' : marginOk ? 'border-emerald-500/25 bg-emerald-500/[0.03]' : 'border-ink-700 bg-ink-850/40'
-        }`}
-        role={marginShort > 0 ? 'alert' : undefined}
-      >
-        <span className="flex items-center gap-2 text-[12px] font-normal leading-[14.52px] text-ink-300">
-          <StepBadge n={3} />
-          {t('assetCard.review.canFund')}
-          {marginOk && <Check size={12} aria-hidden className="text-emerald-300" />}
-        </span>
+      <MarginCard step={3} ok={canFund} short={shortText}>
         <EstimateRow
           label={t('assetCard.review.requiredMargin')}
           sub={t('assetCard.review.forNewLegs')}
           title={t('assetCard.review.requiredTitle')}
-          value={
-            marginNeed !== null ? (
-              <>
-                {fmtTokenQty(marginNeed, collateral)}
-                {usdNote(marginNeed)}
-              </>
-            ) : (
-              '—'
-            )
-          }
+          value={marginNeed !== null ? fundAmountText(marginNeed, price) : blank}
           strong
         />
         <EstimateRow
           label={t('assetCard.review.availableMargin')}
           sub={
-            availableAfter !== null
+            availableBefore !== null && availableAfter !== null
               ? t('assetCard.review.availSubAfter')
-              : availableAfterExit !== null
+              : availableBefore !== null && availableAfterExit !== null
                 ? t('assetCard.review.availSubExit')
                 : undefined
           }
           title={
-            availableAfter !== null
+            availableBefore !== null && availableAfter !== null
               ? t('assetCard.review.availTitleAfter')
-              : availableAfterExit !== null
+              : availableBefore !== null && availableAfterExit !== null
                 ? t('assetCard.review.availTitleExit')
                 : undefined
           }
-          value={
-            availableBefore !== null && availableAfter !== null ? (
-              <>
-                {fmtTokenQty(availableBefore, collateral)} → {fmtTokenQty(availableAfter, collateral)}
-                {usdNote(availableAfter)}
-              </>
-            ) : availableBefore !== null && availableAfterExit !== null ? (
-              <>
-                {fmtTokenQty(availableBefore, collateral)} → {fmtTokenQty(availableAfterExit, collateral)}
-                {usdNote(availableAfterExit)}
-              </>
-            ) : (
-              // No preview yet, a lost one (429), or a refusal with no state:
-              // the reason is in the box below. "Simulation failed" here read
-              // as mozzarella's 1.7.5 bug on every first open.
-              <span className="text-ink-400">{pending ? '…' : '—'}</span>
-            )
-          }
+          value={(() => {
+            const after = availableAfter ?? availableAfterExit;
+            if (availableBefore !== null && after !== null) {
+              return (
+                <BeforeAfter
+                  before={sigGrouped(availableBefore)}
+                  after={fundAmountText(after, price)}
+                  tone={after < 0 ? 'font-semibold text-guava' : 'font-semibold'}
+                />
+              );
+            }
+            return fundFrom !== null ? fundAmountText(fundFrom, price) : blank;
+          })()}
           strong
         />
-        {suggestedTopUp !== null && suggestedTopUp > 0 && (
+        {suggestedTopUp !== null && suggestedTopUp > fundGap && (
           <EstimateRow
-            label={<span className="text-amber-300">{t('pairTicket.borosBits.suggestedTopUp')}</span>}
-            title={t('pairTicket.borosBits.suggestedTopUpHint')}
-            value={
+            label={
               <span className="text-amber-300">
-                +{depositQty(suggestedTopUp, collateral)}
-                {usdNote(suggestedTopUp)}
+                <HoverCard label={t('pairTicket.borosBits.suggestedTopUp')} widthPx={260}>
+                  {t('pairTicket.borosBits.suggestedTopUpHint')}
+                </HoverCard>
               </span>
             }
-            strong
+            value={<span className="text-amber-300">+{fundAmountText(suggestedTopUp, price, true)}</span>}
           />
         )}
-        {marginShort > 0 && (
-          <p className="text-[11.5px] leading-relaxed text-amber-100">
-            {t('assetCard.review.short', { qty: fmtTokenQty(marginShort, collateral) })}
-          </p>
+      </MarginCard>
+
+      <RollNotices
+        blockers={blockers.filter(
+          (b) =>
+            b.code !== 'slippage-exceeds-max' &&
+            !(b.code === 'slippage-out-of-range' && (!exitSlip.invalid || exitSlip.open) && (!entrySlip.invalid || entrySlip.open)) &&
+            !(shortText !== null && isMarginBlocker(b)) &&
+            !(roll.isFetching && QUOTE_WAIT_CODES.has(b.code)) &&
+            !(ackShown && b.code === 'flip-unacknowledged') &&
+            !(roll.isError && b.code === 'quote-failed'),
         )}
-      </div>
-      {/* The roll gate's warnings — the auto-top-up cost notice among them,
-          which the two-batch flow dropped. Rendered exactly as the ticket
-          renders gate warnings (BorosPairTicket). */}
-      {(roll.data?.gate.warnings ?? []).map((w) => (
-        <p
-          key={w}
-          className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200"
-        >
-          {localizeServerText(w)}
-        </p>
-      ))}
-      {ackShown && entrySim && (
-        <OpposingAcknowledgement sim={entrySim} checked={acked.checked} onChange={acked.set} nameOf={nameOf} />
-      )}
-      <BlockerList
-        // A fill past the tolerance still blocks (it is in `blockers`), but
-        // its batch already says so, in amber, next to the Max that fixes
-        // it — a second, red copy here explained nothing new. The same for
-        // the tick: the box above is the ask.
-        blockers={blockers.filter((b) => b.code !== 'slippage-exceeds-max' && !(ackShown && b.code === 'flip-unacknowledged'))}
+        warnings={(roll.data?.gate.warnings ?? []).map(localizeServerText)}
+        ack={
+          ackShown && entrySim ? (
+            <OpposingAcknowledgement plain sim={entrySim} checked={acked.checked} onChange={acked.set} nameOf={nameOf} />
+          ) : null
+        }
       />
 
-      <div className="mt-1 flex items-center justify-between gap-2">
-        <button type="button" className="btn" onClick={onBack} disabled={busy}>
+      <div className="mt-1 flex items-center gap-2">
+        <button type="button" className="btn shrink-0" onClick={onBack} disabled={busy}>
           <ArrowLeft size={14} aria-hidden />
           {t('common.back')}
         </button>
-        {loginLabel ? (
-          <BorosLogInButton />
-        ) : (
-        <HoldToConfirmButton
-          tone="cyan"
-          disabled={!canConfirm}
-          onConfirm={run}
-          title={t('assetCard.review.holdTitle')}
-        >
-          {busy ? t('assetCard.review.rolling') : t('assetCard.actions.rollOver')}
-        </HoldToConfirmButton>
-        )}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {loginLabel ? (
+            <BorosLogInButton />
+          ) : (
+            <HoldToConfirmButton tone="cyan" className="w-full" disabled={!canConfirm} onConfirm={run} title={t('assetCard.review.holdTitle')}>
+              {busy
+                ? t('assetCard.review.rolling')
+                : roll.isFetching && blockers.some((b) => QUOTE_WAIT_CODES.has(b.code))
+                  ? t('common.refreshing')
+                  : t('assetCard.actions.rollOver')}
+            </HoldToConfirmButton>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -2990,9 +2888,13 @@ function OpenOnlyReview({
   collateral,
   address,
   nowSec,
+  perpImUsd,
+  rates,
+  markets,
   entrySeedPct,
-  onBack,
   onBusy,
+  onResult,
+  onBack,
   onClose,
 }: {
   pair: PairEstimate;
@@ -3003,19 +2905,25 @@ function OpenOnlyReview({
   collateral: string;
   address: string;
   nowSec: number;
+  perpImUsd: number;
+  rates: RollRateInputs;
+  markets: ReadonlyArray<BorosPairMarketRow>;
   /** The tolerance the pick page settled on for the entry at this size, in %
    * APR — wider than the per-market seed when the size needed it. */
   entrySeedPct?: number;
-  onBack: () => void;
   onBusy: (busy: boolean) => void;
+  onResult: (shown: boolean) => void;
+  /** Back to choosing the mode, size and maturity. */
+  onBack: () => void;
   onClose: () => void;
 }) {
   const agent = useBorosAgent();
+  const flow = useTradeFlowOptional();
   const { canTrade, loginLabel } = useActiveWallet();
   const execute = useExecuteBorosPair();
   // One tolerance for the two entry legs — seeded as the pick page settled it,
   // editable here. Invalid (empty, zero, over the cap) blocks the confirm.
-  const seedPct = entrySeedPct ?? ROLL_MAX_SLIP_PCT / 10;
+  const seedPct = entrySeedPct ?? seedSlipPctFor(markets, targetMarketIds(target));
   const [slipEdited, setSlipEdited] = useState<string | null>(null);
   const [slipOpen, setSlipOpen] = useState(false);
   const slipStr = slipEdited ?? String(seedPct);
@@ -3033,8 +2941,21 @@ function OpenOnlyReview({
   // The report reads the execute response, not the quote — so once sent the
   // poll stops rather than re-pricing a position that is already open.
   const [out, setOut] = useState<{ payload: BorosPairExecuteResponse } | { error: string } | null>(null);
+  useEffect(() => onResult(out !== null), [out, onResult]);
   const sim = useBorosPairSimulation(req, req !== null && out === null, { refetchInterval: ROLL_POLL_MS });
   const simulation = sim.data?.simulation ?? null;
+  const figures = rollFigures({
+    entrySim: simulation ?? undefined,
+    exitSim: undefined,
+    size,
+    perpImUsd,
+    maturity: target.maturity,
+    heldLegs: yuLegs,
+    nowSec,
+    rates,
+    keepOld: true,
+  });
+  const fixedApr = figures.netRate;
   const ackShown = sim.data?.gate.requiresAcknowledgement === true;
   /** Names a margin account when the new legs draw on more than one. */
   const nameOfAccount = (id: number | null): string =>
@@ -3084,151 +3005,194 @@ function OpenOnlyReview({
 
   if (out !== null) {
     const result = 'payload' in out ? out.payload.result : null;
-    const tone = result === null || result.filledNothing ? 'rose' : result.partial ? 'amber' : 'green';
     // Not after a partial fill: the server keeps that answer for these ids, so a
     // retry would replay it, and fresh ids would resend the full size.
     const retryable = 'error' in out || (result?.filledNothing ?? false);
+    const rest = result?.partial && !result.filledNothing ? Math.max(0, size - result.hedgedSize) : 0;
+    const restPx = simulation?.collateralPriceUsd ?? null;
+    const openRest =
+      flow && rest > 0 && (pair.unit === 'base' || restPx !== null)
+        ? () => {
+            flow.prefillBorosOpen({
+              base,
+              longVenue: pair.longVenue,
+              shortVenue: pair.shortVenue,
+              maturity: target.maturity,
+              size: pair.unit === 'usd' ? rest : rest * (restPx ?? 0),
+              sizeBase: pair.unit === 'base' ? rest : undefined,
+            });
+            flow.openRail();
+            onClose();
+          }
+        : null;
+    const opened = result !== null && !result.filledNothing && !result.partial;
     return (
       <div className="flex flex-col gap-2">
-        {result && <RollLegReport label={t('assetCard.openOnly.newLegs')} legs={result.legs} collateral={collateral} tone={tone} nameOf={(id) => simulation?.legs.find((l) => l.marketId === id)?.marketName ?? ('spreadVenues' in target ? spreadName(base, target.spreadVenues) : null)} />}
+        {opened && <RunDoneHead />}
         {result && !result.filledNothing && !result.partial && (
-          <p className="text-[11.5px] text-ink-300" role="status">
-            {t('assetCard.openOnly.opened', { qty: exactQty(result.hedgedSize, collateral), date: fmtDateLocal(target.maturity), old: fmtDateLocal(pair.soonestMaturitySec) })}
-          </p>
+          <ResultBox
+            tone="done"
+            title={t('assetCard.openOnly.opened', { qty: exactQty(result.hedgedSize, collateral), date: fmtDateLocal(target.maturity) })}
+            lines={[t('assetCard.openOnly.openedNote', { old: fmtDateLocal(pair.soonestMaturitySec) })]}
+            rows={[{ label: t('assetCard.openOnly.newLegs'), value: legsCount(result.legs) }]}
+          />
         )}
         {result?.partial && !result.filledNothing && (
-          <p className="rounded border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-200" role="alert">
-            {t('assetCard.openOnly.partial', { qty: exactQty(result.hedgedSize, collateral) })}
-          </p>
+          <ResultBox
+            tone="part"
+            title={t('assetCard.openOnly.partial', { qty: exactQty(result.hedgedSize, collateral) })}
+            rows={[{ label: t('assetCard.openOnly.newLegs'), value: legsCount(result.legs) }]}
+          />
         )}
-        {result?.filledNothing && (
-          <p className="rounded border border-rose-500/30 bg-rose-500/[0.04] px-2.5 py-2 text-[11.5px] leading-relaxed text-rose-200" role="alert">
-            {t('assetCard.openOnly.nothing')}
-          </p>
+        {openRest && (
+          <button type="button" className="btn-link self-start text-[12px]" onClick={openRest}>
+            {t('assetCard.openOnly.openRest')}
+          </button>
         )}
-        {'error' in out && (
-          <p className="rounded-lg border border-rose-500/30 bg-rose-500/[0.04] px-3 py-2.5 text-[11.5px]" role="alert">
-            <span className="font-semibold text-rose-200">{t('assetCard.openOnly.notSent')}</span> <span className="text-rose-200/80">{out.error}</span>
-          </p>
+        {result?.filledNothing && <ResultBox tone="stop" title={t('assetCard.openOnly.nothing')} />}
+        {'error' in out && <StopBox title={t('assetCard.openOnly.notSent')} lines={[out.error]} />}
+        {result && (
+          <RollLegReport
+            sections={[{ label: t('assetCard.openOnly.newLegs'), legs: result.legs, nameOf: (id) => simulation?.legs.find((l) => l.marketId === id)?.marketName ?? ('spreadVenues' in target ? spreadName(base, target.spreadVenues) : null) }]}
+            collateral={collateral}
+          />
         )}
         {'payload' in out && out.payload.replayed && (
           <p className="text-[11px] text-ink-400" role="status">
             {t('assetCard.replayed')}
           </p>
         )}
-        <div className="mt-2 flex items-center justify-end gap-2">
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
-            {t('common.close')}
-          </button>
-          {retryable && (
-            <HoldToConfirmButton tone="cyan" disabled={busy} onConfirm={run} title={t('assetCard.openOnly.retryTitle')}>
-              {t('common.retry')}
-            </HoldToConfirmButton>
-          )}
-        </div>
+        {opened && <RunDoneActions onExit={onClose} />}
+        {(result?.filledNothing || retryable) && (
+          <div className="mt-2 flex items-center gap-2">
+            {result?.filledNothing && (
+              <button type="button" className="btn flex-1" onClick={() => setOut(null)} disabled={busy}>
+                {t('common.back')}
+              </button>
+            )}
+            {retryable && (
+              <HoldToConfirmButton tone="cyan" compact className="flex-1" disabled={busy} onConfirm={run} title={t('assetCard.openOnly.retryTitle')}>
+                {t('common.retry')}
+              </HoldToConfirmButton>
+            )}
+          </div>
+        )}
       </div>
     );
   }
 
-  const termDays = daysToMaturity(target.maturity, nowSec);
-  const slipLine = (
-    <SlippageLine
-      est={simulation?.slippageApr !== null && simulation?.slippageApr !== undefined ? fmtPct(simulation.slippageApr) : null}
-      max={fmtPct(slipApr * 2)}
-      unit="APR"
-      open={slipOpen}
-      onToggle={() => setSlipOpen((v) => !v)}
-      value={slipStr}
-      onChange={setSlipEdited}
-      invalid={slipInvalid}
-      invalidText={t('assetCard.batch.slipInvalid', { max: ROLL_MAX_SLIP_PCT })}
-      inputAriaLabel={t('assetCard.openOnly.slipAria')}
-      title={t('assetCard.batch.slipTitle', { max: slipStr })}
-      hint={t('assetCard.openOnly.slipHint')}
-    />
-  );
-
+  const slip: BatchSlip = {
+    str: slipStr,
+    onChange: setSlipEdited,
+    invalid: slipInvalid,
+    open: slipOpen,
+    onToggle: () => setSlipOpen((v) => !v),
+    apr: slipApr,
+  };
+  const batch: RollBatch = {
+    slip,
+    legCount: openLegs.length,
+    slipAria: t('assetCard.openOnly.slipAria'),
+    slipHint: t('assetCard.openOnly.slipHint'),
+  };
+  const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
+  const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
+  const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || stale;
+  const canFund = pairFundVerdict(openFunding, sim.data?.gate.blockers ?? [], fundWaiting);
+  const price = coinPrice(collateral, simulation?.collateralPriceUsd);
+  const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
+  /** The one shortfall sentence: each account short, named unless it is the
+   * one cross account; none known (a margin blocker alone) says it plainly. */
+  const shorts = simulation && openFunding ? borosFundShort(simulation, openFunding, nameOfAccount) : [];
+  const crossName = t('pairTicket.borosBits.crossAccount');
+  const shortQty = shorts
+    .map((s) => {
+      const qty = fundAmountText(Math.max(0, s.required - s.available), { coin: collateral, usdPerCoin: null }, true);
+      return shorts.length > 1 || s.account !== crossName ? `${qty} · ${s.account}` : qty;
+    })
+    .join(t('assetCard.andSep'));
+  const shortText = canFund === false ? (shortQty ? t('assetCard.openOnly.short', { qty: shortQty }) : t('assetCard.openOnly.shortNoQty')) : null;
   return (
     <div className="flex flex-col gap-3">
-      <div className="rounded-lg border border-ink-700 bg-ink-850/40 px-4 py-3">
-        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-          <div className="min-w-0">
-            <div className={microLabelClass}>{t('assetCard.openOnly.openAt', { date: fmtDateLocal(target.maturity) })}</div>
-            <div className="num mt-1 text-[22px] font-semibold leading-none tracking-[-0.02em]">
-              {exactQty(size, collateral)}
-              <span className="ml-2 text-[13px] font-normal text-ink-300">{t('assetCard.review.days', { days: termDays })}</span>
-            </div>
-            <div className="mt-1.5 text-[11.5px] text-ink-400">{t('assetCard.openOnly.oldKeep')}</div>
-          </div>
-        </div>
-      </div>
+      {sim.isError && <QueryError title={t('assetCard.openOnly.cantPrice')} error={sim.error} onRetry={() => sim.refetch()} />}
+      <ReviewSummary
+        rate={fixedApr}
+        days={daysToMaturity(target.maturity, nowSec)}
+        sub={t('assetCard.openOnly.netOfFees')}
+        pending={sim.isPending}
+        size={size}
+        collateral={collateral}
+        profitUsd={figures.netByMaturityUsd}
+        todayUsd={figures.entryCostUsd !== null ? -figures.entryCostUsd : null}
+        todayParts={[{ label: t('assetCard.openOnly.openFee'), usd: figures.entryCostUsd }]}
+        perpExitUsd={figures.perpExitUsd}
+      />
 
-      <OpenOnlyNote oldMaturity={pair.soonestMaturitySec} className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] px-3 py-2 text-amber-200" />
-
-      <EstimateCard
-        label={t('assetCard.openOnly.newLegs')}
-        sub={`${'spreadVenues' in target ? spreadName(base, target.spreadVenues) : `${prettyVenue(pair.longVenue)} / ${prettyVenue(pair.shortVenue)}`} · ${fmtDateLocal(target.maturity)}`}
+      <div className={microLabelClass}>{t('assetCard.review.howExecutes')}</div>
+      <BatchCard
+        step={1}
+        label={t('assetCard.openOnly.open')}
+        date={target.maturity}
         dataUpdatedAt={sim.dataUpdatedAt}
         estimating={sim.isPlaceholderData}
         isError={sim.isError}
       >
-        {sim.isError ? (
-          <QueryError title={t('assetCard.openOnly.cantPrice')} error={sim.error} onRetry={() => sim.refetch()} />
-        ) : simulation ? (
-          <>
-            <SpreadReadout sim={simulation} boxed />
-            <div className="flex flex-col gap-1 border-t border-ink-800/80 pt-2">
-              <LiquidationLines sim={simulation} warn={liqWarnOf(sim.data?.gate.funding)} />
-            </div>
-            <div className="flex flex-col gap-1 border-t border-ink-800/80 pt-2">
-              <PairCosts
-                sim={simulation}
-                afterMargin={
-                  sim.data?.gate.funding && (
-                    <SuggestedTopUpLines sim={simulation} funding={sim.data.gate.funding} nameOf={nameOfAccount} />
-                  )
-                }
-              />
-              {sim.data?.gate.funding && (
-                <AvailableMarginLines
-                  sim={simulation}
-                  funding={sim.data.gate.funding}
-                  nameOf={nameOfAccount}
-                  fallback={null}
-                  unit={simulation.collateral}
-                />
-              )}
-            </div>
-            <div className="border-t border-ink-800/80 pt-2">{slipLine}</div>
-          </>
+        {simulation ? (
+          <EntryBatchBody sim={simulation} batch={batch} liqWarn={liqWarnOf(sim.data?.gate.funding)} />
         ) : (
-          <>
-            <span className="text-[11.5px] text-ink-500">{sim.isPending ? t('assetCard.batch.pricing') : t('assetCard.batch.noQuote')}</span>
-            {slipLine}
-          </>
+          <BatchUnpriced pending={sim.isPending} batch={batch} />
         )}
-      </EstimateCard>
+      </BatchCard>
 
-      {ackShown && simulation && <OpposingAcknowledgement sim={simulation} checked={acked.checked} onChange={acked.set} />}
-      <BlockerList blockers={blockers.filter((b) => b.code !== 'slippage-exceeds-max' && !(ackShown && b.code === 'flip-unacknowledged'))} />
+      <MarginCard step={2} ok={canFund} short={shortText}>
+        <EstimateRow
+          label={t('assetCard.review.requiredMargin')}
+          sub={t('assetCard.review.forNewLegs')}
+          title={t('assetCard.review.requiredTitle')}
+          value={simulation?.marginRequiredTotal != null ? fundAmountText(simulation.marginRequiredTotal, price) : blank}
+          strong
+        />
+        {openFees !== null && openFees > 0 && <EstimateRow label={t('assetCard.review.openFees')} value={fundAmountText(openFees, price)} />}
+        {simulation && openFunding ? (
+          <AvailableMarginLines sim={simulation} funding={openFunding} nameOf={nameOfAccount} fallback={null} unit={simulation.collateral} />
+        ) : (
+          <EstimateRow label={t('assetCard.review.availableMargin')} value={blank} />
+        )}
+        {simulation && openFunding && <SuggestedTopUpLines sim={simulation} funding={openFunding} nameOf={nameOfAccount} />}
+      </MarginCard>
 
-      <div className="mt-1 flex items-center justify-between gap-2">
-        <button type="button" className="btn" onClick={onBack} disabled={busy}>
+      <RollNotices
+        blockers={blockers.filter(
+          (b) =>
+            b.code !== 'slippage-exceeds-max' &&
+            !(b.code === 'slippage-out-of-range' && slipOpen) &&
+            !(shortText !== null && isMarginBlocker(b)) &&
+            !(sim.isFetching && QUOTE_WAIT_CODES.has(b.code)) &&
+            !(ackShown && b.code === 'flip-unacknowledged') &&
+            !(sim.isError && b.code === 'quote-failed'),
+        )}
+        warnings={(sim.data?.gate.warnings ?? []).map(localizeServerText)}
+        ack={ackShown && simulation ? <OpposingAcknowledgement plain sim={simulation} checked={acked.checked} onChange={acked.set} /> : null}
+      />
+
+      <div className="mt-1 flex items-center gap-2">
+        <button type="button" className="btn shrink-0" onClick={onBack} disabled={busy}>
           <ArrowLeft size={14} aria-hidden />
           {t('common.back')}
         </button>
-        {loginLabel ? (
-          <BorosLogInButton />
-        ) : (
-          <HoldToConfirmButton
-            tone="cyan"
-            disabled={!canConfirm}
-            onConfirm={run}
-            title={t('assetCard.openOnly.holdTitle')}
-          >
-            {busy ? t('assetCard.openOnly.opening') : t('assetCard.roll.openNewMaturity')}
-          </HoldToConfirmButton>
-        )}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {loginLabel ? (
+            <BorosLogInButton />
+          ) : (
+            <HoldToConfirmButton tone="cyan" className="w-full" disabled={!canConfirm} onConfirm={run} title={t('assetCard.openOnly.holdTitle')}>
+              {busy
+                ? t('assetCard.openOnly.opening')
+                : sim.isFetching && blockers.some((b) => QUOTE_WAIT_CODES.has(b.code))
+                  ? t('common.refreshing')
+                  : t('assetCard.roll.openNewMaturity')}
+            </HoldToConfirmButton>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -3240,8 +3204,6 @@ function OpenOnlyReview({
  * TWO simulations, because a roll at market is two market orders: `close` on
  * the legs held now and `open` on the new ones. Both cross a book, so both pay
  * taker fees and slippage -- quoting only the entry would understate the roll.
- * The headline is net of BOTH, so "continue earning 18.95%" is a rate actually
- * received; the breakdown behind it opens only on the selected option.
  */
 function RollOption({
   target,
@@ -3254,6 +3216,7 @@ function RollOption({
   exitSlippageApr,
   entrySlippageApr,
   nowSec,
+  rates,
   openOnly = false,
   selected,
   onSelect,
@@ -3267,6 +3230,7 @@ function RollOption({
   /** The size being rolled, in the collateral token — the modal's input. */
   size: number;
   perpImUsd: number;
+  rates: RollRateInputs;
   address: string | null;
   /** Per-leg tolerance of each batch, as an APR fraction. */
   exitSlippageApr: number;
@@ -3313,18 +3277,9 @@ function RollOption({
 
   const entrySim = entry.data?.simulation;
   const exitSim = exit.data?.simulation;
-  const {
-    netRate,
-    spreadApr,
-    netByMaturityUsd,
-    grossByMaturityUsd,
-    totalCostUsd,
-    exitCostUsd,
-    entryCostUsd,
-    exitPnlUsd,
-    capitalUsd,
-    newBorosImUsd,
-  } = rollFigures({ entrySim, exitSim, size, perpImUsd, maturity: target.maturity, heldLegs: yuLegs, nowSec, keepOld: openOnly });
+  // Est. profit = carry − Total cost + exit PnL, all from the one
+  // computation, so the two columns always reconcile.
+  const { netRate, netByMaturityUsd, allCostUsd: costUsd } = rollFigures({ entrySim, exitSim, size, perpImUsd, maturity: target.maturity, heldLegs: yuLegs, nowSec, keepOld: openOnly, rates });
 
   const pending = exit.isPending || entry.isPending;
   /**
@@ -3338,134 +3293,57 @@ function RollOption({
    * until the next.
    */
   const fresh = !entry.isPlaceholderData && !exit.isPlaceholderData;
-  const live = {
-    netRate,
-    spreadApr,
-    netByMaturityUsd,
-    grossByMaturityUsd,
-    totalCostUsd,
-    exitCostUsd,
-    entryCostUsd,
-    exitPnlUsd,
-    capitalUsd,
-    newBorosImUsd,
-    perpImUsd,
-  };
+  const live = { netRate, netByMaturityUsd, costUsd };
   const held = useRef(live);
   if (fresh) held.current = live;
   const v = fresh ? live : held.current;
   const settling = fresh ? '' : 'opacity-60 transition-opacity';
-
+  const blank = <span className="text-ink-600">{pending ? '…' : '—'}</span>;
 
   return (
-    <div
-      className={`rounded border transition-colors ${
-        selected ? 'border-sky-500/50 bg-sky-500/[0.06]' : 'border-ink-700 bg-ink-950/40 hover:border-ink-600'
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      className={`${ROLL_OPTION_GRID} w-full rounded border px-3 py-2.5 text-left transition-colors ${
+        selected ? 'border-info/60 bg-info/[0.08]' : 'border-ink-700 bg-ink-950/40 hover:border-ink-600'
       }`}
+      onClick={onSelect}
     >
-      <button type="button" className="flex w-full items-center gap-3 p-3 text-left" onClick={onSelect}>
+      <span className="flex min-w-0 items-center gap-3">
         <span
           aria-hidden
-          className={`mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border ${
-            selected ? 'border-sky-400 bg-sky-400/30' : 'border-ink-600'
-          }`}
+          className={`h-3.5 w-3.5 shrink-0 rounded-full border ${selected ? 'border-info bg-info ring-2 ring-inset ring-ink-900' : 'border-ink-500'}`}
         />
-        <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className={`num text-[20px] font-semibold leading-none tracking-[-0.02em] ${settling}`}>
-            {v.netRate !== null ? (
-              <SignedNumber value={v.netRate} format={fmtPct} />
+        <span className="flex min-w-0 flex-col gap-1">
+          <span className="num text-[13px] font-semibold text-ink-50">
+            {fmtDateLocal(target.maturity)}
+            <span className="ml-1.5 text-[11.5px] font-normal text-ink-400">{daysLeftText(target.maturity, nowSec)}</span>
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-300">
+            {'spreadMarketId' in target ? (
+              <>
+                <SpreadIcon venues={target.spreadVenues} size={14} />
+                <SpreadName base={base} venues={target.spreadVenues} />
+              </>
             ) : (
-              <span className="text-ink-600">{pending ? '…' : '—'}</span>
+              <>
+                <VenueIcon venue={pair.longVenue} size={14} />
+                <VenueIcon venue={pair.shortVenue} size={14} />
+                <span className="truncate">{t('assetCard.roll.twoMarkets', { long: prettyVenue(pair.longVenue), short: prettyVenue(pair.shortVenue) })}</span>
+              </>
             )}
-            <span className="ml-1.5 text-[12px] font-normal text-ink-300">{t('assetCard.option.fixed')}</span>
-          </span>
-          <span className="num text-[11.5px] text-ink-400" title={t('assetCard.option.dayTitle')}>
-            {t('assetCard.option.daysDate', { days: daysToMaturity(target.maturity, nowSec), date: fmtDateLocal(target.maturity) })}
-          </span>
-          {/* Spread and singles are separate cards (mozzarella 2026-10-14): say
-              which one the roll lands in. */}
-          <span className="text-[11px] text-ink-500">
-            → {'spreadMarketId' in target ? <SpreadName base={base} venues={target.spreadVenues} /> : t('assetCard.option.singles')}
           </span>
         </span>
-      </button>
-
-      {/* Under the rate: what it locks, what that is worth, what it ties up
-          — three figures of one rank. The fees that were netted out of the
-          headline come last and small: they explain the number, they are
-          not the number (his call 2026-09-17). */}
-      {selected && (
-        <div className={`border-t border-ink-800 px-3 pb-3 pt-2.5 ${settling}`}>
-          <div className="grid grid-cols-3 gap-x-4">
-            <div title={t('assetCard.option.spreadTitle')}>
-              <div className={statLabel}>{t('assetCard.option.lockedSpread')}</div>
-              <div className={statValue}>
-                {v.spreadApr !== null ? (
-                  <SignedNumber value={v.spreadApr} format={fmtPct} />
-                ) : (
-                  <span className="text-ink-600">{pending ? '…' : '—'}</span>
-                )}
-              </div>
-            </div>
-            <div
-              title={
-                v.grossByMaturityUsd !== null
-                  ? `${t('assetCard.option.carryTo', { date: fmtDateLocal(target.maturity) })}\t${fmtUsd(v.grossByMaturityUsd)}\n${t('common.fees')}\t${v.totalCostUsd !== null ? `−${fmtUsd(v.totalCostUsd)}` : '—'}${openOnly ? '' : `\n${t('assetCard.review.exitPnl')}\t${v.exitPnlUsd !== null ? `${v.exitPnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(v.exitPnlUsd))}` : '—'}`}`
-                  : openOnly
-                    ? t('assetCard.option.earnOpenTitle')
-                    : t('assetCard.option.earnRollTitle')
-              }
-            >
-              <div className={statLabel}>{t('assetCard.estEarnings')}</div>
-              <div className={`${statValue} font-semibold`}>
-                {v.netByMaturityUsd !== null ? (
-                  <SignedNumber value={v.netByMaturityUsd} format={fmtUsd} />
-                ) : (
-                  <span className="text-ink-600">{pending ? '…' : '—'}</span>
-                )}
-              </div>
-            </div>
-            <div
-              title={
-                v.newBorosImUsd !== null
-                  ? `${t('assetCard.option.perpMargin')}\t${fmtUsd(v.perpImUsd)}\n${t('assetCard.option.newBorosMargin')}\t${fmtUsd(v.newBorosImUsd)}`
-                  : t('assetCard.option.capitalTitle')
-              }
-            >
-              <div className={statLabel}>{t('common.capital')}</div>
-              <div className={`${statValue} text-ink-100`}>{v.capitalUsd !== null ? fmtUsdCompact(v.capitalUsd) : '—'}</div>
-            </div>
-          </div>
-          {/* The split sits behind an ⓘ after the number, the house pattern
-              (reduce-only ⓘ, dust assets ⓘ): the number is what the option
-              states, the split is what explains it. */}
-          {/* ONE figure for what the roll costs on day one: the two batches'
-              fees, and what closing the old legs realises of their remaining
-              locked spread (which can pay for the fees, or add to them). The
-              split is behind the ⓘ. */}
-          <div className="num mt-2.5 flex items-baseline justify-between gap-3 border-t border-ink-800 pt-2 text-[11px] text-ink-500">
-            <span>{openOnly ? t('assetCard.option.openingCost') : t('assetCard.option.rolloverCost')}</span>
-            <span>
-              {v.totalCostUsd !== null && v.exitPnlUsd !== null ? (
-                <SignedNumber value={v.exitPnlUsd - v.totalCostUsd} format={fmtUsd} />
-              ) : (
-                <span className="text-ink-600">—</span>
-              )}
-              <span
-                className="ml-1 cursor-help text-ink-500"
-                title={
-                  openOnly
-                    ? `${t('assetCard.option.openingFee')}\t${v.entryCostUsd !== null ? `−${fmtUsd(v.entryCostUsd)}` : '—'}\n${t('assetCard.option.openNotes')}`
-                    : `${t('assetCard.review.exitFee')}\t${v.exitCostUsd !== null ? `−${fmtUsd(v.exitCostUsd)}` : '—'}\n${t('assetCard.review.entryFee')}\t${v.entryCostUsd !== null ? `−${fmtUsd(v.entryCostUsd)}` : '—'}\n${t('assetCard.review.exitPnl')}\t${v.exitPnlUsd !== null ? `${v.exitPnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(v.exitPnlUsd))}` : '—'}\n${t('assetCard.option.rollNotes')}`
-                }
-              >
-                ⓘ
-              </span>
-            </span>
-          </div>
-        </div>
-      )}
-    </div>
+      </span>
+      <span className={`num text-right text-[12.5px] ${settling}`}>
+        {v.netRate !== null ? <SignedNumber value={v.netRate} format={fmtPct} /> : blank}
+      </span>
+      <span className={`num text-right text-[12.5px] ${settling}`}>
+        {v.netByMaturityUsd !== null ? <SignedNumber value={v.netByMaturityUsd} format={fmtUsd} /> : blank}
+      </span>
+      <span className={`num text-right text-[12.5px] text-ink-50 ${settling}`}>{v.costUsd !== null ? fmtUsd(v.costUsd) : blank}</span>
+    </button>
   );
 }
 
@@ -3490,6 +3368,7 @@ function PerpOnlyPairCard({
   pair,
   base,
   nowSec,
+  borosListed,
   listedSpread,
   excludedNet,
   excludeMenu,
@@ -3501,6 +3380,7 @@ function PerpOnlyPairCard({
   pair: PerpOnlyPair;
   base: string;
   nowSec: number;
+  borosListed: boolean;
   listedSpread: [string, string] | null;
   excludedNet: ExcludedNets;
   excludeMenu: ExcludeMenu;
@@ -3606,7 +3486,7 @@ function PerpOnlyPairCard({
     );
   };
   return (
-    <div className="overflow-x-auto rounded-lg border border-warning/40 bg-ink-950/40">
+    <div className={`overflow-x-auto rounded-lg border bg-ink-950/40 ${borosListed ? 'border-warning/40' : 'border-ink-700'}`}>
       <table className="w-full min-w-[880px] table-fixed border-collapse">
         <PairColGroup />
         <tbody>
@@ -3621,27 +3501,18 @@ function PerpOnlyPairCard({
                   setOpen((v) => !v);
                 }}
               >
-                <span className="inline-flex min-w-0 flex-wrap items-center gap-[7px]">
-                <span className="inline-flex items-center gap-[6px]">
-                  <VenueIcon venue={pair.longVenue} size={18} />
-                  {prettyVenue(pair.longVenue)}
-                  <span className="text-[9.5px] font-semibold tracking-[0.1em] text-grass">{t('common.longUpper')}</span>
-                </span>
-                <span className="text-ink-600">/</span>
-                <span className="inline-flex items-center gap-[6px]">
-                  <VenueIcon venue={pair.shortVenue} size={18} />
-                  {prettyVenue(pair.shortVenue)}
-                  <span className="text-[9.5px] font-semibold tracking-[0.1em] text-guava">{t('common.shortUpper')}</span>
-                </span>
-                <Chip
-                  sm
-                  tone="amber"
-                  className="!font-medium"
-                  title={t('assetCard.perpOnly.chipTitle')}
-                >
-                  {!spread && rowMissing(pair.longYu, pair.missingLong) && rowMissing(pair.shortYu, pair.missingShort) ? t('assetCard.perpOnly.legsMissing') : t('assetCard.perpOnly.legMissing')}
-                </Chip>
-                </span>
+                <PairTitle longVenue={pair.longVenue} shortVenue={pair.shortVenue}>
+                {borosListed && (
+                  <Chip
+                    sm
+                    tone="amber"
+                    className="!font-medium"
+                    title={t('assetCard.perpOnly.chipTitle')}
+                  >
+                    {!spread && rowMissing(pair.longYu, pair.missingLong) && rowMissing(pair.shortYu, pair.missingShort) ? t('assetCard.perpOnly.legsMissing') : t('assetCard.perpOnly.legMissing')}
+                  </Chip>
+                )}
+                </PairTitle>
                 {/* The maturity rides under the venues, as on a full pair. */}
                 <span className="num text-[11.5px] font-normal leading-none text-ink-400">
                   {held ? (
@@ -3660,7 +3531,7 @@ function PerpOnlyPairCard({
             <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium text-ink-50" title={t('assetCard.imTitle', { usd: exactUsd(pair.imUsd) })}>
               {fmtUsdCompact(pair.imUsd)}
             </td>
-            <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRateUntil')}>—</td>
+            <td className="px-3 text-right text-[13px] text-ink-600" title={t(borosListed ? 'assetCard.perpOnly.noRateUntil' : 'assetCard.perpOnly.noRate')}>—</td>
             <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRate')}>—</td>
             <td className="whitespace-nowrap pl-3 pr-4 text-right">
               <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
@@ -3672,7 +3543,7 @@ function PerpOnlyPairCard({
       </table>
       {open && (
         <div className="px-4 pb-5 pt-3">
-          <div className="overflow-x-auto rounded border border-ink-700">
+          <div className="overflow-x-auto rounded-lg border border-wash/[0.08]">
             <table className="w-full border-collapse text-[12.5px]">
               <thead>
                 <tr>
@@ -3720,8 +3591,8 @@ function PerpOnlyPairCard({
                   </tr>
                 ) : (
                   <>
-                    {yuRow(pair.longVenue, 'LONG', pair.longYu, pair.missingLong, pair.blockedLong, excludedNet.long)}
-                    {yuRow(pair.shortVenue, 'SHORT', pair.shortYu, pair.missingShort, pair.blockedShort, excludedNet.short)}
+                    {(borosListed || pair.longYu) && yuRow(pair.longVenue, 'LONG', pair.longYu, pair.missingLong, pair.blockedLong, excludedNet.long)}
+                    {(borosListed || pair.shortYu) && yuRow(pair.shortVenue, 'SHORT', pair.shortYu, pair.missingShort, pair.blockedShort, excludedNet.short)}
                   </>
                 )}
                 {pair.otherWay.map((y, i) => {
@@ -3898,18 +3769,7 @@ function BorosOnlyPairCard({
                   setOpen((v) => !v);
                 }}
               >
-                <span className="inline-flex min-w-0 flex-wrap items-center gap-[7px]">
-                <span className="inline-flex items-center gap-[6px]">
-                  <VenueIcon venue={pair.longVenue} size={18} />
-                  {prettyVenue(pair.longVenue)}
-                  <span className="text-[9.5px] font-semibold tracking-[0.1em] text-grass">{t('common.longUpper')}</span>
-                </span>
-                <span className="text-ink-600">/</span>
-                <span className="inline-flex items-center gap-[6px]">
-                  <VenueIcon venue={pair.shortVenue} size={18} />
-                  {prettyVenue(pair.shortVenue)}
-                  <span className="text-[9.5px] font-semibold tracking-[0.1em] text-guava">{t('common.shortUpper')}</span>
-                </span>
+                <PairTitle longVenue={pair.longVenue} shortVenue={pair.shortVenue}>
                 <Chip
                   sm
                   tone="amber"
@@ -3919,7 +3779,7 @@ function BorosOnlyPairCard({
                   {both ? t('assetCard.borosOnly.perpsMissing') : t('assetCard.borosOnly.perpMissing')}
                 </Chip>
                 <AddMarginChip sm legs={borosOpen.filter((b) => pair.borosLegs.some((y) => y.marketId === b.marketId))} />
-                </span>
+                </PairTitle>
                 <span className="num text-[11.5px] font-normal leading-none text-ink-400">
                   <span title={t('assetCard.borosOnly.maturityTitle')}>
                     {t('assetCard.maturesDot', { date: fmtDateLocal(pair.maturity), left: daysLeftText(pair.maturity, nowSec) })}
@@ -3954,7 +3814,7 @@ function BorosOnlyPairCard({
       </table>
       {open && (
         <div className="px-4 pb-5 pt-3">
-          <div className="overflow-x-auto rounded border border-ink-700">
+          <div className="overflow-x-auto rounded-lg border border-wash/[0.08]">
             <table className="w-full border-collapse text-[12.5px]">
               <thead>
                 <tr>
@@ -4984,6 +4844,17 @@ function BorosRow({
   );
 }
 
+function HistoryEvent({ chip, name, sub }: { chip: React.ReactNode; name: string; sub: React.ReactNode }) {
+  return (
+    <span className="flex min-w-0 flex-col gap-1 leading-none">
+      <span className="inline-flex flex-wrap items-center gap-[7px] text-[12.5px] font-medium text-ink-50">
+        {chip}
+        {name}
+      </span>
+      <span className="num text-[11px] text-ink-400">{sub}</span>
+    </span>
+  );
+}
 
 /** A finished YU market at this venue — matured, or closed early — with
  * the same columns as a live leg so the two read as one list. */
@@ -5017,16 +4888,17 @@ function InactiveBorosRow({
   return (
     <tr className="text-ink-300">
       <td className="whitespace-nowrap">
-        <LegIdentity
-          venue={h.venue}
-          name={prettyVenue(h.venue)}
-          kind="boros"
-          dim
-          sub={fmtDateLocal(h.maturity)}
-          chips={
+        <HistoryEvent
+          chip={
             <Chip sm tone="neutral" title={matured ? t('assetCard.row.maturedOn', { date: fmtDateLocal(h.maturity) }) : t('assetCard.row.closedEarly', { date: fmtDateLocal(h.maturity) })}>
               {matured ? t('assetCard.maturedChip') : t('assetCard.row.closed')}
             </Chip>
+          }
+          name={h.spreadVenues ? spreadName(base, h.spreadVenues) : t('assetCard.history.borosName', { venue: prettyVenue(h.venue) })}
+          sub={
+            matured
+              ? t('assetCard.history.heldToMaturity', { date: fmtDateLocal(h.maturity) })
+              : t('assetCard.row.closedEarly', { date: fmtDateLocal(h.maturity) })
           }
         />
       </td>
@@ -5090,25 +4962,39 @@ function InactiveBorosRow({
 }
 
 /** A closed perp position at this venue, in the live row's columns. */
-function ClosedPerpRow({ row, base }: { row: AssetPerpClosedRow & { symbol: string; venue: string }; base: string }) {
+function ClosedPerpRow({ row, base }: { row: AssetPerpClosedRow & { symbol: string; venue: string; older?: number }; base: string }) {
+  const severalCloses = row.older === undefined && closedRowSeveralCloses(row);
   return (
     <tr className="text-ink-300">
       <td className="whitespace-nowrap">
-        <LegIdentity
-          venue={row.venue}
-          name={prettyVenue(row.venue)}
-          kind="perp"
-          dim
-          sub={`CrossEx · ${row.closedAt !== null ? fmtDateLocal(row.closedAt) : '—'}`}
-          chips={
+        <HistoryEvent
+          chip={
             <Chip sm tone="neutral" title={row.complete ? t('assetCard.row.wholeClosed') : t('assetCard.row.partClosed')}>
-              {row.complete ? t('assetCard.row.closed') : t('assetCard.row.partialClose')}
+              {t('assetCard.row.closed')}
             </Chip>
+          }
+          name={t('assetCard.history.perpName', { venue: prettyVenue(row.venue) })}
+          sub={
+            row.older !== undefined
+              ? t('assetCard.history.olderCloses', { count: row.older })
+              : `CrossEx · ${row.closedAt !== null ? fmtDateLocal(row.closedAt) : '—'}`
           }
         />
       </td>
-      <td className="num text-right">{fmtTokenQty(row.qty, base)}</td>
-      <td className="num text-right">{fmtUsd(row.openPx)} → {fmtUsd(row.closePx)}</td>
+      {row.older !== undefined ? (
+        <td colSpan={2} />
+      ) : severalCloses ? (
+        <td colSpan={2} className="text-right text-ink-500">
+          <span className="tip-label" title={t('assetCard.history.severalClosesTitle')}>
+            {t('assetCard.history.severalCloses')}
+          </span>
+        </td>
+      ) : (
+        <>
+          <td className="num text-right">{fmtTokenQty(row.qty, base)}</td>
+          <td className="num text-right">{fmtUsd(row.openPx)} → {fmtUsd(row.closePx)}</td>
+        </>
+      )}
       <td className="num text-right" title={t('assetCard.row.fundingFeesTitle', { funding: fmtUsd(row.fundingUsd), fees: fmtUsd(row.feesUsd) })}>
         {row.dedupedIntoOpen ? (
           <span className="text-ink-600" title={t('assetCard.row.bookedOnOpen')}>{t('assetCard.row.inOpen')}</span>
@@ -5130,7 +5016,7 @@ interface Bundle {
   boros: AssetBorosOpen[];
   spreadHedges: AssetBorosOpen[];
   inactiveBoros: AssetBorosHistory[];
-  closedPerps: (AssetPerpClosedRow & { symbol: string; venue: string })[];
+  closedPerps: (AssetPerpClosedRow & { symbol: string; venue: string; older?: number })[];
   gapsHere: HedgeGapRow[];
   hedge: VenueHedge | undefined;
   /** Live: any open perp or active YU. Otherwise the bundle is closed. */
@@ -5157,6 +5043,8 @@ interface Bundle {
   tradePnlUsd: number;
   /** Perp fees + Boros trade fees, live and finished. */
   feesUsd: number;
+  historySettleUsd: number;
+  historyTradeUsd: number;
 }
 
 /**
@@ -5213,10 +5101,8 @@ function BundleCard({
   multiVenue?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const [inactiveOpen, setInactiveOpen] = useState(!b.active);
   const side = b.perps[0]?.side ?? b.boros[0]?.side ?? null;
   const missing = b.gapsHere.filter((g) => g.kind === 'missing');
-  const inactiveCount = b.inactiveBoros.length + b.closedPerps.length;
   const maturities = [...new Set([...b.boros, ...b.spreadHedges].map((l) => l.maturity))].sort((x, y) => x - y);
   const keptOf = (l: AssetBorosOpen) => {
     const keep = 1 - excludedFraction(exclusions, borosKey(l.marketId), l.sizeToken);
@@ -5224,7 +5110,7 @@ function BundleCard({
     return { sizeToken: Number((l.sizeToken * keep).toPrecision(12)), notionalUsd: l.notionalUsd * keep, share: keep };
   };
   return (
-    <div className="overflow-x-auto rounded border border-wash/[0.16] bg-wash/[0.03]">
+    <div className="overflow-x-auto rounded-lg bg-wash/[0.05]">
       {/* The bundle row is a one-row table on the SAME column widths as the
           leg table below, so each figure sits over the leg column it sums:
           Notional over Size, Fixed APR over Entry → Mark, and so on. */}
@@ -5281,16 +5167,9 @@ function BundleCard({
                     ))}
                     {!b.active && <Chip sm tone="neutral">{t('assetCard.row.closed')}</Chip>}
                   </span>
-                  {/* "N active · M inactive" — YU legs by count; a zero side is
-                      simply not said. */}
-                  {(maturities.length > 0 || inactiveCount > 0) && (
+                  {maturities.length > 0 && (
                     <span className="num text-[11.5px] leading-none text-ink-400">
-                      {[
-                        maturities.length > 0 ? t('assetCard.bundle.active', { n: maturities.length }) : null,
-                        inactiveCount > 0 ? t('assetCard.bundle.inactive', { n: inactiveCount }) : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
+                      {t('assetCard.bundle.active', { n: maturities.length })}
                     </span>
                   )}
                 </button>
@@ -5325,6 +5204,11 @@ function BundleCard({
               <div className="num text-[14px] font-medium leading-none">
                 <SignedNumber value={b.settleUsd} format={fmtUsd} />
               </div>
+              {b.active && Math.abs(b.historySettleUsd) >= 0.005 && (
+                <div className="num mt-1 whitespace-nowrap text-[10px] text-ink-500">
+                  {t('assetCard.history.incl', { usd: fmtUsd(b.historySettleUsd) })}
+                </div>
+              )}
             </td>
             <td
               className="px-3 text-right"
@@ -5339,6 +5223,11 @@ function BundleCard({
                   <span className="text-ink-600">—</span>
                 )}
               </div>
+              {b.active && Math.abs(b.historyTradeUsd) >= 0.005 && (
+                <div className="num mt-1 whitespace-nowrap text-[10px] text-ink-500">
+                  {t('assetCard.history.incl', { usd: fmtUsd(b.historyTradeUsd) })}
+                </div>
+              )}
             </td>
             <td className="pl-3 pr-4 text-right">
               <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
@@ -5354,8 +5243,7 @@ function BundleCard({
         // continuous rule down the left (the mock's leg sub-rows).
         <div className="relative border-t border-wash/10 before:absolute before:bottom-3 before:left-[25px] before:top-3 before:w-0.5 before:bg-ink-700 before:content-['']">
           {/* The legs: a nested table on the card's own ground, its header
-              on a darker band. Finished legs stay inside their bundle,
-              behind the footer's toggle. */}
+              on a darker band. */}
           <table className="w-full min-w-[880px] table-fixed border-collapse text-[12.5px] [&_td]:border-b [&_td]:border-ink-800/70 [&_td]:px-3 [&_td]:py-[9px] [&_td:first-child]:pl-[46px] [&_td:last-child]:pr-4 [&_tr:last-child_td]:border-b-0">
             <BundleColGroup />
             <thead>
@@ -5433,22 +5321,7 @@ function BundleCard({
               {missing.filter((g) => g.leg === 'boros').map((g) => (
                 <MissingRow key="missing-boros" gap={g} base={base} onOpen={armGap(g)} asPair={!!pairPartner(g)} blocked={(() => { const n = gapNet(g); return n ? excludedNetText(n) : gapFlip(g); })()} />
               ))}
-              {inactiveCount > 0 && b.active && (
-                <tr>
-                  <td colSpan={6} className="!py-2 text-right">
-                    <button
-                      type="button"
-                      className="text-[11px] text-ink-400 underline decoration-dotted underline-offset-2 hover:text-ink-200"
-                      aria-expanded={inactiveOpen}
-                      title={t('assetCard.bundle.inactiveTitle')}
-                      onClick={() => setInactiveOpen((v) => !v)}
-                    >
-                      {t(inactiveOpen ? 'assetCard.bundle.hideInactive' : 'assetCard.bundle.showInactive', { count: inactiveCount })}
-                    </button>
-                  </td>
-                </tr>
-              )}
-              {inactiveOpen &&
+              {!b.active &&
                 b.inactiveBoros.map((h) => (
                   <InactiveBorosRow
                     key={`h-${h.marketId}`}
@@ -5461,9 +5334,9 @@ function BundleCard({
                     onExclude={onExclude}
                   />
                 ))}
-              {inactiveOpen &&
-                b.closedPerps.map((row) => (
-                  <ClosedPerpRow key={`c-${row.symbol}:${row.closedAt}`} row={row} base={base} />
+              {!b.active &&
+                b.closedPerps.map((row, i) => (
+                  <ClosedPerpRow key={`c-${row.symbol}:${row.closedAt}:${i}`} row={row} base={base} />
                 ))}
             </tbody>
           </table>
@@ -5473,6 +5346,74 @@ function BundleCard({
   );
 }
 
+function HistoryCard({
+  bundles,
+  base,
+  nowSec,
+  chainLegs,
+  histKeep,
+  exclusions,
+  onExclude,
+}: {
+  bundles: Bundle[];
+  base: string;
+  nowSec: number;
+  chainLegs: Map<number, AssetBorosOpen>;
+  histKeep: (h: AssetBorosHistory) => number;
+  exclusions: Exclusions;
+  onExclude: Props['onExclude'];
+}) {
+  const [open, setOpen] = useState(false);
+  const events = bundles
+    .flatMap((b) => [
+      ...b.inactiveBoros.map((h) => ({ at: Math.min(h.maturity, nowSec), boros: h, perp: null })),
+      ...b.closedPerps.map((row) => ({ at: row.closedAt ?? 0, boros: null, perp: row })),
+    ])
+    .sort((x, y) => y.at - x.at);
+  if (events.length === 0) return null;
+  return (
+    <div className="overflow-x-auto rounded-lg border border-wash/[0.08]">
+      <div className={`flex items-center justify-between gap-3 px-4 py-2.5 ${open ? 'border-b border-wash/10' : ''}`}>
+        <span className="text-[12.5px] font-semibold text-ink-100">{t('assetCard.history.title')}</span>
+        <span className="flex items-center gap-1 text-[11px] text-ink-400">
+          <span className="num">{t('assetCard.history.meta', { count: events.length })}</span>
+          <span aria-hidden>·</span>
+          <button
+            type="button"
+            className="text-[11px] text-ink-400 underline decoration-dotted underline-offset-2 hover:text-ink-200"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {t(open ? 'assetCard.history.hide' : 'assetCard.history.show')}
+          </button>
+        </span>
+      </div>
+      {open && (
+        <table className="w-full min-w-[880px] table-fixed border-collapse text-[12.5px] [&_td]:border-b [&_td]:border-ink-800/70 [&_td]:px-3 [&_td]:py-[9px] [&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_tr:last-child_td]:border-b-0">
+          <BundleColGroup />
+          <tbody>
+            {events.map((e, i) =>
+              e.boros ? (
+                <InactiveBorosRow
+                  key={`h-${e.boros.marketId}`}
+                  h={e.boros}
+                  leg={chainLegs.get(e.boros.marketId)}
+                  keep={histKeep(e.boros)}
+                  base={base}
+                  nowSec={nowSec}
+                  exclusions={exclusions}
+                  onExclude={onExclude}
+                />
+              ) : e.perp ? (
+                <ClosedPerpRow key={`c-${e.perp.symbol}:${e.perp.closedAt}:${i}`} row={e.perp} base={base} />
+              ) : null,
+            )}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
 
 export function AssetCard({
   group,
@@ -5488,6 +5429,7 @@ export function AssetCard({
   onExclude,
   legSince,
   onLegSince,
+  onWindow,
   liquidation = null,
 }: Props) {
   useTranslation();
@@ -5610,12 +5552,15 @@ export function AssetCard({
   }, [appShowNonce]);
   const [closedOpen, setClosedOpen] = useState(false);
   const [closePerps, setClosePerps] = useState<PairEstimate | null>(null);
+  const openRebalance = useRebalanceOpener();
   const [closePerpOnly, setClosePerpOnly] = useState<PerpOnlyPair | null>(null);
   const [closeBoros, setCloseBoros] = useState<PairEstimate | null>(null);
   const [closeBorosOnly, setCloseBorosOnly] = useState<BorosOnlyPair | null>(null);
   const [rollOver, setRollOver] = useState<PairEstimate | null>(null);
   /** One leg's close, from its row's ✕. */
   const [closeLeg, setCloseLeg] = useState<CloseLegTarget | null>(null);
+  const windowOpen = [closePerps, closePerpOnly, closeBoros, closeBorosOnly, rollOver, closeLeg].some((w) => w !== null);
+  useEffect(() => onWindow?.(windowOpen), [windowOpen]);
   const excludedRef = useRef<HTMLDivElement>(null);
   // The close form realises each leg's uPnL off the live position.
   const positionsData = usePositions().data;
@@ -5624,6 +5569,12 @@ export function AssetCard({
     for (const p of positionsData?.positions ?? []) map.set(p.symbol, p);
     return map;
   }, [positionsData?.positions]);
+  // The leg being closed, as last seen live: a full close takes it out of
+  // the live positions while its dialog still shows the close's run.
+  const closeLegLive = closeLeg?.kind === 'perp' ? livePositions.get(closeLeg.leg.symbol) : undefined;
+  const closeLegSeen = useRef(closeLegLive);
+  if (closeLeg?.kind !== 'perp') closeLegSeen.current = undefined;
+  else if (closeLegLive) closeLegSeen.current = closeLegLive;
   const [wfOpen, setWfOpen] = useState(false);
   const hasLegs = group.perpOpen.length > 0 || group.borosOpen.length > 0;
 
@@ -5709,12 +5660,12 @@ export function AssetCard({
    * asset + pair so two assets never collide, and cleared on unmount — a
    * card that stops rendering must not leave a stale line in the banner.
    */
-  const rollKeys = rollable.map((p) => `${group.base}:${pairKey(p)}`).join('|');
+  const rollKeys = rollable.map((p) => openPairKey(group.base, p)).join('|');
   const rollJson = JSON.stringify(rollable.map((p) => rollSignals[pairKey(p)] ?? []));
   useEffect(() => {
     const live = new Set<string>();
     for (const p of rollable) {
-      const key = `${group.base}:${pairKey(p)}`;
+      const key = openPairKey(group.base, p);
       live.add(key);
       publishRoll(key, {
         key,
@@ -5733,9 +5684,28 @@ export function AssetCard({
   }, [rollKeys, rollJson, group.base, publishRoll]);
   // Every close at the venue, whole or partial: a partial close's realised
   // price PnL is PnL the bundle must show, or its trade PnL reads short.
-  const closedPerpRows = group.perpClosed.flatMap((r) =>
-    r.rows.map((row) => ({ ...row, symbol: r.symbol, venue: r.venue })),
-  );
+  const closedPerpRows = group.perpClosed.flatMap((r) => {
+    const rows: (AssetPerpClosedRow & { symbol: string; venue: string; older?: number })[] = r.rows.map((row) => ({ ...row, symbol: r.symbol, venue: r.venue }));
+    if (r.count <= r.rows.length) return rows;
+    const sum = (f: (row: AssetPerpClosedRow) => number) => r.rows.reduce((s, row) => s + f(row), 0);
+    return [
+      ...rows,
+      {
+        symbol: r.symbol,
+        venue: r.venue,
+        older: r.count - r.rows.length,
+        closedAt: null,
+        qty: 0,
+        openPx: 0,
+        closePx: 0,
+        priceUsd: r.closedPnlUsd - sum((row) => row.priceUsd),
+        fundingUsd: r.fundingUsd - sum((row) => row.fundingUsd),
+        feesUsd: Math.max(0, r.feesUsd - sum((row) => row.feesUsd)),
+        complete: true,
+        dedupedIntoOpen: false,
+      },
+    ];
+  });
   // The kept fraction of a market's history under its exclusion — the same
   // scaling the model applies, so the bundles foot to the totals.
   const histKeep = (h: AssetBorosHistory) => borosHistoryKeep(exclusions, group, h);
@@ -5825,6 +5795,12 @@ export function AssetCard({
         settleUsd,
         tradePnlUsd,
         feesUsd,
+        historySettleUsd:
+          closedAgg.reduce((t, r) => t + r.fundingUsd, 0) +
+          inactiveBoros.reduce((t, h) => t + h.settleUsd * histKeep(h), 0),
+        historyTradeUsd:
+          closedAgg.reduce((t, r) => t + r.closedPnlUsd, 0) +
+          inactiveBoros.reduce((t, h) => t + (h.tradePnlUsd + h.tradeFeeUsd) * histKeep(h), 0),
       });
     }
     const holdsSpread = (x: Bundle) => Number(x.boros.some((l) => l.spreadVenues));
@@ -6044,7 +6020,7 @@ export function AssetCard({
   })();
 
   return (
-    <div className="rounded border border-wash/[0.16] bg-wash/[0.05] p-5">
+    <div className="rounded-2xl border border-wash/[0.08] bg-wash/[0.03] p-5">
       {/* Header */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {/* The mock leads an asset with its coin mark and the ticker at 18px —
@@ -6062,11 +6038,15 @@ export function AssetCard({
         )}
         {hasLegs &&
           (derived.perfect ? (
+            // Neutral with its tick: being hedged is the normal state, and
+            // green is kept for a long and for profit.
             <Chip
-              tone="green"
+              tone="neutral"
               className={HEAD_CHIP}
               title={
-                derived.grossPerp > 0 && derived.netPerp !== 0
+                !group.supported
+                  ? t('assetCard.head.hedgedPerps')
+                  : derived.grossPerp > 0 && derived.netPerp !== 0
                   ? `${t('assetCard.head.hedgedWithin', { tol: venues[0]?.unit === 'base' ? '0.1%' : '2%' })}\n${t('assetCard.head.residual')}\t${sideWord(derived.netPerp > 0 ? 'LONG' : 'SHORT')} ${compactSize(Math.abs(derived.netPerp), venues[0]?.unit ?? 'usd', group.base)}${venues[0]?.unit === 'base' && group.priceUsd > 0 ? ` ≈ ${fmtUsdCompact(Math.abs(derived.netPerp) * group.priceUsd)}` : ''}`
                   : t('assetCard.head.hedgedExact')
               }
@@ -6097,7 +6077,7 @@ export function AssetCard({
         <div className="mb-3 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-400">
           <span className="font-semibold">
             {t('assetCard.head.isBefore', { base: group.base })}{' '}
-            <HoverCard icon={false} label={t('assetCard.head.notSupported')}>{t('assetCard.head.supports', { coins: listCoins(supportedCoins) })}</HoverCard>
+            <HoverCard icon={false} label={t('assetCard.head.notSupported')}>{t('assetCard.head.supports', { coins: listCoins(supportedCoins), base: group.base })}</HoverCard>
           </span>
         </div>
       )}
@@ -6105,7 +6085,7 @@ export function AssetCard({
       {/* The hero in its own panel, bordered in the accent so it reads as
           the ONE set of numbers; the ledgers below wear the plain hairline. */}
       <div
-        className="relative mb-4 rounded border border-wash/[0.07] bg-ink-950/40 px-5 py-[18px]"
+        className="relative mb-4 rounded-xl border border-wash/[0.07] bg-ink-950/40 px-5 py-[18px]"
         aria-busy={backfilling || undefined}
       >
         {/* While the Boros payments load, the totals are partial, so the
@@ -6130,43 +6110,29 @@ export function AssetCard({
         <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
         <div className="flex min-w-0 flex-wrap items-end gap-x-10 gap-y-5">
           <div>
-            <div className="text-[12px] font-normal leading-[14.52px] text-ink-300" title={t('assetCard.head.pnlTitle')}>
-              <span className="tip-label">{t('assetCard.head.totalPnl')}</span>
+            <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
+              <span className="tip-label" title={t('assetCard.head.pnlTitle')}>{t('assetCard.head.totalPnl')}</span>
             </div>
-            <button
-              type="button"
-              className="group/pnl num mt-1.5 flex items-center text-left text-[28px] font-bold leading-[1.1]"
-              title={t('assetCard.head.pnlBreakdownTitle', { carry: fmtUsd(totals.pnlUsd - totals.priceResidualUsd), open: fmtUsd(totals.breakdown.perpUpnlUsd), closed: fmtUsd(totals.priceResidualUsd - totals.breakdown.perpUpnlUsd), total: fmtUsd(totals.pnlUsd) })}
-              onClick={() => setFeesOpen(true)}
-            >
-              <SignedNumber value={totals.pnlUsd} format={fmtUsd} />
-              {/* The mock's "value + breakdown" trigger: a quiet round pie
-                  beside the figure, so the breakdown is a visible control and
-                  not a secret of the number. */}
-              <span
-                aria-hidden="true"
-                className="ml-2 inline-flex h-7 w-7 items-center justify-center rounded-full align-middle text-ink-500 transition-colors group-hover/pnl:bg-wash/10 group-hover/pnl:text-ink-300"
-              >
-                <ChartPie size={16} strokeWidth={1.8} aria-hidden />
+            <div className="mt-1.5 flex items-center gap-2">
+              <span className="num text-[28px] font-bold leading-[1.1]">
+                <SignedNumber value={totals.pnlUsd} format={fmtUsd} />
               </span>
-            </button>
-            {/* Cost is a COMPONENT of PnL (PnL = carry − cost), not a peer of
-                it, so it reads as this figure's sub-line rather than a fourth
-                hero number — matching the APR's "≈ $X/day" line opposite. Not
-                a control of its own: the PnL figure above opens the one
-                breakdown, which already itemises these fees per leg. */}
-            <div
-              className="num mt-2 text-[11px] leading-none text-ink-400"
-              title={t('assetCard.head.costTitle', { perp: fmtUsd(totals.perpFeesAllUsd), boros: fmtUsd(totals.borosFeesAllUsd), basis: fmtUsd(-totals.priceResidualUsd), cost: fmtUsd(Math.abs(totals.costUsd)) })}
-            >
-              {derived.roi !== null && (
-                <>
-                  <SignedNumber value={derived.roi} format={fmtPct} className="!text-ink-400" /> ROI{' '}
-                  <span aria-hidden="true">·</span>{' '}
-                </>
-              )}
-              <span className="tip-label">{t('assetCard.head.allTimeCost', { usd: fmtUsd(Math.abs(totals.costUsd)) })}</span>
+              <PnlBreakdown
+                label={t('assetCard.head.breakdown', { base: group.base })}
+                groups={[pnlParts(totals).map((part) => ({ key: part.key, name: t(`assets.bars.${part.key}`), usd: part.usd }))]}
+                total={{ key: 'total', name: t('assetCard.head.totalPnl'), usd: totals.pnlUsd }}
+                footer={
+                  <button type="button" className="btn-link" data-close-card onClick={() => setFeesOpen(true)}>
+                    {t('assetCard.head.perLeg')}
+                  </button>
+                }
+              />
             </div>
+            {derived.roi !== null && (
+              <div className="num mt-2 text-[11px] leading-none text-ink-400">
+                <SignedNumber value={derived.roi} format={fmtPct} className="!text-ink-400" /> ROI
+              </div>
+            )}
           </div>
         </div>
         <div className="ml-auto flex flex-wrap items-start justify-end gap-x-7 gap-y-4 text-right">
@@ -6175,12 +6141,12 @@ export function AssetCard({
                 the dash, and drops "(Fixed)": part of it floats. A book that
                 shows its fixed rate is untouched (his call 2026-10-01). */}
             {estimate !== null ? (
-              <div className="text-[12px] font-normal leading-[14.52px] text-ink-300" title={estimateTitle}>
-                <span className="tip-label">{t('assetCard.head.currentApr')}</span>
+              <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
+                <span className="tip-label" title={estimateTitle}>{t('assetCard.head.currentApr')}</span>
               </div>
             ) : (
-              <div className="text-[12px] font-normal leading-[14.52px] text-ink-300" title={t('assetCard.head.currentFixedTitle')}>
-                <span className="tip-label">{t('assetCard.head.currentAprFixed')}</span>
+              <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
+                <span className="tip-label" title={t('assetCard.head.currentFixedTitle')}>{t('assetCard.head.currentAprFixed')}</span>
               </div>
             )}
             <div className="num mt-1.5 text-[20px] font-bold leading-[24.2px]">
@@ -6212,8 +6178,8 @@ export function AssetCard({
             )}
           </div>
           <div className="border-l border-ink-700 pl-7">
-            <div className="text-[12px] font-normal leading-[14.52px] text-ink-300" title={t('assetCard.head.capitalTitle')}>
-              <span className="tip-label">{t('assetCard.head.currentCapital')}</span>
+            <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
+              <span className="tip-label" title={t('assetCard.head.capitalTitle')}>{t('assetCard.head.currentCapital')}</span>
             </div>
             <div className="num mt-1.5 text-[20px] font-semibold leading-[24.2px] text-ink-50">
               {fmtUsd(totals.capitalUsd)}
@@ -6276,8 +6242,9 @@ export function AssetCard({
         value={view}
         onChange={setView}
         options={[
-          { value: 'bundles', label: t('assetCard.tabs.bundles'), count: activeBundles.length },
+          // Fixed Rate Pairs first, and the default view (his call).
           { value: 'pairs', label: t('assetCard.tabs.pairs'), count: derived.pairs.length + derived.perpOnly.length + derived.borosOnly.length },
+          { value: 'bundles', label: t('assetCard.tabs.bundles'), count: activeBundles.length },
         ]}
         right={
           excludedRows.length > 0 || view === 'bundles' ? (
@@ -6309,9 +6276,8 @@ export function AssetCard({
       {/* FUNDING BUNDLES — one row per exchange: its perp and every YU leg
           hedging it, at every maturity. What the venue holds, the fixed
           rate it is hedged at, what it has settled, what it cost. One card
-          per bundle, expanding into its legs in place. Finished legs stay
-          inside their bundle; a bundle whose every leg is gone moves to the
-          closed strip at the panel's end. */}
+          per bundle, expanding into its legs in place. A bundle whose every
+          leg is gone moves to the closed strip at the panel's end. */}
       <div
         role="tabpanel"
         id={`${tabsId}-panel-bundles`}
@@ -6346,6 +6312,15 @@ export function AssetCard({
                 multiVenue={activeBundles.length > 1}
               />
             ))}
+            <HistoryCard
+              bundles={activeBundles}
+              base={group.base}
+              nowSec={nowSec}
+              chainLegs={chainLegs}
+              histKeep={histKeep}
+              exclusions={exclusions}
+              onExclude={onExclude}
+            />
           </div>
         ) : (
           <p className="rounded-md border border-dashed border-ink-700 px-3 py-3 text-center text-sm text-ink-500">
@@ -6447,6 +6422,7 @@ export function AssetCard({
                 defaultOpen={pairRollDue(p, nowSec)}
                 showRollNonce={showRollNonce}
                 focusOnShow={p === showTarget}
+                onDelever={() => openRebalance({ tab: 'delever', pairKey: openPairKey(group.base, p) })}
                 onClosePerps={() => setClosePerps(p)}
                 onCloseBoros={() => setCloseBoros(p)}
                 onRollOver={() => setRollOver(p)}
@@ -6471,6 +6447,7 @@ export function AssetCard({
                   pair={p}
                   base={group.base}
                   nowSec={nowSec}
+                  borosListed={group.supported}
                   listedSpread={listedSpreadFor(p)}
                   excludedNet={excludedNetFor(p)}
                   excludeMenu={excludeMenu}
@@ -6586,52 +6563,14 @@ export function AssetCard({
         )}
 
       {closePerps !== null && (
-        <Modal
-          title={
-            <>
-              {t('assetCard.actions.closePerps')}
-              <span className="ml-2 text-[12px] font-normal text-ink-400">
-                {group.base} · {prettyVenue(closePerps.longVenue)} ⇄ {prettyVenue(closePerps.shortVenue)}
-                {closePerps.soonestMaturitySec > 0 ? ` · ${fmtDateLocal(closePerps.soonestMaturitySec)}` : ''}
-              </span>
-            </>
-          }
-          onClose={() => setClosePerps(null)}
-          widthClass="w-[620px]"
-        >
-          <div className="flex flex-col gap-3">
-            <p className="text-[11px] leading-relaxed text-amber-200">{t('assetCard.closeModal.borosStaysOpen')}</p>
-            {/* The form's own leg rows say which leg is a pair slice of a
-                larger venue position and how much of it. */}
-            <ClosePairForm
-              base={group.base}
-              legs={pairPerpCloseLegs(closePerps)}
-              livePositions={livePositions}
-            />
-          </div>
-        </Modal>
+        <ClosePairModal kind="perps" pair={closePerps} group={group} livePositions={livePositions} onClose={() => setClosePerps(null)} />
       )}
       {closePerpOnly !== null && (
-        <Modal
-          title={
-            <>
-              {t('assetCard.actions.closePerps')}
-              <span className="ml-2 text-[12px] font-normal text-ink-400">
-                {group.base} · {prettyVenue(closePerpOnly.longVenue)} ⇄ {prettyVenue(closePerpOnly.shortVenue)} · {t('assetCard.closeModal.noRateLegs')}
-              </span>
-            </>
-          }
-          onClose={() => setClosePerpOnly(null)}
-          widthClass="w-[620px]"
-        >
-          <div className="flex flex-col gap-3">
-            <ClosePairForm base={group.base} legs={perpOnlyCloseLegs(closePerpOnly)} livePositions={livePositions} />
-          </div>
-        </Modal>
+        <ClosePerpOnlyModal pair={closePerpOnly} group={group} livePositions={livePositions} onClose={() => setClosePerpOnly(null)} />
       )}
-      {closeLeg?.kind === 'perp' && livePositions.get(closeLeg.leg.symbol) && (
+      {closeLeg?.kind === 'perp' && closeLegSeen.current && (
         <ClosePopover
-          position={livePositions.get(closeLeg.leg.symbol)!}
+          position={closeLegSeen.current}
           attributedQty={closeLeg.qty}
           // The opposite perp at another venue is what cancels this leg's
           // price delta; without naming it the popover's "closing leaves
@@ -6658,7 +6597,8 @@ export function AssetCard({
             </>
           }
           onClose={() => setCloseLeg(null)}
-          widthClass="w-[480px]"
+          roomy
+          widthClass="w-[560px] max-w-[calc(100vw-32px)]"
         >
           <CloseBorosForm
             legs={[
@@ -6685,36 +6625,13 @@ export function AssetCard({
                 warnings: [],
               },
             ]}
+            closed={!group.borosOpen.some((b) => b.marketId === closeLeg.leg.marketId)}
             onDone={() => setCloseLeg(null)}
           />
         </Modal>
       )}
       {closeBoros !== null && (
-        <Modal
-          title={
-            <>
-              {/* Named for what it closes: the perps stay open. */}
-              {pairBorosCloseLegs(closeBoros, group).length === 1 ? t('assetCard.borosOnly.closeLeg') : t('assetCard.borosOnly.closeLegs')}
-              <span className="ml-2 text-[12px] font-normal text-ink-400">
-                {group.base} · {prettyVenue(closeBoros.longVenue)} ⇄ {prettyVenue(closeBoros.shortVenue)}
-                {closeBoros.soonestMaturitySec > 0 ? ` · ${fmtDateLocal(closeBoros.soonestMaturitySec)}` : ''}
-              </span>
-            </>
-          }
-          onClose={() => setCloseBoros(null)}
-          widthClass="w-[620px]"
-        >
-          <div className="flex flex-col gap-3">
-            <p className="text-[11px] leading-relaxed text-amber-200">{t('assetCard.closeModal.perpsStayOpen')}</p>
-            <CloseBorosForm
-              legs={pairBorosCloseLegs(closeBoros, group).map((l) => ({
-                ...l,
-                spreadVenues: group.borosOpen.find((b) => b.marketId === l.marketId)?.spreadVenues ?? null,
-              }))}
-              onDone={() => setCloseBoros(null)}
-            />
-          </div>
-        </Modal>
+        <ClosePairModal kind="boros" pair={closeBoros} group={group} livePositions={livePositions} onClose={() => setCloseBoros(null)} />
       )}
       {closeBorosOnly !== null && (
         <Modal
@@ -6728,7 +6645,8 @@ export function AssetCard({
             </>
           }
           onClose={() => setCloseBorosOnly(null)}
-          widthClass="w-[620px]"
+          roomy
+          widthClass="w-[680px] max-w-[calc(100vw-32px)]"
         >
           <div className="flex flex-col gap-3">
             <CloseBorosForm
@@ -6767,7 +6685,7 @@ export function AssetCard({
         </Modal>
       )}
       {rollOver !== null && (
-        <RollOverModal pair={rollOver} base={group.base} nowSec={nowSec} onClose={() => setRollOver(null)} />
+        <RollPairModal pair={rollOver} group={group} nowSec={nowSec} onClose={() => setRollOver(null)} />
       )}
 
       {feesOpen && (

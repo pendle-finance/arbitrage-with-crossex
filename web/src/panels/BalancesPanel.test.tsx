@@ -17,6 +17,8 @@ import {
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { BalancesPanel } from './BalancesPanel';
+import { RebalanceModalHost } from './RebalanceModal';
+import { RebalanceOpenerProvider } from './rebalanceOpener';
 
 const GATE_ERROR = { ok: false, error: { category: 'network', message: 'Gate did not answer.', retryable: true } };
 
@@ -88,6 +90,15 @@ const ACCOUNT_OF: Record<keyof typeof rebalanceViews, CrossexAccount> = {
   lighterSplit: accountBodies.lighter,
   lighterAcross: accountBodies.lighter,
   lighterAcrossRunning: accountBodies.lighter,
+  ownerBook: accountBodies.accountA,
+  ownerCustomCash: accountBodies.accountA,
+  ownerCustomAbove: accountBodies.accountA,
+  ownerConvertSplit: accountBodies.accountA,
+  ethUp: accountBodies.accountA,
+  notWorthIt: accountBodies.accountA,
+  refusedMargin: accountBodies.accountA,
+  refusedBook: accountBodies.accountA,
+  threeWallets: accountBodies.accountA,
   lighterAcrossAbandoned: accountBodies.lighter,
   lighterConvertDone: accountBodies.lighter,
   noLegs: accountBodies.lighter,
@@ -99,6 +110,28 @@ const ACCOUNT_OF: Record<keyof typeof rebalanceViews, CrossexAccount> = {
   interestPaidSplit: accountBodies.interestPaidSplit,
   oneRouteOnly: accountBodies.oneRouteOnly,
   hiddenRoute: accountBodies.hiddenRoute,
+  ownerAccount: accountBodies.accountA,
+  recommendedRealize: accountBodies.accountA,
+  recommendedCashOnly: accountBodies.accountA,
+  notRecommended: accountBodies.accountA,
+  realizeRefused: accountBodies.accountA,
+  imFull: accountBodies.accountA,
+  cashShort: accountBodies.accountA,
+  interestFree: accountBodies.accountA,
+  noBorrow: accountBodies.accountA,
+  moveRunning: accountBodies.accountA,
+  moveStopped: accountBodies.accountA,
+  moveDone: accountBodies.accountA,
+  ownerRealizeRunning: accountBodies.accountA,
+  realizePausing: accountBodies.accountA,
+  realizePaused: accountBodies.accountA,
+  realizeStoppedNotHedged: accountBodies.accountA,
+  realizeStoppedMargin: accountBodies.accountA,
+  ownerRealizeDone: accountBodies.accountA,
+  deleverRunning: accountBodies.accountA,
+  deleverPausedGap: accountBodies.accountA,
+  deleverStoppedBoros: accountBodies.accountA,
+  deleverDone: accountBodies.accountA,
 };
 
 const isRebalanceName = (name: string): name is keyof typeof rebalanceViews => name in rebalanceViews;
@@ -113,26 +146,26 @@ const EVERY_STATE: TabState[] = [
 
 const region = (name: string) => screen.getByRole('region', { name });
 
-async function show(state: TabState) {
+async function show(state: TabState, withDialog = false) {
   server.use(
     rebalanceHandler(state.rebalance),
     transferHandler(state.transfer),
     accountHandler(state.account),
     http.get('/api/positions', () => HttpResponse.json(env(NO_POSITIONS))),
   );
-  const shown = renderWithClient(<BalancesPanel />);
-  await screen.findByRole('region', { name: 'Rebalance' });
+  const shown = renderWithClient(
+    withDialog ? (
+      <RebalanceOpenerProvider>
+        <BalancesPanel />
+        <RebalanceModalHost />
+      </RebalanceOpenerProvider>
+    ) : (
+      <BalancesPanel />
+    ),
+  );
+  await screen.findByRole('region', { name: 'Clear debt' });
   await screen.findByRole('group', { name: 'Transfer' });
   return shown;
-}
-
-async function openRebalanceDialog(user: ReturnType<typeof userEvent.setup>) {
-  const cta = within(region('Rebalance'))
-    .getAllByRole('button', { name: /^Rebalance/ })
-    .find((el): el is HTMLButtonElement => el.tagName === 'BUTTON');
-  if (!cta) throw new Error('Rebalance CTA button not found');
-  await user.click(cta);
-  return screen.findByRole('dialog');
 }
 
 function assetRows(): Record<string, string>[] {
@@ -153,6 +186,11 @@ function blockTexts(root: ParentNode): string[] {
   const texts: string[] = [];
   for (const el of root.querySelectorAll('p, div, li')) {
     if (!isLeafBlock(el)) continue;
+    const stacked = el.querySelector('span.flex-col');
+    if (stacked) {
+      for (const line of stacked.children) if (line.textContent?.trim()) texts.push(line.textContent.trim());
+      continue;
+    }
     const value = el.textContent?.trim();
     if (value) texts.push(value);
   }
@@ -191,35 +229,52 @@ function sentencesOf(text: string): string[] {
 }
 
 describe('BalancesPanel layout', () => {
-  it('cards in order: every account first, then one CrossEx assets card that holds Rebalance', async () => {
+  it('two cards: every account, then the CrossEx assets with Clear debt under them', async () => {
     await show(ACCOUNT_A);
     expect(screen.getAllByRole('region').map((section) => section.getAttribute('aria-label'))).toEqual([
       'Accounts',
       'CrossEx assets',
-      'Rebalance',
+      'Clear debt',
     ]);
     expect(
       region('Accounts').compareDocumentPosition(region('CrossEx assets')) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(region('CrossEx assets')).toContainElement(region('Rebalance'));
-    expect(region('CrossEx assets')).toHaveClass('card');
+    // The accounts have their own card; the coins and the borrow share one.
+    const accounts = region('Accounts').parentElement as HTMLElement;
+    const assets = region('CrossEx assets').parentElement as HTMLElement;
+    expect(accounts).toHaveClass('rounded-2xl');
+    expect(assets).toHaveClass('rounded-2xl');
+    expect(accounts).not.toBe(assets);
+    expect(region('Clear debt').parentElement).toBe(assets);
+    expect(
+      region('CrossEx assets').compareDocumentPosition(region('Clear debt')) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
-  it('the Assets card shows the table first, then the borrow facts, then Rebalance and Manual Transfer side by side', async () => {
+  it('keeps CrossEx and Boros apart: each venue under its own label', async () => {
+    await show(ACCOUNT_A);
+    const accounts = region('Accounts');
+    const crossex = within(accounts).getByText('CrossEx', { selector: 'span.uppercase' });
+    const gate = within(accounts).getByText('Gate CrossEx');
+    expect(crossex.compareDocumentPosition(gate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(crossex.closest('tbody')).toContainElement(gate);
+  });
+
+  it('the Assets card shows the table first, then the borrow facts, then Clear debt and Manual Transfer side by side', async () => {
     await show(ACCOUNT_A);
     const assets = region('CrossEx assets');
     const table = within(assets).getByRole('table');
-    const facts = region('Rebalance').querySelector('dl') as HTMLElement;
-    const transfer = within(region('Rebalance')).getByRole('group', { name: 'Transfer' });
-    const rebalance = within(region('Rebalance'))
-      .getAllByRole('button', { name: 'Rebalance' })
+    const facts = region('Clear debt').querySelector('dl') as HTMLElement;
+    const transfer = within(region('Clear debt')).getByRole('group', { name: 'Transfer' });
+    const rebalance = within(region('Clear debt'))
+      .getAllByRole('button', { name: 'Clear debt' })
       .find((el) => el.className.includes('btn')) as HTMLElement;
     expect(table.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(facts.compareDocumentPosition(rebalance) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(rebalance.compareDocumentPosition(transfer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(rebalance.parentElement).toBe(transfer.parentElement);
     expect(within(transfer).getByRole('button', { name: 'Manual transfer' })).toBeInTheDocument();
-    expect([...facts.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(['Borrowing', 'Interest now', 'Interest paid']);
+    expect([...facts.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(['Debt', 'Interest now', 'Interest paid']);
   });
 
   it('shows no wallet bars and no Liquidation on the tab', async () => {
@@ -239,7 +294,7 @@ describe('BalancesPanel layout', () => {
     renderWithClient(<BalancesPanel />);
     const transfer = await screen.findByRole('group', { name: 'Transfer' });
     expect(within(transfer).getByRole('button', { name: 'Manual transfer' })).toBeEnabled();
-    expect(await within(region('CrossEx assets')).findByText(/^Could not load Rebalance\./)).toBeInTheDocument();
+    expect(await within(region('Clear debt')).findByText(/^Could not load Rebalance\./)).toBeInTheDocument();
     expect(transfer).toBeInTheDocument();
   });
 
@@ -269,14 +324,14 @@ describe('BalancesPanel layout', () => {
 
     answer = 'fail';
     release();
-    expect(await within(region('CrossEx assets')).findByText(/^Could not load Rebalance\./)).toBeInTheDocument();
+    expect(await within(region('Clear debt')).findByText(/^Could not load Rebalance\./)).toBeInTheDocument();
     expect(window).toBeInTheDocument();
     expect(transfer).toBeInTheDocument();
 
     answer = 'ok';
     fireEvent.click(screen.getByRole('button', { name: 'read rebalance again' }));
     await waitFor(() =>
-      expect(within(region('Rebalance')).getAllByRole('button', { name: 'Rebalance' }).some((el) => el.className.includes('btn'))).toBe(true),
+      expect(within(region('Clear debt')).getAllByRole('button', { name: 'Clear debt' }).some((el) => el.className.includes('btn'))).toBe(true),
     );
     expect(window).toBeInTheDocument();
     expect(screen.getAllByRole('dialog')).toEqual([window]);
@@ -285,7 +340,7 @@ describe('BalancesPanel layout', () => {
 
   it('assets table scrolls with the page', async () => {
     await show(ACCOUNT_B);
-    expect(within(region('CrossEx assets')).getByRole('table').parentElement).toHaveClass('max-h-none');
+    expect(within(region('CrossEx assets')).getByRole('table').parentElement!.className).not.toMatch(/max-h-/);
   });
 
   it('one info mark', async () => {
@@ -295,7 +350,7 @@ describe('BalancesPanel layout', () => {
         (mark) => mark.textContent === 'i',
       );
       expect(marks.map((mark) => mark.closest('[role="button"]')?.firstChild?.textContent), state.name).toEqual([
-        'Rebalance',
+        'Clear debt',
       ]);
       shown.unmount();
     }
@@ -327,7 +382,7 @@ describe('BalancesPanel copy in every state', () => {
         <ReadRebalanceAgain />
       </>,
     );
-    await screen.findByRole('region', { name: 'Rebalance' });
+    await screen.findByRole('region', { name: 'Clear debt' });
     server.use(http.get('/api/rebalance', () => HttpResponse.json(GATE_ERROR, { status: 500 })));
     await user.click(screen.getByRole('button', { name: 'read rebalance again' }));
     const staleChip = await screen.findByText(/^Stale \d+s · retrying$/);
@@ -384,8 +439,8 @@ describe('BalancesPanel assets', () => {
   it('spot rows', async () => {
     await show(ACCOUNT_B);
     const rows = assetRows();
-    expect(rows.map((row) => row.Coin)).toEqual(['USDT CROSSEX', 'USDC HYPERLIQUID', 'USDC GATE', 'Gate spot', 'USDT SPOT']);
-    expect(rows[4]).toEqual({ Coin: 'USDT SPOT', Equity: '', Balance: '318.42', uPnL: '' });
+    expect(rows.map((row) => row.Coin)).toEqual(['USDT CrossEx', 'USDC Hyperliquid', 'USDC Gate', 'Gate spot', 'USDT Gate spot']);
+    expect(rows[4]).toEqual({ Coin: 'USDT Gate spot', Equity: '', Balance: '318.42', uPnL: '' });
   });
 
   it('has no Available column', async () => {
@@ -396,7 +451,7 @@ describe('BalancesPanel assets', () => {
 
   it('spot row has no equity', async () => {
     await show(ACCOUNT_B);
-    expect(assetRows()[4]).toMatchObject({ Coin: 'USDT SPOT', Equity: '', uPnL: '' });
+    expect(assetRows()[4]).toMatchObject({ Coin: 'USDT Gate spot', Equity: '', uPnL: '' });
   });
 
   it('spot balance adds locked', async () => {
@@ -411,8 +466,8 @@ describe('BalancesPanel assets', () => {
       },
     });
     expect(assetRows().slice(4)).toEqual([
-      { Coin: 'USDT SPOT', Equity: '', Balance: '318.42', uPnL: '' },
-      { Coin: 'USDC SPOT', Equity: '', Balance: '5.00', uPnL: '' },
+      { Coin: 'USDT Gate spot', Equity: '', Balance: '318.42', uPnL: '' },
+      { Coin: 'USDC Gate spot', Equity: '', Balance: '5.00', uPnL: '' },
     ]);
     const user = userEvent.setup();
     const held = within(region('CrossEx assets')).getByRole('button', { name: '318.42' });
@@ -439,6 +494,15 @@ describe('BalancesPanel assets', () => {
   });
 });
 
+async function openRebalanceDialog(user: ReturnType<typeof userEvent.setup>) {
+  // The card title is a hover trigger named Clear debt too; the action is the <button>.
+  const action = within(region('Clear debt'))
+    .getAllByRole('button', { name: /^(Clear debt|Move cash)$/ })
+    .find((el) => el.tagName === 'BUTTON');
+  await user.click(action!);
+  return screen.findByRole('dialog');
+}
+
 describe('BalancesPanel transfer pick', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -447,7 +511,7 @@ describe('BalancesPanel transfer pick', () => {
   it('spot link picks USDT wallet and scrolls to Assets', async () => {
     const user = userEvent.setup();
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
-    await show(ACCOUNT_B);
+    await show(ACCOUNT_B, true);
     const assets = region('CrossEx assets');
     const rebalanceDialog = await openRebalanceDialog(user);
     await user.click(await within(rebalanceDialog).findByRole('button', { name: 'Transfer' }));
@@ -460,7 +524,7 @@ describe('BalancesPanel transfer pick', () => {
 
   it('leftover link picks target wallet', async () => {
     const user = userEvent.setup();
-    await show(LEFTOVER);
+    await show(LEFTOVER, true);
     const rebalanceDialog = await openRebalanceDialog(user);
     await user.click(await within(rebalanceDialog).findByRole('button', { name: 'Transfer' }));
 
@@ -471,9 +535,9 @@ describe('BalancesPanel transfer pick', () => {
 
   it('a USDC line picks the Hyperliquid wallet', async () => {
     const user = userEvent.setup();
-    await show({ ...ACCOUNT_B, transfer: transferViews.spotBoth });
+    await show({ ...ACCOUNT_B, transfer: transferViews.spotBoth }, true);
     const rebalanceDialog = await openRebalanceDialog(user);
-    const links = within(rebalanceDialog).getAllByRole('button', { name: 'Transfer' });
+    const links = await within(rebalanceDialog).findAllByRole('button', { name: 'Transfer' });
     expect(links).toHaveLength(2);
 
     await user.click(links[1]);
@@ -489,7 +553,7 @@ describe('BalancesPanel transfer pick', () => {
       rebalance: rebalanceViews.exampleEAbandoned,
       transfer: transferViews.noSpot,
       account: accountBodies.exampleE,
-    });
+    }, true);
     const rebalanceDialog = await openRebalanceDialog(user);
     await user.click(await within(rebalanceDialog).findByRole('button', { name: 'Transfer' }));
 
@@ -525,7 +589,7 @@ describe('BalancesPanel spot group', () => {
     const assets = region('CrossEx assets');
     const rows = assetRows();
     expect(rows.map((row) => row.Coin)).toContain('Gate spot');
-    expect(rows.find((row) => row.Coin === 'USDT SPOT')).toMatchObject({ Balance: '318.42' });
+    expect(rows.find((row) => row.Coin === 'USDT Gate spot')).toMatchObject({ Balance: '318.42' });
     expect(within(assets).queryByText('No balances')).toBeNull();
   });
 });

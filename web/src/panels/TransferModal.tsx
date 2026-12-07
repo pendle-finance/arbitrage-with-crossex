@@ -6,6 +6,7 @@ import type { GateAccount, TransferCoin, TransferJob, TransferLock, TransferPath
 import { Chip } from '../components/Chip';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { HoverCard } from '../components/HoverCard';
+import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
 import { Modal } from '../components/Modal';
 import { SegmentedToggle } from '../components/SegmentedToggle';
@@ -38,6 +39,9 @@ const LOCK_LINE: Readonly<Record<TransferLock, string>> = {
   get rebalance() { return t('accounts.transfer.lock.rebalance'); },
   get halted() { return t('accounts.transfer.lock.halted'); },
   get deal() { return t('accounts.transfer.lock.deal'); },
+  get twapRunning() { return t('trade.twap.lock.running'); },
+  get twapError() { return t('trade.twap.lock.error'); },
+  get twapPaused() { return t('errors.twapPausedLive'); },
 };
 
 export interface TransferPick {
@@ -185,14 +189,14 @@ export function TransferModal({
   start: ReturnType<typeof useStartTransfer>;
 }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>('out');
-  const [wallet, setWallet] = useState<CrossexWallet>('CROSSEX');
+  const [tab, setTab] = useState<Tab>(pick && pick.wallet !== 'SPOT' ? 'into' : 'out');
+  const [wallet, setWallet] = useState<CrossexWallet>(pick && pick.wallet !== 'SPOT' ? pick.wallet : 'CROSSEX');
   const [typed, setTyped] = useState('');
   const [retriedId, setRetriedId] = useState<string | null>(null);
   const buckets = useRebalance().data?.buckets;
   const now = useNow(1_000);
   const inputId = useId();
-  const appliedNonce = useRef<number | null>(null);
+  const appliedNonce = useRef<number | null>(pick?.nonce ?? null);
 
   useEffect(() => {
     if (!pick || pick.nonce === appliedNonce.current) return;
@@ -209,6 +213,7 @@ export function TransferModal({
   const title = (
     <span className="flex items-center gap-2.5">
       <span>{transferCta()}</span>
+      {moving && <RunningIcon />}
       {moving && <Chip tone="info">{t('accounts.transfer.sending')}</Chip>}
       {failed && <Chip tone="red">{t('accounts.transfer.failedChip')}</Chip>}
       {!moving && !failed && (

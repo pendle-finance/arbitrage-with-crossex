@@ -80,7 +80,7 @@ describe('pairSharePayload', () => {
     expect(p.p).toBe(0.64);
   });
 
-  /** The regression: a pair under MIN_APR_CAPITAL_USD has no APR, the old
+  /** The regression: a pair with no APR (no capital), the old
    * builder took `?? 0`, and the card headlined "I'm getting 0.00% fixed APR"
    * over legs reading +7.96% and −5.04%. Zero is now only ever a real zero. */
   it('never emits a zero the caller did not supply', () => {

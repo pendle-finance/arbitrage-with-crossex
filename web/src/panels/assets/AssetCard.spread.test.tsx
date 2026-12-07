@@ -166,7 +166,7 @@ describe('AssetCard with a spread leg', () => {
 
   it('tab reads Pairs', () => {
     renderCard(book([spreadLeg]));
-    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs \(\d+\)$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs\s*\d+$/ })).toBeInTheDocument();
     expect(screen.queryByText(/4 Leg Pairs/)).toBeNull();
   });
 
@@ -283,7 +283,7 @@ describe('AssetCard with a spread leg', () => {
     renderCard({ ...book([spreadLeg]), perpOpen: [perp('HYPERLIQUID', 'SHORT', 0.555)] });
     await showBundles(user);
     expect(screen.getByRole('button', { name: /^Gate Perp leg missing 1 active$/ })).toBeInTheDocument();
-    expect(screen.getAllByRole('tab', { name: 'Funding Bundles (2)' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('tab', { name: /^Funding Bundles\s*2$/ }).length).toBeGreaterThan(0);
     expect(screen.queryByText('Closed funding bundles')).not.toBeInTheDocument();
   });
 
@@ -361,7 +361,7 @@ describe('AssetCard with a spread leg', () => {
       perpOpen: [perp('HYPERLIQUID', 'SHORT', 0.855), perp('GATE', 'LONG', 0.855)],
     };
     renderCard(g);
-    expect(screen.getByRole('tab', { name: 'Fixed Rate Pairs (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Fixed Rate Pairs\s*2$/ })).toBeInTheDocument();
     await showPairs(user);
     const rows = screen.getAllByRole('button', { name: /^Gate\s*LONG/ });
     expect(rows).toHaveLength(2);
@@ -375,7 +375,9 @@ describe('AssetCard with a spread leg', () => {
       const closes = await screen.findAllByRole('button', { name: 'Close Boros' });
       await user.click(closes[closes.length - 1]);
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getAllByText('Boros')).toHaveLength(legs);
+      // One row a market, always shown: the spread pair one, the singles two.
+      expect(within(dialog).getAllByText(/^mark \d/)).toHaveLength(legs);
+      expect(within(dialog).queryByText(/ fixed · mark /)).not.toBeInTheDocument();
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       await user.click(screen.getAllByRole('button', { name: /^Gate\s*LONG/ })[i]);
@@ -456,7 +458,7 @@ describe('AssetCard with a spread leg', () => {
 
   it('a spread left over in Ungrouped is named as the spread, not its first venue', async () => {
     const user = userEvent.setup();
-    renderCard({ ...book([{ ...spreadLeg, sizeToken: 0.01, notionalUsd: 0.01 * PX }]), perpOpen: [] });
+    renderCard({ ...book([{ ...spreadLeg, sizeToken: 0.005, notionalUsd: 0.005 * PX }]), perpOpen: [] });
     await showPairs(user);
     await user.click(await screen.findByText('Ungrouped positions'));
     const close = screen.getByRole('button', { name: 'Close ETH Spread HL-GATE Short YU' });

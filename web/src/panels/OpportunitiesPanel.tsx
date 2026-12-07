@@ -13,7 +13,7 @@
  * drive. Executing only PREFILLS the pair ticket — submission stays behind its
  * hold-to-confirm control.
  */
-import { ArrowRight, ArrowUpRight, Search, TriangleAlert } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpRight, Search, TriangleAlert } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -49,16 +49,15 @@ import { Chip, type ChipTone } from '../components/Chip';
 import { EmptyState } from '../components/EmptyState';
 import { Notes } from '../components/Notes';
 import { QueryError } from '../components/QueryError';
-import { SegmentedToggle } from '../components/SegmentedToggle';
 import { Skeleton } from '../components/Skeleton';
-import { microLabelClass } from '../components/Th';
 import { SpreadIcon, TokenIcon, VenueIcon } from '../components/AssetIcon';
-import { SideVenue } from '../components/VenueChip';
+import { Caret } from '../components/Caret';
 import { borosMarketUrl, isUsdCollateral } from '../lib/boros';
 import { spreadName } from '../lib/spread';
 import {
   fmtAge,
   fmtDateLocal,
+  fmtDateShort,
   fmtNotionalShort,
   fmtPct,
   fmtTokenQty,
@@ -69,7 +68,6 @@ import {
 import { OPPORTUNITIES_STORAGE_KEY, readJson, writeJson } from '../lib/storage';
 import { useDebounced } from '../lib/useDebounced';
 import { useTradeFlowOptional } from '../trade/TradeFlow';
-import { StrategyFreshness } from './HomeControls';
 import { OpportunityFilterBar } from './OpportunityFilterBar';
 import { canChartCapital, canChartProfit, OpportunityWaterfall } from './OpportunityWaterfall';
 import { heldBorosOf, heldPerpsOf, repriceHeld, type HeldBook, type HeldTag } from './heldPerps';
@@ -244,19 +242,16 @@ function Dash({ why }: { why: string }) {
   );
 }
 
-/** One labelled figure of the collapsed card's stat row. Label over value puts
- * every card's CAPITAL / RETURN / NOTIONAL at the same x, so a column of cards
- * reads as a table — the inline sentence it replaces couldn't line up. */
-function Stat({ label, tip, children }: { label: string; tip?: boolean; children: ReactNode }) {
-  // Measured against the mock: the label's TOP lines up with the APR's top and
-  // the value's baseline then lands within ~3px of the APR's, because a 30px
-  // number and a 10px label + 7px gap + 14px value happen to span the same box.
-  // So this is plain top-alignment — no height box, which only pushed the
-  // values a full line below the APR.
+/** One labelled figure of the collapsed card's stat row: a quiet 10px label
+ * over a 12px value, so the APR beside them leads and every card's figures
+ * sit at the same x. */
+function Stat({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
   return (
-    <span className="flex flex-col items-start gap-1.5">
-      <span className={`${microLabelClass}${tip ? ' tip-label' : ''}`}>{label}</span>
-      <span className="num text-[14px] font-medium leading-[16.94px] text-ink-50">{children}</span>
+    <span className="flex flex-col gap-1">
+      <span className="whitespace-nowrap text-[10px] leading-3 text-ink-500">{label}</span>
+      <span className="num whitespace-nowrap text-[12px] leading-4 text-ink-200" title={title}>
+        {children}
+      </span>
     </span>
   );
 }
@@ -311,124 +306,247 @@ const CAPITAL_WHY = 'opportunities.card.capitalWhy';
  * means for a trade that isn't open yet. */
 const CAPITAL_APR_TITLE = 'opportunities.card.capitalAprTitle';
 
-/** One "$10k · Short ETH · BYBIT · <note>" row of the 4-leg explainer. The four
- * cells are a fragment so the parent grid keeps both rows aligned. */
-function LegRow({
-  n,
-  side,
-  label,
-  kind,
-  note,
-  href,
-}: {
-  /** 1–4. The mock numbers the legs in the order they are opened. */
-  n: number;
-  side: 'short' | 'long';
-  label: string;
-  /** Which book the leg is on — "CrossEx" or "Boros". */
-  kind: 'CrossEx' | 'Boros';
-  /** Trailing annotation; empty keeps the row's 3rd cell in the grid. */
-  note: ReactNode;
-  /** Link the label out (the Boros legs → the market page, side prefilled). */
-  href?: string;
-}) {
-  const { t } = useTranslation();
-  // The mock's leg box: a dark inset per leg — number, what it is, and WHERE it
-  // trades as a rounded tag at the right (CrossEx grey, Boros the brand blue) —
-  // with the leg's one note on a line underneath, indented under the label.
-  const tag = (
-    <span
-      className={`ml-auto whitespace-nowrap rounded-full px-2.5 py-[3px] text-[11px] font-semibold tracking-[0.06em] ${
-        kind === 'Boros' ? 'bg-info/[0.16] text-pastel-blue' : 'bg-wash/[0.10] text-ink-300'
-      }`}
-    >
-      {kind}
-      {href && <ArrowUpRight size={12} aria-hidden className="ml-0.5 inline" />}
-    </span>
-  );
+/**
+ * One venue's pane in the opened card: the venue, why the trade is on this
+ * side of it ("Funding is cheap here"), and its legs as quiet lines. Outlined,
+ * not filled, so the waterfall below keeps the eye.
+ */
+function VenuePane({ venue, why, children }: { venue: string; why: string; children: ReactNode }) {
   return (
-    <div className="rounded border border-wash/[0.07] bg-ink-950/60 px-4 py-3.5">
-      <div className="flex items-center gap-2.5">
-        <span
-          aria-hidden="true"
-          className={`num inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded text-[12px] font-bold ${
-            side === 'short' ? 'bg-guava/10 text-guava' : 'bg-grass/[0.12] text-grass'
-          }`}
-        >
-          {n}
-        </span>
-        {href ? (
-          <a
-            href={href}
-            target="_blank"
-            rel="noreferrer"
-            title={t(side === 'short' ? 'opportunities.card.openOnBorosShort' : 'opportunities.card.openOnBorosLong')}
-            /* The visible label is the mock's bare "Short BTC" + a Boros tag; the
-               tag disambiguates it on screen, but a link's accessible name has to
-               stand alone, so it says which book and which rate it is. */
-            aria-label={t('opportunities.card.fundingOnBoros', { label })}
-            className="flex min-w-0 flex-1 items-center gap-2.5 text-[14px] font-semibold leading-[16.94px] text-ink-50 transition-opacity hover:opacity-80"
-          >
-            <span className="num min-w-0">{label}</span>
-            {tag}
-          </a>
-        ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-2.5 text-[14px] font-semibold leading-[16.94px] text-ink-50">
-            <span className="num min-w-0">{label}</span>
-            {tag}
-          </span>
-        )}
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-wash/[0.08] px-4 py-3">
+      <div className="flex min-w-0 items-center gap-2">
+        <VenueIcon venue={venue} size={16} />
+        <span className="text-[13px] font-semibold text-ink-50">{prettyVenue(venue)}</span>
+        <span className="truncate text-[12px] text-ink-500">{why}</span>
       </div>
-      <div className="mt-2.5 pl-8 text-[12px] text-ink-300">{note}</div>
+      {children}
     </div>
   );
 }
 
-/** One venue's pane: its name, why it is on this side, and the fixed rate the
- * two legs there lock. The mock groups by VENUE (where the funding is rich vs
- * cheap), not by book — the numbered legs carry the book. */
-function VenueBox({
-  venue,
+/**
+ * One leg, one line: its number (the order the legs open in), what it is
+ * ("Long BTC"), one detail, then where it trades — "CrossEx", or a "Boros ↗"
+ * link to the market with the side prefilled.
+ */
+function LegLine({
+  n,
+  side,
+  label,
   icon,
-  why,
-  fixedApr,
-  positive,
-  wide = false,
-  children,
+  detail,
+  href,
+  boros = false,
 }: {
-  venue: string;
+  n: number;
+  side: 'short' | 'long';
+  label: string;
   icon?: ReactNode;
-  why?: string;
-  fixedApr: number | null;
-  /** Receives fixed (green, unsigned) vs pays fixed (guava, "−"). */
-  positive: boolean;
-  wide?: boolean;
-  children: ReactNode;
+  detail?: ReactNode;
+  href?: string;
+  /** A Boros leg with no market to link to (the guide's example) still says "Boros". */
+  boros?: boolean;
 }) {
   const { t } = useTranslation();
   return (
-    <div className={`min-w-0 rounded border border-wash/10 p-5${wide ? ' xl:col-span-2' : ''}`}>
-      <div className="mb-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        {icon ?? <VenueIcon venue={venue} size={20} />}
-        <span className="whitespace-nowrap text-[16px] font-bold leading-[19.36px] text-ink-50">{venue}</span>
-        {why && <span className="whitespace-nowrap text-[12px] text-ink-500">{why}</span>}
-        {fixedApr !== null && Number.isFinite(fixedApr) && (
-          <span
-            className={`num ml-auto whitespace-nowrap rounded px-3 py-1.5 text-[14px] font-bold ${
-              positive ? 'bg-grass/10 text-grass' : 'bg-guava/10 text-guava'
-            }`}
-          >
-            {t('opportunities.card.fixedApr', { apr: `${positive ? '' : '−'}${fmtPct(Math.abs(fixedApr), 1)}` })}
-          </span>
-        )}
-      </div>
-      {/* One inset box per leg, joined by a short dashed connector. */}
-      <div className="flex flex-col [&>*+*]:relative [&>*+*]:mt-[18px] [&>*+*]:before:absolute [&>*+*]:before:-top-[18px] [&>*+*]:before:left-[26px] [&>*+*]:before:h-[18px] [&>*+*]:before:border-l [&>*+*]:before:border-dashed [&>*+*]:before:border-ink-300/30 [&>*+*]:before:content-['']">
-        {children}
-      </div>
+    <div className="flex min-w-0 items-center gap-2 text-[12px]">
+      <span
+        aria-hidden="true"
+        className={`num inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-[10px] font-bold ${
+          side === 'short' ? 'bg-guava/10 text-guava' : 'bg-grass/[0.12] text-grass'
+        }`}
+      >
+        {n}
+      </span>
+      {icon}
+      <span className="num truncate font-medium text-ink-100" title={label}>
+        {label}
+      </span>
+      {detail && <span className="ml-auto flex shrink-0 items-center">{detail}</span>}
+      {href ? (
+        <a
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+          title={t(side === 'short' ? 'opportunities.card.openOnBorosShort' : 'opportunities.card.openOnBorosLong')}
+          /* "Boros" alone does not say which rate; a link's accessible name has
+             to stand alone. */
+          aria-label={t('opportunities.card.fundingOnBoros', { label })}
+          className={`${detail ? '' : 'ml-auto'} inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-pastel-blue transition-opacity hover:opacity-80`}
+        >
+          Boros
+          <ArrowUpRight size={11} aria-hidden />
+        </a>
+      ) : (
+        <span className={`${detail ? '' : 'ml-auto'} w-[46px] shrink-0 text-right text-[11px] text-ink-500`}>{boros ? 'Boros' : 'CrossEx'}</span>
+      )}
     </div>
   );
 }
+
+/** A Boros leg's line. Its fixed rate is the one number on it: a short
+ * receives the rate and a long pays it, so the sign is the rate's own, flipped
+ * for a long — grass and unsigned when received, guava with a "−" when paid.
+ * The book's impact and the mid ride on the hover. A book too thin to lock
+ * the size shows no rate at all, never the mid as if it were lockable. */
+function BorosLegLine({
+  n,
+  leg,
+  label,
+  icon,
+  linked = true,
+}: {
+  n: number;
+  leg: OpportunityBorosLeg;
+  label: string;
+  icon?: ReactNode;
+  linked?: boolean;
+}) {
+  const side = leg.side === 'SHORT' ? 'short' : 'long';
+  const rate = leg.execApr;
+  const receives = rate !== null && (side === 'short' ? rate : -rate) >= 0;
+  return (
+    <LegLine
+      n={n}
+      side={side}
+      label={label}
+      icon={icon}
+      href={linked ? borosMarketUrl(leg.marketId, side) : undefined}
+      boros
+      detail={
+        rate === null || !Number.isFinite(rate) ? (
+          <Dash why={t(THIN_BOOK_WHY)} />
+        ) : (
+          <span
+            className={`num whitespace-nowrap rounded px-1.5 py-px text-[11px] font-semibold ${
+              receives ? 'bg-grass/10 text-grass' : 'bg-guava/10 text-guava'
+            }`}
+            title={`${t('opportunities.card.afterImpact', { apr: fmtPct(rate) }).replace(/<\/?v>/g, '')}\n${t(
+              'opportunities.card.midTitle',
+              { mid: fmtPct(leg.midApr) },
+            )}`}
+          >
+            {t('opportunities.card.fixedApr', { apr: `${receives ? '' : '−'}${fmtPct(Math.abs(rate))}` })}
+          </span>
+        )
+      }
+    />
+  );
+}
+
+/**
+ * The legs grouped by venue, in the order they open: each venue's perp and
+ * the Boros leg on that venue's rate; a spread market is ONE Boros leg on
+ * both rates, on its own line under the two venues. The user guide draws the
+ * same panes with an example pair, so the guide and the card look alike.
+ */
+export function StrategyLegs({
+  base,
+  longVenue,
+  shortVenue,
+  longLeverageMax,
+  shortLeverageMax,
+  borosLegs,
+  linked = true,
+}: {
+  base: string;
+  longVenue: string;
+  shortVenue: string;
+  longLeverageMax: number | null;
+  shortLeverageMax: number | null;
+  borosLegs: OpportunityBorosLeg[];
+  /** False for an example pair: its Boros legs have no market to open. */
+  linked?: boolean;
+}) {
+  const { t } = useTranslation();
+  const spreadLeg = borosLegs.find((leg) => leg.spreadVenues !== null) ?? null;
+  const shortBoros = borosLegs.find((leg) => leg.side === 'SHORT');
+  const longBoros = borosLegs.find((leg) => leg.side === 'LONG');
+  const leverage = (max: number | null) =>
+    max === null ? undefined : (
+      <span className="text-ink-400">{t('opportunities.card.upToLeverage', { max })}</span>
+    );
+  return (
+    <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+      <VenuePane venue={longVenue} why={t('opportunities.card.fundingCheap')}>
+        <LegLine n={1} side="long" label={t('opportunities.card.longBase', { base })} detail={leverage(longLeverageMax)} />
+        {!spreadLeg && longBoros && <BorosLegLine linked={linked} n={2} leg={longBoros} label={t('opportunities.card.longBase', { base })} />}
+      </VenuePane>
+      <VenuePane venue={shortVenue} why={t('opportunities.card.fundingRich')}>
+        <LegLine
+          n={spreadLeg ? 2 : 3}
+          side="short"
+          label={t('opportunities.card.shortBase', { base })}
+          detail={leverage(shortLeverageMax)}
+        />
+        {!spreadLeg && shortBoros && <BorosLegLine linked={linked} n={4} leg={shortBoros} label={t('opportunities.card.shortBase', { base })} />}
+      </VenuePane>
+      {spreadLeg?.spreadVenues && (
+        <div className="rounded-lg border border-wash/[0.08] px-4 py-2.5 lg:col-span-2">
+          <BorosLegLine
+            linked={linked}
+            n={3}
+            leg={spreadLeg}
+            icon={<SpreadIcon venues={spreadLeg.spreadVenues} size={16} />}
+            label={t(spreadLeg.side === 'SHORT' ? 'opportunities.card.shortBase' : 'opportunities.card.longBase', {
+              base: spreadName(base, spreadLeg.spreadVenues),
+            })}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The trade's Net effect, the opened card's first line: "Locks a 5.00% funding
+ * spread at 10.8x effective leverage → 26.4% APR on $201k capital". */
+export function NetEffect({
+  pair,
+}: {
+  pair: Pick<OpportunityPair, 'execSpreadApr' | 'netFixedAprOnCapital' | 'capitalUsd' | 'effectiveLeverage'>;
+}) {
+  const { t } = useTranslation();
+  if (pair.execSpreadApr === null || pair.netFixedAprOnCapital === null || pair.capitalUsd === null) return null;
+  const b = <span className="num font-semibold text-ink-50" />;
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 rounded-lg bg-wash/[0.04] p-4 text-[12px] leading-[1.5] text-ink-200">
+      <span className="mr-1 font-semibold text-ink-50">{t('opportunities.card.netEffect')}</span>
+      <span className="whitespace-nowrap">
+        <Trans i18nKey="opportunities.card.netLocks" values={{ spread: fmtPct(pair.execSpreadApr) }} components={{ b }} />
+      </span>
+      {pair.effectiveLeverage !== null && Number.isFinite(pair.effectiveLeverage) && (
+        <span className="whitespace-nowrap">
+          <Trans
+            i18nKey="opportunities.card.netLeverage"
+            values={{ lev: `${pair.effectiveLeverage.toFixed(1)}x` }}
+            components={{ b }}
+          />
+        </span>
+      )}
+      <span className="whitespace-nowrap">
+        <Trans
+          i18nKey="opportunities.card.netApr"
+          values={{
+            apr: `${(pair.netFixedAprOnCapital * 100).toFixed(1)}%`,
+            capital: fmtNotionalShort(pair.capitalUsd),
+          }}
+          components={{
+            apr: <span className={`num font-semibold ${pair.netFixedAprOnCapital < 0 ? 'text-guava' : 'text-grass'}`} />,
+            b,
+          }}
+        />
+      </span>
+    </div>
+  );
+}
+
+/** The opened card's selected look: the info outline and a wash of info
+ * fading down — the Boros row's selected state. */
+const CARD_OPEN =
+  'shadow-[0_0_0_1px_rgb(191_200_223/0.18),0_0_22px_rgb(191_200_223/0.1)] ring-1 ring-inset ring-info';
+const CARD_OPEN_BG = { backgroundImage: 'linear-gradient(to bottom, rgb(96 121 255 / 0.12), rgb(96 121 255 / 0.04))' };
+/** The card's hairlines: one step above the surface, as the Boros list draws them. */
+const CARD_RULE = 'border-[#2B3B55]';
 
 const OpportunityCard = memo(function OpportunityCard({
   group,
@@ -491,8 +609,6 @@ const OpportunityCard = memo(function OpportunityCard({
   const rebateLegs = rebateChip ? rebateLegsNote(rebateChip, rebatedLegs) : '';
   const chips = cardChips(pair);
   const spreadLeg = pair.borosLegs.find((leg) => leg.spreadVenues !== null) ?? null;
-  const shortBoros = pair.borosLegs.find((leg) => leg.side === 'SHORT');
-  const longBoros = pair.borosLegs.find((leg) => leg.side === 'LONG');
   // Only the PAIR's own reasons — they explain this card's own numbers. The
   // group's warnings are about the other markets in the cohort ("… has no
   // CrossEx perp venue"), and those rows stopped being displayed with the
@@ -505,10 +621,6 @@ const OpportunityCard = memo(function OpportunityCard({
   // No "caveats" chip: the same `reasons` already hang off the two numbers they
   // qualify (the APR and Capital titles below), so a third copy on the header
   // strip only added a badge the mock doesn't carry and the reader can't act on.
-  // Costs can swallow the whole spread — the server ranks those groups last but
-  // still serves them, so a loss must never wear the profit colour.
-  const netNegative = capitalApr !== null && capitalApr < 0;
-  const netTone = netNegative ? 'text-rose-400' : 'text-emerald-400';
   const days = maturityDays(group.secondsToMaturity);
   const maturityTitle = t('opportunities.card.maturityTitle', {
     date: fmtDateLocal(group.maturity),
@@ -547,10 +659,10 @@ const OpportunityCard = memo(function OpportunityCard({
     : undefined;
   const chartable = canChartProfit(pair) || canChartCapital(pair);
 
-  // The whole card toggles the details, not just the Details button — but never
-  // when the click was really for a control inside it, or was a text selection
+  // The whole card toggles the details, not just the caret — but never when
+  // the click was really for a control inside it, or was a text selection
   // (copying the APR must not collapse the card). Keyboard users get the same
-  // toggle through the Details button's aria-expanded.
+  // toggle through the caret button's aria-expanded.
   const toggleFromCard = (e: MouseEvent<HTMLDivElement>) => {
     if (detailsDisabled) return;
     if ((e.target as HTMLElement).closest('button, a, input, select, label')) return;
@@ -558,416 +670,323 @@ const OpportunityCard = memo(function OpportunityCard({
     setOpen((v) => !v);
   };
 
+  const openStrategy = () =>
+    // Size in the Boros collateral when that IS the base coin, so all four
+    // legs match without an eyeballed conversion; USDT-margined cohorts keep
+    // the dollar figure.
+    onOpenStrategy?.(
+      pair,
+      group.maturity,
+      collateralQty && collateralQty.symbol.toUpperCase() === pair.base.toUpperCase() ? collateralQty.qty : undefined,
+    );
+
+  const legs = (
+    <StrategyLegs
+      base={base}
+      longVenue={pair.longLeg.venue}
+      shortVenue={pair.shortLeg.venue}
+      longLeverageMax={pair.capital.longLeverageMax}
+      shortLeverageMax={pair.capital.shortLeverageMax}
+      borosLegs={pair.borosLegs}
+    />
+  );
+
+  // The two venues, knocked back: what a trader reads after the asset and the
+  // APR. Each with its mark, its name and the side as a coloured L / S.
+  const venues = (
+    <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-ink-300">
+      {[pair.longLeg.venue, pair.shortLeg.venue].map((venue, i) => (
+        <span key={`${venue}-${i}`} className="flex items-center gap-1">
+          {i === 1 && <ArrowLeftRight size={11} aria-hidden className="mr-0.5 text-ink-500" />}
+          <VenueIcon venue={venue} size={16} />
+          <span>{prettyVenue(venue)}</span>
+          <span
+            className={`font-semibold ${i === 0 ? 'text-grass' : 'text-guava'}`}
+            title={t(i === 0 ? 'common.long' : 'common.short')}
+          >
+            {t(i === 0 ? 'opportunities.card.longShort' : 'opportunities.card.shortShort')}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+
+  const caret = (
+    <button
+      type="button"
+      className="flex size-6 items-center justify-center rounded text-ink-400 transition-colors hover:bg-wash/[0.08] hover:text-ink-50 disabled:cursor-not-allowed disabled:opacity-40"
+      aria-expanded={open}
+      aria-label={t(open ? 'opportunities.card.hideDetailsFor' : 'opportunities.card.showDetailsFor', {
+        base,
+        short: prettyVenue(pair.shortLeg.venue),
+        long: prettyVenue(pair.longLeg.venue),
+        collateral: group.collateral,
+        date: fmtDateLocal(group.maturity),
+      })}
+      disabled={detailsDisabled}
+      title={detailsTitle ?? t(open ? 'opportunities.card.hideDetails' : 'opportunities.card.moreDetails')}
+      onClick={() => setOpen((v) => !v)}
+    >
+      <Caret size={16} open={open} />
+    </button>
+  );
+
   return (
     <div
-      // overflow-hidden lets the identity band's darker ground clip cleanly at
-      // the card's rounded corners.
-      className={`overflow-hidden rounded bg-wash/[0.05] ${detailsDisabled ? '' : 'cursor-pointer transition-colors hover:bg-wash/[0.08]'}`}
+      className={`overflow-hidden rounded-2xl transition-colors ${
+        open ? CARD_OPEN : 'bg-wash/[0.05] hover:bg-wash/[0.08]'
+      } ${detailsDisabled ? '' : 'cursor-pointer'}`}
+      style={open ? CARD_OPEN_BG : undefined}
       onClick={toggleFromCard}
     >
-      {/* Identity band — WHAT the trade is, before how much it pays: ticker,
-          the two legs, warnings pushed right. Its darker ground and hairline
-          give the list a ledger rhythm and keep warnings out of the hero's
-          way. */}
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 px-5 pt-[18px]">
-        <span
-          className="num inline-flex items-center gap-2 text-[16px] font-bold leading-[19.36px] text-ink-50"
-          title={t('opportunities.card.baseFunding', { base })}
-        >
-          <TokenIcon symbol={base} size={20} />
-          {base}
-        </span>
-        <SideVenue side="LONG" venue={pair.longLeg.venue} />
-        <SideVenue side="SHORT" venue={pair.shortLeg.venue} />
-        {/* On the LEFT with the trade's identity, not beside "matures": the
-            date is the band's one right-hand fact. No separate "rollover
-            opportunity" chip — a box that starts ticked says the same thing
-            (his call 2026-09-20). */}
-        <label
-          className="ml-1 flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-300"
-          title={
-            held
-              ? t('opportunities.card.heldSoonerTitle')
-              : t('opportunities.card.hasPerpsTitle')
-          }
-        >
-          <input type="checkbox" className="chk" checked={hasPerps} onChange={(e) => setHasPerpsChoice(e.target.checked)} />
-          {t('opportunities.card.hasPerps')}
-        </label>
-        {rebateChip && (
-          <Chip
-            sm
-            tone="green"
-            title={
-              rebateLegs
-                ? t('opportunities.card.rebateLegsTitle', { legs: rebateLegs })
-                : rebateChip.startTimestamp
-                  ? t('opportunities.card.rebateSinceTitle', { date: fmtDateLocal(rebateChip.startTimestamp) })
-                  : t('opportunities.card.rebateTitle')
-            }
+      <div className="px-6 pb-5 pt-4">
+        {/* WHAT the trade is: the asset first, the venues knocked back, its
+            flags; the perps box and the caret at the right end. */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span
+            className="num inline-flex items-center gap-3 text-[18px] font-semibold leading-6 text-ink-50"
+            title={t('opportunities.card.baseFunding', { base })}
           >
-            {rebateChipLabel(rebateChip, rebatedMarketIds)}
-          </Chip>
-        )}
-        {chips.map((c) => (
-          <Chip key={c.key} sm tone={c.tone ?? 'amber'} title={c.title}>
-            {c.label}
-          </Chip>
-        ))}
-        {/* Line 1 ends on WHEN it settles; the rate leads line 2, next to the
-            asset and the legs it belongs to (his call 2026-09-21 — the APR
-            reads better close to what it is the rate OF). */}
-        <span className="num ml-auto whitespace-nowrap text-[12px] text-ink-400" title={maturityTitle}>
-          {t('opportunities.card.matures', { date: fmtDateLocal(group.maturity) })}
-        </span>
-      </div>
+            <TokenIcon symbol={base} size={24} />
+            {base}
+          </span>
+          <span className="ml-1.5 flex flex-wrap items-center gap-2">
+            {venues}
+            {/* The collateral only when it is not dollars — the rule for
+                sizing in the coin. USDT / USDC rows say nothing. */}
+            {!isUsdCollateral(group.collateral) && (
+              <span
+                className="rounded bg-wash/[0.08] px-1.5 py-px text-[10px] font-medium text-ink-300"
+                title={t('opportunities.card.collateralTitle', { collateral: group.collateral })}
+              >
+                {group.collateral}
+              </span>
+            )}
+            {rebateChip && (
+              <Chip
+                sm
+                tone="green"
+                title={
+                  rebateLegs
+                    ? t('opportunities.card.rebateLegsTitle', { legs: rebateLegs })
+                    : rebateChip.startTimestamp
+                      ? t('opportunities.card.rebateSinceTitle', { date: fmtDateLocal(rebateChip.startTimestamp) })
+                      : t('opportunities.card.rebateTitle')
+                }
+              >
+                {rebateChipLabel(rebateChip, rebatedMarketIds)}
+              </Chip>
+            )}
+            {chips.map((c) => (
+              <Chip key={c.key} sm tone={c.tone ?? 'amber'} title={c.title}>
+                {c.label}
+              </Chip>
+            ))}
+          </span>
+          {/* Visible before the card opens: ticked, it changes the APR. No
+              separate "rollover opportunity" chip — a box that starts ticked
+              says the same thing (his call 2026-09-20). */}
+          <span className="ml-auto flex items-center gap-x-4">
+            <label
+              className="flex cursor-pointer items-center gap-2 whitespace-nowrap text-[12px] text-ink-300"
+              title={held ? t('opportunities.card.heldSoonerTitle') : t('opportunities.card.hasPerpsTitle')}
+            >
+              <input type="checkbox" className="chk" checked={hasPerps} onChange={(e) => setHasPerpsChoice(e.target.checked)} />
+              {t('opportunities.card.hasPerps')}
+            </label>
+            {caret}
+          </span>
+        </div>
 
-      <div className="px-5 pb-[18px]">
-        <div className="mt-4 border-t border-wash/10 pt-4" />
-        {/* Stacked on phones: the shrink-0 action column is 184px, which left
-            the APR hero and the stat row ~112px to fight over and spilling.
-            items-CENTER, not items-end: the action column runs ~22px taller
-            than the figures (two buttons over their caption), and ending them
-            together dropped that whole gap above the APR, which read as a
-            bloated top margin on every card. */}
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-          {/* Hero + stats share one baseline (items-end): the APR leads, the
-              labelled figures columnize across cards. */}
-          <div className="flex min-w-0 flex-wrap items-center gap-x-[34px] gap-y-4">
-            {/* One row: the APR leads and CAPITAL / RETURN / NOTIONAL sit beside
-                it, so a column of cards reads as a table. They wrap together
-                only when the viewport actually runs out. */}
-            <span className="flex flex-col items-start gap-1.5">
-              <span className="flex items-baseline gap-2">
+        {/* WHAT it pays: the APR and the days left lead, the figures sit
+            quietly beside them, the one action at the right end. */}
+        <div className={`mt-4 flex flex-wrap items-center gap-x-10 gap-y-3 border-t pt-4 ${CARD_RULE}`}>
+          <span className="flex items-baseline gap-x-2 whitespace-nowrap">
             {capitalApr === null || !Number.isFinite(capitalApr) ? (
               <span
-                className="num text-[28px] font-bold leading-none text-ink-400"
+                className="num text-[24px] font-semibold leading-none text-ink-400"
                 title={reasons.length > 0 ? reasons.join('\n') : t(CAPITAL_WHY)}
               >
                 —%
               </span>
             ) : (
               <span
-                className={`num text-[28px] font-bold leading-none ${
-                  capitalApr < 0 ? 'text-guava' : 'text-grass'
-                }`}
-                title={
-                  reasons.length > 0
-                    ? `${t(CAPITAL_APR_TITLE)}\n\n${reasons.join('\n')}`
-                    : t(CAPITAL_APR_TITLE)
-                }
+                className={`num text-[24px] font-semibold leading-none ${capitalApr < 0 ? 'text-guava' : 'text-grass'}`}
+                title={reasons.length > 0 ? `${t(CAPITAL_APR_TITLE)}\n\n${reasons.join('\n')}` : t(CAPITAL_APR_TITLE)}
               >
                 {(capitalApr * 100).toFixed(1)}%
               </span>
             )}
-            {/* "APR" is its own muted label in the mock, not part of the
-                number — the figure stays the loudest thing on the card. */}
-            <span className="text-sm font-medium text-ink-200">{t('common.apr')}</span>
-            <span className="text-[12.5px] text-ink-400" title={maturityTitle}>
+            <span className="text-[14px] leading-none text-ink-300">{t('common.apr')}</span>
+            <span className="num text-[14px] leading-none text-ink-100" title={maturityTitle}>
               {t('opportunities.card.days', { days })}
             </span>
-              </span>
-            {/* Details as a dotted-underline text link rather than a button:
-                expanding is the quiet, reversible move and should not carry
-                the weight of the one that opens a position. Still a real
-                <button> — it owns aria-expanded and must stay keyboard- and
-                screen-reader-addressable; only its chrome is gone. */}
-            <button
-            type="button"
-              className="text-[12px] text-ink-300 underline decoration-ink-400 decoration-dotted underline-offset-[3px] transition-colors hover:text-ink-50 hover:decoration-ink-200 disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50 disabled:hover:text-ink-300"
-              aria-expanded={open}
-              aria-label={t(open ? 'opportunities.card.hideDetailsFor' : 'opportunities.card.showDetailsFor', {
-                base,
-                short: prettyVenue(pair.shortLeg.venue),
-                long: prettyVenue(pair.longLeg.venue),
-                collateral: group.collateral,
-                date: fmtDateLocal(group.maturity),
-              })}
-              disabled={detailsDisabled}
-              title={detailsTitle}
-              onClick={() => setOpen((v) => !v)}
+          </span>
+          <span aria-hidden className="hidden h-8 w-px bg-[#2B3B55] lg:block" />
+          <span className="flex flex-wrap items-center gap-x-8 gap-y-3">
+            <Stat
+              label={t('opportunities.card.return')}
+              title={t('opportunities.card.returnTitle', { notional: fmtUsd(notionalUsd, 0) })}
             >
-              {open ? t('opportunities.card.hideDetails') : t('opportunities.card.moreDetails')}
-            </button>
-            </span>
-            <Stat label={t('common.capital')} tip>
-              {capitalUsd === null ? (
-                <Dash why={t(CAPITAL_WHY)} />
-              ) : (
-                <span title={t(spreadLeg ? 'opportunities.card.capitalTitleThree' : 'opportunities.card.capitalTitleFour')}>
-                  ~{fmtUsd(capitalUsd, 0)}
-                </span>
-              )}
-            </Stat>
-            <Stat label={t('opportunities.card.collateral')} tip>
-              <span title={t('opportunities.card.collateralTitle', { collateral: group.collateral })}>{group.collateral}</span>
-            </Stat>
-            <Stat label={t('opportunities.card.return')} tip>
               {estProfitUsd === null ? (
                 <Dash why={t('opportunities.card.noNetApr')} />
               ) : (
-                <span
-                  className={estProfitUsd < 0 ? 'text-rose-400' : undefined}
-                  title={t('opportunities.card.returnTitle', { notional: fmtUsd(notionalUsd, 0) })}
-                >
-                  {fmtUsd(estProfitUsd, 0)}
-                </span>
+                <span className={estProfitUsd < 0 ? 'text-guava' : undefined}>{fmtUsd(estProfitUsd, 0)}</span>
               )}
             </Stat>
-            <Stat label={t('common.notional')}>
-              <span
-                title={
-                  collateralQty
-                    ? t('opportunities.card.notionalTitleQty', {
-                        notional: fmtUsd(notionalUsd, 0),
-                        qty: sig(collateralQty.qty),
-                        symbol: collateralQty.symbol,
-                      })
-                    : t('opportunities.card.notionalTitle', { notional: fmtUsd(notionalUsd, 0) })
-                }
-              >
-                {fmtNotionalShort(notionalUsd)}
-                {collateralQty && (
-                  <span className="text-[12px] font-normal text-ink-300">
-                    {' '}
-                    ({fmtTokenQty(collateralQty.qty, collateralQty.symbol)})
-                  </span>
-                )}
-              </span>
+            <Stat
+              label={t('common.capital')}
+              title={
+                capitalUsd === null
+                  ? t(CAPITAL_WHY)
+                  : t(spreadLeg ? 'opportunities.card.capitalTitleThree' : 'opportunities.card.capitalTitleFour')
+              }
+            >
+              {capitalUsd === null ? <Dash why={t(CAPITAL_WHY)} /> : `~${fmtUsd(capitalUsd, 0)}`}
+            </Stat>
+            <Stat
+              label={t('common.notional')}
+              title={
+                collateralQty
+                  ? t('opportunities.card.notionalTitleQty', {
+                      notional: fmtUsd(notionalUsd, 0),
+                      qty: sig(collateralQty.qty),
+                      symbol: collateralQty.symbol,
+                    })
+                  : t('opportunities.card.notionalTitle', { notional: fmtUsd(notionalUsd, 0) })
+              }
+            >
+              {fmtNotionalShort(notionalUsd)}
+              {collateralQty && (
+                <span className="text-ink-400"> ({fmtTokenQty(collateralQty.qty, collateralQty.symbol)})</span>
+              )}
+            </Stat>
+            <Stat label={t('common.maturity')} title={maturityTitle}>
+              {fmtDateShort(group.maturity, { year: 'numeric' })}
             </Stat>
             {/* The net story needs fees/books/leverage; when those are missing
                 (Gate down) the raw Boros spread is still the headline worth
                 showing — it is what the trade captures. */}
             {pair.netFixedApr === null && Number.isFinite(pair.grossSpreadApr) && (
-              <Stat label={t('opportunities.card.grossSpread')}>
-                <span
-                  className="text-amber-400"
-                  title={t('opportunities.card.grossSpreadTitle')}
-                >
-                  {fmtPct(pair.grossSpreadApr, 1)}
-                </span>{' '}
-                <span className="text-[10px] text-amber-400/80">{t('opportunities.card.grossOnly')}</span>
+              <Stat label={t('opportunities.card.grossSpread')} title={t('opportunities.card.grossSpreadTitle')}>
+                <span className="text-gold">{fmtPct(pair.grossSpreadApr)}</span>{' '}
+                <span className="text-[10px] text-gold/80">{t('opportunities.card.grossOnly')}</span>
               </Stat>
             )}
-          </div>
-          {/* The action only. The sequence caption used to stack under the
-              buttons here, which made this column ~22px taller than the
-              figures beside it and left that much dead band inside the row;
-              both it and Details are gone from this row now, so the two sides
-              are naturally the same height. */}
-          <div className="flex shrink-0 items-center gap-3">
-
-            {/* ONE action: the strategy is two ordered executions, and two
-                side-by-side buttons styled primary/secondary read as
-                alternatives — the opposite of the truth. The wizard this opens
-                states the order (rate legs, then the hedge) as numbered steps
-                and hands off to Positions when both are on.
-
-                Details is NOT here: it moved to the footer line below as a
-                quiet text link, so this row holds only the action that opens
-                a position. */}
-            <button
-              type="button"
-              className="btn btn-primary px-4 font-semibold"
-              aria-label={t('opportunities.card.openStrategyFor', {
-                base,
-                short: prettyVenue(pair.shortLeg.venue),
-                long: prettyVenue(pair.longLeg.venue),
-                collateral: group.collateral,
-                date: fmtDateLocal(group.maturity),
-              })}
-              disabled={executeDisabled}
-              title={executeTitle}
-              onClick={() =>
-                // Size in the Boros collateral when that IS the base coin, so
-                // all four legs match without an eyeballed conversion;
-                // USDT-margined cohorts keep the dollar figure.
-                pair &&
-                onOpenStrategy?.(
-                  pair,
-                  group.maturity,
-                  collateralQty && collateralQty.symbol.toUpperCase() === pair.base.toUpperCase()
-                    ? collateralQty.qty
-                    : undefined,
-                )
-              }
-            >
-              {t('opportunities.card.openStrategy')} <ArrowRight size={14} aria-hidden className="inline" />
-            </button>
-          </div>
-        </div>
-
-
-        {open && (
-          // Clicks inside the expanded breakdown must not collapse it — closing
-          // is the header's or the Hide-details button's job.
-          <div
-            className="mt-4 flex cursor-auto flex-col gap-3.5 border-t border-ink-800 pt-4 text-xs"
-            onClick={(e) => e.stopPropagation()}
+          </span>
+          {/* ONE action: the strategy is two ordered executions, and the
+              wizard this opens states the order (rate legs, then the hedge). */}
+          <button
+            type="button"
+            className="btn btn-primary ml-auto h-[35px] px-5 text-[14px] font-semibold"
+            aria-label={t('opportunities.card.openStrategyFor', {
+              base,
+              short: prettyVenue(pair.shortLeg.venue),
+              long: prettyVenue(pair.longLeg.venue),
+              collateral: group.collateral,
+              date: fmtDateLocal(group.maturity),
+            })}
+            disabled={executeDisabled}
+            title={executeTitle}
+            onClick={openStrategy}
           >
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
-              <span className="whitespace-nowrap text-[11.5px] text-ink-200">
-                <Trans
-                  i18nKey={spreadLeg ? 'opportunities.card.legsEachThree' : 'opportunities.card.legsEachFour'}
-                  values={{
-                    notional: `${fmtNotionalShort(notionalUsd)}${
-                      collateralQty ? ` (${fmtTokenQty(collateralQty.qty, collateralQty.symbol)})` : ''
-                    }`,
-                  }}
-                  components={{ hl: <span className="text-link" /> }}
-                />
-              </span>
-              <span aria-hidden="true" className="min-w-[24px] flex-1 border-t border-dashed border-ink-300/25" />
-              <span className="whitespace-nowrap rounded-full border border-wash/[0.15] bg-ink-950/60 px-4 py-[5px] text-[12px] text-ink-300">
-                {t('opportunities.card.netsToZero')}
-              </span>
-            </div>
-            {/* Two columns only from xl: the content column is the viewport less
-                ~400px of chrome, so at md each box would be ~175px and the rows
-                below would overflow. */}
-            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-              <VenueBox
-                venue={prettyVenue(pair.longLeg.venue)}
-                why={t('opportunities.card.fundingCheap')}
-                fixedApr={spreadLeg || !longBoros ? null : (longBoros.execApr ?? longBoros.midApr)}
-                positive={false}
-              >
-                <LegRow
-                  n={1}
-                  side="long"
-                  label={t('opportunities.card.longBase', { base })}
-                  kind="CrossEx"
-                  note={
-                    pair.capital.longLeverageMax === null
-                      ? ''
-                      : t('opportunities.card.upToLeverage', { max: pair.capital.longLeverageMax })
-                  }
-                />
-                {!spreadLeg && longBoros && (
-                  <BorosLegRow n={2} leg={longBoros} label={t('opportunities.card.longBase', { base })} />
-                )}
-              </VenueBox>
-              <VenueBox
-                venue={prettyVenue(pair.shortLeg.venue)}
-                why={t('opportunities.card.fundingRich')}
-                fixedApr={spreadLeg || !shortBoros ? null : (shortBoros.execApr ?? shortBoros.midApr)}
-                positive
-              >
-                <LegRow
-                  n={spreadLeg ? 2 : 3}
-                  side="short"
-                  label={t('opportunities.card.shortBase', { base })}
-                  kind="CrossEx"
-                  note={
-                    pair.capital.shortLeverageMax === null
-                      ? ''
-                      : t('opportunities.card.upToLeverage', { max: pair.capital.shortLeverageMax })
-                  }
-                />
-                {!spreadLeg && shortBoros && (
-                  <BorosLegRow n={4} leg={shortBoros} label={t('opportunities.card.shortBase', { base })} />
-                )}
-              </VenueBox>
-              {spreadLeg?.spreadVenues && (
-                <VenueBox
-                  venue={spreadName(base, spreadLeg.spreadVenues)}
-                  icon={<SpreadIcon venues={spreadLeg.spreadVenues} size={20} />}
-                  fixedApr={spreadLeg.execApr ?? spreadLeg.midApr}
-                  positive={(spreadLeg.side === 'SHORT' ? 1 : -1) * (spreadLeg.execApr ?? spreadLeg.midApr) >= 0}
-                  wide
-                >
-                  <BorosLegRow
-                    n={3}
-                    leg={spreadLeg}
-                    label={t(spreadLeg.side === 'SHORT' ? 'opportunities.card.shortBase' : 'opportunities.card.longBase', {
-                      base: spreadName(base, spreadLeg.spreadVenues),
-                    })}
-                  />
-                </VenueBox>
-              )}
-            </div>
-            {/* Kept from the app: the mock never says this, but it is the one
-                line that explains why four legs are not four risks. */}
-            <div className="text-[11px] leading-relaxed text-ink-400">
-              {t('opportunities.card.deltaNeutralNote')}
-            </div>
-
-            {/* No shared heading: each plot now carries its own titled pane,
-                so one above both only repeated them. */}
-            {chartable && <OpportunityWaterfall pair={pair} notionalUsd={notionalUsd} />}
-            {pair.execSpreadApr !== null &&
-              pair.netFixedAprOnCapital !== null &&
-              pair.capitalUsd !== null && (
-                // The strip's own colour is `info` in every state: it frames
-                // the summary rather than grading it, and the sign already
-                // lives on the APR inside it.
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded bg-info/10 px-4 py-3 text-[12px] leading-[1.5] text-ink-100">
-                  <span className={'mr-1.5 font-semibold text-ink-50'}>{t('opportunities.card.netEffect')}</span>
-                  <span className="whitespace-nowrap">
-                    <Trans
-                      i18nKey="opportunities.card.netLocks"
-                      values={{ spread: fmtPct(pair.execSpreadApr, 1) }}
-                      components={{ b: <span className="num font-semibold text-ink-50" /> }}
-                    />
-                  </span>
-                  {pair.effectiveLeverage !== null && Number.isFinite(pair.effectiveLeverage) && (
-                    <span className="whitespace-nowrap">
-                      <Trans
-                        i18nKey="opportunities.card.netLeverage"
-                        values={{ lev: `${pair.effectiveLeverage.toFixed(1)}x` }}
-                        components={{ b: <span className="num font-semibold text-ink-50" /> }}
-                      />
-                    </span>
-                  )}
-                  <span className="whitespace-nowrap">
-                    <Trans
-                      i18nKey="opportunities.card.netApr"
-                      values={{
-                        apr: `${(pair.netFixedAprOnCapital * 100).toFixed(1)}%`,
-                        capital: fmtNotionalShort(pair.capitalUsd),
-                      }}
-                      components={{
-                        apr: <span className={`num font-semibold ${netTone}`} />,
-                        b: <span className="num font-semibold text-ink-50" />,
-                      }}
-                    />
-                  </span>
-                </div>
-              )}
-  
-          </div>
-        )}
+            {t('opportunities.card.openStrategy')}
+          </button>
+        </div>
       </div>
+
+      {open && (
+        // Clicks inside the opened card must not collapse it — closing is
+        // the caret's or the card's top rows' job.
+        <div className="flex cursor-auto flex-col gap-3 px-6 pb-5" onClick={(e) => e.stopPropagation()}>
+          <NetEffect pair={pair} />
+          {legs}
+          {chartable && <OpportunityWaterfall pair={pair} notionalUsd={notionalUsd} />}
+        </div>
+      )}
     </div>
   );
 });
 
-function BorosLegRow({ n, leg, label }: { n: number; leg: OpportunityBorosLeg; label: string }) {
-  const side = leg.side === 'SHORT' ? 'short' : 'long';
+/** A setting's pick as a small menu: the value in white with a caret; the
+ * choices in a pop-up, the picked one tinted with a blue dot. An outside
+ * click or Escape closes it. */
+function ChoiceMenu<V extends string>({
+  options,
+  value,
+  onChange,
+  aria,
+}: {
+  options: { label: string; value: V }[];
+  value: V;
+  onChange: (v: V) => void;
+  aria: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: globalThis.MouseEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      document.removeEventListener('keydown', key);
+    };
+  }, [open]);
+  const current = options.find((o) => o.value === value);
   return (
-    <LegRow
-      n={n}
-      side={side}
-      label={label}
-      kind="Boros"
-      note={<RateNote midApr={leg.midApr} execApr={leg.execApr} />}
-      href={borosMarketUrl(leg.marketId, side)}
-    />
-  );
-}
-
-/** "at 8.0% → 7.8% after impact" — the Boros leg's mid rate and what it locks. */
-function RateNote({ midApr, execApr }: { midApr: number; execApr: number | null }) {
-  // Only the rate this leg actually LOCKS. The mid → exec arrow that used to
-  // sit here showed a number the trade never gets; the mid is still one hover
-  // away, where it belongs as provenance rather than as a second headline.
-  return (
-    <span title={t('opportunities.card.midTitle', { mid: fmtPct(midApr, 1) })}>
-      <Trans
-        i18nKey="opportunities.card.afterImpact"
-        values={{ apr: execApr === null ? '' : fmtPct(execApr, 1) }}
-        components={{ v: execApr === null ? <Dash why={t(THIN_BOOK_WHY)} /> : <span className="num text-ink-50" /> }}
-      />
+    <span ref={wrap} className="relative">
+      <button
+        ref={trigger}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${aria}: ${current?.label ?? ''}`}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-2 whitespace-nowrap rounded-full px-2.5 py-1 text-[13px] font-semibold leading-[18px] text-ink-50 transition-colors hover:bg-wash/[0.09]"
+      >
+        {current?.label}
+        <Caret size={16} open={open} className="mt-0.5 text-ink-500" />
+      </button>
+      {open && (
+        <span
+          role="listbox"
+          aria-label={aria}
+          className="absolute left-0 top-[calc(100%+6px)] z-40 flex min-w-[180px] flex-col rounded-[5px] border border-ink-800 bg-ink-900 p-1 shadow-[0_8px_24px_rgb(0_0_0/0.4)]"
+        >
+          {options.map((o) => {
+            const on = o.value === value;
+            return (
+              <button
+                key={o.value}
+                type="button"
+                role="option"
+                aria-selected={on}
+                onClick={() => {
+                  onChange(o.value);
+                  setOpen(false);
+                  trigger.current?.focus();
+                }}
+                className={`flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-[4px] p-2 text-left text-[12px] transition-colors ${
+                  on ? 'bg-ink-200/10 text-ink-50' : 'text-ink-200 hover:bg-ink-200/5 hover:text-ink-50'
+                }`}
+              >
+                {o.label}
+                <span aria-hidden className={`size-2 shrink-0 rounded-full ${on ? 'bg-info' : 'bg-transparent'}`} />
+              </button>
+            );
+          })}
+        </span>
+      )}
     </span>
   );
 }
@@ -1037,6 +1056,9 @@ export function OpportunitiesPanel() {
     exitMode,
   });
   const data = query.data;
+  // Old prices on screen while the refresh fails: the cards keep them, the
+  // box says so.
+  const staleError = query.isError && data !== undefined;
 
   // The account's settlement-fee rebate config (null when not rebated / no agent).
   // The chip shows whenever there IS an active rebate; the toggle decides whether
@@ -1125,134 +1147,150 @@ export function OpportunitiesPanel() {
         // Present only for token-margined cohorts, where the collateral IS the
         // base coin and every leg can be sized in the same unit.
         ...(sizeBase !== undefined && sizeBase > 0 ? { sizeBase } : {}),
-        perpMode: entryMode === 'maker-hedge' ? 'maker' : 'market',
       });
     },
     [flow, entryMode],
   );
 
-  // One row of fields, each a label over one 35px control, that wraps when
-  // the card is too narrow. The perp knobs sit in their own wrapping group so
-  // a wrap moves them together; a flat wrap split them across rows.
-  const field = 'flex flex-col items-start gap-1.5';
-  const row = 'flex flex-wrap items-end gap-x-8 gap-y-4';
+  // The simulation, boxed up like the CrossEx landing page: what the list is
+  // priced at, on ONE row — the capital with its presets, then each perp
+  // setting as a quiet label and its pick as a small menu. The row wraps only
+  // when the window runs out. The list refreshes on its own; a failed refresh
+  // still says so here, since stale prices must never pass as live.
+  const pill = (on: boolean) =>
+    `inline-flex items-center rounded-full border px-3.5 py-[7px] text-[13px] font-semibold leading-[18px] transition-colors ${
+      on
+        ? 'border-info/50 bg-info/15 text-pastel-blue'
+        : 'border-wash/[0.12] text-ink-300 hover:bg-wash/[0.09] hover:text-ink-50'
+    }`;
+  // Only where the row fits on one line (from xl): a wrapped row would leave
+  // a divider dangling at the end of a line.
+  const rule = <span aria-hidden className="hidden h-4 w-px shrink-0 bg-wash/[0.12] xl:block" />;
+  const preset = SIZE_PRESETS.find((o) => o.usd === sizeUsd)?.value ?? null;
   const controls = (
-    <div className="mb-5 flex flex-col gap-4 rounded border border-wash/[0.14] bg-wash/[0.07] p-5">
-      <div className={row}>
-        <div className={field}>
-          <div className={microLabelClass}>{t('common.capital')}</div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`flex h-[35px] w-[7.5rem] items-center gap-1 rounded border bg-wash/[0.05] px-2.5 focus-within:border-info/70 ${
-                sizeBad && sizeStr.trim() !== '' ? 'border-guava/60' : 'border-ink-700'
-              }`}
-            >
-              <span className="text-[11.5px] text-ink-400">$</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                aria-label={t('opportunities.panel.capitalAria')}
-                value={sizeShown}
-                onChange={(e) => setSizeStr(e.target.value)}
-                onFocus={() => setSizeFocused(true)}
-                onBlur={() => setSizeFocused(false)}
-                title={t('opportunities.panel.capitalTitle')}
-                className="num w-full min-w-0 bg-transparent text-sm font-semibold text-ink-50 outline-none placeholder:text-ink-500"
-              />
-            </span>
-            <SegmentedToggle<SizePreset | ''>
-              className="seg-info seg-lg max-sm:[&_.seg-btn]:px-3"
-              ariaLabel={t('opportunities.panel.capitalPresets')}
-              value={SIZE_PRESETS.find((o) => o.usd === sizeUsd)?.value ?? ''}
-              onChange={(v) => {
-                const usd = SIZE_PRESETS.find((o) => o.value === v)?.usd;
-                if (usd === undefined) return;
-                setSizeStr(String(usd));
-                setSize(usd);
-              }}
-              options={SIZE_PRESETS}
+    <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-info/60 bg-ink-950/40 p-4 shadow-[inset_0_0_92px_rgb(96_121_255/0.2)] backdrop-blur-[25px] sm:px-[22px] sm:py-[18px]">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <label htmlFor="opp-capital" className="whitespace-nowrap text-[15px] leading-5 text-ink-300">
+            {t('opportunities.panel.capitalToSimulate')}
+          </label>
+          <span
+            className={`flex items-baseline gap-[7px] rounded-xl border bg-ink-950/60 px-4 py-[7px] ${
+              sizeBad && sizeStr.trim() !== '' ? 'border-guava/60' : 'border-wash/[0.12] focus-within:border-info/60'
+            }`}
+          >
+            <span aria-hidden className="text-[14px] text-ink-500">$</span>
+            <input
+              id="opp-capital"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label={t('opportunities.panel.capitalAria')}
+              aria-invalid={sizeBad && sizeStr.trim() !== ''}
+              value={sizeShown}
+              onChange={(e) => setSizeStr(e.target.value)}
+              onFocus={() => setSizeFocused(true)}
+              onBlur={() => setSizeFocused(false)}
+              title={t('opportunities.panel.capitalTitle')}
+              className="num w-[9ch] border-0 bg-transparent p-0 text-[18px] font-semibold leading-6 text-ink-50 outline-none focus:ring-0"
             />
-          </div>
-        </div>
-
-        <div className={row}>
-          <div className={field}>
-            <div className={microLabelClass}>{t('opportunities.panel.perpEntry')}</div>
-            <SegmentedToggle<EntryMode>
-              className="seg-info seg-lg"
-              ariaLabel={t('opportunities.panel.perpEntryAria')}
-              value={entryMode}
-              onChange={(next) => {
-                setEntryMode(next);
-                persist({ entryMode: next });
-              }}
-              options={[
-                { value: 'both-market', label: t(ENTRY_MODE_LABEL['both-market']) },
-                { value: 'maker-hedge', label: t(ENTRY_MODE_LABEL['maker-hedge']) },
-              ]}
-            />
-          </div>
-
-          <div className={field}>
-            <div className={microLabelClass}>{t('opportunities.panel.perpExit')}</div>
-            <SegmentedToggle<ExitMode>
-              className="seg-info seg-lg"
-              ariaLabel={t('opportunities.panel.perpExitAria')}
-              value={exitMode}
-              onChange={(next) => {
-                setExitMode(next);
-                persist({ exitMode: next });
-              }}
-              options={[
-                { value: 'close', label: t(EXIT_MODE_LABEL.close) },
-                { value: 'roll', label: t(EXIT_MODE_LABEL.roll) },
-              ]}
-            />
-          </div>
-
-          {hasRebate && (
-            <div className={field}>
-              <div className={microLabelClass}>{t('opportunities.panel.settlementRebate')}</div>
-              <label
-                className="flex h-[35px] cursor-pointer items-center gap-2 whitespace-nowrap text-[12px] text-ink-200"
-                title={t('opportunities.panel.includeRebateTitle', { account: rebateAccountLabel(rebate as Rebate) })}
+          </span>
+          {/* One pick at most: a typed size lights none of them. */}
+          <span className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={t('opportunities.panel.capitalPresets')}>
+            {SIZE_PRESETS.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                role="radio"
+                aria-checked={o.value === preset}
+                className={pill(o.value === preset)}
+                onClick={() => {
+                  setSizeStr(String(o.usd));
+                  setSize(o.usd);
+                }}
               >
-                <input
-                  type="checkbox"
-                  className="chk"
-                  checked={includeRebate}
-                  onChange={(e) => {
-                    setIncludeRebate(e.target.checked);
-                    persist({ includeRebate: e.target.checked });
-                  }}
-                />
-                {t('opportunities.panel.includeRebate')}
-              </label>
-            </div>
-          )}
-        </div>
-
-        <span className="ml-auto flex h-[35px] items-center gap-2">
-          {query.isPlaceholderData && <span className="text-xs text-ink-400">{t('opportunities.panel.recomputing')}</span>}
-          <StrategyFreshness
-            dataUpdatedAt={query.dataUpdatedAt || 0}
-            staleError={query.isError && data !== undefined}
-            onRefetch={() => void query.refetch()}
+                {o.label}
+              </button>
+            ))}
+          </span>
+        </span>
+        {rule}
+        <span className="flex items-center gap-x-1.5">
+          <span className="whitespace-nowrap text-[13px] text-ink-500">{t('opportunities.panel.perpEntry')}</span>
+          <ChoiceMenu<EntryMode>
+            aria={t('opportunities.panel.perpEntryAria')}
+            value={entryMode}
+            onChange={(next) => {
+              setEntryMode(next);
+              persist({ entryMode: next });
+            }}
+            options={[
+              { value: 'both-market', label: t(ENTRY_MODE_LABEL['both-market']) },
+              { value: 'maker-hedge', label: t(ENTRY_MODE_LABEL['maker-hedge']) },
+            ]}
           />
         </span>
+        {rule}
+        <span className="flex items-center gap-x-1.5">
+          <span className="whitespace-nowrap text-[13px] text-ink-500">{t('opportunities.panel.perpExit')}</span>
+          <ChoiceMenu<ExitMode>
+            aria={t('opportunities.panel.perpExitAria')}
+            value={exitMode}
+            onChange={(next) => {
+              setExitMode(next);
+              persist({ exitMode: next });
+            }}
+            options={[
+              { value: 'close', label: t(EXIT_MODE_LABEL.close) },
+              { value: 'roll', label: t(EXIT_MODE_LABEL.roll) },
+            ]}
+          />
+        </span>
+        {hasRebate && (
+          <>
+            {rule}
+            <label
+              className="flex cursor-pointer items-center gap-2 whitespace-nowrap text-[13px] text-ink-200"
+              title={t('opportunities.panel.includeRebateTitle', { account: rebateAccountLabel(rebate as Rebate) })}
+            >
+              <input
+                type="checkbox"
+                className="chk"
+                checked={includeRebate}
+                onChange={(e) => {
+                  setIncludeRebate(e.target.checked);
+                  persist({ includeRebate: e.target.checked });
+                }}
+              />
+              {t('opportunities.panel.includeRebate')}
+            </label>
+          </>
+        )}
+        {(query.isPlaceholderData || staleError) && (
+          <span className="ml-auto flex items-center gap-1.5 whitespace-nowrap text-[12px]">
+            {staleError ? (
+              <span className="flex items-center gap-1.5 text-warning" role="status">
+                <TriangleAlert size={12} aria-hidden />
+                {t('opportunities.panel.stale', { age: fmtAge(Date.now() - query.dataUpdatedAt) })}
+              </span>
+            ) : (
+              <span className="text-ink-500">{t('opportunities.panel.recomputing')}</span>
+            )}
+          </span>
+        )}
       </div>
 
       {sizeErr && (
-        <span role="alert" className="text-[11px] text-guava">
+        <span role="alert" className="text-[12px] text-guava">
           {sizeErr}
         </span>
       )}
       {/* Above one clip the cards price perp slippage as a TWAP in $1M
           orders (src/core/boros/opportunities.ts). The open ticket still
-          walks the full book. */}
+          walks the full book. The note qualifies the capital and the perp
+          entry, so it sits in the box with them. */}
       {slippageClipped && (
-        <span className="flex items-start gap-1.5 text-[11px] text-ink-400">
+        <span className="flex items-start gap-1.5 text-[11px] leading-[14px] text-ink-500">
           <TriangleAlert size={12} aria-hidden className="mt-px flex-none text-warning" />
           {t('opportunities.panel.slippageClipped')}
         </span>

@@ -1,65 +1,72 @@
-import { CrossexOrderRequest, type CrossexOrder, type CrossexTransferRecord } from 'gate-api';
+import { type CrossexTransferRecord } from 'gate-api';
 import type { Clients } from '../core/clients';
-import { classifyGateError, refusalReason, type ClassifiedError } from '../core/errors';
-import { floorDecimalString, floorToStep, roundToStep, stripZeros } from '../core/numbers';
+import { classifyGateError, CoreError, refusalReason } from '../core/errors';
+import { commands } from '../engine/loop';
+import { type PairRow } from '../engine/types';
+import type { TtlCache } from './cache';
+import { deleverFix, deleverSlices } from './rebalance/deleverSlices';
+import { legFor } from './rebalance/legs';
+import { chargeJobCost, closeGap, creditGapChild, creditSliceChild, legSlices, resumeRun, settleHalted } from './rebalance/legSlices';
+import { isSendable, lookUpInWindow, moneySteps, receivedOf, sendTransfer, type StepSpec, STEPS, timeoutFor, TRANSFER_DEAD, transferRow, isRefusal, isSpotShortfall } from './rebalance/moneySteps';
+import { realizeSlices } from './rebalance/realizeSlices';
+import { haltedChildOf, holdHaltedHedge, readImUsed, runCtxOf, type RunnerDeps } from './rebalance/runCtx';
+import { planRoute } from './rebalance/thenRoute';
+import { addQty, engineOf, filledOf, heldSettled, holdLiveChild, isLive, waitEnded } from './slices/child';
+import { holdOrPause, markOpenGap, settleGap, sliceStepBehind, unwindTargetOf } from './slices/gap';
+import { passSlices } from './slices/pass';
+import { POLL_MS } from './slices/schedule';
+import { sliceRule } from './slices/size';
+import { setBorosGap } from './rebalance/legs';
 import {
-  arrivesFor,
-  bookLevels,
-  bucketsFrom,
-  buyableUsdc,
-  buyCostUsdt,
-  ceilCents,
-  CONVERT_MAX,
-  DUST_USDC,
-  fit,
-  floorCents,
-  GATE_WALLET,
-  HYPERLIQUID_MIN_USDC,
-  MIN_TRANSFER,
-  nearestCents,
-  pathRule,
-  poolWallet,
-  priceOrOne,
-  roundMinimum,
-  spotArrivalFor,
-  SPOT_MIN_QUOTE_USDT,
-  SPOT_PAIR,
-  SPOT_SYMBOL,
-  spotOrderMax,
-  USDT_WALLET,
-  type GateAccount,
-  type SpotDepth,
-  type TransferCoin,
-} from '../core/rebalance/plan';
-import { decodeStatus } from '../engine/loop';
-import { TTL, type TtlCache } from './cache';
-import {
-  convertSteps,
+  type FixAction,
+  FIX_UNCONFIRMED,
   HALT_TEXT,
   haltReasonFor,
-  pendingStep,
-  roundStepNames,
+  isChildOf,
+  REOPEN_HALT,
+  SLICE_STEP,
   spotShortfallFailText,
-  TO_VENUE_STEP,
-  transferFailText,
-  type FundsAt,
   type Job,
-  type JobFile,
-  type Step,
   type StepName,
   type TransferFile,
+  transferFailText,
 } from './rebalanceJob';
 
-export interface RunnerDeps {
-  clients: () => Clients;
-  jobs: JobFile;
-  cache: TtlCache;
-  now: () => number;
-  sleep: (ms: number) => Promise<void>;
-  onHalt: (job: Job) => void;
-  onDone?: () => void;
-  pollOnly?: boolean;
-}
+/** The rebalance runner: the step loop of a Move, Realize or Delever job,
+ * the fixes on a halted slice, and the manual transfer. The money steps live
+ * in `rebalance/moneySteps.ts`; the slices run on the shared slice engine in
+ * `slices/`, through the Realize and Delever plug-ins. */
+
+export type { BorosRunnerDeps, PlanNext, RunnerDeps, TwapRunDeps } from './rebalance/runCtx';
+export { PLAN_NEXT_MS, PLAN_NEXT_UNREAD } from './rebalance/thenRoute';
+export { POLL_MS } from './slices/schedule';
+export { lotsDownOf } from './slices/child';
+export { BOROS_LATE_SEND_MS, BOROS_OTHER_WALLET_TEXT, sameBorosWallet, settleAddBack } from './rebalance/deleverSlices';
+export { creditGapChild } from './rebalance/legSlices';
+export { FALLBACK_CONVERT_CAP, FALLBACK_SLICES, GAP_EXTRA_CLOSES, GAP_GROWTH_CAP, gapQuotesNeeded } from './rebalance/realizeSlices';
+export {
+  BALANCE_LAG_MS,
+  CHECK_QUOTE_TRIES,
+  CONVERT_GAP_MS,
+  GAP_NET_MS,
+  GAP_NET_WAITS_SEC,
+  GAP_QUOTE_RETRIES,
+  HL_TRANSFER_TIMEOUT_MS,
+  isSendable,
+  LOOKUP_RETRY_MS,
+  LOOKUP_WINDOW_MS,
+  QUOTE_FLOOR,
+  QUOTE_RECHECK_MS,
+  quoteFloor,
+  readSpotTicker,
+  receivedOf,
+  type SpotTicker,
+  STEP_TIMEOUT_MS,
+  STEPS,
+  tagFor,
+  TRANSFER_STEP,
+  transferRow,
+} from './rebalance/moneySteps';
 
 export interface TransferRunnerDeps {
   clients: () => Clients;
@@ -70,789 +77,252 @@ export interface TransferRunnerDeps {
   onDone?: () => void;
 }
 
-export const STEP_TIMEOUT_MS = 600_000;
-export const HL_TRANSFER_TIMEOUT_MS = 1_800_000;
-export const POLL_MS = 1_000;
-export const BALANCE_LAG_MS = 120_000;
-export const LOOKUP_RETRY_MS = 10_000;
-export const LOOKUP_WINDOW_MS = 120_000;
-export const QUOTE_FLOOR = 0.997;
-/** Gate's CrossEx API doc caps Convert orders at 10 requests per 10 s, and run 26 saw
- * the 11th Convert order refused within about 6 s. 2 s between Convert quotes keeps a
- * run at 5 orders per 10 s. The same doc caps Convert quotes at 100 per day. */
-export const CONVERT_GAP_MS = 2_000;
-export const TRANSFER_STEP = String(MIN_TRANSFER);
-const CENT_STEP = '0.01';
-const SWEEP_PAGE_SIZE = 100;
-const SWEEP_MAX_PAGES = 50;
-const SWEEP_SKEW_MS = 600_000;
-const HYPERLIQUID_ACCOUNT: GateAccount = 'CROSSEX_HYPERLIQUID';
-const LIGHTER_ACCOUNT: GateAccount = 'CROSSEX_LIGHTER';
-const MOVES_OUT: readonly string[] = ['To spot', 'From Hyperliquid', 'From Lighter'];
-const ROUND_ARRIVALS: readonly string[] = ['To Gate', 'Sell USDC'];
-const INTO_VENUE: readonly string[] = Object.values(TO_VENUE_STEP);
-
-const NOT_FOUND = /NOT_FOUND/i;
-const TRANSFER_DEAD = /FAIL|CANCEL|REJECT|EXPIRE/i;
-
-type CrossEx = Clients['crossEx'];
-type Margins = { marginBalance: number; initialMargin: number };
-type Sending = { cash: number; equity: number };
-type WalletRef = { coin: string; venue: string };
-type AskDepth = Pick<SpotDepth, 'ask' | 'asks'>;
-
-type StepSpec =
-  | { kind: 'order'; side: CrossexOrderRequest.Side; dest: FundsAt }
-  | { kind: 'transfer'; coin: TransferCoin; from: GateAccount; to: GateAccount; dest: FundsAt }
-  | { kind: 'convert'; dest: FundsAt };
-
-export interface SpotTicker {
-  ask: number;
-  bid: number;
-}
-
-export async function readSpotTicker(clients: Pick<Clients, 'spot'>): Promise<SpotTicker> {
-  const { body } = await clients.spot.listTickers({ currencyPair: SPOT_PAIR });
-  return { ask: Number(body?.[0]?.lowestAsk), bid: Number(body?.[0]?.highestBid) };
-}
-
-export const quoteFloor = (amount: number, gives: TransferCoin, ticker: SpotTicker | null): number =>
-  (gives === 'USDC' ? amount / priceOrOne(ticker?.ask) : amount * priceOrOne(ticker?.bid)) * QUOTE_FLOOR;
-
-export const STEPS: Record<StepName, StepSpec> = {
-  'Buy USDC': { kind: 'order', side: CrossexOrderRequest.Side.BUY, dest: 'GATE' },
-  'To spot': { kind: 'transfer', coin: 'USDC', from: 'CROSSEX_GATE', to: 'SPOT', dest: 'SPOT' },
-  'To Hyperliquid': { kind: 'transfer', coin: 'USDC', from: 'SPOT', to: HYPERLIQUID_ACCOUNT, dest: 'HYPERLIQUID' },
-  'To Lighter': { kind: 'transfer', coin: 'USDC', from: 'SPOT', to: LIGHTER_ACCOUNT, dest: 'LIGHTER' },
-  Convert: { kind: 'convert', dest: 'HYPERLIQUID' },
-  'Convert to USDT': { kind: 'convert', dest: 'CROSSEX' },
-  'Convert to USDC': { kind: 'convert', dest: 'HYPERLIQUID' },
-  'From Hyperliquid': { kind: 'transfer', coin: 'USDC', from: HYPERLIQUID_ACCOUNT, to: 'SPOT', dest: 'SPOT' },
-  'From Lighter': { kind: 'transfer', coin: 'USDC', from: LIGHTER_ACCOUNT, to: 'SPOT', dest: 'SPOT' },
-  'To Gate': { kind: 'transfer', coin: 'USDC', from: 'SPOT', to: 'CROSSEX_GATE', dest: 'GATE' },
-  'Sell USDC': { kind: 'order', side: CrossexOrderRequest.Side.SELL, dest: 'CROSSEX' },
-};
-
-const SLOW_ACCOUNTS: readonly GateAccount[] = [HYPERLIQUID_ACCOUNT, LIGHTER_ACCOUNT];
-
-const timeoutFor = (spec: StepSpec): number =>
-  spec.kind === 'transfer' && (SLOW_ACCOUNTS.includes(spec.from) || SLOW_ACCOUNTS.includes(spec.to))
-    ? HL_TRANSFER_TIMEOUT_MS
-    : STEP_TIMEOUT_MS;
-
-export function tagFor(jobId: string, n: number, attempt = 0): string {
-  return attempt > 0 ? `t-rb${jobId}${n}x${attempt}` : `t-rb${jobId}${n}`;
-}
-
-const transferAmount = (amount: number): string => stripZeros(floorToStep(amount, TRANSFER_STEP));
-
-export const isSendable = (amount: number): boolean => Number(transferAmount(amount)) > 0;
-
-const capToBalance = (wanted: number, balance: number): number =>
-  Math.min(floorCents(Math.max(0, wanted)), Number(floorToStep(Math.max(0, balance), CENT_STEP)));
-
-const isRefusal = (c: ClassifiedError): boolean =>
-  Boolean(c.label) && c.httpStatus !== undefined && c.httpStatus >= 400 && c.httpStatus < 500;
-
-const isSpotShortfall = (from: string, c: ClassifiedError): boolean =>
-  from === 'SPOT' && c.label === 'TRANSFER_AMOUNT_INSUFFICIENT';
-
-async function readAccount(
-  crossEx: CrossEx,
-): Promise<{ margins: Margins; cash: (wallet: WalletRef) => number; equity: (wallet: WalletRef) => number }> {
-  const { body } = await crossEx.getCrossexAccount();
-  const margins = { marginBalance: Number(body.marginBalance), initialMargin: Number(body.initialMargin) };
-  if (!Number.isFinite(margins.marginBalance) || !Number.isFinite(margins.initialMargin)) {
-    throw new Error('account read has no margin balance');
+export async function cancelRestingLead(deps: RunnerDeps, job: Job): Promise<void> {
+  const id = sliceStepBehind(job)?.lead?.text ?? null;
+  const child = id !== null && deps.twap ? deps.twap.store.getPair(id) : null;
+  if (deps.twap && child && isLive(child) && child.mode !== 'HALTED') {
+    commands.stop(deps.twap.store, child.id);
+    deps.twap.engineWake();
   }
-  const buckets = bucketsFrom(body, [], {});
-  const bucketOf = (wallet: WalletRef) =>
-    buckets.find((bucket) => bucket.coin === wallet.coin && bucket.venue === wallet.venue);
-  const cash = (wallet: WalletRef): number => {
-    const raw = body.assets?.find((asset) => asset.coin === wallet.coin && asset.exchangeType === wallet.venue)?.balance;
-    const floored = Number(floorDecimalString(raw ?? '', TRANSFER_STEP));
-    return Number.isFinite(floored) ? floored : 0;
-  };
-  return { margins, cash, equity: (wallet) => bucketOf(wallet)?.equity ?? 0 };
+  const sliceDone = !isLive(child);
+  job.status = 'halted';
+  job.paused = job.pauseRequested && sliceDone;
+  if (job.paused) job.pauseRequested = false;
+  job.haltReason = job.paused ? null : HALT_TEXT.restart;
+  job.haltKind = job.paused ? null : 'restart';
+  if (deps.twap) markOpenGap(deps.twap.store, job);
+  if (!job.paused && job.notHedgedQty > 0) job.haltReason = HALT_TEXT.restartGap;
+  setBorosGap(job);
+  deps.jobs.write(job);
 }
 
-export async function transferRow(
-  crossEx: CrossEx,
-  coin: string,
-  match: (row: CrossexTransferRecord) => boolean,
-): Promise<CrossexTransferRecord | null> {
-  const { body } = await crossEx.listCrossexTransfers({ coin, limit: 100 });
-  return (body ?? []).find(match) ?? null;
-}
-
-async function sendTransfer(
-  crossEx: CrossEx,
-  request: { coin: string; amount: number; from: string; to: string; text: string },
-): Promise<string> {
-  const { body } = await crossEx.createCrossexTransfer({
-    crossexTransferRequest: { ...request, amount: transferAmount(request.amount) },
-  });
-  if (!body.txId) throw new Error('transfer response has no txId');
-  return String(body.txId);
-}
-
-export function receivedOf(row: CrossexTransferRecord, path: { coin: string; from: string; to: string }): number {
-  const actual = Number(floorDecimalString(String(row.actualReceive ?? ''), TRANSFER_STEP));
-  if (actual > 0) return actual;
-  const fee = pathRule(path.coin, path.from, path.to)?.feeUsd ?? 0;
-  return Number(floorToStep(Number(row.amount) - fee, TRANSFER_STEP));
-}
-
-async function lookUpInWindow(
-  clock: { now: () => number; sleep: (ms: number) => Promise<void> },
-  find: () => Promise<string | null | undefined>,
-): Promise<string | null> {
-  const start = clock.now();
-  for (;;) {
-    const found = await find();
-    if (typeof found === 'string') return found;
-    if (found === null && clock.now() - start >= LOOKUP_WINDOW_MS) return null;
-    await clock.sleep(LOOKUP_RETRY_MS);
+export async function endHaltedChildren(deps: RunnerDeps, job: Job): Promise<void> {
+  if (!deps.twap) return;
+  const { store } = deps.twap;
+  const addBack = new Set((job.steps[job.stepIndex]?.addBack?.legs ?? []).map((row) => row.order?.text));
+  const live = store.listPairs({ activeOnly: true }).filter((pair) => pair.mode === 'STOPPING' && isChildOf(job.id, pair.id) && !addBack.has(pair.id));
+  for (const pair of live) {
+    if (pair.b === null) {
+      await holdLiveChild(deps, pair.id);
+      continue;
+    }
+    const ended = await waitEnded(deps, store, pair.id);
+    if (isLive(ended)) continue;
+    creditSliceChild(job, store, ended);
+    markOpenGap(store, job);
   }
+  const halted = store.listPairs({ activeOnly: true }).filter((pair) => pair.mode === 'HALTED' && isChildOf(job.id, pair.id));
+  for (const pair of halted) {
+    creditSliceChild(job, store, await heldSettled(deps, pair));
+    markOpenGap(store, job);
+    store.updatePair(pair.id, { mode: 'DONE' });
+  }
+}
+
+function skipRetryConverts(deps: RunnerDeps, job: Job): void {
+  const step = sliceStepBehind(job);
+  if (!step || step === job.steps[job.stepIndex]) return;
+  const between = job.steps.slice(job.stepIndex, job.steps.indexOf(step));
+  if (between.some((convert) => convert.quoteId !== null || convert.venueId !== null)) return;
+  for (const convert of between) {
+    convert.status = 'done';
+    convert.qty ??= 0;
+    convert.doneAt = deps.now();
+    delete convert.sentAt;
+  }
+  job.stepIndex = job.steps.indexOf(step);
+}
+
+async function unwindGap(deps: RunnerDeps, job: Job, halted: PairRow | null): Promise<Job> {
+  const engine = engineOf(deps);
+  const step = job.steps[job.stepIndex];
+  const leg = legFor(job, step);
+  if (!step || !leg) throw new CoreError(FIX_UNCONFIRMED, 'validation');
+  let gap = job.notHedgedQty;
+  let target = job.unwindTarget ?? null;
+  const alone = job.kind === 'realize' && leg.hedge === null;
+  if (halted) {
+    if (!alone && !unwindTargetOf(job, step, halted, gap)) throw new CoreError(REOPEN_HALT.noHedgePerp, 'validation');
+    const held = await settleHalted(deps, job, halted);
+    gap = held.gap;
+    target = unwindTargetOf(job, step, held.settled, gap);
+    engine.store.updatePair(halted.id, { mode: 'DONE' });
+    job.notHedgedQty = gap;
+    job.unwindTarget = target;
+    deps.jobs.write(job);
+  }
+  if (alone) {
+    step.qty = addQty(step.qty ?? 0, gap);
+    leg.shrunkQty = addQty(leg.shrunkQty ?? 0, gap);
+    return holdOrPause(job, gap, gap, Number((await sliceRule(deps, leg.symbol)).lot), deps.jobs.write.bind(deps.jobs));
+  }
+  if (!target) throw new CoreError(REOPEN_HALT.noHedgePerp, 'validation');
+  const { done, lot } = await closeGap(deps, job, target, gap, { credit: true, onPart: (_filled, part) => chargeJobCost(deps, job, part, 0) });
+  setBorosGap(job);
+  return holdOrPause(job, gap, done, lot, deps.jobs.write.bind(deps.jobs));
+}
+
+async function followGap(deps: RunnerDeps, job: Job, limit = false): Promise<Job> {
+  const step = job.steps[job.stepIndex];
+  const follow = job.follow;
+  if (!step || !follow) throw new CoreError(FIX_UNCONFIRMED, 'validation');
+  const gap = job.notHedgedQty;
+  const { done, lot } = await closeGap(deps, job, follow, gap, { limit, credit: true, onPart: (_filled, part) => chargeJobCost(deps, job, part, 0) });
+  setBorosGap(job);
+  if (settleGap(job, gap, done, lot)) resumeRun(job);
+  deps.jobs.write(job);
+  return job;
+}
+
+export async function applyFix(deps: RunnerDeps, job: Job, action: FixAction | 'unwind'): Promise<Job> {
+  const delevered = await deleverFix(deps, job, action);
+  if (delevered) return delevered;
+  if (job.kind === 'twap') return job;
+  const halted = haltedChildOf(deps, job);
+  if (!halted && deps.twap) {
+    await creditGapChild(deps, job);
+    if (job.kind === 'realize') {
+      markOpenGap(deps.twap.store, job);
+      deps.jobs.write(job);
+    }
+  }
+  if (!halted && !(job.notHedgedQty > 0)) return job;
+  const liveId = sliceStepBehind(job)?.lead?.text;
+  const lead = liveId ? engineOf(deps).store.getPair(liveId) : null;
+  if (!halted && lead && isLive(lead)) throw new CoreError(FIX_UNCONFIRMED, 'validation');
+  const leadFills = lead ? filledOf(engineOf(deps).store, lead) : null;
+  if (!halted && job.kind !== 'realize' && lead?.b && leadFills && !(addQty(leadFills.a, -leadFills.b) > 0)) {
+    creditSliceChild(job, engineOf(deps).store, lead);
+    markOpenGap(engineOf(deps).store, job);
+    deps.jobs.write(job);
+    return job;
+  }
+  skipRetryConverts(deps, job);
+  if (job.steps[job.stepIndex]?.name !== SLICE_STEP) throw new CoreError(FIX_UNCONFIRMED, 'validation');
+  if (action === 'unwind') return unwindGap(deps, job, halted);
+  if (!halted) return followGap(deps, job, action === 'limit');
+  if (action === 'limit' && job.follow && job.notHedgedQty > 0) {
+    const store = engineOf(deps).store;
+    job.notHedgedQty = (await settleHalted(deps, job, halted)).gap;
+    job.follow = { ...job.follow, qty: job.notHedgedQty };
+    store.updatePair(halted.id, { mode: 'DONE' });
+    deps.jobs.write(job);
+    return followGap(deps, job, true);
+  }
+  const engine = engineOf(deps);
+  commands.resumeAfterHalt(engine.store, halted.id);
+  engine.engineWake();
+  const ended = await waitEnded(deps, engine.store, halted.id);
+  creditSliceChild(job, engine.store, ended);
+  if (ended.mode === 'HALTED') {
+    markOpenGap(engine.store, job);
+    deps.jobs.write(job);
+    const refused = REOPEN_HALT.noCash(legFor(job, job.steps[job.stepIndex])?.pool ?? 'CROSSEX');
+    throw new CoreError(ended.haltKind === 'hedge-margin' ? refused : FIX_UNCONFIRMED, 'validation');
+  }
+  resumeRun(job);
+  deps.jobs.write(job);
+  return job;
 }
 
 export async function runJob(deps: RunnerDeps): Promise<void> {
   const job = deps.jobs.read();
   if (!job) return;
-  const crossEx = () => deps.clients().crossEx;
+  // A TWAP runs in the TWAP store; a twap kind here is an old file the boot
+  // moves out, so there is nothing to run.
+  if (job.kind === 'twap') return;
+  const ctx = runCtxOf(deps, job);
+  const { halt, legOf, openOf, hedgeOpen } = ctx;
+  const money = moneySteps(ctx);
+  const legs = legSlices(ctx);
+  const realize = realizeSlices(ctx, money, legs);
+  const delever = deleverSlices(ctx, legs);
+  // Read only once a slice has a child: a run with no engine halts on it
+  // inside the pass, as any other slice error.
+  const sliceEngine = { get store() { return engineOf(deps).store; } };
 
-  const halt = (reason: string): void => {
-    job.status = 'halted';
-    job.haltReason = reason;
+  const runSlices = async (step: Job['steps'][number], perp: NonNullable<Job['steps'][number]['perp']>, leg: NonNullable<ReturnType<typeof legOf>>): Promise<void> => {
+    const follow = step.follow;
+    if (!follow) return halt(`unknown step ${step.name}`);
+    const kind = job.kind === 'delever' ? delever.kindOf(step, perp, follow) : realize.kindOf(step, perp, follow, leg);
+    await passSlices(sliceEngine, legs.pluginOf(step, perp, follow, leg, kind), deps.now());
+  };
+
+  // A run that starts again (a Resume) plans the transfer on a fresh window.
+  if (job.status === 'running' && job.then?.state === 'planning' && (job.then.since !== undefined || job.then.tries !== undefined)) {
+    const { since: _since, tries: _tries, ...then } = job.then;
+    job.then = then;
     deps.jobs.write(job);
-    deps.onHalt(job);
-    deps.onDone?.();
-  };
+  }
 
-  const haltDead = (step: Step, reason: string): void => {
-    step.venueId = null;
-    step.text = null;
-    step.quoteId = null;
-    delete step.sentAt;
-    delete step.cashBefore;
-    step.attempt += 1;
-    halt(reason);
-  };
-
-  const finish = (step: Step, qty: number, fundsAt: FundsAt): void => {
-    step.qty = qty;
-    step.status = 'done';
-    step.doneAt = deps.now();
-    job.fundsAt = fundsAt;
-    if (fundsAt !== 'GATE' && fundsAt !== 'SPOT') deps.cache.bust('account');
-    if (job.stepIndex === job.steps.length - 1) job.status = 'done';
-    else job.stepIndex += 1;
+  if (job.status === 'running' && (job.paused || job.haltKind || job.notHedgedQty > 0)) {
+    job.paused = false;
+    job.haltKind = null;
+    job.notHedgedQty = 0;
+    job.follow = null;
     deps.jobs.write(job);
-    if (job.status === 'done') deps.onDone?.();
-  };
+  }
 
-  const previousQty = (): number => job.steps[job.stepIndex - 1]?.qty ?? 0;
-
-  const convertSpec = (step: Step) => {
-    const toUsdc = step.name === 'Convert to USDC' || (step.name === 'Convert' && step.from === 'CROSSEX');
-    const venue = toUsdc ? step.to : step.from;
-    return toUsdc
-      ? { venue, fromCoin: 'USDT', toCoin: 'USDC', dest: venue as FundsAt, symbol: `${venue}_CONVERT_USDT_USDC` }
-      : { venue, fromCoin: 'USDC', toCoin: 'USDT', dest: 'CROSSEX' as FundsAt, symbol: `${venue}_CONVERT_USDC_USDT` };
-  };
-
-  const sameMove = (a: Step) => (b: Step) => a.from === b.from && a.to === b.to;
-
-  const afterLast = (match: (step: Step) => boolean): number =>
-    job.steps.reduce((last, step, index) => (match(step) ? index + 1 : last), 0);
-
-  const renumberRounds = (): void => {
-    let count = 0;
-    let last: number | null = null;
-    for (const step of job.steps) {
-      if (step.round === null) continue;
-      if (step.round !== last) count += 1;
-      last = step.round;
-      step.round = count;
-    }
-  };
-
-  const growConvert = (amount: number, current: Step): void => {
-    const pending = job.steps.filter(
-      (step, index) =>
-        index >= job.stepIndex &&
-        step.round === null &&
-        step.name.startsWith('Convert') &&
-        step.status === 'pending' &&
-        sameMove(current)(step),
-    );
-    if (pending.length === 0) {
-      const at = Math.max(job.stepIndex, afterLast(sameMove(current)));
-      job.steps.splice(at, 0, ...convertSteps(current.from, current.to, amount));
-      return;
-    }
-    const given = pending
-      .filter((step) => step.name !== 'Convert to USDC')
-      .reduce((total, step) => total + (step.planned ?? 0), 0);
-    const at = job.steps.indexOf(pending[pending.length - 1]) + 1 - pending.length;
-    for (const step of pending) job.steps.splice(job.steps.indexOf(step), 1);
-    job.steps.splice(at, 0, ...convertSteps(current.from, current.to, nearestCents(given + amount)));
-  };
-
-  const dropRounds = (current: Step): void => {
-    const rest = job.steps.slice(job.stepIndex);
-    const dropping = (step: Step): boolean => step.round !== null && sameMove(current)(step);
-    const dropped = rest
-      .filter((step) => dropping(step) && MOVES_OUT.includes(step.name))
-      .reduce((total, step) => total + (step.planned ?? 0), 0);
-    job.steps = [...job.steps.slice(0, job.stepIndex), ...rest.filter((step) => !dropping(step))];
-    growConvert(nearestCents(dropped), current);
-    renumberRounds();
-    deps.jobs.write(job);
-  };
-
-  const setRoundFigures = (step: Step, size: number): void => {
-    const intoFromUsdt = INTO_VENUE.includes(step.name) && step.from === 'CROSSEX';
-    if (MOVES_OUT.includes(step.name) || intoFromUsdt) step.planned = size;
-    if (ROUND_ARRIVALS.includes(step.name) || (INTO_VENUE.includes(step.name) && !intoFromUsdt)) {
-      step.planned = spotArrivalFor(step.from, size);
-    }
-    if (INTO_VENUE.includes(step.name)) step.arrives = arrivesFor(step.from, step.to, size);
-  };
-
-  const appendRound = (size: number, current: Step): void => {
-    const after = afterLast((step) => step.round !== null && sameMove(current)(step));
-    const round = (job.steps[after - 1]?.round ?? 0) + 1;
-    for (const later of job.steps.slice(after)) if (later.round !== null) later.round += 1;
-    const figures = { from: current.from, to: current.to, round, planned: size, arrives: null, borrowLeft: null };
-    const added = roundStepNames(current.from, current.to).map((name) => pendingStep(name, figures));
-    for (const step of added) setRoundFigures(step, size);
-    job.steps.splice(after, 0, ...added);
-  };
-
-  const staticRead = async <T>(key: string, fetch: () => Promise<T>): Promise<T | null> => {
-    try {
-      return (await deps.cache.get(key, TTL.static, fetch)).value;
-    } catch {
-      return null;
-    }
-  };
-
-  const usdcMinimum = async (): Promise<number> => {
-    const coins = await staticRead('transfer:coins', async () => (await crossEx().listCrossexTransferCoins()).body);
-    const minimum = Number(coins?.find((coin) => coin.coin === 'USDC')?.minTransAmount);
-    return Number.isFinite(minimum) && minimum > 0 ? minimum : HYPERLIQUID_MIN_USDC;
-  };
-
-  const orderMax = async (price: number): Promise<number> => {
-    const rules = await staticRead('rules:all', async () => (await crossEx().listCrossexRuleSymbols()).body);
-    const size = Number(rules?.find((rule) => rule.symbol === SPOT_SYMBOL)?.maxMarketSize);
-    return spotOrderMax(price, Number.isFinite(size) && size > 0 ? size : undefined);
-  };
-
-  const sellChain = (step: Step): Step[] => {
-    const chain: Step[] = [];
-    for (let index = job.steps.indexOf(step); index >= 0; index -= 1) {
-      const earlier = job.steps[index];
-      if (earlier.name !== 'Sell USDC' || earlier.round !== step.round || !sameMove(step)(earlier)) break;
-      chain.unshift(earlier);
-    }
-    return chain;
-  };
-
-  const sizeRound = async (step: Step, plannedMove: number, sending: Sending, margins: Margins): Promise<number | null> => {
-    const planned = floorCents(plannedMove);
-    const minimum = roundMinimum(step.from, step.to, await usdcMinimum());
-    const size = fit(margins, Math.min(planned, sending.cash), sending.equity);
-    if (size >= planned) return planned;
-    const marginFit = fit(margins, planned, sending.equity);
-    if (size < minimum) {
-      if (job.route === 'mix') dropRounds(step);
-      else halt(marginFit < minimum ? HALT_TEXT.marginTooLow : HALT_TEXT.cashTooLow);
-      return null;
-    }
-    const shrink = nearestCents(planned - size);
-    if (shrink >= DUST_USDC && marginFit < planned) {
-      if (job.route === 'loop' && shrink >= minimum) appendRound(shrink, step);
-      else growConvert(shrink, step);
-    }
-    for (const later of job.steps.slice(job.stepIndex)) {
-      if (later.round === step.round) setRoundFigures(later, size);
-      later.borrowLeft = null;
-    }
-    deps.jobs.write(job);
-    return size;
-  };
-
-  const spotTicker = (): Promise<SpotTicker> => readSpotTicker(deps.clients());
-
-  const spotDepth = async (): Promise<Pick<SpotDepth, 'asks' | 'bids'>> => {
-    try {
-      return bookLevels((await deps.clients().spot.listOrderBook(SPOT_PAIR, { limit: 100 })).body);
-    } catch {
-      return bookLevels(null);
-    }
-  };
-
-  const cashFit = (usdc: number, depth: AskDepth, budget: number): number => {
-    if (ceilCents(buyCostUsdt(usdc, depth)) <= budget) return usdc;
-    let cents = Math.floor(Math.min(usdc, buyableUsdc(budget, depth)) * 100);
-    while (cents > 0 && ceilCents(buyCostUsdt(cents / 100, depth)) > budget) cents -= 1;
-    return cents / 100;
-  };
-
-  const keepCut = async (step: Step, cut: number, bought: number): Promise<void> => {
-    if (cut < DUST_USDC) return;
-    const minimum = roundMinimum(step.from, step.to, await usdcMinimum());
-    if (job.route === 'loop' && cut >= minimum) appendRound(cut, step);
-    else growConvert(cut, step);
-    for (const later of job.steps.slice(job.stepIndex)) {
-      if (later.round === step.round) setRoundFigures(later, bought);
-      later.borrowLeft = null;
-    }
-    deps.jobs.write(job);
-  };
-
-  const sellMax = (ticker: { ask: number; bid: number }): Promise<number> =>
-    orderMax(Math.max(...[ticker.bid, ticker.ask].filter((price) => Number.isFinite(price))));
-
-  const prepareBuy = async (step: Step): Promise<number | null> => {
-    const move = job.steps.find((later, index) => index > job.stepIndex && later.name === 'To spot');
-    if (!move) throw new Error('Buy USDC has no To spot step');
-    const account = await readAccount(crossEx());
-    const gateCash = account.cash(GATE_WALLET);
-    const movable = gateCash >= DUST_USDC ? gateCash : 0;
-    step.cashBefore = Number.isFinite(gateCash) ? Math.max(0, gateCash) : 0;
-    const { ask } = await spotTicker();
-    const price = Number.isFinite(ask) && ask > 0 ? ask : 1;
-    const depth = { ask: price, asks: (await spotDepth()).asks };
-    const budget = floorCents(Math.max(0, account.cash(USDT_WALLET)));
-    const buyable = budget >= SPOT_MIN_QUOTE_USDT ? floorCents(buyableUsdc(budget, depth)) : 0;
-    const sending = {
-      cash: buyable + movable,
-      equity: Math.max(0, account.equity(USDT_WALLET)) + movable,
-    };
-    const size = await sizeRound(step, move.planned ?? 0, sending, account.margins);
-    if (size === null) return null;
-    if (movable >= size) {
-      finish(step, 0, 'GATE');
-      return null;
-    }
-    const wanted = size - movable;
-    const rest = cashFit(Math.min(wanted, await orderMax(ask)), depth, budget);
-    await keepCut(step, nearestCents(wanted - rest), floorCents(movable + rest));
-    deps.jobs.write(job);
-    return Math.min(Math.max(SPOT_MIN_QUOTE_USDT, ceilCents(buyCostUsdt(rest, depth))), budget);
-  };
-
-  const lagging = (step: Step, cash: number, before: number, arrived: number): boolean => {
-    if (cash < arrived - Number(CENT_STEP)) return true;
-    const unmoved = Math.abs(cash - before) < Number(CENT_STEP);
-    const waiting = unmoved || deps.now() - (step.startedAt ?? 0) < BALANCE_LAG_MS;
-    return waiting && cash < before + arrived - Number(CENT_STEP);
-  };
-
-  const prepareToSpot = async (step: Step): Promise<number | null> => {
-    const account = await readAccount(crossEx());
-    const gateCash = account.cash(GATE_WALLET);
-    const buy = job.steps[job.stepIndex - 1];
-    const roundBuy = buy?.name === 'Buy USDC' && buy.round === step.round;
-    const boughtQty = roundBuy ? (buy.qty ?? 0) : 0;
-    const bought = boughtQty > 0;
-    const cashBefore = roundBuy ? (buy.cashBefore ?? 0) : 0;
-    if (bought && lagging(step, gateCash, cashBefore, boughtQty)) {
-      await deps.sleep(POLL_MS);
-      return null;
-    }
-    if (bought && gateCash < HYPERLIQUID_MIN_USDC) {
-      halt(HALT_TEXT.shortBuy);
-      return null;
-    }
-    if (roundBuy && gateCash <= (step.planned ?? 0) - DUST_USDC) {
-      const landed = floorCents(gateCash);
-      await keepCut(step, nearestCents((step.planned ?? 0) - landed), landed);
-    }
-    const equity = Math.max(0, account.equity(USDT_WALLET)) + (gateCash >= DUST_USDC ? gateCash : 0);
-    return await sizeRound(step, step.planned ?? 0, { cash: gateCash, equity }, account.margins);
-  };
-
-  const prepareFromVenue = async (step: Step): Promise<number | null> => {
-    const account = await readAccount(crossEx());
-    const wallet = poolWallet(step.from);
-    const sending = { cash: Math.max(0, account.cash(wallet)), equity: account.equity(wallet) };
-    return await sizeRound(step, step.planned ?? 0, sending, account.margins);
-  };
-
-  const prepareConvert = async (step: Step): Promise<number | null> => {
-    const account = await readAccount(crossEx());
-    const gateCash = account.cash(GATE_WALLET);
-    if (step.name === 'Convert' && gateCash >= DUST_USDC) {
-      const { bid } = await spotTicker();
-      if (gateCash * bid >= SPOT_MIN_QUOTE_USDT) {
-        const planned = floorCents(gateCash);
-        const sell = { from: step.from, to: step.to, round: null, planned, arrives: null, borrowLeft: null };
-        job.steps.splice(job.stepIndex, 0, pendingStep('Sell USDC', sell));
-        step.status = 'pending';
-        step.startedAt = null;
-        deps.jobs.write(job);
-        return null;
-      }
-    }
-    const spec = convertSpec(step);
-    const firstHalf = step.name === 'Convert to USDT' && job.steps[job.stepIndex + 1]?.name === 'Convert to USDC';
-    if (firstHalf && account.cash(USDT_WALLET) < -DUST_USDC) {
-      halt(HALT_TEXT.usdtBelowZero);
-      return null;
-    }
-    const sending = Math.max(0, account.cash(spec.fromCoin === 'USDT' ? USDT_WALLET : poolWallet(spec.venue)));
-    const half = job.steps[job.stepIndex - 1];
-    const converted = step.name === 'Convert to USDC' && half?.name === 'Convert to USDT' && half.status === 'done';
-    const target = floorCents(converted ? (half.qty ?? 0) : (step.planned ?? 0));
-    const amount = capToBalance(target, sending);
-    if (converted && amount <= 0 && target > 0) {
-      halt(HALT_TEXT.usdtBelowZero);
-      return null;
-    }
-    const chunkDone = job.steps
-      .slice(0, job.stepIndex)
-      .some((earlier) => earlier.round === null && earlier.name.startsWith('Convert') && earlier.status === 'done' && sameMove(step)(earlier));
-    if (amount <= 0 && (converted || chunkDone)) {
-      finish(step, 0, spec.dest);
-      return null;
-    }
-    return amount;
-  };
-
-  const prepareToGate = async (step: Step): Promise<number> => {
-    if (step.cashBefore === undefined) {
-      const gateCash = (await readAccount(crossEx())).cash(GATE_WALLET);
-      step.cashBefore = Number.isFinite(gateCash) ? Math.max(0, gateCash) : 0;
-      deps.jobs.write(job);
-    }
-    return previousQty();
-  };
-
-  const prepareSell = async (step: Step): Promise<number | null> => {
-    const account = await readAccount(crossEx());
-    const cash = account.cash(GATE_WALLET);
-    const first = step.round !== null && sellChain(step).length <= 1;
-    const arrived = first ? previousQty() : 0;
-    const toGate = job.steps[job.stepIndex - 1];
-    const landed = toGate?.name === 'To Gate' && toGate.status === 'done';
-    if (first && landed && lagging(step, cash, toGate.cashBefore ?? 0, arrived)) {
-      await deps.sleep(POLL_MS);
-      return null;
-    }
-    const amount = capToBalance(cash - arrived >= DUST_USDC ? cash : Math.min(cash, arrived), cash);
-    const nothingToSell = (): null => {
-      finish(step, 0, 'CROSSEX');
-      return null;
-    };
-    if (amount < DUST_USDC) return nothingToSell();
-    const ticker = await spotTicker();
-    const quote = Number.isFinite(ticker.bid) && ticker.bid > 0 ? amount * ticker.bid : amount;
-    if (quote < SPOT_MIN_QUOTE_USDT) return nothingToSell();
-    return Math.min(amount, await sellMax(ticker));
-  };
-
-  const sellRest = async (step: Step, sold: number): Promise<boolean> => {
-    const cash = (await readAccount(crossEx())).cash(GATE_WALLET);
-    if (cash < DUST_USDC) return false;
-    const ticker = await spotTicker();
-    const quote = Number.isFinite(ticker.bid) && ticker.bid > 0 ? cash * ticker.bid : cash;
-    if (quote < SPOT_MIN_QUOTE_USDT) return false;
-    const chain = sellChain(step);
-    const start = chain[1]?.planned ?? floorCents(cash + (Number.isFinite(sold) ? sold : 0));
-    const limit = Math.ceil(start / (await sellMax(ticker))) + 2;
-    const rest = { from: step.from, to: step.to, round: step.round, planned: start, arrives: null, borrowLeft: null };
-    job.steps.splice(job.steps.indexOf(step) + 1, 0, pendingStep('Sell USDC', rest));
-    return chain.length >= limit;
-  };
-
-  const prepare = (step: Step): Promise<number | null> | number => {
-    switch (step.name as StepName) {
-      case 'Buy USDC':
-        return prepareBuy(step);
-      case 'To spot':
-        return prepareToSpot(step);
-      case 'From Hyperliquid':
-      case 'From Lighter':
-        return prepareFromVenue(step);
-      case 'Convert':
-      case 'Convert to USDT':
-      case 'Convert to USDC':
-        return prepareConvert(step);
-      case 'Sell USDC':
-        return prepareSell(step);
-      case 'To Gate':
-        return prepareToGate(step);
-      default:
-        return previousQty();
-    }
-  };
-
-  const poll = async (step: Step, spec: StepSpec, venueId: string): Promise<void> => {
-    if (spec.kind !== 'transfer') {
-      const { body } = await crossEx().getCrossexOrder(venueId);
-      const state = String(body.state ?? '');
-      if (decodeStatus(state) !== 'closed') return;
-      let filled: number;
-      if (spec.kind === 'convert' || spec.side === CrossexOrderRequest.Side.SELL) {
-        // Gate books a convert as a market sell of the from coin, so what came
-        // back is executedAmount, as for a spot sell.
-        filled = Number(body.executedAmount ?? 0);
-      } else {
-        const fee = String(body.feeCoin ?? '') === 'USDC' ? Number(body.fee ?? 0) : 0;
-        filled = Number(body.executedQty ?? 0) - (Number.isFinite(fee) ? fee : 0);
-      }
-      const sell = spec.kind === 'order' && spec.side === CrossexOrderRequest.Side.SELL;
-      if (filled > 0) {
-        const stuck = sell && (await sellRest(step, Number(body.executedQty)));
-        finish(step, filled, spec.kind === 'convert' ? convertSpec(step).dest : spec.dest);
-        if (stuck) halt(HALT_TEXT.sellStuck);
-      } else if (sell && sellChain(step).length > 1) haltDead(step, HALT_TEXT.sellStuck);
-      else haltDead(step, HALT_TEXT.nothingFilled);
-      return;
-    }
-    const row = await transferRow(crossEx(), spec.coin, (r) => String(r.id) === venueId);
-    if (!row) return;
-    const status = String(row.status ?? '');
-    if (status === 'SUCCESS') {
-      const received = receivedOf(row, spec);
-      if (received > 0) finish(step, received, spec.dest);
-      else halt(HALT_TEXT.nothingReceived);
-      return;
-    }
-    if (TRANSFER_DEAD.test(status)) haltDead(step, transferFailText(row.failReason ?? ''));
-  };
-
-  /** The venue id of a send whose response was lost, or null when Gate has
-   * no record of it. A transfer is found by its tag; an order by its tag,
-   * which Gate resolves on the order endpoint; a convert by its quote id,
-   * which Gate stores as the convert order's text (checked live 2026-09-07). */
-  const lookup = async (spec: StepSpec, key: string): Promise<string | null> => {
-    if (spec.kind === 'transfer') {
-      const row = await transferRow(crossEx(), spec.coin, (r) => r.text === key);
-      return row ? String(row.id) : null;
-    }
-    try {
-      const { body } = await crossEx().getCrossexOrder(key);
-      return body.orderId ? String(body.orderId) : null;
-    } catch (err) {
-      const c = classifyGateError(err);
-      if (c.httpStatus === 404 || NOT_FOUND.test(c.label ?? '')) return null;
-      throw err;
-    }
-  };
-
-  const sweep = async (step: Step, spec: StepSpec, tag: string): Promise<string | null | undefined> => {
-    if (spec.kind === 'transfer') return null;
-    const symbol = spec.kind === 'convert' ? convertSpec(step).symbol : SPOT_SYMBOL;
-    const idOf = (rows: CrossexOrder[]): string | null | undefined => {
-      const hit = rows.find((row) => String(row.text ?? '') === tag);
-      if (!hit) return null;
-      return hit.orderId ? String(hit.orderId) : undefined;
-    };
-    try {
-      const open = idOf((await crossEx().listCrossexOpenOrders({ symbol })).body ?? []);
-      if (open !== null) return open;
-      const from = job.createdAt - SWEEP_SKEW_MS;
-      for (let page = 1; page <= SWEEP_MAX_PAGES; page += 1) {
-        const rows =
-          (await crossEx().listCrossexHistoryOrders({ symbol, from, limit: SWEEP_PAGE_SIZE, page })).body ?? [];
-        const hit = idOf(rows);
-        if (hit !== null) return hit;
-        if (rows.length < SWEEP_PAGE_SIZE) return null;
-      }
-      return undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const pricedTicker = async (gives: TransferCoin): Promise<SpotTicker | null> => {
-    const ticker = await spotTicker().catch(() => null);
-    const price = Number(gives === 'USDC' ? ticker?.ask : ticker?.bid);
-    return Number.isFinite(price) && price > 0 ? ticker : null;
-  };
-
-  let lastQuoteAt = Number.NEGATIVE_INFINITY;
-  let quoting = false;
-
-  const sendConvert = async (step: Step, amount: number): Promise<void> => {
-    if (amount > CONVERT_MAX) {
-      halt(HALT_TEXT.convertTooBig);
-      return;
-    }
-    const spec = convertSpec(step);
-    const wait = lastQuoteAt + CONVERT_GAP_MS - deps.now();
-    if (wait > 0) await deps.sleep(wait);
-    const gives: TransferCoin = spec.toCoin === 'USDC' ? 'USDC' : 'USDT';
-    let ticker = await pricedTicker(gives);
-    if (!ticker) {
-      await deps.sleep(POLL_MS);
-      ticker = await pricedTicker(gives);
-    }
-    if (!ticker) {
-      halt(HALT_TEXT.noPrice);
-      return;
-    }
-    lastQuoteAt = deps.now();
-    quoting = true;
-    const { body: quote } = await crossEx().createCrossexConvertQuote({
-      crossexConvertQuoteRequest: {
-        exchangeType: spec.venue,
-        fromCoin: spec.fromCoin,
-        toCoin: spec.toCoin,
-        fromAmount: stripZeros(floorToStep(amount, CENT_STEP)),
-      },
-    });
-    quoting = false;
-    const toAmount = Number(quote.toAmount);
-    if (!(toAmount >= quoteFloor(amount, gives, ticker))) {
-      halt(HALT_TEXT.poorQuote);
-      return;
-    }
-    // On disk before the send: if the response is lost, the quote id is the
-    // key that finds the order on Gate, so the step is never sent twice.
-    step.quoteId = String(quote.quoteId);
-    step.qty = toAmount;
-    step.sentAt = deps.now();
-    deps.jobs.write(job);
-    const { body } = await crossEx().createCrossexConvertOrder({
-      crossexConvertOrderRequest: { quoteId: step.quoteId },
-    });
-    if (!body.orderId) throw new Error('convert order response has no orderId');
-    step.venueId = String(body.orderId);
-    finish(step, toAmount, spec.dest);
-  };
-
-  const send = async (step: Step, spec: StepSpec, tag: string, amount: number): Promise<void> => {
-    if (spec.kind === 'convert') return sendConvert(step, amount);
-    step.sentAt = deps.now();
-    deps.jobs.write(job);
-    if (spec.kind === 'transfer') {
-      step.venueId = await sendTransfer(crossEx(), { coin: spec.coin, amount, from: spec.from, to: spec.to, text: tag });
-    } else {
-      const size =
-        spec.side === CrossexOrderRequest.Side.SELL
-          ? { qty: floorToStep(amount, CENT_STEP) }
-          : { quoteQty: stripZeros(roundToStep(amount, CENT_STEP, 'up')) };
-      const { body } = await crossEx().createCrossexOrder({
-        crossexOrderRequest: {
-          symbol: SPOT_SYMBOL,
-          side: spec.side,
-          type: CrossexOrderRequest.Type.MARKET,
-          ...size,
-          text: tag,
-        },
-      });
-      if (!body.orderId) throw new Error('order response has no orderId');
-      step.venueId = String(body.orderId);
-    }
+  const syncOpenGap = (): void => {
+    if (job.kind !== 'realize' || job.status === 'halted') return;
+    const slice = sliceStepBehind(job);
+    const leg = slice ? legFor(job, slice) : null;
+    const open = slice?.cut?.gap && leg ? Math.max(0, openOf(leg, slice)) : 0;
+    if (open === job.notHedgedQty) return;
+    job.notHedgedQty = open;
     deps.jobs.write(job);
   };
 
   try {
     while (job.status === 'running') {
+      if (job.then?.state === 'planning') {
+        await planRoute(ctx);
+        continue;
+      }
+      syncOpenGap();
       const step = job.steps[job.stepIndex];
       const spec: StepSpec | undefined = STEPS[step.name as StepName];
       if (!spec) {
         halt(`unknown step ${step.name}`);
-        return;
+        continue;
       }
       if (step.startedAt === null) {
         step.startedAt = deps.now();
         step.status = 'running';
         deps.jobs.write(job);
       }
-      if (deps.now() - step.startedAt > timeoutFor(spec)) {
+      const longRunning = step.name === SLICE_STEP || spec.kind === 'boros';
+      if (!longRunning && deps.now() - step.startedAt > timeoutFor(spec)) {
         halt(HALT_TEXT.timeout);
-        return;
+        continue;
       }
-      let phase: 'poll' | 'lookup' | 'read' | 'send' = 'poll';
-      let amount: number | null = null;
-      quoting = false;
-      try {
-        if (step.venueId !== null) {
-          await poll(step, spec, step.venueId);
-          if (job.status === 'running' && step.status !== 'done') await deps.sleep(POLL_MS);
-          continue;
-        }
-        const key = spec.kind === 'convert' ? step.quoteId : step.text;
-        if (step.text !== null && key !== null) {
-          phase = 'lookup';
-          const found = (await lookUpInWindow(deps, () => lookup(spec, key))) ?? (await sweep(step, spec, key));
-          if (found === undefined) {
-            halt(HALT_TEXT.unconfirmed);
-            return;
-          }
-          if (found !== null) {
-            step.venueId = found;
-            deps.jobs.write(job);
-            continue;
-          }
-          if (step.sentAt !== undefined) {
-            delete step.sentAt;
-            halt(HALT_TEXT.notListed);
-            return;
-          }
-        }
-        if (deps.pollOnly) {
-          halt(HALT_TEXT.restart);
-          return;
-        }
-        phase = 'read';
-        amount = await prepare(step);
-        if (amount === null) continue;
-        if (spec.kind === 'transfer' && !isSendable(amount)) {
-          halt(HALT_TEXT.cashTooLow);
-          return;
-        }
-        if (step.text === null) {
-          job.tagCount += 1;
-          step.text = tagFor(job.id, job.tagCount);
-          deps.jobs.write(job);
-        }
-        phase = 'send';
-        await send(step, spec, step.text, amount);
-      } catch (err) {
-        const c = classifyGateError(err);
-        const notFound = c.httpStatus === 404 || NOT_FOUND.test(c.label ?? '');
-        if (phase === 'send' && (isRefusal(c) || c.category === 'rate-limited')) {
-          delete step.sentAt;
-          // Gate refused the Convert, so the quoted amount never landed.
-          if (spec.kind === 'convert') step.qty = null;
-          deps.jobs.write(job);
-        }
-        // A rate limit at send stops the run, so the trader sees it and Gate
-        // is not asked again each second. The tag and quote id stay, so Resume
-        // looks the send up before it sends again. A refused quote means the
-        // day's 100 Convert quotes are used up.
-        if (phase === 'send' && c.category === 'rate-limited') {
-          halt(quoting ? HALT_TEXT.quotesUsed : HALT_TEXT.rateLimited);
-        } else if (c.retryable || (phase === 'poll' && notFound)) {
-          await deps.sleep(POLL_MS);
-        } else if (phase !== 'send' || isRefusal(c)) {
-          if (phase === 'send') step.quoteId = null;
-          halt(
-            spec.kind === 'transfer' && amount !== null && isSpotShortfall(spec.from, c)
-              ? spotShortfallFailText(refusalReason(err), spec.coin, amount)
-              : haltReasonFor(err),
-          );
-        } else {
-          await deps.sleep(POLL_MS);
-        }
+      if (spec.kind === 'boros') {
+        await delever.runBoros(step);
+        continue;
       }
+      if (spec.kind === 'perp') {
+        const leg = legOf(step);
+        if (!step.perp || !leg || step.name !== SLICE_STEP) halt(`unknown step ${step.name}`);
+        else await runSlices(step, step.perp, leg);
+        continue;
+      }
+      await money.runStep(step, spec);
     }
   } catch (err) {
     job.status = 'halted';
     job.haltReason = haltReasonFor(err);
+    job.haltKind = hedgeOpen() ? 'not-hedged' : 'other';
     try {
+      holdHaltedHedge(deps, job);
       deps.jobs.write(job);
     } catch {}
     deps.onHalt(job);
     deps.onDone?.();
+  }
+  syncOpenGap();
+  if (job.status === 'done' && job.kind === 'delever') {
+    job.imUsedEnd = (await readImUsed(deps)) ?? job.imUsedEnd;
+    deps.jobs.write(job);
   }
 }
 

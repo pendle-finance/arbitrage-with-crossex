@@ -10,6 +10,7 @@
  */
 import type { Symbol as RuleSymbol } from 'gate-api';
 import type { Clients } from './clients';
+import { symbolBook, touchOf } from './estimate/books';
 import { DEFAULT_STEP, formatLimitPrice, formatRestPrice, parseSymbol, roundToStep } from './numbers';
 import {
   direction,
@@ -18,9 +19,9 @@ import {
   isMultipleOf,
   marketableClosePrice,
   resolveQty,
-  resolveReferencePrice,
   type Side,
 } from './orders';
+import { noPriceText, type OpenLeg, openRefusal, shrinksHeld } from './openCheck';
 import { breaksLimit, LIMIT_NOTE, type PositionLimit } from './positionLimit';
 
 // ---------------------------------------------------------------------------
@@ -96,7 +97,7 @@ export interface FillEstimate {
   midPrice?: number;
   /** avg vs mid (or reference when no book), percent, signed against the taker. */
   slippagePct: number;
-  source: 'venue-orderbook' | 'gate-orderbook' | 'reference+spread' | 'mark';
+  source: 'venue-orderbook' | 'reference+spread' | 'mark';
   confidence: 'high' | 'medium' | 'low';
   venue: string;
   /** Book was thinner than qty — the tail is extrapolated at the last level. */
@@ -137,6 +138,8 @@ export interface Violation {
     | 'exceeds-max-position'
     | 'slippage-invalid'
     | 'ref-price-unavailable'
+    | 'pair-price-gap'
+    | 'exceeds-book-depth'
     | 'no-position'
     | 'qty-exceeds-position'
     | 'pair-legs-invalid'
@@ -191,7 +194,13 @@ export interface PreviewResult extends ResolvedAction {
 interface ResolveOpts {
   /** Preview allows `notional` sizing; execute requires resolved qty/price strings. */
   mode: 'preview' | 'execute';
+  sliced?: boolean;
+  book?: typeof symbolBook;
+  checkBook?: typeof symbolBook;
+  oneWay?: () => Promise<boolean>;
 }
+
+const ORDER_SIZE_CAPS: ReadonlySet<Violation['code']> = new Set(['exceeds-max-market-size', 'exceeds-max-limit-size']);
 
 const DEFAULT_SLIPPAGE = 0.5;
 
@@ -222,19 +231,10 @@ export async function resolveActions(
   ];
   const limits = levSymbols.length ? await getPositionLimits(crossEx, levSymbols) : new Map<string, PositionLimit | null>();
 
-  // Reference prices per distinct pair, resolved lazily (only when sizing needs one).
-  const refCache = new Map<string, { value: number; source: string } | null>();
+  const bookOf = opts.book ?? symbolBook;
   const refFor = async (symbol: string): Promise<{ value: number; source: string } | null> => {
-    const { pair } = parseSymbol(symbol);
-    if (!refCache.has(pair)) {
-      try {
-        const { price, source } = await resolveReferencePrice(clients, { pairs: [pair] });
-        refCache.set(pair, { value: price, source });
-      } catch {
-        refCache.set(pair, null);
-      }
-    }
-    return refCache.get(pair) ?? null;
+    const mid = touchOf(await bookOf(symbol))?.mid;
+    return mid ? { value: mid, source: `${parseSymbol(symbol).exchange} order book` } : null;
   };
 
   const resolved: ResolvedAction[] = [];
@@ -258,7 +258,7 @@ export async function resolveActions(
     }
 
     if (input.kind === 'close-position') {
-      resolved.push(await resolveClose(index, input, symbol, rule, positions, violations, warnings));
+      resolved.push(await resolveClose(index, input, symbol, rule, positions, violations, warnings, async () => (await refFor(symbol))?.value ?? 0));
       continue;
     }
 
@@ -311,7 +311,7 @@ export async function resolveActions(
       // verbatim in the ticket, so it cannot stay in field names.
       violations.push({ code: 'qty-missing', message: 'enter a size, in coins or in dollars' });
     } else if (!input.qty && input.notional && !sizingRef) {
-      violations.push({ code: 'ref-price-unavailable', message: `no reference price for ${symbol}; enter qty directly` });
+      violations.push({ code: 'ref-price-unavailable', message: `${noPriceText(symbol)} Try again.` });
     } else if (rule) {
       try {
         // Without a price there is no notional to check — warn instead of false-failing
@@ -387,7 +387,45 @@ export async function resolveActions(
 
   applySharedPairSizing(resolved);
   applyPairGroupChecks(resolved);
+  if (opts.mode === 'preview') {
+    const readPositions = async () => (needsPositions ? positions : ((await crossEx.listCrossexPositions()).body ?? []));
+    const onlyShrinks = async (leg: OpenLeg) => shrinksHeld(await readPositions(), leg) && (opts.oneWay ? await opts.oneWay() : true);
+    await applyOpenCheck(resolved, {
+      book: opts.checkBook ?? bookOf,
+      sliced: opts.sliced === true,
+      onlyShrinks: (leg) => onlyShrinks(leg).catch(() => false),
+    });
+  }
+  if (opts.sliced) {
+    for (const r of resolved) r.violations = r.violations.filter((v) => !ORDER_SIZE_CAPS.has(v.code));
+  }
   return resolved;
+}
+
+async function applyOpenCheck(
+  resolved: ResolvedAction[],
+  deps: Parameters<typeof openRefusal>[0] & { sliced: boolean },
+): Promise<void> {
+  const groups = new Map<string, ResolvedAction[]>();
+  for (const r of resolved) {
+    if (r.reduceOnly || r.input.kind === 'close-position' || !(Number(r.qty) > 0)) continue;
+    const id = r.input.pairGroupId ?? `#${r.index}`;
+    groups.set(id, [...(groups.get(id) ?? []), r]);
+  }
+  for (const legs of groups.values()) {
+    if (legs.length > 2) continue;
+    const refusal = await openRefusal(
+      deps,
+      legs.map((leg) => ({
+        symbol: leg.symbol,
+        side: leg.side,
+        qty: Number(leg.qty),
+        canGoToMarket: !deps.sliced && (leg.type === 'MARKET' || (leg.input.kind === 'open-limit' && leg.input.makerTimeoutSec !== undefined)),
+      })),
+    );
+    if (!refusal) continue;
+    for (const leg of legs) leg.violations.push({ code: refusal.code, message: `${refusal.message} ${refusal.advice}` });
+  }
 }
 
 function applySharedPairSizing(resolved: ResolvedAction[]): void {
@@ -440,13 +478,10 @@ function applySharedPairSizing(resolved: ResolvedAction[]): void {
         })),
       });
       for (const l of legs) {
-        if (Number(l.qty) !== shared.qty) {
-          l.warnings.push(`Size set to ${shared.qtyStr} (was ${l.qty || '—'}) so both legs trade the same amount`);
-        }
         l.qty = shared.qtyStr;
         if (ref) {
           const own = Number(l.price);
-          l.estNotional = shared.qty * (Number.isFinite(own) && own > 0 ? own : ref.value);
+          l.estNotional = shared.qty * (Number.isFinite(own) && own > 0 ? own : (l.refPrice ?? ref).value);
         }
         // Per-leg sizing violations are superseded by the successful shared sizing.
         l.violations = l.violations.filter(
@@ -475,6 +510,7 @@ async function resolveClose(
   positions: Array<{ symbol?: string; positionQty?: string; positionSide?: string; markPrice?: string; entryPrice?: string; upnl?: string }>,
   violations: Violation[],
   warnings: string[],
+  bookMid: () => Promise<number>,
 ): Promise<ResolvedAction> {
   const slippage = input.slippagePct ?? DEFAULT_SLIPPAGE;
   if (!Number.isFinite(slippage) || slippage <= 0 || slippage > 10) {
@@ -513,7 +549,7 @@ async function resolveClose(
       violations.push({ code: 'below-min-size', message: `Position ${posQty} is smaller than one lot (${lot}) — nothing to close` });
       qty = '';
     }
-    const mark = Number(pos.markPrice ?? 0) || Number(pos.entryPrice ?? 0);
+    const mark = Number(pos.markPrice ?? 0) || (await bookMid());
     if (!(mark > 0)) {
       violations.push({ code: 'ref-price-unavailable', message: `No mark price for ${symbol} — cannot price the close` });
     } else if (qty && violations.every((v) => v.code !== 'slippage-invalid')) {

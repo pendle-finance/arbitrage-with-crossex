@@ -15,6 +15,8 @@ import type { TtlCache } from './cache';
 import { sendError } from './errorReply';
 import type { InterestFile } from './interestLedger';
 import type { JobFile, TransferFile } from './rebalanceJob';
+import { migrateTwapOut, type TwapStore } from './twap/twapJob';
+import type { SleepWatch } from './slices/schedule';
 import { accountRoutes } from './routes/account';
 import { booksRoutes } from './routes/books';
 import { credentialsRoutes } from './routes/credentials';
@@ -31,6 +33,7 @@ import { positionsRoutes } from './routes/positions';
 import { previewRoutes } from './routes/preview';
 import { rebateRoutes } from './routes/rebate';
 import { rebalanceRoutes } from './routes/rebalance';
+import { twapRoutes } from './routes/twap';
 import { symbolsRoutes } from './routes/symbols';
 import { shareLinkRoutes } from './routes/shareLink';
 import { telegramRoutes } from './routes/telegram';
@@ -104,6 +107,8 @@ export interface AppDeps {
   updateCheck?: { current: string | null; disabled?: boolean };
   /** `interest` absent keeps the all-time interest ledger in memory: tests only. */
   rebalance?: { jobs: JobFile; interest?: InterestFile; sleep?: (ms: number) => Promise<void>; onDone?: () => void };
+  /** Every TWAP, in its own store beside the rebalance job. */
+  twaps?: { jobs: TwapStore; sleep?: (ms: number) => Promise<void>; onDone?: () => void; watch?: SleepWatch };
   transfer?: { jobs: TransferFile; sleep?: (ms: number) => Promise<void>; onDone?: () => void };
   /** How long a Boros write waits for Boros to show the trade before it answers
    * (default 6 s, polled each 1 s). Tests set `maxMs: 0`. */
@@ -179,12 +184,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     // Hash both sides before timingSafeEqual: it throws on unequal lengths,
     // so comparing a raw attacker string would be a 500 — and hashing keeps
     // the comparison constant-time whatever length arrives.
-    let pathname = req.url.split('?', 1)[0];
-    try {
-      pathname = decodeURIComponent(pathname);
-    } catch {
-    }
-    if (expectedTokenHash && pathname.startsWith('/api/') && pathname !== '/api/health') {
+    //
+    // Gate on the route the router matched, never on a second parse of
+    // req.url: a raw client can send targets (absolute-form, a leading `*`, a
+    // bad escape before `#`) that a hand parse reads as outside /api while the
+    // router still serves an /api route.
+    const route = req.routeOptions.url;
+    if (expectedTokenHash && route !== undefined && route.startsWith('/api/') && route !== '/api/health') {
       const given = req.headers['x-arb-token'];
       const ok =
         typeof given === 'string' &&
@@ -210,6 +216,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.setErrorHandler((err, req, reply) => sendError(err, req, reply, classifyGateError));
 
+  // A TWAP saved as the rebalance job by an older build moves to the TWAP
+  // store before any route reads either. The entry point does this before
+  // its boot halt; here it is a no-op then.
+  if (deps.rebalance && deps.twaps) migrateTwapOut(deps.rebalance.jobs, deps.twaps.jobs);
+
   const routeModules = [
     healthRoutes,
     credentialsRoutes,
@@ -230,6 +241,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     previewRoutes,
     dealsRoutes,
     rebalanceRoutes,
+    twapRoutes,
     transferRoutes,
     versionRoutes,
     shareLinkRoutes,

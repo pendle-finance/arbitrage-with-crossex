@@ -34,6 +34,7 @@ import {
   resolveCollateralPricesUsd,
 } from '../../core/boros/client';
 import type { AppDeps } from '../app';
+import { isMainBorosAccount } from '../borosAgent';
 import { TTL } from '../cache';
 import { readAgentApproval, resetAgentApprovalCache } from '../borosAgentApproval';
 import { rewriteEnvFile } from './credentials';
@@ -41,6 +42,10 @@ import { rewriteEnvFile } from './credentials';
 const PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const HEX_RE = /^0x[0-9a-fA-F]+$/;
+const LOGIN_WAITS_FOR_JOB = {
+  ok: false,
+  error: { category: 'validation', message: 'A rebalance is running. Wait for it to end, then change the Boros login.', retryable: true },
+};
 
 /** Show enough of the agent key's OWNER to recognise, never the key itself. */
 export const maskAddress = (a: string): string => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -123,12 +128,20 @@ export function borosAgentRoutes(deps: AppDeps) {
     };
   };
 
+  // A running Delever closes its Boros rows after a perp slice: a login change
+  // then halts it with the book unhedged.
+  const jobRuns = (): boolean => {
+    const job = deps.rebalance?.jobs.read();
+    return job?.status === 'running' && (job.delever?.boros.length ?? 0) > 0;
+  };
+
   return async function plugin(app: FastifyInstance): Promise<void> {
     app.get('/boros/agent', async (req, reply) => {
       const root = process.env.BOROS_ROOT_ADDRESS;
       const agentPrivateKey = process.env.BOROS_AGENT_PRIVATE_KEY;
-      const configured = Boolean(root && agentPrivateKey);
-      const accountId = Number(process.env.BOROS_ACCOUNT_ID ?? 0) || 0;
+      // Start-up refuses a sub-account login, so the page must offer a new
+      // login instead of showing one that cannot trade.
+      const configured = Boolean(root && agentPrivateKey) && isMainBorosAccount();
       const rawExpiry = Number(process.env.BOROS_AGENT_EXPIRY);
       const askedExpiry = configured && Number.isFinite(rawExpiry) && rawExpiry > 0 ? rawExpiry : null;
       const nowSec = Math.floor(Date.now() / 1000);
@@ -139,7 +152,7 @@ export function borosAgentRoutes(deps: AppDeps) {
         configured && root && agentPrivateKey
           ? await readAgentApproval(
               resolveBorosFetch(deps.borosFetch),
-              { root, accountId, agentPrivateKey },
+              { root, accountId: 0, agentPrivateKey },
               {
                 fresh: (req.query as { fresh?: string } | undefined)?.fresh === '1',
                 onApproved: () => {
@@ -157,7 +170,7 @@ export function borosAgentRoutes(deps: AppDeps) {
         configured,
         root: configured ? root : null,
         rootMasked: configured && root ? maskAddress(root) : null,
-        accountId: configured ? accountId : null,
+        accountId: configured ? 0 : null,
         expiry,
         // Surfaced rather than left to show up as AuthAgentExpired() on a
         // confirm the user has already committed to.
@@ -174,6 +187,7 @@ export function borosAgentRoutes(deps: AppDeps) {
     app.put('/boros/agent', async (req, reply) => {
       const svc = deps.borosAgent;
       if (!svc) throw new CoreError('Boros agent service not configured on this server');
+      if (jobRuns()) return reply.code(409).send(LOGIN_WAITS_FOR_JOB);
 
       const body = req.body as
         | {
@@ -221,6 +235,10 @@ export function borosAgentRoutes(deps: AppDeps) {
       const accountId = body?.accountId ?? 0;
       if (!Number.isInteger(accountId) || accountId < 0) {
         throw new CoreError('accountId must be a non-negative integer');
+      }
+      // Same rule as readBorosAgentConfig: the reads only cover account 0.
+      if (accountId !== 0) {
+        throw new CoreError('accountId must be 0: the app reads and trades only the main Boros account');
       }
 
       // Optional: without it the PUT only installs the key, as it did before
@@ -271,9 +289,14 @@ export function borosAgentRoutes(deps: AppDeps) {
       let message = outcome.message.replace(/\.?$/, '.');
       if (process.env.BOROS_AGENT_PRIVATE_KEY === agentPrivateKey && hasPrev()) {
         const prev = readPrev();
-        install(svc, prev, PREV_CLEARED);
-        const back = await readAgentApproval(resolveBorosFetch(deps.borosFetch), prev, { fresh: true });
-        if (back.state === 'approved') message += ` ${maskAddress(prev.root)} is still logged in.`;
+        // A stashed sub-account login would sign for an account the reads
+        // never cover, so it is dropped rather than put back.
+        if (prev.accountId !== 0) clearPrev(svc);
+        else {
+          install(svc, prev, PREV_CLEARED);
+          const back = await readAgentApproval(resolveBorosFetch(deps.borosFetch), prev, { fresh: true });
+          if (back.state === 'approved') message += ` ${maskAddress(prev.root)} is still logged in.`;
+        }
       }
       throw new CoreError(message, outcome.rateLimited ? 'rate-limited' : 'venue-rejected');
     });
@@ -281,6 +304,7 @@ export function borosAgentRoutes(deps: AppDeps) {
     app.delete('/boros/agent', async (_req, reply) => {
       const svc = deps.borosAgent;
       if (!svc) throw new CoreError('Boros agent service not configured on this server');
+      if (jobRuns()) return reply.code(409).send(LOGIN_WAITS_FOR_JOB);
 
       // Empty strings, not deleted lines: rewriteEnvFile replaces in place, and
       // a blank value reads as absent everywhere that consumes it.

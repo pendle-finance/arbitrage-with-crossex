@@ -1,7 +1,7 @@
-import type { Symbol as RuleSymbol } from 'gate-api';
 import type { FastifyInstance } from 'fastify';
-import { isSupportedCoin } from '../../core/coins';
+import type { TaggedRule } from '../../core/clients';
 import { CoreError } from '../../core/errors';
+import { BOOK_VENUES } from '../../core/estimate/books';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
@@ -22,6 +22,7 @@ interface SymbolInfo {
   maxLimitSize: string | null;
   contractSize: string | null;
   state: string;
+  tag: string;
 }
 
 interface SymbolsQuery {
@@ -32,7 +33,7 @@ interface SymbolsQuery {
   fresh?: string;
 }
 
-function toInfo(rule: RuleSymbol): SymbolInfo {
+function toInfo(rule: TaggedRule): SymbolInfo {
   const { exchange, base, quote } = parseSymbol(rule.symbol);
   return {
     symbol: rule.symbol,
@@ -47,11 +48,16 @@ function toInfo(rule: RuleSymbol): SymbolInfo {
     maxLimitSize: rule.maxLimitSize,
     contractSize: rule.contractSize,
     state: rule.state,
+    tag: rule.tag ?? '',
   };
 }
 
+const hasReadableBook = (s: SymbolInfo): boolean => BOOK_VENUES.has(s.exchange) && s.tag === '' && s.symbol === s.symbol.toUpperCase();
+
 /** Cached full rule list mapped to SymbolInfo, filtered to live FUTURE perps
- * (minus the excluded USDC twins). */
+ * (minus the excluded USDC twins). Every coin CrossEx lists: the perp tickets
+ * trade any of them. Boros markets, alerts and Opportunities keep their own
+ * SUPPORTED_COINS gate (src/core/coins.ts). */
 export async function livePerps(
   deps: AppDeps,
   fresh: boolean,
@@ -65,8 +71,7 @@ export async function livePerps(
   const list = value
     .filter((r) => r.businessType === 'FUTURE' && r.state === 'live' && Number(r.delistTime ?? '0') === 0)
     .map(toInfo)
-    .filter((s) => !isQuoteTwin(s.exchange, s.quote))
-    .filter((s) => isSupportedCoin(s.base));
+    .filter((s) => !isQuoteTwin(s.exchange, s.quote));
   return { list, stale };
 }
 
@@ -75,9 +80,10 @@ export function symbolsRoutes(deps: AppDeps) {
     app.get('/symbols', async (req, reply) => {
       const q = req.query as SymbolsQuery;
       const fresh = q.fresh === '1';
-      const { list, stale } = await livePerps(deps, fresh);
+      const { list: live, stale } = await livePerps(deps, fresh);
+      const list = live.filter(hasReadableBook);
 
-      // Venue counts come from the FULL live list so ?q= etc. don't skew multiOnly.
+      // Venue counts come from the whole tradable list so ?q= etc. don't skew multiOnly.
       const venuesByBase = new Map<string, Set<string>>();
       for (const s of list) {
         const set = venuesByBase.get(s.base) ?? new Set<string>();

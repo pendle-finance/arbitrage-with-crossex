@@ -1,4 +1,5 @@
-import { screen } from '@testing-library/react';
+import { useQueryClient } from '@tanstack/react-query';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -117,5 +118,93 @@ describe('AssetsHome with a held coin the terminal does not support', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: /Hide assets with no position/ }));
     await screen.findByText('BTC');
     expect(screen.queryByText(/dust asset/)).toBeNull();
+  });
+
+  const Refresh = () => {
+    const client = useQueryClient();
+    return <button onClick={() => void client.invalidateQueries()}>refresh</button>;
+  };
+  const showBook = (before: AssetGroup, after: AssetGroup[]) => {
+    let assets = [before];
+    server.use(http.get('/api/asset-view/:address', () => HttpResponse.json(env({ ...assetView, assets }))));
+    renderWithClient(
+      <>
+        <Refresh />
+        <AssetsHome />
+      </>,
+    );
+    return () => {
+      assets = after;
+      fireEvent.click(screen.getByText('refresh'));
+    };
+  };
+
+  it.each([
+    ['ZEC', false, 'is listed with no position', true],
+    ['ZEC', false, 'is not listed', false],
+    ['ETH', true, 'is listed with no position', true],
+    ['ETH', true, 'is not listed', false],
+  ])('%s (supported: %s): the close window stays when the coin %s', async (base, supported, _, listed) => {
+    const user = userEvent.setup();
+    const pair = group(base, {
+      supported,
+      perpOpen: [
+        { ...perp(base, 0), qty: 100, notionalUsd: 10_000 },
+        { ...perp(base, 0), symbol: `OKX_FUTURE_${base}_USDT`, venue: 'OKX', side: 'SHORT', qty: 100, notionalUsd: 10_000 },
+      ],
+    });
+    const closeAll = showBook(pair, listed ? [group(base, { supported })] : []);
+    await user.click(await screen.findByRole('button', { name: 'Close perps' }));
+    const dialog = screen.getByRole('dialog');
+    closeAll();
+    expect(await within(dialog).findByText('Closed')).toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Close both/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Close perps' })).toBeNull();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.queryByRole('button', { name: /Change the start date|PnL waterfall/ })).toBeNull();
+  });
+
+  it('the window of one Boros leg turns its button off once the leg is gone', async () => {
+    const user = userEvent.setup();
+    const maturity = Math.floor(Date.now() / 1000) + 60 * 86_400;
+    server.use(
+      http.get('/api/boros/agent', () => HttpResponse.json(env({ configured: true, expired: false, root: ADDRESS }))),
+      http.get('/api/boros/pair/context', () =>
+        HttpResponse.json(
+          env({ markets: [], spreadMarkets: [], crossByToken: [], isolatedByMarket: [], defaultSlippageApr: 0.0025, maxSlippageApr: 0.1 }),
+        ),
+      ),
+    );
+    const single = group('ETH', {
+      borosOpen: [
+        {
+          marketId: 7,
+          venue: 'GATE',
+          side: 'LONG',
+          sizeToken: 12,
+          maturity,
+          spreadVenues: null,
+          collateral: 'ETH',
+          notionalUsd: 1200,
+          entryApr: 0.08,
+          markApr: 0.08,
+          floatingApr: 0.09,
+          settleUsd: 0,
+          mtmUsd: 0,
+          imUsd: 100,
+        },
+      ],
+    });
+    const closeAll = showBook(single, [group('ETH', {})]);
+    await user.click(await screen.findByRole('button', { name: /^Ungrouped positions/ }));
+    await user.click(screen.getByRole('button', { name: /^Close Gate/ }));
+    const dialog = screen.getByRole('dialog');
+    const hold = await within(dialog).findByRole('button', { name: 'Close position' });
+    await waitFor(() => expect(hold).toBeEnabled());
+    closeAll();
+    expect(await within(dialog).findByText('Closed')).toBeInTheDocument();
+    expect(hold).toBeDisabled();
   });
 });

@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { BorosPairBlocker, BorosPairSimulation, BorosSimulatedLeg } from '../api/types';
-import { AvailableMarginLines, BlockerList, blockerButtonReason, LiquidationLines, liqWarnOf, PairCosts, SuggestedTopUpLines } from './BorosPairBits';
+import { AvailableMarginLines, BlockerList, borosFundShort, blockerButtonReason, LiquidationLines, liqWarnOf, PairCosts, SuggestedTopUpLines } from './BorosPairBits';
 
 const leg = (venue: string, liquidationApr: number | null, resultingSize: number): BorosSimulatedLeg =>
   ({
@@ -23,6 +24,21 @@ describe('LiquidationLines', () => {
       'Position risk is low, so there is no liquidation rate for the time being.',
     );
     expect(screen.getByText('—')).toBeInTheDocument();
+  });
+
+  it('a pair shows one Liquidation APR parent with a child row per venue', () => {
+    const sim = { legs: [leg('Gate', 0.0996, -100), leg('Hyperliquid', 0.2, 100)] } as unknown as BorosPairSimulation;
+    render(<LiquidationLines sim={sim} />);
+    expect(screen.getAllByText('Liquidation APR')).toHaveLength(1);
+    expect(screen.getByText('Gate').closest('.pl-3')!.textContent).toBe('Gate9.96%');
+    expect(screen.getByText('Hyperliquid').closest('.pl-3')!.textContent).toBe('Hyperliquid20.00%');
+  });
+
+  it('a one-leg trade shows a single Liquidation APR row', () => {
+    const sim = { legs: [leg('Gate', 0.0996, -100)] } as unknown as BorosPairSimulation;
+    render(<LiquidationLines sim={sim} />);
+    expect(screen.getByText('Liquidation APR').closest('.justify-between')!.textContent).toBe('Liquidation APR9.96%');
+    expect(document.querySelector('.pl-3')).toBeNull();
   });
 
   it('adds the suggested rate only to a leg that would liquidate closer to the mark', () => {
@@ -59,15 +75,16 @@ describe('PairCosts', () => {
     costToCrossSize: 0.25,
   } as unknown as BorosPairSimulation;
 
-  it('leads with the margin, legs on its hover, then what sits under it, then the fee', () => {
+  it('leads with the margin, legs on its label hover, then what sits under it, then the fee', async () => {
     render(<PairCosts sim={sim} afterMargin={<span>top-up</span>} />);
-    const order = [...document.body.querySelectorAll('span')].map((e) => e.textContent);
-    expect(order.indexOf('Margin usage')).toBeLessThan(order.indexOf('top-up'));
-    expect(order.indexOf('top-up')).toBeLessThan(order.indexOf('Trade fee · 2 markets'));
-    const margin = screen.getByText('Margin usage').closest('[title]')!;
-    expect(margin.textContent).toMatch(/1\.5 ETH/);
-    expect(margin.getAttribute('title')).toMatch(/\nGate 1 ETH\nHyperliquid 0\.5 ETH$/);
-    expect(screen.getByText('Trade fee · 2 markets').closest('[title]')!.textContent).toMatch(/0\.25 ETH/);
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('Margin usage')).toBeLessThan(text.indexOf('top-up'));
+    expect(text.indexOf('top-up')).toBeLessThan(text.indexOf('Trade fee · 2 markets'));
+    expect(screen.getByText('Margin usage').closest('.justify-between')!.textContent).toMatch(/1\.5 ETH/);
+    expect(screen.getByText('Margin usage').closest('.justify-between')).not.toHaveAttribute('title');
+    await userEvent.hover(screen.getByRole('button', { name: 'Margin usage' }));
+    expect((await screen.findByRole('tooltip')).textContent).toMatch(/\nGate 1 ETH\nHyperliquid 0\.5 ETH$/);
+    expect(screen.getByText('Trade fee · 2 markets').closest('.justify-between')!.textContent).toMatch(/0\.25 ETH/);
   });
 });
 
@@ -83,13 +100,44 @@ describe('AvailableMarginLines / SuggestedTopUpLines', () => {
         <SuggestedTopUpLines sim={sim} funding={[cross]} nameOf={nameOf} />
       </>,
     );
-    expect(screen.getByText('Available margin').parentElement!.textContent).toMatch(/12\.5→5 ETH/);
+    expect(screen.getByText('Available margin').closest('.justify-between')!.textContent).toMatch(/12\.5→5 ETH/);
     expect(screen.getByText('Suggested top-up amount').parentElement!.textContent).toMatch(/\+3\.25 ETH/);
+  });
+
+  it('a short open shows the margin available now, no arrow, and the suggested top-up only when it is larger than the shortfall', () => {
+    const funding = [{ ...cross, availableBefore: 0.205284, availableAfter: -0.075725 }];
+    const { unmount } = render(
+      <>
+        <AvailableMarginLines sim={sim} funding={funding} nameOf={nameOf} fallback={null} unit="ETH" />
+        <SuggestedTopUpLines sim={sim} funding={funding} nameOf={nameOf} />
+      </>,
+    );
+    const row = screen.getByText('Available margin').closest('.justify-between')!.textContent!;
+    expect(row).toMatch(/0\.205284 ETH$/);
+    expect(row).not.toContain('→');
+    expect(screen.getByText('Suggested top-up amount')).toBeInTheDocument();
+    unmount();
+    render(<SuggestedTopUpLines sim={sim} funding={[{ ...funding[0], suggestedTopUp: 0.075725 }]} nameOf={nameOf} />);
+    expect(screen.queryByText('Suggested top-up amount')).toBeNull();
+  });
+
+  it.each([
+    [0.205284, -0.075725, 2000],
+    [2400, -310.123456, 3000],
+  ])('borosFundShort names each short account with the margin it needs (%f free)', (before, after, px) => {
+    const priced = { collateral: 'ETH', collateralPriceUsd: px } as unknown as BorosPairSimulation;
+    const funding = [
+      { marketId: null, availableBefore: before, availableAfter: after, suggestedTopUp: 1 },
+      { marketId: 7, availableBefore: 1, availableAfter: 0.5, suggestedTopUp: 0 },
+    ];
+    expect(borosFundShort(priced, funding, nameOf)).toEqual([
+      { account: 'Cross', required: before - after, available: before, coin: 'ETH', usdPerCoin: px },
+    ]);
   });
 
   it('before a quote shows the free margin alone', () => {
     render(<AvailableMarginLines sim={null} funding={undefined} nameOf={nameOf} fallback={7} unit="ETH" />);
-    expect(screen.getByText('Available margin').parentElement!.textContent).toBe('Available margin7 ETH');
+    expect(screen.getByText('Available margin').closest('.justify-between')!.textContent).toMatch(/^Available margin\D*7 ETH$/);
   });
 
   it('shows no top-up when free margin covers it, and names each account when there are two', () => {

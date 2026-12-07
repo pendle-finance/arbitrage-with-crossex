@@ -11,6 +11,7 @@ import { STRATEGY_STORAGE_KEY } from '../HomeControls';
 import { AssetCard } from './AssetCard';
 import { blockedReason, blockedReasons } from '../../test/blockedReason';
 import { deriveAsset } from './assetModel';
+import { DUST_USD } from './grouping';
 import type { BorosOpenPrefill } from '../../trade/TradeFlow';
 
 function renderCard(group: AssetGroup) {
@@ -50,6 +51,35 @@ function previewSpy(): ActionInput[][] {
           previews: actions.map((a) =>
             previewFor(a, { side: 'SELL', type: 'LIMIT', tif: 'IOC', reduceOnly: true, qty: '1', price: String(PX), estNotional: PX, closing: { positionQty: '1', upnl: '0', mark: PX } }),
           ),
+        }),
+      );
+    }),
+  );
+  return seen;
+}
+function heldPreviewSpy(held: Record<string, number>): ActionInput[][] {
+  const seen: ActionInput[][] = [];
+  server.use(
+    http.post('/api/preview', async ({ request }) => {
+      const { actions } = (await request.clone().json()) as { actions: ActionInput[] };
+      seen.push(actions);
+      return HttpResponse.json(
+        env<PreviewResponse>({
+          previews: actions.map((a) => {
+            const symbol = a.kind === 'close-position' ? a.symbol : '';
+            const pos = held[symbol] ?? 0;
+            const qty = a.kind === 'close-position' && a.qty ? a.qty : String(Math.abs(pos));
+            return previewFor(a, {
+              side: pos > 0 ? 'SELL' : 'BUY',
+              type: 'LIMIT',
+              tif: 'IOC',
+              reduceOnly: true,
+              qty,
+              price: String(PX),
+              estNotional: Number(qty) * PX,
+              closing: { positionQty: String(pos), upnl: '0', mark: PX },
+            });
+          }),
         }),
       );
     }),
@@ -195,6 +225,7 @@ describe('the card, by the grouping DoD', () => {
 
   it('ED-6648 shared long closes once', async () => {
     const user = userEvent.setup();
+    const seen = heldPreviewSpy({ GATE_FUTURE_ETH_USDT: 2, HYPERLIQUID_FUTURE_ETH_USDT: -1 });
     renderCard(groupOf(['G L 2', 'H S 1', 'LI S 1', 'G LONG 2 N', 'H SHORT 1 N', 'LI SHORT 1 N']));
     await showPairs(user);
     const card = await waitFor(() => {
@@ -205,9 +236,13 @@ describe('the card, by the grouping DoD', () => {
     await expand(user, card);
     await user.click(within(card).getByRole('button', { name: 'Close perps' }));
     const dialog = await screen.findByRole('dialog');
-    const text = textOf(dialog);
-    expect(text).toMatch(/PerpGate.*?pair slice1 ETH.*?PerpHyperliquid.*?whole position1 ETH/);
-    expect(text).not.toMatch(/\b2 ETH/);
+    await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
+    expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: '1', HYPERLIQUID_FUTURE_ETH_USDT: undefined });
+    const cost = await within(dialog).findByRole('region', { name: 'Summary' });
+    await waitFor(() => expect(textOf(cost)).toMatch(/Gate/));
+    expect(textOf(cost)).not.toMatch(/not in this pair|Hyperliquid\s*left/);
+    expect(textOf(dialog)).not.toMatch(/not in this pair|Hyperliquid\s*left/);
+    expect(textOf(dialog)).not.toMatch(/\b2 ETH/);
   });
 
   it('ED-6648 spread on other venues', async () => {
@@ -230,7 +265,7 @@ describe('the card, by the grouping DoD', () => {
 
   it('close perps sends the row size', async () => {
     const user = userEvent.setup();
-    const seen = previewSpy();
+    const seen = heldPreviewSpy({ GATE_FUTURE_ETH_USDT: 0.949, HYPERLIQUID_FUTURE_ETH_USDT: -0.95 });
     renderCard(groupOf(['G L 0.949', 'H S 0.95', 'G LONG 0.949 N', 'H SHORT 0.949 N']));
     await showPairs(user);
     const [card] = await waitFor(() => {
@@ -240,17 +275,25 @@ describe('the card, by the grouping DoD', () => {
     });
     await expand(user, card);
     await user.click(within(card).getByRole('button', { name: 'Close perps' }));
-    const text = textOf(await screen.findByRole('dialog'));
-    expect(text).toMatch(/PerpGate.*?position0\.949 ETH.*?PerpHyperliquid.*?position0\.95 ETH/);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText('Close size, applied to both legs')).toHaveValue('0.949');
+    expect(within(dialog).getByRole('radio', { name: '100%' })).toHaveAttribute('aria-checked', 'true');
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
-    expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: undefined, HYPERLIQUID_FUTURE_ETH_USDT: undefined });
+    await waitFor(() => expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: undefined, HYPERLIQUID_FUTURE_ETH_USDT: '0.949' }));
+    await user.click(within(dialog).getByRole('radio', { name: /^Taker \+ taker/ }));
+    await waitFor(() => expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: undefined, HYPERLIQUID_FUTURE_ETH_USDT: undefined }));
+    // The leg table sits in the summary's Leg details fold.
+    const summary = within(dialog).getByRole('region', { name: 'Summary' });
+    await user.click(within(summary).getByRole('button', { name: 'Leg details' }));
+    await waitFor(() => expect(textOf(summary)).toMatch(/LONG\s*Gate.*SHORT\s*Hyperliquid/));
+    expect(textOf(dialog)).not.toMatch(/not in this pair|(Gate|Hyperliquid)\s*left\b/);
   });
 
   it.each(RUNGS)('S-CLOSE-02 a row short of its venue position sends its own size at every rung ($%i)', async (usd) => {
     const hl = usd / PX;
     const gate = Number((hl * 0.9996).toPrecision(8));
     const lighter = Number((hl - gate).toPrecision(8));
-    const ownCard = 2 * lighter * PX >= 50;
+    const ownCard = 2 * lighter * PX >= DUST_USD;
     const user = userEvent.setup();
     const seen = previewSpy();
     renderCard(groupOf([`H L ${hl}`, `G S ${gate}`, `LI S ${lighter}`, `H LONG ${hl} N`, `G SHORT ${gate} N`, `LI SHORT ${lighter} N`]));
@@ -262,8 +305,11 @@ describe('the card, by the grouping DoD', () => {
     });
     await expand(user, card);
     await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('radio', { name: /^Taker \+ taker/ }));
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
-    expect(closeQtys(seen.at(-1))).toEqual({ HYPERLIQUID_FUTURE_ETH_USDT: ownCard ? String(gate) : undefined, GATE_FUTURE_ETH_USDT: undefined });
+    await waitFor(() =>
+      expect(closeQtys(seen.at(-1))).toEqual({ HYPERLIQUID_FUTURE_ETH_USDT: ownCard ? String(gate) : undefined, GATE_FUTURE_ETH_USDT: undefined }),
+    );
   });
 
   it.each(RUNGS)('S-OPEN-01 open prefill prices the capped size at every rung ($%i)', async (usd) => {
@@ -348,7 +394,7 @@ describe('the card, by the grouping DoD', () => {
 
     it('a dust Wrong side leg does not block', async () => {
       const user = userEvent.setup();
-      renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.008 O']));
+      renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.005 O']));
       await showBundles(user);
       const opens = await waitFor(() => {
         const found = borosOpens();
@@ -385,7 +431,7 @@ describe('the card, by the grouping DoD', () => {
 
   it('blocked row names the Wrong side leg that blocks, not a small one before it', async () => {
     const user = userEvent.setup();
-    renderCard(groupOf(['G L 2', 'H S 2', 'H LONG 0.008 O', 'H LONG 2 N']));
+    renderCard(groupOf(['G L 2', 'H S 2', 'H LONG 0.005 O', 'H LONG 2 N']));
     await showPairs(user);
     const [card] = await waitFor(() => {
       const found = cardsTitled(/Boros positions missing/);
@@ -445,7 +491,7 @@ describe('the card, by the grouping DoD', () => {
     expect(tip).toHaveTextContent('Close it, then open the hedge.');
     first.unmount();
 
-    renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.008 O']));
+    renderCard(groupOf(['G L 1', 'H S 1', 'H LONG 0.005 O']));
     await showPairs(user);
     await user.hover(await screen.findByText('Wrong side'));
     const free = await screen.findByRole('tooltip');

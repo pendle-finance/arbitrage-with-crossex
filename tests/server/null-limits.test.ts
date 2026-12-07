@@ -12,7 +12,8 @@ import type { PreviewResult } from '../../src/core/actions';
 import { makeClients } from '../../src/core/clients';
 import { Store } from '../../src/engine/db';
 import { gateVenue } from '../../src/engine/venueGate';
-import { gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
+import { HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
+import { mockVenueBooks } from './helpers/venue-books';
 
 const NULLS = 'rule-symbols-nulls.json';
 const SYMBOL = 'GATE_FUTURE_HYPE_USDT';
@@ -22,10 +23,6 @@ afterEach(async () => {
   await app?.close();
   nock.cleanAll();
 });
-
-function mockSpotTicker(pair: string, last: string): void {
-  gate().get('/api/v4/spot/tickers').query(true).times(4).reply(200, [{ currency_pair: pair, last }]);
-}
 
 async function preview(actions: unknown[]): Promise<PreviewResult[]> {
   const res = await app.inject({ method: 'POST', url: '/api/preview', headers: HOST, payload: { actions } });
@@ -53,7 +50,7 @@ describe('null rule limits', () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: NULLS });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('HYPE_USDT', '10');
+    mockVenueBooks({ GATE: { mid: 10, qty: 1e10 } });
 
     const previews = await preview([{ kind: 'open-market', symbol: SYMBOL, side: 'BUY', qty: '0.05' }]);
     // null min_notional → 0 → no below-min-notional; null max → 0 → no size cap.
@@ -65,7 +62,7 @@ describe('null rule limits', () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', { fixture: NULLS });
     mockGateGet('/fee', { fixture: 'fee.json' });
-    mockSpotTicker('HYPE_USDT', '10');
+    mockVenueBooks({ GATE: { mid: 10, qty: 1e10 } });
 
     const previews = await preview([{ kind: 'open-market', symbol: SYMBOL, side: 'BUY', qty: '999999999' }]);
     // Documented behavior: the null max is treated as "no cap", so the oversize is NOT caught.
@@ -76,6 +73,7 @@ describe('null rule limits', () => {
 
   it('deal creation does NOT reject on the null limits (oversize passes uncapped -> 202)', async () => {
     // The deal's position-cap check needs a price; the real one reads a venue book.
+    mockVenueBooks({ GATE: { mid: 10, qty: 1e10 } });
     const venue = gateVenue(() => makeClients({ key: 'k', secret: 's' }));
     app = makeTestApp({
       engine: { store: new Store(':memory:'), venue: { ...venue, refPrice: async () => '10' }, clock: { now: () => Date.now() } },

@@ -264,23 +264,35 @@ describe('simulateBorosPair', () => {
   });
 
   it('reports SLIPPAGE as the distance from mid, not the unused tolerance', () => {
-    const sim = simulateBorosPair(simInput());
-    // Mid spread and executed spread are composed identically (receive − pay
-    // − the same fee drag), so their difference is the walk down the book
-    // alone: (0.09 − 0.045) vs (0.09 − 0.042) = 0.003.
+    const worse = {
+      legA: leg({ book: book(155, 0.088, 0.092) }),
+      legB: leg({ market: bnMarket, book: book(101, 0.04, 0.048), direction: 'long' as const }),
+    };
+    const sim = simulateBorosPair(simInput(worse));
     expect(sim.midSpreadApr).toBeCloseTo(0.09 - 0.045 - FEE_DRAG, 12);
-    expect(sim.slippageApr).toBeCloseTo(Math.abs(0.09 - 0.045 - (0.09 - 0.042)), 12);
-    // ⚠ It must NOT track the slippage SETTING: widening the tolerance moves
-    // the worst case, never what the book actually gives at this size. This
-    // is the bug it replaced — |est − worst| grew with the setting.
+    expect(sim.slippageApr).toBeCloseTo(Math.abs(0.09 - 0.045 - (0.088 - 0.048)), 12);
     const wide = simulateBorosPair(
       simInput({
-        legA: { ...simInput().legs[0], slippageApr: 0.05 },
-        legB: { ...simInput().legs[1], slippageApr: 0.05 },
+        legA: { ...worse.legA, slippageApr: 0.05 },
+        legB: { ...worse.legB, slippageApr: 0.05 },
       }),
     );
     expect(wide.slippageApr).toBeCloseTo(sim.slippageApr!, 12);
     expect(wide.worstSpreadApr).not.toBeCloseTo(sim.worstSpreadApr!, 6);
+  });
+
+  it('a close counts each leg worse than its mid as slippage: 7.00 bought at 7.02, 5.00 sold at 4.99', () => {
+    const legA = leg({ market: { ...hlMarket, midApr: 0.07 }, book: book(155, 0.0698, 0.0702), currentSize: -SIZE, direction: 'long' });
+    const legB = leg({ market: { ...bnMarket, midApr: 0.05 }, book: book(101, 0.0499, 0.0501), currentSize: SIZE, direction: 'short' });
+    const sim = simulateBorosPair(simInput({ legA, legB, intent: 'close' }));
+    expect(sim.slippageApr).toBeCloseTo(0.0003, 12);
+  });
+
+  it('an open that fills better than mid shows no slippage', () => {
+    const legA = leg({ book: book(155, 0.09001, 0.092) });
+    const legB = leg({ market: bnMarket, book: book(101, 0.04, 0.045), direction: 'long' });
+    const sim = simulateBorosPair(simInput({ legA, legB }));
+    expect(sim.slippageApr).toBe(0);
   });
 
   it('charges ONE leg\'s fees on a single-leg ticket, not the pair\'s', () => {
@@ -636,9 +648,10 @@ describe('borosSuggestedTopUp', () => {
     expect(borosSuggestedTopUp([legOf(1, 4), legOf(2, 7)], 1.5)).toBeCloseTo(3.5, 12);
   });
 
-  it('is 0 when free margin covers it, and treats a short account as having none', () => {
+  it('is 0 when free margin covers it, and a short account first needs its shortfall', () => {
     expect(borosSuggestedTopUp([legOf(1, 4)], 10)).toBe(0);
-    expect(borosSuggestedTopUp([legOf(1, 4)], -2)).toBe(3);
+    expect(borosSuggestedTopUp([legOf(1, 4)], -2)).toBe(5);
+    expect(borosSuggestedTopUp([legOf(1, null)], -2)).toBe(2);
   });
 
   it('is null without a free-margin figure, and ignores a leg with no suggestion', () => {
@@ -765,6 +778,63 @@ describe('evaluatePairGate', () => {
     const blocker = g.blockers.find((b) => b.code === 'cross-short-margin');
     expect(blocker).toBeDefined();
     expect(blocker!.shortfall).toBeCloseTo(total - available, 6);
+  });
+
+  it('an open counts what resting orders hold: a same-side order adds its margin, an opposite one covers the new position', () => {
+    const sim = gateInput().simulation;
+    const needA = sim.legs[0].marginRequired! + sim.legs[0].takerFeeCost + sim.legs[0].fillVsMarkCost;
+    const needB = sim.legs[1].marginRequired! + sim.legs[1].takerFeeCost + sim.legs[1].fillVsMarkCost;
+    const hold = sim.legs[0].marginRequired!;
+    const size = Math.abs(sim.legs[0].sizing.resultingSize);
+    const sameSide =
+      sim.legs[0].sizing.resultingSize > 0
+        ? { long: hold, short: 0, longSize: size, shortSize: 0 }
+        : { long: 0, short: hold, longSize: 0, shortSize: size };
+    const otherSide = { long: sameSide.short, short: sameSide.long, longSize: sameSide.shortSize, shortSize: sameSide.longSize };
+    const cross = { available: needA + needB + hold, availableWithOrders: needA + needB - hold / 2, hasPositionOrOrders: true };
+
+    const same = evaluatePairGate(gateInput({ legA: leg({ restingOrderMargin: sameSide }), account: account({ cross }) }));
+    expect(same.blockers.find((b) => b.code === 'cross-short-margin')!.shortfall).toBeCloseTo(hold / 2, 9);
+    expect(same.funding[0].availableBefore).toBeCloseTo(needA + needB - hold / 2, 9);
+
+    const unknown = evaluatePairGate(gateInput({ legA: leg({ restingOrderMargin: sameSide }), account: account({ cross: { ...cross, availableWithOrders: undefined } }) }));
+    expect(codes(unknown)).not.toContain('cross-short-margin');
+
+    const other = evaluatePairGate(gateInput({ legA: leg({ restingOrderMargin: otherSide }), account: account({ cross }) }));
+    expect(codes(other)).not.toContain('cross-short-margin');
+  });
+
+  it('counts opposite resting orders as the venue does: only once their size is above the position', () => {
+    const base = gateInput().simulation.legs[0];
+    const at = (currentSize: number, resultingSize: number, marginRequired: number) => ({
+      ...base,
+      marginRequired,
+      takerFeeCost: 0,
+      fillVsMarkCost: 0,
+      sizing: { ...base.sizing, currentSize, resultingSize },
+    });
+    const shorts = (short: number, shortSize: number) => ({ long: 0, short, longSize: 0, shortSize });
+
+    expect(legMarginNeed(at(0, 10, 2), 0, shorts(5, 10))).toBeCloseTo(2 - 5, 9);
+    expect(legMarginNeed(at(0, 10, 2), 0, shorts(5, 12))).toBeCloseTo(3 - 5, 9);
+    expect(legMarginNeed(at(0, 10, 2), 0, { long: 1, short: 0, longSize: 4, shortSize: 0 })).toBeCloseTo(3 - 1, 9);
+    expect(legMarginNeed(at(4, 10, 2), 1, shorts(5, 6))).toBeCloseTo(2 - 5 + 1, 9);
+    expect(legMarginNeed(at(-10, -12, 3), 2.5, { long: 4, short: 0, longSize: 11, shortSize: 0 })).toBeCloseTo(3 - 2.5, 9);
+    expect(legMarginNeed(at(0, 10, 2), 0, shorts(0, 0))).toBeCloseTo(2, 9);
+  });
+
+  it('with no order-aware free cash, an open ignores resting orders on both sides of the check', () => {
+    const sim = gateInput().simulation;
+    const needA = sim.legs[0].marginRequired! + sim.legs[0].takerFeeCost + sim.legs[0].fillVsMarkCost;
+    const needB = sim.legs[1].marginRequired! + sim.legs[1].takerFeeCost + sim.legs[1].fillVsMarkCost;
+    const size = Math.abs(sim.legs[0].sizing.resultingSize);
+    const big = sim.legs[0].sizing.resultingSize > 0
+      ? { long: 0, short: 10 * needA, longSize: 0, shortSize: 10 * size }
+      : { long: 10 * needA, short: 0, longSize: 10 * size, shortSize: 0 };
+    const g = evaluatePairGate(
+      gateInput({ legA: leg({ restingOrderMargin: big }), account: account({ cross: { available: (needA + needB) / 2, hasPositionOrOrders: true } }) }),
+    );
+    expect(codes(g)).toContain('cross-short-margin');
   });
 
   it('charges only the INCREMENTAL margin when a leg already posts some', () => {

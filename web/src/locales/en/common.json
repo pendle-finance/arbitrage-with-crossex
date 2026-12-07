@@ -1,4 +1,10 @@
 {
+  "pager": {
+    "aria": "Pages",
+    "range": "{{from}}–{{to}} of {{total}}",
+    "prev": "Previous page",
+    "next": "Next page"
+  },
   "long": "Long",
   "short": "Short",
   "longUpper": "LONG",
@@ -9,21 +15,18 @@
   "close": "Close",
   "closePosition": "Close",
   "cancel": "Cancel",
-  "confirm": "Confirm",
   "done": "Done",
   "back": "Back",
   "next": "Next",
   "retry": "Retry",
   "max": "Max",
+  "refreshing": "Refreshing…",
   "loading": "Loading…",
   "save": "Save",
   "edit": "Edit",
-  "remove": "Remove",
-  "copy": "Copy",
   "copied": "Copied",
   "dismiss": "Dismiss",
   "notNow": "Not now",
-  "learnMore": "Learn more",
   "size": "Size",
   "side": "Side",
   "venue": "Venue",
@@ -51,6 +54,7 @@
   "apr": "APR",
   "running": "Running",
   "stopped": "Stopped",
+  "paused": "Paused",
   "sending": "Sending…",
   "recommended": "Recommended",
   "none": "None",
@@ -59,5 +63,8 @@
   "error": "Error",
   "viewOnly": "View-only",
   "payRate": "pay {{rate}}",
-  "receiveRate": "receive {{rate}}"
+  "receiveRate": "receive {{rate}}",
+  "showSteps": "Show steps",
+  "hideSteps": "Hide steps",
+  "topUp": "Top up"
 }

@@ -1,8 +1,8 @@
 {
   "spreadVenue": "Spread {{platform}}",
   "bars": {
-    "fixedFundingTitle": "Fixed funding — Boros settlements {{settle}} (net of settlement fees) + perp funding {{funding}}, open and completed positions {{amount}}",
-    "fixedFunding": "Fixed funding",
+    "fixedFundingTitle": "Funding — Boros settlements {{settle}} (net of settlement fees) + perp funding {{funding}}, open and completed positions {{amount}}",
+    "fixedFunding": "Funding",
     "tradeTitle": "Boros trade PnL (gross of trade fees) {{amount}}",
     "trade": "Boros trade",
     "tradeFeeTitle": "Boros trade fees {{amount}}",
@@ -14,7 +14,7 @@
     "rebateTitle": "Boros settlement-fee rebate credited back {{amount}}",
     "rebate": "Settlement rebate",
     "netTitle": "Net PnL {{amount}}",
-    "caption": "Fixed funding is the locked spread. Then Boros trade PnL, trade fees, perp fees and price PnL."
+    "caption": "Funding is Boros settlements plus perp funding. Then Boros trade PnL, trade fees, perp fees and price PnL."
   },
   "home": {
     "headingTitle": "Every position grouped by its underlying asset.",
@@ -28,11 +28,17 @@
     "legacyFailed": "Could not move this browser's saved exclusions to the terminal. It tries again on the next load.",
     "viewOnly": "Viewing <addr>{{address}}</addr> (not logged in). Perps come from your Gate account. Log in as <owner>{{root}}</owner> to trade and get fee rebates.",
     "totalPnlTitleWithInterest": "What the farm kept, after borrow interest.",
-    "totalPnlTitleNoInterest": "The cards summed. Borrow interest could not be read, so it is not subtracted.",
+    "totalPnlTitleNoInterest": "Borrow interest could not be read, so it is not subtracted.",
+    "totalPnlTitleWithConvert": "Convert loss is subtracted.",
+    "totalPnlTitleNoConvert": "Convert loss could not be read, so it is not subtracted.",
     "totalPnl": "Total account PnL",
-    "interestPaid": "Borrow interest paid",
-    "interestTotal": "Total",
-    "afterInterest": "after {{amount}} borrow interest",
+    "interestPaid": "Borrow interest",
+    "breakdown": "PnL breakdown",
+    "total": "Total",
+    "convertLossCount_one": "Convert loss ({{count}} Convert)",
+    "convertLossCount_other": "Convert loss ({{count}} Converts)",
+    "convertGainCount_one": "Convert gain ({{count}} Convert)",
+    "convertGainCount_other": "Convert gain ({{count}} Converts)",
     "aprTitle": "PnL so far over capital × time, annualized. Approximate: capital is today's requirement.",
     "apr": "Realized APR ≈",
     "capital": "Total current capital",

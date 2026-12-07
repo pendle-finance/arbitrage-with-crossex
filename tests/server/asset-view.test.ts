@@ -8,11 +8,14 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CoreError } from '../../src/core/errors';
+import { Store } from '../../src/engine/db';
+import type { PairRow, VenuePort } from '../../src/engine/types';
 import { BOROS_LIVE_TTL_MS } from '../../src/server/routes/assetView';
 import { TtlCache } from '../../src/server/cache';
+import { INTEREST_PAGE_SIZE } from '../../src/server/interestLedger';
 import { marketAcc, raw } from '../helpers/boros-fixtures';
 import { borosStub } from '../helpers/boros-stub';
-import { HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
+import { gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
 
 const ADDR = '0xB2684Cd15b0CF17050531C51d581A9dDc365f1ef';
 const NOW = Math.floor(Date.now() / 1000);
@@ -239,6 +242,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: withIds });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     const tick = (pid: string, usd: number, ageDays: number) => ({
       business_id: `${pid}_${ageDays}`,
       change: String(usd),
@@ -273,6 +277,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const light = await get(`/api/boros/margin/${ADDR}`);
     expect(light.statusCode).toBe(200);
@@ -294,10 +299,74 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     expect((await get(`/api/boros/margin/${ADDR}`)).statusCode).toBe(200);
     expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
     expect(calls.filter((c) => c.includes('/market-acc-infos-by-root'))).toHaveLength(1);
+  });
+
+  it('after a trade, fresh=live re-reads the Gate positions and the Boros account, but leaves the Boros history on its cache', async () => {
+    // Forcing the Boros reads fresh on every post-trade refresh queued the
+    // view behind the 30-a-minute Boros pacer for minutes.
+    const calls: string[] = [];
+    let positionReads = 0;
+    app = makeTestApp({ borosFetch: borosStub(borosBodies(), calls) });
+    gate().persist().get('/api/v4/crossex/positions').query(true).reply(200, () => {
+      positionReads += 1;
+      return [];
+    });
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+
+    expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
+    const borosReads = calls.length;
+    expect(positionReads).toBe(1);
+    expect((await get(`/api/asset-view/${ADDR}?since=0&fresh=live`)).statusCode).toBe(200);
+    expect(positionReads).toBe(2);
+    // Only the account read (its positions per market) comes again; no history read.
+    const again = calls.slice(borosReads);
+    expect(again.length).toBeGreaterThan(0);
+    expect(again.every((c) => c.includes('/market-acc-infos-by-root') || c.includes('/active-positions'))).toBe(true);
+  });
+
+  it('keeps the last Gate positions when the read after a trade meets a rate limit', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/positions', { status: 429, body: { label: 'TOO_MANY_REQUESTS', message: 'too many requests' } });
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+
+    const view = async (query: string) => {
+      const res = await get(`/api/asset-view/${ADDR}?since=0${query}`);
+      expect(res.statusCode).toBe(200);
+      const data = res.json().data as { assets: { perpOpen: unknown[] }[]; warnings: string[] };
+      return { perps: data.assets.flatMap((a) => a.perpOpen), warnings: data.warnings.join(' ') };
+    };
+    const before = await view('');
+    expect(before.perps).toHaveLength(gatePositions.length);
+    const limited = await view('&fresh=live');
+    expect(limited.perps).toEqual(before.perps);
+    expect(limited.warnings).not.toContain('Gate positions');
+  });
+
+  it('shares one build between the same view asked twice while it builds', async () => {
+    let positionReads = 0;
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    gate().persist().get('/api/v4/crossex/positions').query(true).reply(200, () => {
+      positionReads += 1;
+      return [];
+    });
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+
+    const [a, b] = await Promise.all([get(`/api/asset-view/${ADDR}?since=0&fresh=live`), get(`/api/asset-view/${ADDR}?since=0&fresh=live`)]);
+    expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+    expect(a.json().data).toEqual(b.json().data);
+    expect(positionReads).toBe(1);
   });
 
   it('rejects a since in the future', async () => {
@@ -311,6 +380,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
@@ -432,6 +502,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
@@ -469,6 +540,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
@@ -498,6 +570,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     // The rebate is offered only for the account this install is logged in AS.
     process.env.BOROS_ROOT_ADDRESS = ADDR;
     process.env.BOROS_AGENT_PRIVATE_KEY = AGENT_KEY;
@@ -537,6 +610,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     process.env.BOROS_ROOT_ADDRESS = ADDR;
     process.env.BOROS_AGENT_PRIVATE_KEY = AGENT_KEY;
 
@@ -559,6 +633,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
     // Logged in as a DIFFERENT root than the one being viewed.
     process.env.BOROS_ROOT_ADDRESS = '0x0000000000000000000000000000000000000001';
     process.env.BOROS_AGENT_PRIVATE_KEY = AGENT_KEY;
@@ -575,6 +650,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     // Between the NOW−5d and NOW−4d closed rows, and after every fill.
     const since = NOW - 4 * DAY - DAY / 2;
@@ -663,6 +739,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}`);
     const { data } = res.json();
@@ -703,6 +780,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const { data } = (await get(`/api/asset-view/${ADDR}`)).json();
     const btc = data.assets.find((a: { base: string }) => a.base === 'BTC');
@@ -728,6 +806,7 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/positions', { body: [] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     const res = await get(`/api/asset-view/${ADDR}`);
     const { data } = res.json();
@@ -736,6 +815,78 @@ describe('GET /api/asset-view/:address', () => {
     );
     expect(allSettle.reduce((s: number, v: number) => s + v, 0)).toBeCloseTo(160, 6);
     expect(data.warnings.join(' ')).toMatch(/no longer listed/);
+  });
+
+  it('sums the Convert loss of stable Convert fills inside the window, from $50 to $6M', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/account_book', { body: [] }).persist();
+    const fill = (symbol: string, side: string, qty: number, price: number, ageDays: number) => ({
+      symbol,
+      side,
+      qty: String(qty),
+      price: String(price),
+      fee: '0',
+      create_time: String((NOW - ageDays * DAY) * 1000),
+    });
+    mockGateGet('/history_trades', {
+      body: [
+        fill('HYPERLIQUID_CONVERT_USDC_USDT', 'SELL', 12_100, 0.99836, 1),
+        fill('LIGHTER_CONVERT_USDT_USDC', 'SELL', 50, 0.998, 1),
+        fill('HYPERLIQUID_CONVERT_USDC_USDT', 'SELL', 6_000_000, 0.9977, 1),
+        fill('LIGHTER_CONVERT_USDT_USDC', 'SELL', 1_000, 1.0005, 1),
+        fill('GATE_FUTURE_ETH_USDT', 'BUY', 10, 3_000, 1),
+        fill('LIGHTER_CONVERT_USDC_USDT', '', 10, 0.998, 1),
+        fill('HYPERLIQUID_CONVERT_USDC_USDT', 'SELL', 50_000, 0.99, 5),
+      ],
+    }).persist();
+
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 3 * DAY}`);
+    expect(res.statusCode).toBe(200);
+    const { convertLoss, warnings } = res.json().data;
+    expect(convertLoss.available).toBe(true);
+    expect(convertLoss.count).toBe(4);
+    expect(convertLoss.lossUsd).toBeCloseTo(19.844 + 0.1 + 13_800 - 0.5, 6);
+    expect(convertLoss.coversFromSec).toBe(0);
+    expect(warnings.join(' ')).toMatch(/Convert fills on LIGHTER_CONVERT_USDC_USDT could not be read/);
+  });
+
+  it('warns when the fill history hits its page cap before the start date', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/account_book', { body: [] }).persist();
+    const page = Array.from({ length: INTEREST_PAGE_SIZE }, () => ({
+      symbol: 'GATE_FUTURE_ETH_USDT',
+      side: 'BUY',
+      qty: '1',
+      price: '3000',
+      fee: '0',
+      create_time: String((NOW - DAY) * 1000),
+    }));
+    mockGateGet('/history_trades', { body: page }).persist();
+
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 3 * DAY}`);
+    const { convertLoss, warnings } = res.json().data;
+    expect(convertLoss.coversFromSec).toBe(NOW - DAY);
+    expect(warnings.join(' ')).toMatch(/Convert loss may be missing early Converts/);
+  });
+
+  it('reports the Convert loss unavailable, with a warning, when the fill history fails', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { status: 500, body: { label: 'INTERNAL' } });
+
+    const res = await get(`/api/asset-view/${ADDR}?since=0`);
+    expect(res.statusCode).toBe(200);
+    const { convertLoss, warnings } = res.json().data;
+    expect(convertLoss).toEqual({ lossUsd: 0, count: 0, coversFromSec: 0, available: false });
+    expect(warnings.join(' ')).toMatch(/Convert loss unavailable — the total PnL omits it/);
   });
 });
 
@@ -760,6 +911,7 @@ describe('what the asset view costs Boros in computing units', () => {
     mockGateGet('/positions', { body: gatePositions });
     mockGateGet('/history_positions', { body: closedPositions });
     mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
 
     expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBe(200);
 
@@ -769,5 +921,203 @@ describe('what the asset view costs Boros in computing units', () => {
     expect(ttlOf((k) => k.startsWith('boros:txns:') && k.endsWith(':live')).length).toBeGreaterThan(0);
     for (const ttl of ttlOf((k) => k.startsWith('boros:txns:') && k.endsWith(':live'))) expect(ttl).toBe(60_000);
     expect(BOROS_LIVE_TTL_MS).toBe(60_000);
+  });
+});
+
+describe('open perp held window', () => {
+  const pos = (symbol: string, side: 'LONG' | 'SHORT', openedAt: number, id: string) => ({
+    symbol,
+    position_id: id,
+    position_side: side,
+    position_qty: side === 'SHORT' ? '-66' : '66',
+    position_value: '150000',
+    entry_price: '2270',
+    mark_price: '2270',
+    leverage: '10',
+    upnl: '0',
+    funding_fee: '0',
+    fee: '0',
+    initial_margin: '15000',
+    create_time: String(openedAt * 1000),
+  });
+  const closed = (symbol: string, side: 'LONG' | 'SHORT', openedAt: number, closedAt: number | null, pnl: number, id: string) => ({
+    symbol,
+    position_id: id,
+    position_side: side,
+    closed_type: 'COMPLETE_CLOSED',
+    closed_pnl: String(pnl),
+    funding_fee: '0',
+    fee: '0',
+    liq_fee: '0',
+    create_time: String(openedAt * 1000),
+    ...(closedAt === null ? {} : { update_time: String(closedAt * 1000) }),
+  });
+  const GATE = 'GATE_FUTURE_ETH_USDT';
+  const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';
+  const leg = (contract: string, side: 'BUY' | 'SELL', reduceOnly: boolean) => ({ contract, side, lot: '0.001', minSize: '0.001', minNotional: '1', tick: '0.01', reduceOnly });
+  type Fill = ['A' | 'B', number, number | null, string?];
+  interface Deal {
+    id: string;
+    a: ReturnType<typeof leg>;
+    b: ReturnType<typeof leg> | null;
+    fills: Fill[];
+  }
+  const realizeDeal = (contract: string, closeSec: number, side: 'BUY' | 'SELL' = 'BUY', restSec = 2): Deal => ({
+    id: `job${closeSec}-s1-1`,
+    a: leg(contract, side, true),
+    b: leg(contract, side === 'BUY' ? 'SELL' : 'BUY', false),
+    fills: [['A', closeSec - restSec, closeSec], ['B', closeSec + 1, closeSec + 2]],
+  });
+  const pairOf = (deal: Deal): PairRow => ({
+    id: deal.id,
+    mode: 'DONE',
+    a: deal.a,
+    b: deal.b,
+    targetQty: '66',
+    limitPrice: null,
+    pricePolicy: 'touch',
+    deadlineAt: null,
+    makerNotBefore: 0,
+    hedgeNotBefore: 0,
+    pocRejects: 0,
+    hedgeRejectStreak: 0,
+    maxClip: null,
+    clipBandBp: null,
+    repegBehindBp: null,
+    repegAutoBp: null,
+    repegNotBefore: 0,
+    haltKind: null,
+    haltReason: null,
+    reportJson: null,
+    createdAt: Math.min(...deal.fills.map(([, from]) => from)) * 1000,
+  });
+  const view = async (positions: unknown[], history: unknown[], since = 0, deals: Deal[] = []) => {
+    const store = new Store(':memory:');
+    for (const deal of deals) {
+      store.createPair(pairOf(deal));
+      for (const [name, from, to, filled = '66'] of deal.fills) {
+        const spec = name === 'A' ? deal.a : deal.b;
+        const order = store.insertPendingOrder({ pairId: deal.id, leg: name, kind: 'taker', side: spec?.side ?? 'BUY', qty: '66', price: null, tif: 'ioc', now: from * 1000 });
+        store.updateOrder(deal.id, name, order.seq, { state: filled === '0' ? 'OPEN' : 'CLOSED', cumQty: filled, resolvedAt: to === null ? null : to * 1000 });
+      }
+    }
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()), engine: { store, venue: {} as VenuePort, clock: { now: () => Date.now() } } });
+    mockGateGet('/positions', { body: positions });
+    mockGateGet('/history_positions', { body: history });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
+    const { data } = (await get(`/api/asset-view/${ADDR}?since=${since}`)).json();
+    const eth = data.assets.find((a: { base: string }) => a.base === 'ETH');
+    return { eth, held: (symbol: string) => eth.perpOpen.find((p: { symbol: string }) => p.symbol === symbol).held };
+  };
+
+  it('leaves out an older close on the symbol that ended before this leg opened', async () => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 30 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 15 * DAY, 'h2')],
+      [closed(HL, 'SHORT', NOW - 40 * DAY, NOW - 20 * DAY, 40_000, 'h1')],
+    );
+    expect(held(HL)).toEqual({ sinceSec: NOW - 15 * DAY, bookedUsd: 0 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 0 });
+  });
+
+  it.each([29_447.48, 0.49])('follows Realize close-and-reopen steps back, at %s', async (realized) => {
+    const reopen = NOW - 10 * DAY;
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', reopen, 'h3')],
+      [
+        { ...closed(HL, 'SHORT', reopen, NOW - 2 * DAY, 100, 'h3'), closed_type: 'PARTIAL_CLOSED' },
+        closed(HL, 'LONG', NOW - 8 * DAY, NOW - 5 * DAY, 777, 'x1'),
+        closed(HL, 'SHORT', NOW - 40 * DAY, reopen - 300, realized, 'h2'),
+        closed(HL, 'SHORT', NOW - 60 * DAY, NOW - 40 * DAY - 120, 1_000, 'h1'),
+        closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'),
+      ],
+      0,
+      [realizeDeal(HL, reopen - 300), realizeDeal(HL, NOW - 40 * DAY - 120)],
+    );
+    expect(held(HL).sinceSec).toBe(NOW - 60 * DAY);
+    expect(held(HL).bookedUsd).toBeCloseTo(100 + realized + 1_000, 6);
+  });
+
+  it('a perp-only pair whose two legs were both realized counts both closes', async () => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 3 * DAY, 'g2'), pos(HL, 'SHORT', NOW - 3 * DAY + 60, 'h2')],
+      [
+        closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 3 * DAY - 30, -52_240.98, 'g1'),
+        closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 3 * DAY, 29_447.48, 'h1'),
+      ],
+      0,
+      [realizeDeal(GATE, NOW - 3 * DAY - 30, 'SELL'), realizeDeal(HL, NOW - 3 * DAY)],
+    );
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 });
+  });
+
+  it.each([12.4, 5_871_204.37])('a pair closed and opened again within 10 min starts fresh, at %s', async (earlier) => {
+    const { held } = await view(
+      [pos(GATE, 'LONG', NOW - 120, 'g2'), pos(HL, 'SHORT', NOW - 115, 'h2')],
+      [
+        closed(GATE, 'LONG', NOW - 20 * DAY, NOW - 300, -earlier, 'g1'),
+        closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 298, earlier, 'h1'),
+      ],
+    );
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 120, bookedUsd: 0 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 115, bookedUsd: 0 });
+  });
+
+  const C = NOW - 3 * DAY;
+  const hlChain = (deals: Deal[]) =>
+    view([pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', C + 30, 'h2')], [closed(HL, 'SHORT', NOW - 20 * DAY, C, 29_447.48, 'h1')], 0, deals);
+  const joined = { sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 };
+  const fresh = { sinceSec: C + 30, bookedUsd: 0 };
+
+  it('a plain close 8 min after a Realize does not join the windows', async () => {
+    const { held } = await hlChain([realizeDeal(HL, C - 480), { id: 'plain-close', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 1, C], ['B', C, C + 1]] }]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a Realize close that rested 15 min as a Limit order joins at its fill', async () => {
+    const { held } = await hlChain([realizeDeal(HL, C, 'BUY', 900)]);
+    expect(held(HL)).toEqual(joined);
+  });
+
+  it('a gap-first Realize: a close-only slice, then a reopen in its own deal, joins', async () => {
+    const { held } = await hlChain([
+      { id: 'jgap-s1-1', a: leg(HL, 'BUY', true), b: null, fills: [['A', C - 5, C]] },
+      { id: 'jgap-g1', a: leg(HL, 'SELL', false), b: null, fills: [['A', C + 20, C + 25]] },
+    ]);
+    expect(held(HL)).toEqual(joined);
+  });
+
+  it('a TWAP close, then a new pair from the ticket, starts fresh', async () => {
+    const { held } = await hlChain([
+      { id: 'jtwap-s2-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 5, C], ['B', C, C + 1]] },
+      { id: 'new-pair', a: leg(GATE, 'BUY', false), b: leg(HL, 'SELL', false), fills: [['A', C + 25, C + 26], ['B', C + 26, C + 30]] },
+    ]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a TWAP close unwound once, whose last slice flattens the perp before a new pair, starts fresh', async () => {
+    const { held } = await hlChain([
+      { id: 'jtw-s2-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 905, C - 900]] },
+      { id: 'jtw-f2', a: leg(HL, 'SELL', false), b: null, fills: [['A', C - 880, C - 878]] },
+      { id: 'jtw-s4-1', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 5, C], ['B', C, C + 1]] },
+      { id: 'new-pair', a: leg(GATE, 'BUY', false), b: leg(HL, 'SELL', false), fills: [['A', C + 25, C + 26], ['B', C + 26, C + 30]] },
+    ]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('a Realize close order that has not filled joins nothing', async () => {
+    const { held } = await hlChain([{ ...realizeDeal(HL, C), fills: [['A', C - 30, null, '0'], ['B', C + 1, C + 2]] }]);
+    expect(held(HL)).toEqual(fresh);
+  });
+
+  it('skips a close with no close time, in the window and in the held sum', async () => {
+    const { eth, held } = await view(
+      [pos(GATE, 'LONG', NOW - 30 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 30 * DAY, 'h1')],
+      [closed(GATE, 'LONG', NOW - 90 * DAY, null, 999, 'g0'), closed(GATE, 'LONG', NOW - 29 * DAY, NOW - 20 * DAY, 10, 'g9')],
+      NOW - 25 * DAY,
+    );
+    expect(eth.perpClosed.find((c: { symbol: string }) => c.symbol === GATE)).toMatchObject({ closedPnlUsd: 10, count: 1 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 10 });
   });
 });

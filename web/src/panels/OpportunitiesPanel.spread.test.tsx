@@ -37,8 +37,8 @@ describe('OpportunitiesPanel — spread market', () => {
     await waitFor(() => expect(toggles()).toHaveLength(1));
     await userEvent.click(toggles()[0]);
 
-    expect(screen.getByText(/2 perps \+ 1 spread position ·/)).toBeInTheDocument();
-    expect(screen.queryByText(/2 perps \+ 2 Boros positions ·/)).not.toBeInTheDocument();
+    // Three legs: the two perps and the one spread position.
+    expect(screen.getAllByText(/^(CrossEx|Boros)$/)).toHaveLength(3);
 
     const borosLinks = screen.getAllByRole('link', { name: /funding on Boros/ });
     expect(borosLinks).toHaveLength(1);
@@ -51,7 +51,6 @@ describe('OpportunitiesPanel — spread market', () => {
     const legLabels = ['Long ETH', 'Short ETH', 'Short ETH Spread HL-GATE'].map((label) => screen.getByText(label));
     expect(legLabels[0].compareDocumentPosition(legLabels[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(legLabels[1].compareDocumentPosition(legLabels[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText('ETH Spread HL-GATE')).toBeInTheDocument();
     expect(screen.getAllByText(/ fixed$/)).toHaveLength(1);
 
     expect(screen.getByText('Boros spread margin')).toBeInTheDocument();
@@ -74,7 +73,7 @@ describe('OpportunitiesPanel — spread market', () => {
     await userEvent.click(toggles()[0]);
 
     const chip = screen.getByText(/ fixed$/);
-    expect(chip).toHaveTextContent(/^3\.4% fixed$/);
+    expect(chip).toHaveTextContent(/^3\.43% fixed$/);
     expect(chip.className).toContain('text-grass');
     expect(screen.getAllByTitle(/^Modeled minimum capital .+ across the 2 perps and the spread position$/)).toHaveLength(2);
     expect(screen.getByTitle('The minimum capital this trade posts across the 2 perps and the spread position.')).toBeInTheDocument();
@@ -86,7 +85,8 @@ describe('OpportunitiesPanel — spread market', () => {
     await waitFor(() => expect(toggles()).toHaveLength(1));
     await userEvent.click(toggles()[0]);
 
-    expect(screen.getByText(/2 perps \+ 2 Boros positions ·/)).toBeInTheDocument();
+    // Four legs: each perp and the Boros leg on its venue's rate.
+    expect(screen.getAllByText(/^(CrossEx|Boros)$/)).toHaveLength(4);
     expect(screen.getByText('Boros Short margin')).toBeInTheDocument();
     expect(screen.getByText('Boros Long margin')).toBeInTheDocument();
     expect(screen.queryByText('Boros spread margin')).not.toBeInTheDocument();

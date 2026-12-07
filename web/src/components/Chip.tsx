@@ -12,22 +12,20 @@ export type ChipTone =
   | 'neutral';
 
 /** Tone → utility overrides. Utilities land after the `.chip` component layer,
- * so they win over the neutral defaults. The mock's PpTag recipe: the tone at
- * full strength on the hairline and the text, at 20% for the fill. Amber takes
- * the Boros side-tag recipe instead (40% hairline, 10% fill): at 20% the warm
- * fill mixes to brown on navy. */
+ * so they win over the neutral defaults. The Boros tag: the tone on the text,
+ * a 10–12% tint of it as the fill, no outline. */
 const TONES: Record<ChipTone, string> = {
-  green: 'border-grass bg-grass/20 text-grass',
-  red: 'border-guava bg-guava/20 text-guava',
-  amber: 'border-warning/40 bg-warning/10 text-warning',
-  cyan: 'border-info bg-info/20 text-info',
-  blue: 'border-info bg-info/20 text-info',
+  green: 'bg-grass/10 text-grass',
+  red: 'bg-guava/10 text-guava',
+  amber: 'bg-warning/10 text-warning',
+  cyan: 'bg-info/[0.12] text-pastel-blue',
+  blue: 'bg-info/[0.12] text-pastel-blue',
   /* Count badges — the mock's borderless `info @18%` fill. */
   info: 'border-transparent bg-info/[0.18] text-pastel-blue',
-  link: 'border-link/50 bg-link/[0.15] text-link',
+  link: 'bg-link/[0.12] text-link',
   /* "via CrossEx" — dapp-nitro's crossex cyan, so it cannot be confused with
      the info-blue that cyan resolves to. */
-  crossex: 'border-crossex/60 bg-crossex/[0.15] text-crossex',
+  crossex: 'bg-crossex/[0.12] text-crossex',
   neutral: '',
 };
 

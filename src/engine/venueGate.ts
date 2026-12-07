@@ -28,6 +28,7 @@ const DEFINITE_REJECT = [
   /MAX_MARKET_SIZE|MAX_LIMIT_SIZE|SIZE_TOO_LARGE|TOO_LARGE/i,
   /SIGNIFICANT_FIGURES|PRICE/i,
   /REDUCE_ONLY/i,
+  /ORDER_LIMIT_ERROR|MAX_ORDERS_ERROR/i,
   /LEVERAGE|RISK_LIMIT/i,
   /INVALID_PARAM|BAD_REQUEST|CONTRACT_NOT_FOUND|SYMBOL/i,
 ];
@@ -93,6 +94,13 @@ export function gateVenue(getClients: () => Clients): VenuePort {
   // fresh enough for sizing/pegging while making back-to-back ticks cheap.
   const PRICE_TTL_MS = 1_000;
   const priceCache = new Map<string, { at: number; value: string | null }>();
+  const heldMark = async (contract: string): Promise<string | null> => {
+    const { body } = await crossEx().listCrossexPositions({ symbol: contract });
+    const held = (body ?? []).find((p) => p.symbol?.toUpperCase() === contract.toUpperCase() && Number(p.positionQty) !== 0);
+    const mark = Number(held?.markPrice);
+    return mark > 0 ? numToDec(mark) : null;
+  };
+
   const cachedPrice = async (key: string, fetch: () => Promise<string | null>): Promise<string | null> => {
     const hit = priceCache.get(key);
     const nowMs = Date.now();
@@ -200,6 +208,20 @@ export function gateVenue(getClients: () => Clients): VenuePort {
       }
     },
 
+    async best(contract: string, side: Side, tick: string): Promise<string | null> {
+      return cachedPrice(`best:${contract}:${side}:${tick}`, async () => {
+        try {
+          const { exchange, base, quote } = parseSymbol(contract);
+          const book = await fetchVenueBook(exchange, base, quote);
+          const px = Number(side === 'BUY' ? book?.bids?.[0]?.[0] : book?.asks?.[0]?.[0]);
+          if (!Number.isFinite(px) || px <= 0) return null;
+          return formatRestPrice(px, side, contract, tick);
+        } catch {
+          return null;
+        }
+      });
+    },
+
     async touch(contract: string, side: Side, tick: string): Promise<string | null> {
       return cachedPrice(`touch:${contract}:${side}:${tick}`, async () => {
       try {
@@ -243,7 +265,7 @@ export function gateVenue(getClients: () => Clients): VenuePort {
         if (Number.isFinite(bid) && Number.isFinite(ask)) {
           return numToDec(((bid as number) + (ask as number)) / 2);
         }
-        return null;
+        return await heldMark(contract);
       } catch {
         return null;
       }

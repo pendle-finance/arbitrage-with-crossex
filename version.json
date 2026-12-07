@@ -1,7 +1,15 @@
 {
-  "version": "1.7.10",
+  "version": "1.8.0",
   "highlights": [
-    "The Jan 2027 Hyperliquid ETH and BTC Boros markets show, and Single mode can open them",
-    "A Gate + Hyperliquid pair offers 29 Jan 2027 and trades it on the HL-GATE spread"
+    "TWAP: split a perp open or close into timed slices, with Pause, Resume and Hold to stop",
+    "Clear debt lists every way to clear it, what each one costs and how much it clears. Delever makes a pair smaller. Large moves run in slices",
+    "Rebalance can turn a perp's open profit into cash: it closes part of the profitable perp and reopens the same size at once",
+    "Close a perp pair with Maker + taker: one leg rests as a maker order, the other hedges each fill, for lower fees",
+    "The roll-over banner and Telegram alert no longer count fees you already paid, so a lower later rate no longer reads as better",
+    "Telegram alerts set up only for the wallet logged in on the terminal",
+    "Aster perps on CrossEx get fill estimates from Aster's own order book",
+    "Search and trade other coins, not only ETH, BTC and HYPE. Before every perp open, the app checks that both prices match and that the order fits in the book",
+    "New tickets: pick how to fill, see one cost table, and watch the order run in the same window. The user guide is new too, with diagrams",
+    "Total PnL now subtracts what your USDT ⇄ USDC Converts lost, so it can read lower after this update"
   ]
 }

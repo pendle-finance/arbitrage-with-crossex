@@ -1,3 +1,4 @@
+import { useState } from 'react';
 /**
  * What a Boros close tells the card it took off the venue.
  *
@@ -7,9 +8,9 @@
  * ACCEPTED), this route answers with the fill, so the number reported here is
  * what actually closed.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BorosCancelAndCloseResult, BorosPairRequest, StrategyLeg } from '../api/types';
 import { STRATEGY_STORAGE_KEY } from '../panels/HomeControls';
 import { makeStrategyLeg, versionHandler } from '../test/fixtures';
@@ -149,6 +150,19 @@ describe('CloseBorosForm — reporting what it closed', () => {
     expect(await screen.findByText(/no open position to close/)).toBeInTheDocument();
     expect(closed).toEqual([]);
   });
+
+  it('keeps the hold off when the pair is already closed', async () => {
+    server.use(...ready(), closeReturns({ closed: true, fill: fill(MINE) }));
+    const view = renderWithClient(<CloseBorosForm legs={[leg()]} />);
+    const btn = await screen.findByRole('button', { name: /Close position/ });
+    await waitFor(() => expect(btn).toBeEnabled());
+    view.unmount();
+    renderWithClient(<CloseBorosForm legs={[leg()]} closed />);
+    const held = await screen.findByRole('button', { name: /Close position/ });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(held).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('Closed');
+  });
 });
 
 /**
@@ -208,7 +222,7 @@ describe('CloseBorosForm — whose legs these are', () => {
 });
 
 describe('CloseBorosForm — saying that it landed', () => {
-  const panel = () => screen.queryByText(/Position closed\./);
+  const panel = () => screen.queryByText(/^Position closed$/);
   const armed = () => screen.queryByRole('button', { name: /Close position/ });
 
   it('reports DONE when the request filled, even though the venue is not flat', async () => {
@@ -221,11 +235,49 @@ describe('CloseBorosForm — saying that it landed', () => {
     renderWithClient(<CloseBorosForm legs={[leg()]} />);
     await confirmClose();
 
-    expect(await screen.findByText(/Position closed\./)).toBeInTheDocument();
-    // The confirm is GONE, replaced by Done — the whole point.
+    expect(await screen.findByText(/^Position closed$/)).toBeInTheDocument();
     expect(armed()).toBeNull();
-    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
     expect(screen.queryByText(/close again to finish it/i)).toBeNull();
+  });
+
+  it('with onDone, a full close ends on the confirmation: Done head, the closed box, View position alone', async () => {
+    server.use(...ready(), closeReturns({ closed: false, fill: fill(MINE), openSize: MINE + 1e-12 }));
+    const onDone = vi.fn();
+    renderWithClient(<CloseBorosForm legs={[leg()]} onDone={onDone} />);
+    await confirmClose();
+
+    expect(await screen.findByText(/^Position closed$/)).toBeInTheDocument();
+    expect(armed()).toBeNull();
+    expect(screen.getAllByText('Done')).toHaveLength(1); // the head; View position is the one button
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View position' }));
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('the confirmation stays when the refresh drops the closed leg from the book', async () => {
+    // Positions refreshes once the close lands and the closed leg leaves the
+    // live book: the form used to lose the leg it reports on and crash the page.
+    server.use(...ready(), closeReturns({ closed: true, fill: fill(MINE), openSize: MINE }));
+    const onDone = vi.fn();
+    function Harness() {
+      const [legs, setLegs] = useState([leg()]);
+      return (
+        <>
+          <button type="button" onClick={() => setLegs([])}>
+            refresh
+          </button>
+          <CloseBorosForm legs={legs} onDone={onDone} />
+        </>
+      );
+    }
+    renderWithClient(<Harness />);
+    await confirmClose();
+    expect(await screen.findByText(/^Position closed$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+    expect(screen.getByText(/^Position closed$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'View position' }));
+    expect(onDone).toHaveBeenCalledTimes(1);
   });
 
   it('does not call the user\'s OWN un-closed remainder somebody else\'s', async () => {
@@ -253,9 +305,34 @@ describe('CloseBorosForm — saying that it landed', () => {
     renderWithClient(<CloseBorosForm legs={[leg()]} />);
     await confirmClose();
 
-    expect(await screen.findByText(/Position closed\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^Position closed$/)).toBeInTheDocument();
     expect(screen.getByText(/another pair's share of the same position, not yours/)).toBeInTheDocument();
     expect(armed()).toBeNull();
+  });
+
+  it('the share another position holds keeps its unit when the refresh drops the closed leg', async () => {
+    // The card's own 0.01 closed, so Positions drops this card's leg while the
+    // other pair's 0.02 stays open on the venue. The line about that 0.02 must
+    // still say what it is counted in.
+    server.use(...ready(), closeReturns({ closed: false, fill: fill(MINE), openSize: 0.03 }));
+    function Harness() {
+      const [legs, setLegs] = useState([leg()]);
+      return (
+        <>
+          <button type="button" onClick={() => setLegs([])}>
+            refresh
+          </button>
+          <CloseBorosForm legs={legs} />
+        </>
+      );
+    }
+    renderWithClient(<Harness />);
+    await confirmClose();
+    const line = (await screen.findByText(/another pair's share of the same position, not yours/)).textContent;
+    expect(line).toMatch(/^0\.02 \S+ more is open/);
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+    expect(screen.getByText(/^Position closed$/)).toBeInTheDocument();
+    expect(screen.getByText(/another pair's share of the same position, not yours/).textContent).toBe(line);
   });
 
   it('refuses a slippage the quote endpoint would refuse — 10% is the cap everywhere', async () => {
@@ -263,8 +340,7 @@ describe('CloseBorosForm — saying that it landed', () => {
     // quoted number went blank and the hold still sent that bound.
     server.use(...ready());
     renderWithClient(<CloseBorosForm legs={[leg()]} />);
-    // The tolerance box sits behind the "Max: X%" toggle.
-    fireEvent.click(await screen.findByRole('button', { name: /%$/ }));
+    fireEvent.click(await screen.findByTitle('Change max slippage'));
     const slip = await screen.findByLabelText(/Close max slippage/);
     fireEvent.change(slip, { target: { value: '20' } });
     expect(await screen.findByText(/Must be above 0 and at most 10%/)).toBeInTheDocument();
@@ -504,6 +580,108 @@ describe('CloseBorosForm — two legs close as one batch', () => {
     ]);
   });
 
+  it('a 50% close of a pair says what each leg keeps, not the two legs added', async () => {
+    const sent: unknown[] = [];
+    server.use(
+      ...quoted(),
+      executeReturns([legFill(MARKET, 'short', { filledSize: 0.005 }), legFill(OTHER, 'long', { filledSize: 0.005 })], sent),
+    );
+    renderWithClient(<CloseBorosForm legs={pairLegs()} />);
+    fireEvent.click(await screen.findByRole('radio', { name: '50%' }));
+    await holdBoth();
+    expect(await screen.findByText(/2 positions closed/, {}, { timeout: 3_000 })).toBeInTheDocument();
+    expect(screen.getAllByText(/of this position is still open/)).toHaveLength(1);
+    expect(screen.getByText('0.005 ETH of this position is still open. You closed part of it.')).toBeInTheDocument();
+  });
+
+  it('a pair whose legs keep different sizes names each leg', async () => {
+    const sent: unknown[] = [];
+    server.use(
+      ...quoted(),
+      executeReturns([legFill(MARKET, 'short', { filledSize: 0.005 }), legFill(OTHER, 'long', { filledSize: 0.006 })], sent),
+    );
+    renderWithClient(<CloseBorosForm legs={[pairLegs()[0], { ...pairLegs()[1], notionalToken: 0.012 }]} />);
+    fireEvent.click(await screen.findByRole('radio', { name: '50%' }));
+    await holdBoth();
+    expect(await screen.findByText(/2 positions closed/, {}, { timeout: 3_000 })).toBeInTheDocument();
+    expect(screen.getAllByText(/of this position is still open/)).toHaveLength(2);
+    expect(screen.queryByText(/0\.011 ETH/)).toBeNull();
+  });
+
+  it('a leg that closed in full shows a done step while the part-filled leg stays pending', async () => {
+    server.use(
+      ...quoted(),
+      executeReturns(
+        [
+          legFill(MARKET, 'short'),
+          legFill(OTHER, 'long', { filledSize: 0.004, shortfallSize: 0.006, failure: { code: 'insufficient-depth', message: 'book ran out' } }),
+        ],
+        [],
+      ),
+    );
+    renderWithClient(<CloseBorosForm legs={pairLegs()} />);
+    await holdBoth();
+    // The part fill's notice names what filled; the step rows show it too.
+    await waitFor(() => expect(screen.getAllByText(/0\.004/).length).toBeGreaterThan(0), { timeout: 3_000 });
+    const dotOf = (name: string) =>
+      (within(screen.getByRole('list')).getByText(name).closest('li') as HTMLElement).querySelector('[data-step-dot]')?.getAttribute('data-step-dot');
+    await waitFor(() => expect(dotOf('Hyperliquid')).toBe('done'));
+    expect(dotOf('Gate')).toBe('pending');
+  });
+
+  const Refreshing = ({ after }: { after: StrategyLeg[] }) => {
+    const [legs, setLegs] = useState(pairLegs);
+    return (
+      <>
+        <button onClick={() => setLegs(after)}>refresh</button>
+        <CloseBorosForm legs={legs} />
+      </>
+    );
+  };
+
+  it('keeps the closed result when the closed legs leave the book', async () => {
+    server.use(...quoted(), executeReturns([legFill(MARKET, 'short'), legFill(OTHER, 'long')], []));
+    renderWithClient(<Refreshing after={[]} />);
+    await holdBoth();
+    await screen.findByText('2 positions closed', {}, { timeout: 3_000 });
+    fireEvent.click(screen.getByText('refresh'));
+    expect(screen.getByText('2 positions closed')).toBeInTheDocument();
+  });
+
+  it('a part-filled leg stays closable when the closed leg leaves the book', async () => {
+    const sent: { size: number }[] = [];
+    server.use(
+      ...quoted(),
+      executeReturns(
+        [
+          legFill(MARKET, 'short'),
+          legFill(OTHER, 'long', { filledSize: 0.004, shortfallSize: 0.006, failure: { code: 'insufficient-depth', message: 'book ran out' } }),
+        ],
+        [],
+      ),
+      http.post('/api/boros/pair/market/:id/cancel-and-close', async ({ request, params }) => {
+        sent.push({ market: Number(params.id), ...((await request.json()) as object) } as never);
+        return HttpResponse.json(env({ marketId: OTHER, cancelled: true, closed: true, fill: legFill(OTHER, 'long', { filledSize: 0.006 }) }));
+      }),
+    );
+    renderWithClient(<Refreshing after={[{ ...pairLegs()[1], notionalToken: 0.006 }]} />);
+    await holdBoth();
+    await screen.findByText(/Filled 0\.004/, {}, { timeout: 3_000 });
+    fireEvent.click(screen.getByText('refresh'));
+    expect(screen.queryByText(/positions? closed/i)).toBeNull();
+    await confirmClose();
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3_000 });
+    expect(sent[0]).toMatchObject({ market: OTHER, size: 0.006 });
+    expect(await screen.findByText('2 positions closed', {}, { timeout: 3_000 })).toBeInTheDocument();
+  });
+
+  it('a full close of two legs shows each leg going to zero, not one shared size', async () => {
+    server.use(...quoted());
+    renderWithClient(<CloseBorosForm legs={pairLegs()} />);
+    await screen.findByRole('button', { name: /Close 2 positions/ });
+    expect(await screen.findAllByText('0.01 ETH → 0 ETH')).toHaveLength(2);
+  });
+
   it('a refused batch closes nothing and gives its one reason once', async () => {
     const sent: unknown[] = [];
     const closed: unknown[] = [];
@@ -542,7 +720,7 @@ describe('CloseBorosForm — a leg nothing can quote', () => {
     // pair simulator has nothing to quote against. The close is still valid.
     server.use(...ready());
     renderWithClient(<CloseBorosForm legs={[leg()]} />);
-    expect(await screen.findByText(/No quote is available for this market/)).toBeInTheDocument();
+    expect(await screen.findByText(/No quote for this market/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Close position/ })).toBeEnabled();
   });
 
@@ -564,25 +742,99 @@ describe('CloseBorosForm — a leg nothing can quote', () => {
     renderWithClient(<CloseBorosForm legs={[leg()]} />);
     const btn = await screen.findByRole('button', { name: /Close position/ });
     expect(btn).toBeDisabled();
-    expect(screen.queryByText(/No quote is available/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No quote for this market/)).not.toBeInTheDocument();
     release();
     await waitFor(() => expect(btn).toBeEnabled());
   });
 });
 
+describe('CloseBorosForm — steps', () => {
+  it('the step rows are always in view above the summary, with no fold to open', async () => {
+    server.use(...ready());
+    renderWithClient(<CloseBorosForm legs={[leg()]} />);
+    const steps = await screen.findByRole('list');
+    expect(screen.queryByRole('button', { name: /Show steps/ })).toBeNull();
+    expect(screen.getByText('Est. rate')).toBeInTheDocument();
+    expect(screen.queryByText('Mark')).toBeNull();
+    const cost = screen.getByRole('region', { name: 'Summary' });
+    expect(cost).not.toContainElement(steps);
+    expect(steps.compareDocumentPosition(cost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Slippage is already in the est. rate and PnL: no total.
+    expect(cost).not.toHaveTextContent('Total cost');
+    // One market, one row.
+    expect(within(steps).getByRole('listitem')).toHaveTextContent(/^1Close/);
+  });
+
+  it('shows the slippage in dollars beside its percent', async () => {
+    const maturity = Math.floor(Date.now() / 1000) + 60 * 86_400;
+    server.use(
+      versionHandler(),
+      agentReady(),
+      http.get('/api/boros/pair/context', () =>
+        HttpResponse.json(
+          env({
+            markets: [{ marketId: MARKET, name: 'Gate ETH', venue: 'Gate', base: 'ETH', tokenId: 2, collateral: 'ETH', maturity, midApr: 0.08, markApr: 0.08, currentSize: 3, collateralPriceUsd: 2_000 }],
+            spreadMarkets: [],
+            crossByToken: [],
+            isolatedByMarket: [],
+            defaultSlippageApr: 0.0025,
+            maxSlippageApr: 0.1,
+          }),
+        ),
+      ),
+      http.post('/api/boros/pair/simulate', () =>
+        HttpResponse.json(
+          env({
+            simulation: {
+              legs: [{ marketId: MARKET, estSlippageApr: 0.002, execApr: 0.078, shortfallSize: 0, estFillSize: 3, bookStatus: 'ok' }],
+              collateralPriceUsd: 2_000,
+              collateral: 'ETH',
+            },
+            gate: { blockers: [], warnings: [], requiresAcknowledgement: false, opposingLegs: [] },
+            eligibility: { eligible: true, code: null, reason: null },
+            simulatedAtMs: Date.now(),
+            gasBalanceUsd: null,
+          }),
+        ),
+      ),
+    );
+    renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 3, maturity }]} />);
+    const cost = await screen.findByRole('region', { name: 'Summary' });
+    // 3 ETH × $2,000 × 0.2% × 60 / 365.
+    await waitFor(() => expect(cost).toHaveTextContent(/Slippage.*0\.2%.*\$1\.97/));
+    fireEvent.click(screen.getByRole('radio', { name: '50%' }));
+    await waitFor(() => expect(cost).toHaveTextContent(/Slippage.*0\.2%.*\$0\.99/));
+  });
+});
+
+describe('CloseBorosForm — size presets', () => {
+  it('50% halves the size and 100% restores the exact whole size', async () => {
+    server.use(...ready());
+    renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 0.01234567 }]} />);
+    const input = (await screen.findByLabelText(/Close size, applied to all positions/)) as HTMLInputElement;
+    fireEvent.click(screen.getByRole('radio', { name: '50%' }));
+    expect(input.value).toBe('0.006172835');
+    expect(screen.getByText('ETH · 50%')).toBeInTheDocument();
+    expect(screen.getByRole('listitem')).toHaveTextContent(/^1Close0\.0061728\d* ETH/);
+    fireEvent.click(screen.getByRole('radio', { name: '100%' }));
+    expect(input.value).toBe('0.01234567');
+    expect(screen.getByRole('listitem')).toHaveTextContent(/^1Close0\.01234567 ETH/);
+  });
+});
+
 describe('CloseBorosForm — full sizes on a large book', () => {
   it.each([
-    [4100, '4,100 ETH'],
-    [12_345_678.9, '12,345,678.9 ETH'],
-  ])('states a %d ETH close with every digit and commas, never compact or exponent', async (size, text) => {
+    [4100, '4,100 ETH', '4,000 ETH'],
+    [12_345_678.9, '12,345,678.9 ETH', '12,345,578.9 ETH'],
+  ])('states a %d ETH close with every digit and commas, never compact or exponent', async (size, text, left) => {
     server.use(...ready());
     renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: size }]} />);
 
-    expect(await screen.findByRole('button', { name: `Max ${text}` })).toBeInTheDocument();
+    expect(await screen.findByRole('radio', { name: '100%' })).toBeInTheDocument();
     const input = screen.getByLabelText(/Close size, applied to all positions/) as HTMLInputElement;
     expect(input.value).not.toContain(',');
     fireEvent.change(input, { target: { value: '100' } });
-    expect(await screen.findByText(/Partial close/)).toBeInTheDocument();
+    expect(await screen.findByText(`${text} → ${left}`)).toBeInTheDocument();
     fireEvent.change(input, { target: { value: '99999999' } });
     expect(await screen.findByText(`Must be above 0 and at most ${text}`)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/\d(k|M) ETH|e\+/);
@@ -593,8 +845,11 @@ describe('CloseBorosForm — a slice of a shared leg', () => {
   it('never says flat after at the max: the rest of the venue leg stays open', async () => {
     server.use(...ready());
     renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 37.3, share: 0.0734 }]} />);
-    expect(await screen.findByText(/the rest of the shared position stays open/)).toBeInTheDocument();
-    expect(screen.queryByText(/flat after/)).not.toBeInTheDocument();
+    // No live size quoted: the venue's whole position is this pair's 37.3 ETH
+    // over its 7.34% share (508.1744 ETH); closing all 37.3 leaves 470.8744 ETH.
+    expect(await screen.findByText("508.1744 ETH → 470.8744 ETH (the rest is not this pair's)")).toBeInTheDocument();
+    expect(screen.getByText("This pair's share")).toBeInTheDocument();
+    expect(screen.queryByText(/→ 0 ETH/)).not.toBeInTheDocument();
   });
 
   const heldOnChain = (currentSize: number) =>
@@ -631,23 +886,39 @@ describe('CloseBorosForm — a slice of a shared leg', () => {
       ),
     );
 
-  it.each([0.02, 2, 40, 400, 2_400])('S-CLOSE-08 the kept part of a part-excluded leg is never flat (%s ETH)', async (kept) => {
+  // This pair holds `kept`; the venue holds 2.5x that on chain, so closing
+  // this pair's part at the max leaves the other 1.5x open.
+  it.each([
+    [0.02, '0.05 ETH → 0.03 ETH'],
+    [2, '5 ETH → 3 ETH'],
+    [40, '100 ETH → 60 ETH'],
+    [400, '1,000 ETH → 600 ETH'],
+    [2_400, '6,000 ETH → 3,600 ETH'],
+  ])('S-CLOSE-08 the kept part of a part-excluded leg is never flat (%s ETH)', async (kept, text) => {
     server.use(versionHandler(), agentReady(), heldOnChain(kept * 2.5));
     renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: kept, share: 1 }]} />);
-    expect(await screen.findByText(/the rest of the shared position stays open/)).toBeInTheDocument();
-    expect(screen.queryByText(/flat after/)).not.toBeInTheDocument();
+    expect(await screen.findByText(`${text} (the rest is not this pair's)`)).toBeInTheDocument();
+    expect(screen.queryByText(/→ 0 ETH/)).not.toBeInTheDocument();
   });
 
   it('flat after when the close takes the whole on-chain leg', async () => {
     server.use(versionHandler(), agentReady(), heldOnChain(2_400));
     renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 2_400, share: 1 }]} />);
-    expect(await screen.findByText(/flat after/)).toBeInTheDocument();
+    expect(await screen.findByText('2,400 ETH → 0 ETH')).toBeInTheDocument();
+    expect(screen.queryByText('Flat')).not.toBeInTheDocument();
   });
 
-  it('still says flat after for a whole leg at the max', async () => {
+  it('still says before to zero for a whole leg at the max', async () => {
     server.use(...ready());
-    renderWithClient(<CloseBorosForm legs={[{ ...leg(), share: 1 }]} />);
-    expect(await screen.findByText(/flat after/)).toBeInTheDocument();
+    renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 66, share: 1 }]} />);
+    expect(await screen.findByText('66 ETH → 0 ETH')).toBeInTheDocument();
+  });
+
+  it('says before to after on a part close', async () => {
+    server.use(...ready());
+    renderWithClient(<CloseBorosForm legs={[{ ...leg(), notionalToken: 66, share: 1 }]} />);
+    fireEvent.change(await screen.findByLabelText(/Close size, applied to all positions/), { target: { value: '50' } });
+    expect(await screen.findByText('66 ETH → 16 ETH')).toBeInTheDocument();
   });
 });
 
@@ -747,7 +1018,7 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
     renderWithClient(<CloseBorosForm legs={book(0.3, 0.255)} onClosed={(l, q) => closed.push([l.marketId!, q])} />);
 
     expect(await screen.findAllByText('ETH Spread HL-GATE')).not.toHaveLength(0);
-    expect(screen.getAllByText('Boros')).toHaveLength(3);
+    expect(screen.queryByText('Boros')).toBeNull();
     expect(screen.getByText('Close size · all positions')).toBeInTheDocument();
     expect(screen.getByLabelText(/Close size, applied to all positions/)).toHaveValue('0.555');
     expect(screen.queryByText(/This close spans/)).not.toBeInTheDocument();
@@ -888,12 +1159,13 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
       [60, single],
       [59, spread],
     ]);
-    const chip = await screen.findByText(new RegExp(`Filled ${filledText} ETH — ${leftText} ETH of what you asked for is still open`));
+    const chip = await screen.findByText(new RegExp(`Filled ${filledText} ETH\\. ${leftText} ETH of what you asked for is still open`));
     expect(chip).toBeInTheDocument();
     expect(screen.getAllByText('Closed')).toHaveLength(2);
     expect(screen.getByLabelText(/Close size, applied to all positions/)).toHaveValue(leftText);
+    expect(screen.queryByText('Close size · all positions')).toBeNull();
 
-    await holdAll();
+    await confirmClose();
     await waitFor(() => expect(raw).toHaveLength(2), { timeout: 3_000 });
     const retry = JSON.parse(raw[1]) as BorosPairRequest;
     expect(retry.legs).toHaveLength(1);
@@ -934,7 +1206,119 @@ describe('CloseBorosForm — a mixed book: two singles and one spread', () => {
     );
     expect(await screen.findByText('ETH Spread HL-GATE')).toBeInTheDocument();
     expect(screen.queryByText('Hyperliquid')).toBeNull();
-    expect(screen.getByText(/Leaves both bundles:/)).toHaveTextContent(/Leaves both bundles: .*Hyperliquid and .*Gate\./);
-    expect(screen.getByText(/The perps stay open\./)).toBeInTheDocument();
+    expect(screen.queryByText('Bundles')).toBeNull();
+    expect(screen.queryByText(/perps stay open/)).toBeNull();
+    expect(screen.queryByText('Perps')).toBeNull();
+  });
+
+  it('shows each leg as one step row with its close size, and under the pair picker drops the date facts', async () => {
+    server.use(...ready());
+    const leg = { ...book(0.3, 0.255)[2], spreadVenues: ['HYPERLIQUID', 'GATE'] as ['HYPERLIQUID', 'GATE'] };
+    const full = renderWithClient(<CloseBorosForm legs={[leg]} />);
+    await screen.findByText('ETH Spread HL-GATE');
+    const fullRow = screen.getByText('ETH Spread HL-GATE').closest('li') as HTMLElement;
+    expect(fullRow.closest('ol')).not.toBeNull();
+    expect(fullRow).toHaveTextContent('SHORT');
+    expect(fullRow).toHaveTextContent(/^1Close0\.255 ETH/);
+    expect(fullRow).toHaveTextContent(/ · \d+d/);
+    const fullText = fullRow.textContent ?? '';
+    full.unmount();
+    renderWithClient(<CloseBorosForm legs={[leg]} underPicker />);
+    await screen.findByText('ETH Spread HL-GATE');
+    const row = screen.getByText('ETH Spread HL-GATE').closest('li') as HTMLElement;
+    expect((row.textContent ?? '').length).toBeLessThan(fullText.length);
+    expect(row).toHaveTextContent(/^1Close0\.255 ETH/);
+    expect(row).not.toHaveTextContent(/ · \d+d/);
+    expect(row).toHaveTextContent(/mark/);
+    expect(row).toHaveAttribute('class', expect.stringContaining('border-ink-800'));
+  });
+
+  it('warns before confirming that the perps stay open on floating funding, scaled by the share closed', async () => {
+    server.use(...ready());
+    renderWithClient(
+      <CloseBorosForm legs={[{ ...book(0.3, 0.255)[2], spreadVenues: ['HYPERLIQUID', 'GATE'] }]} perpsUnhedged={{ qty: 4, coin: 'ETH' }} />,
+    );
+    const box = await screen.findByRole('region', { name: 'Before you confirm' });
+    expect(within(box).getByText('Your 4 ETH of perps stay open, unhedged, on floating funding.')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Summary' })).queryByText('Perps')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: '25%' }));
+    expect(await within(box).findByText('Your 1 ETH of perps stay open, unhedged, on floating funding.')).toBeInTheDocument();
+  });
+});
+
+describe('CloseBorosForm, resting orders the close cancels', () => {
+  beforeEach(() => {
+    window.localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: ACTIVE }));
+  });
+  afterEach(() => window.localStorage.clear());
+
+  const quotedWith = (cancelOrdersOn: number[] | undefined) => [
+    versionHandler(),
+    agentReady(),
+    http.get('/api/boros/pair/context', () =>
+      HttpResponse.json(
+        env({
+          markets: [
+            {
+              marketId: MARKET,
+              name: 'Hyperliquid ETH',
+              venue: 'Hyperliquid',
+              base: 'ETH',
+              tokenId: 2,
+              collateral: 'ETH',
+              maturity: 1_800_000_000,
+              midApr: 0.09,
+              markApr: 0.09,
+              isolatedOnly: false,
+              onIsolatedMargin: false,
+              isolatedHasPositionOrOrders: false,
+              currentSize: MINE,
+              collateralPriceUsd: 2_460,
+            },
+          ],
+          spreadMarkets: [],
+          crossByToken: [{ tokenId: 2, available: 5 }],
+          isolatedByMarket: [],
+          defaultSlippageApr: 0.0025,
+          maxSlippageApr: 0.1,
+        }),
+      ),
+    ),
+    http.post('/api/boros/pair/simulate', () =>
+      HttpResponse.json(
+        env({
+          simulation: { legs: [], collateralPriceUsd: 2_460 },
+          gate: { blockers: [], warnings: [], requiresAcknowledgement: false, opposingLegs: [] },
+          eligibility: { eligible: true, code: null, reason: null },
+          simulatedAtMs: Date.now(),
+          gasBalanceUsd: null,
+          ...(cancelOrdersOn ? { cancelOrdersOn } : {}),
+        }),
+      ),
+    ),
+  ];
+
+  it('says the whole close cancels the open orders on its market', async () => {
+    server.use(...quotedWith([MARKET]));
+    renderWithClient(<CloseBorosForm legs={[leg()]} />);
+    const label = await screen.findByText(/^Open orders · /);
+    expect(label.closest('div')?.textContent).toMatch(/Cancelled$/);
+    expect(screen.queryByText('Cancelled, also on the part kept')).toBeNull();
+  });
+
+  it('says a part close cancels the orders on the part kept too', async () => {
+    server.use(...quotedWith([MARKET]));
+    renderWithClient(<CloseBorosForm legs={[leg()]} />);
+    await screen.findByText(/^Open orders · /);
+    fireEvent.change(screen.getByLabelText(/Close size, applied to all positions/), { target: { value: '0.004' } });
+    expect(await screen.findByText('Cancelled, also on the part kept')).toBeInTheDocument();
+  });
+
+  it('shows no row when nothing rests on the market', async () => {
+    server.use(...quotedWith([]));
+    renderWithClient(<CloseBorosForm legs={[leg()]} />);
+    const btn = await screen.findByRole('button', { name: /Close position/ });
+    await waitFor(() => expect(btn).toBeEnabled());
+    expect(screen.queryByText(/^Open orders · /)).toBeNull();
   });
 });

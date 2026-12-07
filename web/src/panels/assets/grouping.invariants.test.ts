@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generatedBooks, halfRollBooks } from '../../test/groupingBooks';
-import { groupBook, type GroupInput, type GroupResult } from './grouping';
+import { DUST_USD, groupBook, type GroupInput, type GroupResult } from './grouping';
 import { VENUES, cardKeyOf, cardsOf, otherWayOf, renameInput, renameResult, shuffle, ungroupedOf } from './grouping.cases';
 
 const BOOKS = generatedBooks(1, 2_000);
@@ -51,7 +51,7 @@ const hasWrongWaySpread = (input: GroupInput): boolean =>
         const net = rows.reduce((t, q) => t + (q.side === 'LONG' ? q.size : -q.size), 0);
         const size = rows.reduce((t, q) => t + q.size, 0);
         const price = size > 0 ? rows.reduce((t, q) => t + q.notionalUsd, 0) / size : 0;
-        return Math.abs(net) * price >= 50 && (net > 0 ? 'LONG' : 'SHORT') !== leg.side;
+        return Math.abs(net) * price >= DUST_USD && (net > 0 ? 'LONG' : 'SHORT') !== leg.side;
       }),
   );
 
@@ -154,10 +154,10 @@ describe('groupBook on generated books', () => {
     })).toEqual([]);
   });
 
-  it('no card under $50', () => {
+  it('no card under $20', () => {
     expect(
       failuresOf(BOOKS, (input) => {
-        const small = groupBook(input).cards.filter((c) => c.perps.length > 0 && 2 * c.size * PRICE < 50 - 1e-9);
+        const small = groupBook(input).cards.filter((c) => c.perps.length > 0 && 2 * c.size * PRICE < DUST_USD - 1e-9);
         return small.length > 0 ? small.map((c) => `${cardKeyOf(c)} ${c.size}`) : null;
       }),
     ).toEqual([]);

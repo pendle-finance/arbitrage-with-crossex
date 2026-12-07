@@ -1,7 +1,6 @@
 /** CrossEx order/domain helpers: sizing, pricing, leverage, and order construction. */
 import { CrossexLeverageRequest } from 'gate-api';
 import type { CrossExApi } from 'gate-api';
-import type { Clients } from './clients';
 import { positionLimitOf, type PositionLimit } from './positionLimit';
 import { coarsestLot, formatCrossPrice, roundToStep } from './numbers';
 
@@ -26,50 +25,6 @@ export function heldQty(
       const size = Math.abs(Number(p.positionQty ?? 0)) || 0;
       return sum + (direction(p.positionSide, p.positionQty ?? 0) === 'LONG' ? size : -size);
     }, 0);
-}
-
-/** A reference price for notional→qty sizing: Gate spot last, else futures mark/last. */
-async function getReferencePrice(clients: Clients, pair: string): Promise<number | null> {
-  try {
-    const t = await clients.spot.listTickers({ currencyPair: pair });
-    const last = Number(t.body?.[0]?.last);
-    if (Number.isFinite(last) && last > 0) return last;
-  } catch {
-    /* fall through to futures */
-  }
-  try {
-    const t = await clients.futures.listFuturesTickers('usdt', { contract: pair });
-    const px = Number(t.body?.[0]?.markPrice ?? t.body?.[0]?.last);
-    if (Number.isFinite(px) && px > 0) return px;
-  } catch {
-    /* no price available */
-  }
-  return null;
-}
-
-/**
- * Resolve a sizing reference price: the first pair that quotes on Gate. Pairs with
- * non-USDT quotes (KRAKEN_…_USD, HYPERLIQUID_…_USDC) usually don't exist on Gate
- * spot/futures, so fall back to the BASE_USDT proxy — USD/USDC≈USDT is well inside
- * sizing tolerance; the source labels the proxy.
- */
-export async function resolveReferencePrice(
-  clients: Clients,
-  opts: { pairs: string[] },
-): Promise<{ price: number; source: string }> {
-  for (const pair of opts.pairs) {
-    const px = await getReferencePrice(clients, pair);
-    if (px != null) return { price: px, source: `gate ${pair}` };
-  }
-  // Quote-normalized fallback: BASE_USDT for each distinct base.
-  const bases = [...new Set(opts.pairs.map((pair) => pair.split('_').slice(0, -1).join('_')))];
-  for (const base of bases) {
-    const proxy = `${base}_USDT`;
-    if (opts.pairs.includes(proxy)) continue; // already tried above
-    const px = await getReferencePrice(clients, proxy);
-    if (px != null) return { price: px, source: `gate ${proxy} (quote proxy)` };
-  }
-  throw new Error(`could not fetch a reference price for ${opts.pairs.join('/')}`);
 }
 
 export interface QtyLeg {

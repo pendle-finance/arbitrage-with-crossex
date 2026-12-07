@@ -206,6 +206,7 @@ export interface BorosMarketPosition {
    * response. Feeds the bucket health factor (equity / maintenance). */
   maintMargin?: string;
   hasRestingOrders?: boolean;
+  restingOrderMargin?: { long: string; short: string; longSize: string; shortSize: string };
 }
 
 /** A margin group: the cross account or one isolated position bucket. */
@@ -259,6 +260,7 @@ export interface BorosTxn {
    * `prevPositionF`, scaled. Emitted ONLY on a fill that reduces without
    * flipping. */
   entryApr?: number;
+  txHash?: string;
 }
 
 /**
@@ -682,6 +684,7 @@ export async function fetchBorosCollaterals(
       positionInitialMargin: positionOnlyInitialMargin(p, marketById.get(Number(p.marketId)), nowSec),
       initialMargin: p.initialMargin as string | undefined,
       hasRestingOrders: Array.isArray(p.orders) && p.orders.length > 0,
+      restingOrderMargin: restingOrderMarginOf(p),
     };
   };
 
@@ -738,6 +741,25 @@ const toBig = (v: unknown): bigint => {
   return Number.isFinite(n) ? BigInt(n) : 0n;
 };
 
+function restingOrderMarginOf(p: Record<string, unknown>): { long: string; short: string; longSize: string; shortSize: string } {
+  let long = 0n;
+  let short = 0n;
+  let longSize = 0n;
+  let shortSize = 0n;
+  for (const o of Array.isArray(p.orders) ? (p.orders as Array<Record<string, unknown>>) : []) {
+    const size = toBig(o.size);
+    const abs = size < 0n ? -size : size;
+    if (Number(o.side) === 0) {
+      long += toBig(o.initialMargin);
+      longSize += abs;
+    } else {
+      short += toBig(o.initialMargin);
+      shortSize += abs;
+    }
+  }
+  return { long: long.toString(), short: short.toString(), longSize: longSize.toString(), shortSize: shortSize.toString() };
+}
+
 /**
  * The position's own IM out of the combined per-market `initialMargin`, which
  * the venue computes as max(pos + same-side orders, opposite-side orders − pos).
@@ -787,14 +809,14 @@ export async function fetchBorosTransactions(
   fetchImpl: FetchLike,
   marketAcc: string,
   marketId: number,
-  opts: { pace?: RequestPacer; prev?: { txns: BorosTxn[]; complete: boolean } } = {},
+  opts: { pace?: RequestPacer; prev?: { txns: BorosTxn[]; complete: boolean }; pages?: number } = {},
 ): Promise<{ txns: BorosTxn[]; complete: boolean }> {
   const held = opts.prev;
   const headId = held?.txns[0]?.id;
   const all: BorosTxn[] = [];
   // Hard page cap: 30 pages × 200 = 6k fills on ONE market. 200 is one CU per
   // page; limit=2000 bills 10 CU even when the market has a handful of fills.
-  const maxPages = 30;
+  const maxPages = opts.pages ?? 30;
   let resumeToken: string | null = null;
   for (let page = 0; page < maxPages; page += 1) {
     await opts.pace?.();
@@ -847,6 +869,7 @@ export async function fetchBorosTransactions(
         // Optional per the API — omitted rather than NaN so "no cross-check
         // available" and "cross-check says 0%" stay different things.
         ...(Number.isFinite(entryApr) ? { entryApr } : {}),
+        ...(typeof t.txHash === 'string' && t.txHash ? { txHash: t.txHash } : {}),
       });
     }
     resumeToken = body.resumeToken ?? null;

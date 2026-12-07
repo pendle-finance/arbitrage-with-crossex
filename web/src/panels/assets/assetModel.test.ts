@@ -4,6 +4,7 @@
  * and the approximate APR.
  */
 import { describe, expect, it } from 'vitest';
+import { DUST_USD } from './grouping';
 import type { AssetBorosOpen, AssetGroup, AssetPerpOpen } from '../../api/types';
 import {
   borosKey,
@@ -16,6 +17,8 @@ import {
   keptSlice,
   pairBorosCloseLegs,
   pairLockedSpread,
+  perpBookedSince,
+  closedRowSeveralCloses,
   pairPerpCloseLegs,
   pairRollDue,
   perpKey,
@@ -73,6 +76,34 @@ const group = (over: Partial<AssetGroup>): AssetGroup => ({
 });
 
 describe('hedge status', () => {
+  it('a coin with no Boros markets asks for no Boros leg', () => {
+    const zec = (shortQty: number) =>
+      deriveAsset(
+        group({
+          base: 'ZEC',
+          supported: false,
+          priceUsd: 500,
+          perpOpen: [
+            perp({ symbol: 'BYBIT_FUTURE_ZEC_USDT', venue: 'BYBIT', side: 'LONG', qty: 100, notionalUsd: 50_000, markPrice: 500 }),
+            ...(shortQty > 0
+              ? [perp({ symbol: 'OKX_FUTURE_ZEC_USDT', venue: 'OKX', side: 'SHORT', qty: shortQty, notionalUsd: shortQty * 500, markPrice: 500 })]
+              : []),
+          ],
+        }),
+        {},
+        0,
+        NOW,
+      );
+    const even = zec(100);
+    expect(even.gaps).toEqual([]);
+    expect(even.perfect).toBe(true);
+    expect(even.perpOnly).toHaveLength(1);
+    expect(even.perpOnly[0]).toMatchObject({ missingLong: 0, missingShort: 0 });
+    const single = zec(0);
+    expect(single.gaps).toEqual([]);
+    expect(single.perfect).toBe(false);
+  });
+
   it("Hubert's canonical book: 1000 HL long + 600 OKX + 400 Gate shorts, each venue Boros-covered → perfect", () => {
     const g = group({
       perpOpen: [
@@ -508,7 +539,7 @@ describe('totals & APR', () => {
     expect(d.totals.mtmUsd).toBeCloseTo(820, 9); // shown, not added
   });
 
-  it('APR ≈ pnl / capital annualized over the asset clock; null without capital or clock', () => {
+  it('APR ≈ pnl / capital annualized over the asset clock, at any capital; null without capital or clock', () => {
     const g = group({
       earliestSec: NOW - 73 * DAY, // 0.2 years
       perpOpen: [perp({ symbol: 'HL', upnlUsd: 0, fundingUsd: 2000, imUsd: 10_000 })],
@@ -520,14 +551,15 @@ describe('totals & APR', () => {
     const noCapital = deriveAsset(group({ earliestSec: NOW - DAY }), {}, 0, NOW);
     expect(noCapital.aprEst).toBeNull();
 
-    // Dust capital: annualizing $4 of margin prints alarm-sized noise — no APR.
+    // Any capital gets its APR, however small (no floor since 2026-12-04):
+    // −$5 on $4 over a day is −456.25 a year, shown as it is.
     const dust = deriveAsset(
       group({ earliestSec: NOW - DAY, perpOpen: [perp({ symbol: 'HL', fundingUsd: -5, imUsd: 4 })] }),
       {},
       0,
       NOW,
     );
-    expect(dust.aprEst).toBeNull();
+    expect(dust.aprEst).toBeCloseTo(-5 / 4 / (DAY / SECONDS_IN_YEAR), 6);
 
     const noClock = deriveAsset(group({ earliestSec: null }), {}, 0, NOW);
     expect(noClock.aprEst).toBeNull();
@@ -739,6 +771,37 @@ describe('closing from a pair row', () => {
     ]);
   });
 
+  it('booked earlier reads each leg from its own held window, and the date is the earliest of the legs and the Boros open', () => {
+    const d = deriveAsset(hype, {}, 0, NOW);
+    const legs = pairPerpCloseLegs(d.pairs[0]);
+    const open = (gate: number, hl: number) => ({
+      perpOpen: [
+        perp({ symbol: 'GATE_HYPE', openedAt: 9_000, held: { sinceSec: 5_000, bookedUsd: gate } }),
+        perp({ symbol: 'HL_HYPE', openedAt: 9_000, held: { sinceSec: 7_000, bookedUsd: hl } }),
+        perp({ symbol: 'BYBIT_HYPE', openedAt: 100, held: { sinceSec: 100, bookedUsd: 40_000 } }),
+      ],
+    });
+    expect(perpBookedSince(legs, open(-100, 29_447.48))).toEqual({ sinceSec: 5_000, shared: false, bySymbol: { GATE_HYPE: -100, HL_HYPE: 29_447.48 } });
+    expect(perpBookedSince(legs, open(0, 0), 1_000)?.sinceSec).toBe(1_000);
+    expect(perpBookedSince(legs, open(0, 0), 8_000)?.sinceSec).toBe(5_000);
+    expect(perpBookedSince(legs.map((l) => ({ ...l, partial: true })), open(0, 0))?.shared).toBe(true);
+    expect(perpBookedSince(legs, { perpOpen: [perp({ symbol: 'GATE_HYPE', held: null }), perp({ symbol: 'HL_HYPE' })] }, 2_000)).toBeNull();
+    for (const n of [50, 6_000_000]) {
+      const b = perpBookedSince(legs, open(-n / 3, n));
+      expect(b?.bySymbol.HL_HYPE).toBe(n);
+      expect(b?.bySymbol.GATE_HYPE).toBeCloseTo(-n / 3, 9);
+    }
+  });
+
+  it('several closes: a near-breakeven single close at size is not flagged, a moved entry average is, at $50 and $6M', () => {
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 3_000, closePx: 3_000, priceUsd: 4 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 3_000, closePx: 2_990, priceUsd: 20_000 + 30 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 2_000, openPx: 2_021.36, closePx: 1_823.92, priceUsd: 2 * 394_880 })).toBe(true);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 2_000, priceUsd: 0.004 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 1_990, priceUsd: 0.25 })).toBe(false);
+    expect(closedRowSeveralCloses({ qty: 0.025, openPx: 2_000, closePx: 1_990, priceUsd: 0.5 })).toBe(true);
+  });
+
   it('Boros close legs carry the collateral-token size and the same slice in dollars', () => {
     const d = deriveAsset(hype, {}, 0, NOW);
     const legs = pairBorosCloseLegs(d.pairs[0], hype);
@@ -896,7 +959,7 @@ describe('a roll that keeps the old legs: the further maturity takes the perps',
     expect(pendingAt(d, OLD)).toEqual([1, 2]);
   });
 
-  it('a later unit under the $50 dust line does not take the main pair\'s perps', () => {
+  it('a later unit under the $20 dust line does not take the main pair\'s perps', () => {
     // 0.001 ETH a side is $1.90.
     const d = deriveAsset(group({ perpOpen: perps(), borosOpen: [...singles(OLD, 10, 1), ...singles(NEW, 0.001, 11)] }), {}, 0, NOW);
     const old = d.pairs.find((p) => p.soonestMaturitySec === OLD);
@@ -1215,11 +1278,11 @@ describe('market-blind grouping in the model', () => {
   });
 
   it('B24 the open beside a tiny Boros leg offers it all, with the rest as room', () => {
-    const d = deriveAsset(book([gp('GATE', 'LONG', 1), gp('HYPERLIQUID', 'SHORT', 1)], [yu(1, 'GATE', 'LONG', 0.008, NOV)]), {}, 0, NOW);
+    const d = deriveAsset(book([gp('GATE', 'LONG', 1), gp('HYPERLIQUID', 'SHORT', 1)], [yu(1, 'GATE', 'LONG', 0.003, NOV)]), {}, 0, NOW);
     expect(cardsOf(d)).toEqual(['BM GATE/HYPERLIQUID - 1']);
-    expect(ungroupedOf(d)).toEqual(['1 0.008']);
+    expect(ungroupedOf(d)).toEqual(['1 0.003']);
     expect(d.perpOnly[0].missingLong).toBe(1);
-    expect(r6(d.perpOnly[0].heldElsewhereLong?.room ?? NaN)).toBe(0.992);
+    expect(r6(d.perpOnly[0].heldElsewhereLong?.room ?? NaN)).toBe(0.997);
     expect(d.perpOnly[0].missingShort).toBe(1);
   });
 
@@ -1359,15 +1422,17 @@ describe('sizes at scale', () => {
         ],
       });
     const rungs = [
-      ...[0.01, 1, 100, 2_400].map((qty) => ({ g: bookAt('ETH', 2_500, qty, qty, 'ETH'), qty, usd: qty * 2_500 })),
+      ...[0.003, 0.01, 1, 100, 2_400].map((qty) => ({ g: bookAt('ETH', 2_500, qty, qty, 'ETH'), qty, usd: qty * 2_500 })),
       ...[50, 5_000, 100_000, 1_000_000, 6_000_000].map((usd) => ({ g: bookAt('HYPE', 40, usd / 40, usd, 'USDT'), qty: usd / 40, usd })),
     ];
     for (const { g, qty, usd } of rungs) {
       const d = deriveAsset(g, {}, 0, NOW);
-      if (usd < 50) {
+      if (2 * usd < DUST_USD) {
         expect(d.pairs, `${usd}`).toEqual([]);
-        const [card] = d.perpOnly;
-        for (const leg of [card.long, card.short, ...d.pendingLegs]) {
+        expect(d.perpOnly, `${usd}`).toEqual([]);
+        const loose = [...d.unpairedPerps, ...d.pendingLegs];
+        expect(loose, `${usd}`).toHaveLength(4);
+        for (const leg of loose) {
           expect(leg.sizeBase, `${usd}`).toBe(qty);
           expect(leg.share, `${usd}`).toBe(1);
         }

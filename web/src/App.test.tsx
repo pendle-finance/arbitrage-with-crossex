@@ -245,14 +245,14 @@ describe('borrow pill', () => {
     server.use(rebalanceHandler(makeRebalanceView({ buckets: [borrowed(8.5)] })));
     await renderApp();
 
-    const pill = await screen.findByText('Borrowing 8.50 USDC');
+    const pill = await screen.findByText('Debt 8.50 USDC');
     expect(tab(/^Opportunities/)).toHaveAttribute('aria-selected', 'true');
 
     await userEvent.click(pill);
 
     expect(tab(/^Accounts/)).toHaveAttribute('aria-selected', 'true');
     expect(panel('balances')).toBeVisible();
-    expect(within(panel('balances')).getByRole('region', { name: 'Rebalance' })).toBeVisible();
+    expect(within(panel('balances')).getByRole('region', { name: 'Clear debt' })).toBeVisible();
 
     await userEvent.hover(pill);
     const card = await screen.findByRole('tooltip');
@@ -269,7 +269,7 @@ describe('borrow pill', () => {
     server.use(rebalanceHandler(makeRebalanceView({ buckets: [usdc, usdt] })));
     await renderApp();
 
-    const pill = await screen.findByRole('button', { name: 'Borrowing 300.00 USDT' });
+    const pill = await screen.findByRole('button', { name: 'Debt 300.00 USDT' });
     await userEvent.hover(pill);
 
     const card = await screen.findByRole('tooltip');
@@ -296,7 +296,7 @@ describe('borrow pill', () => {
     server.use(rebalanceHandler(makeRebalanceView({ buckets: [borrowed(0.4)] })));
     await renderApp();
 
-    expect(await screen.findByRole('button', { name: 'Borrowing 0.40 USDC' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Debt 0.40 USDC' })).toBeInTheDocument();
   });
 });
 
@@ -336,6 +336,37 @@ describe('user guide', () => {
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByRole('heading', { name: 'User guide', level: 1 })).toBeVisible();
     expect(within(dialog).getByText('Opportunities').tagName).toBe('STRONG');
+  });
+
+  it('shows one chapter at a time, picked from the nav or Next', async () => {
+    mockApp();
+    server.use(
+      http.get(USER_GUIDE_RAW_URL, () =>
+        HttpResponse.text('# User guide\n\nContents.\n\n---\n\n# Part 1. Learn\n\nBuckets.\n\n---\n\n# Part 2. Set up\n\nKeys.'),
+      ),
+    );
+    await renderApp();
+    await userEvent.click(screen.getByRole('button', { name: 'User guide' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const nav = await within(dialog).findByRole('navigation', { name: 'Chapters' });
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'User guide',
+      'Part 1. Learn',
+      'Part 2. Set up',
+    ]);
+    expect(within(dialog).getByText('Contents.')).toBeVisible();
+    expect(within(dialog).queryByText('Buckets.')).toBeNull();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Next: Part 1. Learn' }));
+    expect(within(dialog).getByText('Buckets.')).toBeVisible();
+    expect(within(dialog).queryByText('Contents.')).toBeNull();
+    expect(within(nav).getByRole('button', { name: 'Part 1. Learn' })).toHaveAttribute('aria-current', 'page');
+
+    await userEvent.click(within(nav).getByRole('button', { name: 'Part 2. Set up' }));
+    expect(within(dialog).getByText('Keys.')).toBeVisible();
+    // The last chapter has no Next.
+    expect(within(dialog).queryByRole('button', { name: /^Next:/ })).toBeNull();
   });
 
   it('is not fetched until the guide is actually opened', async () => {

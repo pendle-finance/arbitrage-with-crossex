@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
+import { searchForWorkspaceRoot } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 // Vite + Vitest config in one file. The /api proxy targets the Fastify backend
@@ -39,6 +40,17 @@ export default defineConfig(() => ({
     // while this UI kept driving the INSTALLED app on 6688 — i.e. your real
     // money, from a dev build. One variable keeps the two ends together.
     port: Number(process.env.WEB_PORT ?? 8711),
+    // The user guide reads ../docs in dev (UserGuideModal). Only that folder
+    // is added: the repo root also holds .env and api-token.
+    fs: { allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL('../docs', import.meta.url))] },
+    // The proxy below adds the real token, so a site that frames this page
+    // could click Convert now or Stop. The installed server refuses framing
+    // the same way. Only frame-ancestors: the full production CSP would block
+    // Vite's inline scripts and hot reload.
+    headers: {
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
+    },
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${process.env.PORT ?? 6688}`,

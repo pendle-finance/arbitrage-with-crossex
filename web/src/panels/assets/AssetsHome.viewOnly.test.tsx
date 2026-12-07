@@ -106,7 +106,7 @@ describe.each([50, 6_000_000])('Positions for a view-only wallet at $%d', (size)
     expect(screen.getByText('Total account PnL')).toBeInTheDocument();
     expect(await screen.findByText('SOL')).toBeInTheDocument();
     expect(screen.getByText('ETH')).toBeInTheDocument();
-    expect(screen.getByText(/after .* borrow interest/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'PnL breakdown' })).toBeInTheDocument();
   });
 });
 
@@ -119,6 +119,6 @@ describe('Positions for the wallet that trades', () => {
     expect(screen.getByText('ETH')).toBeInTheDocument();
     expect(screen.queryByText(/not logged in/)).toBeNull();
     expect(screen.getByText('Total account PnL')).toBeInTheDocument();
-    expect(screen.getByText(/after .* borrow interest/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'PnL breakdown' })).toBeInTheDocument();
   });
 });

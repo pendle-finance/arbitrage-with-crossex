@@ -3,6 +3,399 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
+## 1.8.0 — 2026-12-07
+
+TLDR: Rebalance can turn a perp's open profit into cash, and Delever makes a pair smaller. Large
+moves run in slices. TWAP splits a perp open or close into timed slices. A perp pair can close
+with Limit + hedge for lower fees. The roll-over signal compares against what holding still earns.
+
+- **Rebalance realizes profit.** When the paying wallet is short of cash, step 1 closes part of
+  the profitable perp, converts the cash and reopens the same size at once. Step 2 moves the rest.
+  A realize the plan refuses (price impact over 25 bp, no margin to reopen, past the book, over
+  the market-order cap) says why in one line, and the plain move still runs. The reopen retries
+  until it is whole and stops only for a reason it names. Resume checks both legs before it
+  reopens. The plan counts the reopen's Convert in the wallet it lands in and never closes more
+  than frees cash, so a plan with two borrowing wallets, or a custom move to Lighter, shows what
+  the run does.
+- **Close a perp pair with Limit + hedge.** The Close perps dialog has a `Perp exit` toggle. One
+  leg rests a reduce-only post-only order that follows the book; each fill closes on the other
+  leg at once with a market order. On Gate CrossEx that is 2 bp + 5 bp instead of 5 bp + 5 bp.
+  Limit + hedge is now the default on the open ticket and the close dialog.
+- **Roll-over compares against what holding still earns.** The banner, the card and the Telegram
+  roll alert used to charge the fees already paid to open the pair against "now". A lower later
+  rate could then read as better. They now compare against the locked rate less the settlement
+  fee.
+- **Telegram alerts set up only for the logged-in wallet.** When the browser shows a wallet other
+  than the one logged in, the Telegram row asks you to log in first. Before, the terminal linked
+  the logged-in wallet while the bot page signed in with the browser's.
+- **Aster perps.** Gate CrossEx now lists Aster BTC, ETH and HYPE perps. Fill estimates read
+  Aster's own order book. Aster margin and fees use the shared USDT · CrossEx wallet, so
+  Rebalance and Transfer need no change.
+- **TWAP for perp opens and closes.** A TWAP switch on the Pair ticket, the Single ticket, Close
+  perps, Close one leg, Delever and Realize uPnL splits the order into timed slices: you pick the
+  duration, the interval and the slice size. Each slice is one limit + hedge deal. A run view
+  shows the slice count, the next slice, fills, average prices, slippage and fees, with Pause,
+  Resume and Hold to stop. A strip on every tab shows a running, paused or stopped TWAP.
+  Unequal close legs close the matched size and name what is left.
+- **Rebalance has Clear debt, Manual transfer and Delever.** The debt card recommends Clear debt
+  only when the whole plan costs less than 30 days of interest. Delever makes
+  a Fixed Rate Pair smaller: the perps first, then the Boros share.
+- **Large realizes and Delevers run in slices** of $25k to $100k, maker or market. A run never
+  closes more than one slice plus one venue minimum at a time. A stopped run shows where the money
+  is, with one hold per fix and Abandon, which names any perp left uneven.
+- **Ticket prices and fees group thousands** (2,866.53, not 2866.53).
+- **Gate's "too many open orders" refusal stops the order and says so.** Before, the terminal sent
+  the order again every 90 s.
+- **A cleaner Rebalance popup.** Move cash has two-line From and To cards and one head row for Route, Time and Est. cost.
+  Each route shows its fee and price impact under the cost. The After card ends with "Pays back
+  in N days". Realize uPnL picks its wallet and takes an amount box with Debt and All presets.
+  The hold buttons read "Hold to move" and "Hold to realize".
+- **Realize uPnL pays from the plan that costs least,** not from the most-moved perp first. It
+  counts fees, close and reopen price impact and the Convert fee, priced per slice when TWAP is
+  on. When a perp is cheaper to close in TWAP, TWAP turns on by default.
+- **Realize uPnL turns TWAP on only when slicing costs less,** time included. It prices one
+  order and each slice count as whole plans: fees, price impact, the Convert fee, a cost for the
+  run time and the borrow interest while it runs. A plan that clears less debt, or nets less than
+  the amount, loses. Limit and Market can default differently.
+- **Realize uPnL prices each TWAP choice the way the dialog quotes it:** at its own slice interval
+  and order type. On a tight-margin account TWAP now turns on when only the sliced plan fits,
+  instead of showing "Not enough margin to reopen". The Borrow card prices Limit + hedge, as the
+  dialog opens.
+- **Realize uPnL searches every TWAP slice count for the cheapest plan,** from the fewest slices
+  the book and the market cap allow up to 100, not only the counts of $25k to $250k slices. A
+  large close now finds the 2 to 4 slices that clear the debt for less. Polls start from the last
+  pick, and a poll during a running job plans only that pick.
+- **The Realize uPnL TWAP default now matches a check of every slice count,** and a poll still
+  takes under 0.1 s. The server checks every count in the background, then serves that pick until
+  a price, margin or balance moves.
+- **Delever picks its size in the same amount box,** with 10%, 20% and 30% presets and the percent
+  inside the box. A preset value has its own fill, so it reads apart from a typed one. With TWAP
+  off, Delever sends one order in the mode you pick and splits only at a venue's order cap.
+  Realize uPnL runs its slices with TWAP.
+- **Move cash Custom amount lines up.** The From and To cards each show a label row, the wallet
+  select and the amount at one height. "Max X" sits on the From label row.
+- **Move cash steps are one compact row each:** number, coin, the move and the time. One or two
+  steps show open; three or more fold behind "Show all steps". A folded running job still shows
+  its running step, with its leg and a thin progress line.
+- **Move cash drops the wallet bar chart** from the running, stopped and finished views, as the
+  plan view already did. The running step names the money on the way, and a stopped move says
+  where its money sits.
+- **Order tickets show one leg list in the Cost card,** with the side toggle in each leg header and
+  the spread as a plain row. The coin price sits right after the coin chips. The Boros pair ticket
+  lists the dates both markets share and the dates only a spread lists, and shows Slippage, Trade
+  fee and Total cost rows. Size per
+  leg shows only when it differs from the size box. The maker price stays steady for 10 seconds
+  when one order book read fails.
+- **Close perps, Close Boros and Roll over show a Cost card, then an After card.** The After card
+  says which leg is only a slice of a larger venue position, and which legs stay open with floating
+  funding. A notice shows above the button only when it blocks. A roll the account cannot fund
+  says to top up first or roll a smaller size.
+- **Close perps, Close Boros and Roll over open with a Pair picker** set to the clicked pair, so the
+  trader can switch to any open pair. The picked pair stays through a refresh, and the picker locks
+  once an order is sent. The Roll over review shows a headline, two step cards side by side, each
+  with its own Total cost, then "Can it fund?".
+- **Close perps and Close Boros drop the standing line under the button** ("Reduce-only…" and
+  "Cancels resting orders…"). The orders they send are unchanged.
+- **Roll over takes a Custom %** after 25, 50, 75 and 100%. Close perps' After card shows the
+  Boros row's size, not hedged, in amber.
+- **Move cash lists the sale of idle CrossEx Gate USDC as its own step,** so the From amount plus
+  the sale adds up to the amount converted.
+- **One type scale in the Rebalance popup:** 14 px titles, 12 px rows, pickers and amount fields,
+  11 px sub-lines.
+- **The order ticket opens as a centered popup.** The coin row is three chips with icons. Venue
+  and market pickers use the app dropdown with venue icons. The estimate is two cards, Cost and
+  After, on CrossEx perps and Boros rates. A Boros spread's "Trade on" name opens the market on
+  Boros and shows the days to maturity.
+- **Maker settings sit in the Orders group** on Rebalance, the pair ticket and Close perps.
+  Realize uPnL and Delever closes use the taker-after time and re-peg you set there.
+- **One Orders group on the pair ticket, Close perps, Realize uPnL and Delever:** the "Orders"
+  label has a hover that explains Limit + hedge and Market, and each choice shows its estimated
+  cost and time, for example "Limit + hedge ≈ $3.25 · 5 min".
+- **Realize uPnL and Delever steps** show a token icon and the cost of each step. The Realize
+  wallet picker shows the wallet on the left and its uPnL on the right. A stale quote turns the
+  hold button into "Refresh quote". HYPE shows the Hyperliquid mark.
+- **Maker settings with re-peg Off survive a restart,** so a resumed Realize or Delever keeps the
+  wait and re-peg you picked. On the pair ticket, a typed limit price no longer carries over to
+  another coin.
+- **Roll over Boros position in one panel:** the pick, then steps 1 Close and 2 Open, each with
+  its legs, sizes and cost, then one Cost card and one After card. The slippage bound stays fixed
+  while you hold, and Retry sends the bound on screen. A roll refused before anything traded
+  offers Back, so you can raise the max slippage or change the size.
+- **Close perps and Close Boros** take 25, 50, 75 and 100% presets with Custom %, like Delever,
+  and Close perps offers TWAP. Close Boros shows each leg as a step row with its size before and
+  after.
+- **Close perps: Price PnL booked counts what earlier closes on the pair's perps booked,** so a
+  re-opened leg no longer shows a false loss.
+- **Delever from a pair opens over Positions** instead of jumping to Accounts.
+- **An open counts the margin your resting Boros orders hold,** with the same rule Boros uses, so
+  Open only says when Boros would refuse it for margin. The pair ticket's Available is the free
+  cash after your orders.
+- **Roll over:** the steps sit inside the mode box and the hold button spans the panel. After
+  shows the Fixed APR, and Available now on a refused roll. Close perps After shows each leg
+  before → after and says "Realized price PnL". Every window keeps its header padding and draws
+  a line under the header once the body scrolls.
+- **Roll over's Fixed APR follows your Opportunities settings** (exit mode, maker + hedge,
+  rebate). The "roll now" banner prices each roll the way it prices holding, so a better roll
+  is no longer hidden by a setting. A view-only wallet gets no rebate.
+- **A roll refused for margin says how much cross margin is short** and suggests a top-up that
+  also covers the new legs' fees.
+- **Boros slippage shows its dollar cost;** click it to change the max. Every slippage editor
+  says the change is for this trade only.
+- **Close Boros:** the steps sit under Close size, each shows the size it closes and the mark.
+- **A quote that is loading reads "Refreshing…" on the button** instead of a red banner. A
+  quote that failed keeps the action's name on the disabled button. A roll refused for margin
+  lists its open fees, so the figures add up to the shortfall.
+- **Step rows keep equal gaps around the coin icon** and line up as each step runs.
+- **A Market deal's title says "market"**, not "limit + hedge". After a part close, Close Boros
+  says what each leg keeps, and the Delever plan says "0.03 YU each" for its Boros legs. A
+  25% Close perps rounds both legs to the same lot, so it no longer blocks as "not one deal".
+- **Run views show no empty "()"** before the first fill. A paused TWAP with one slice left
+  says "1 slice". The Move cash done view says "Done." above its facts.
+- **Roll over keeps its hold on screen** when the size box is empty. The hold is disabled
+  until a size is typed.
+- **Transfer opens on the wallet you picked** from its first frame, with no flash of the
+  default wallet.
+- **Close perps says when a part close is rounded to the lot**, with the size each leg
+  will close.
+- **Roll over**: the two single legs line up in the steps. The header names the venues
+  without LONG and SHORT tags.
+- **Roll over refused**: one short red alert ("Roll not sent" and the reason). Retry is the
+  same size as Close and Back.
+- **Roll over done**: one green card for exit and re-entry.
+- **Close perps**: the After card shows only the legs in the pair.
+- **Hover labels**: no (i) mark beside an underlined label.
+- **Pair ticket**: the spread note sits in the Net entry spread hover. No "Open: 2 × taker"
+  line, and no "Size set to … so both legs trade the same amount" warning.
+- **TWAP running**: no empty header row. Pause and Hold to stop sit on one line, the order
+  count is a badge, and one keep-awake line sits above the buttons.
+- **Boros ticket**: slippage shows dollars. The hover holds Est and Max.
+- **Move cash**: one row per wallet when a side has more than one wallet.
+- **Slice table**: "Slice size" shows once.
+- **Venue picker**: with no coin picked, it is off and says "Pick a coin to see its venues".
+- **Roll over, Open only**: a hover says the old positions stay open with no perps until they
+  mature.
+- **Borrow card**: one headline "Total cost $29.45 = 23 days of interest". The line under it
+  names only the route. No "Interest a month X → 0".
+- **Interest now hover**: each wallet's daily cost sits under its hourly cost.
+- **Rebalance tabs**: the job status (Done, Stopped, Not hedged) uses the standard small chip,
+  not a tab-sized pill.
+- **Position card**: the Delever button keeps its name while a run goes and opens the run.
+- **Roll over header**: the title alone. The legs sit in the steps below.
+- **Delever not hedged**: the red alert holds the title and the reason. Perp and Boros sizes
+  sit in rows under it.
+- **Wallet hovers** fit their content. Hourly and daily interest start at one edge.
+- **Done, stopped and part results show in one coloured box**: green with a check, red for a
+  stop, amber for a part result. Move cash, Realize uPnL, Delever, TWAP, Limit order placed,
+  Close Boros, Roll over and Open only all use it.
+- **The Close button is gone from result screens.** Resume and Hold to abandon (and Back and
+  Retry) split the panel width.
+- **Roll over steps**: the Close and Open date titles line up with their values.
+- **TWAP: a pause in the last slice stays a pause.** It no longer shows a red "rest not
+  opened" alert. Resume sends the rest as one more slice. The strip says "rest not opened" for
+  an open and "rest not closed" for a close.
+- **Realize uPnL TWAP**: a refused reopen no longer stays stuck. The deal screen after a Limit +
+  hedge fill shows the same coloured result box, with no Close button.
+- **A two-perp Realize TWAP** is held to the 5 min minimum as a whole, not per perp.
+- **With TWAP on, the Realize tab shows the TWAP plan's size and cash.** Two perps are priced at
+  the one slice size the job sends.
+- **Realize uPnL runs with TWAP only; Split is gone.** TWAP turns on by default from the book
+  when one order costs more than 5 bp of price impact or runs past the book, on Realize, Delever,
+  and the open and close tickets.
+- **Realize and Delever keep each perp's venue order cap** (Hyperliquid by leverage). The
+  past-book check judges the TWAP slice that is sent.
+- **The TWAP suggestion stays on when a TWAP plan is refused or a book read fails.** It turns on
+  only when slices save at least 1 bp, and slices are sized to the book.
+- **Abandon ends a halted Realize reopen.** Before, the reopen kept retrying every 3 s after
+  Abandon, so a later fill could open an unhedged position. The gap shown after Abandon counts
+  the fills that landed while the halted slice settled.
+- **Realize works when free margin is too low to reopen.** Slice 1 closes, Converts the cash to
+  pay the debt, then reopens. The plan refuses up front when no slice 1 can fund its reopen and
+  the next slice. The start refuses with "The plan changed" when the fresh plan closes first or
+  grows slice 1 by more than 1%. A restart or a laptop sleep during slice 1 reopens the leg.
+- **The hold waits for the order book.** When a book read fails and no TWAP suggestion comes, the
+  TWAP row says "Reading the order book… Turn TWAP on or off to go on." on the pair, single,
+  close, perp-only close and Delever tickets. One click on the TWAP switch ends the wait.
+- **A stopping close gives up its hedge leg only after 10 reduce-only refusals in a row.** A
+  missed fill or a busy channel no longer counts. A close that turns to market after its resting
+  order fails says why, for example "too many open orders on this market".
+- **TWAP slices fit both venues.** Each slice is cut to the lot both legs accept and to the
+  smaller venue cap. The rest moves to the next slice, so a large last slice adds one more slice
+  instead of stopping the run. Added slices stop at 100, so a run whose slices fill nothing
+  stops with the rest not opened. A slice stuck behind a failing hedge stops the run.
+- **Rebalance after a restart:** a restart in the middle of a slice stops before the next slice
+  goes out, and says when the two perps differ. Resume resets the Convert top-up count. The
+  Convert cost counts in the total.
+- **Realize uPnL sends the amount it priced,** and its After card counts the Convert for Debt and
+  Custom too. Delever with TWAP sends the plan it priced, counts Boros gas in Total cost and shows
+  one After row per leg when the legs differ.
+- **Close perps and Close Boros read the live pair.** At 100% with legs of different sizes,
+  Limit + hedge closes the matched size on both legs, as in 1.7.9.
+- **A deal result is red when nothing filled and amber on a part fill.** When the two legs closed
+  different sizes, the headline names each leg.
+- **Chinese:** 55 more server messages show in Chinese, and two joined sentences no longer show
+  "。.".
+- **Realize uPnL's limit hold rests a maker order.** "Hold to reopen at limit" rests a post-only
+  order at the best price, follows the book and goes to market after at most 5 minutes, inside
+  0.25% of the price. Before, it sent the same market order as "Hedge at market".
+- **Resume never drops an unhedged gap.** After a part "Close filled" on a TWAP, Resume asks you to
+  close or reopen the gap with a hold first. Realize Resume reads both live legs and stops when one
+  moved.
+- **Close one leg at the Max figure closes the whole position,** even when the figure shown is
+  cut to 4 decimals.
+- **Order choices count price impact.** Limit + hedge and Market show fees plus price impact.
+  With TWAP on, Limit + hedge counts the hedge leg's impact per slice, the Cost card title says
+  "total", and Realize uPnL shows "Price impact X → Y".
+- **Every running rebalance keeps the Mac awake,** not only TWAP runs.
+- **Stop reasons name the right wallet,** and a missing borrow or a poor Convert quote gets its
+  own line.
+- **Pair context keeps the 29 Jan 2027 Hyperliquid ETH and BTC singles** whose only same-date
+  partner is an HL-GATE spread.
+- **Single mode opens a Boros single that has no same-date single partner,** as one order.
+- **Switching Single back to Pair re-settles leg B,** from the ticket toggle or the trade rail. A
+  spread-only date keeps its spread and chip.
+- **Complete and Retry on a part-filled pair act only while the ticket still shows that trade.** A
+  mode or wallet switch, Leave it, Dismiss or a card's Open ends an armed completion.
+- **Settings → About has a Check for updates button.** It reads GitHub now instead of waiting up to
+  6 hours, at most once in 5 minutes. A failed read keeps the last good answer.
+- **Action panels read top to bottom.** Every ticket, Roll over, Close and Rebalance tab shows
+  the choices first (size, orders, TWAP, maker settings), then Cost and After, then "Can it
+  fund?", then the button. A choice lower down never changes a figure above it. The limit price
+  sits in Maker settings, under the maker leg.
+- **"Can it fund?" on every action that needs margin.** Opens, rolls and the Realize reopen show
+  the margin, the buffer the venue adds and the margin left after, and the figures add up to the
+  check. The card gives no verdict while the quote refreshes or fails.
+- **TWAP takes Duration and Slices.** Interval and slice size show as a result line.
+- **Slippage rows show Est and Max.** The right side shows the estimate in dollars. Click the
+  underlined "Max" in the label to change the max. TWAP price impact shows dollars only, with no
+  percent.
+- **Trade cost matches the Orders row** on the pair ticket and Close perps, slippage included.
+- **Roll over says "Exit" and "Roll into".** Close perps has one leg table with an
+  After column, and Close Boros adds a Mark column.
+- **Positions say "Cost" and "Funding".** Roll over, the pair list and Opportunities keep
+  "Est. profit": it is the whole position's profit at maturity.
+- **Total PnL counts the Convert loss.** Assets subtracts what each USDT ⇄ USDC Convert lost
+  since the account's first open, beside borrow interest. A hover gives the dollar loss and the
+  Convert count. When the Convert history cannot be read, the total says it left the loss out.
+- **The Trades tab filters by type and lists Converts.** Each USDT ⇄ USDC Convert shows what
+  was sent, what came back, the rate and its cost. Each column keeps one money format.
+- **Action panels, round 2.** "Can it fund?" shows only when the action is short, with the
+  margin required, the margin available and the top-up. Slippage reads "Est 0.12%, Max 1%". The
+  steps sit in one fold above the cards. Roll over drops the Exit PnL row. Close perps shows the
+  realized price PnL above Total cost. Leverage is a column in the leg table. Delever shows one
+  "Hedged pair 400 → 320 ETH each" row when every leg matches. With TWAP off, the price impact
+  row says what TWAP would save. "Trade cost" is now "Total cost".
+- **The single ticket puts Order type first,** then Reduce only, then Size.
+- **Coin card PnL breakdown:** one list button beside Total PnL shows each part and the total,
+  with a per-leg link. Total account PnL shows one costs line, split in its hover, and a net
+  Convert gain reads as a gain.
+- **Hovers stay steady** while the pointer crosses a label, and Current capital opens only on
+  its own text.
+- **Trades tab:** "Search symbol" box, one control height, and pages of 50 with Previous and
+  Next. Next on the last page loads more fills from Gate and never skips a row.
+- **Tab counts sit in a rounded badge** (Funding Bundles 4), not "(4)".
+- **Close perps realized PnL counts every close on the pair since it opened,** so an earlier
+  Realize uPnL close is in it. Every pair, perp-only pairs too, opens with the Pair picker.
+- **Close perps realized PnL starts fresh on a new pair.** A pair closed and opened again within
+  10 minutes no longer counts the old pair's PnL; only a Realize uPnL close-and-reopen carries over.
+- **TWAP price impact shows pale while TWAP is off,** without the words "if TWAP is on".
+- **A Realize uPnL job a profit stop ended shows Stopped,** not Done: an amber result box, a
+  Stopped chip and a stopped note, also when the stop came before the first slice.
+- **Tabbed panels have no close X:** the order ticket (CrossEx perps, Boros rates) and Rebalance
+  (Move cash, Realize uPnL, Delever). Escape or a click outside closes them.
+- **Close perps keeps its card but drops the "Cost" title and the quote age,** and drops the
+  "Boros N fixed rate · not hedged" row.
+- **The After card shows available margin before → after when the action can fund,** on the
+  Boros and perp tickets, Roll over and Open only. When it cannot, "Can it fund?" shows it.
+- **Code clean-up with no change in behaviour:** shared helpers replace copied code across
+  Rebalance, the tickets and the asset cards (about 1,750 fewer lines).
+- **Funding Bundles History:** closed and matured legs move to one folded History list; the
+  venue rows show only live legs and say how much of their total is in History.
+- **TWAP's price impact sits on the TWAP switch line,** with TWAP on or off.
+- **Move cash From and To show the cash that leaves and lands** in each wallet's own coin,
+  the same figures as the After card. Idle Gate USDC that funds the round shows on From.
+- **A custom move under the smallest amount says so** ("Move at least 11.07 USDC"), not that
+  cash is short.
+- **Realize uPnL:** a reopen refused for margin converts the whole need plus 5%; one Convert
+  check quote runs before the first close, and a run never closes a leg without the quotes it
+  needs to finish. A slice short of quotes says how many are left and how many it needs.
+- **A running job shows one spinning icon beside its heading,** on every job panel. The step
+  dot and the pending-order line stay still.
+- **A Realize's Total cost is the real cost:** fees, plus the signed price gap between each
+  close and its reopen, plus Convert loss. A price move while a maker close rests is not a
+  cost. The Realized headline is the cash credited.
+- **A Realize with TWAP off names each row by its step,** for example "Close + reopen 26.5 of
+  66 ETH Short · 2 of 2". "Slice" stays for TWAP runs.
+- **One top run strip for every running job:** Move cash, Realize uPnL, Delever and TWAP, with
+  or without TWAP. View opens the job.
+- **Move cash time left counts the steps still to run:** the running round's time left plus
+  each pending round's planned time.
+- **A Move cash job adds no step mid-run:** a round cut by margin or cash moves what fits. The
+  result shows what was not moved, what that debt still costs a day, and any USDC left in
+  USDC · Gate.
+- **Delever shows the cost it really paid:** each leg's price part is its signed gap from its
+  own mid, so a price that moved while a child rested is no longer a cost.
+- **Move cash shows the cost it really paid:** Total cost adds what each Buy, Sell, Convert and
+  transfer lost, beside the estimate the plan held.
+- **Delever with TWAP off names its step:** "Pause after this step" and "Step 2 of 3", not "slice".
+- **Move cash counts a Buy USDC spread once:** it is in Total cost, no longer also in Not moved.
+- **A Delever with TWAP on shows Total cost:** the real cost beside the estimate, as with TWAP off.
+- **Delever real cost counts the Boros fee:** the estimate held it, the real cost did not. A stopped TWAP Delever compares with the estimate for the part done, and TWAP off says "step" everywhere.
+- **A Realize that never goes taker shows no time left:** a maker order set to Never can rest without end, so the step row no longer says "about 10 min".
+- **Delever real cost reads each Boros fill:** the real fee and the rate gap from the mid at send time come from Boros's fill history, not an estimate. A close confirmed late is priced at its own send's mid.
+- **A market pair's result has no stray "Converted" line:** it was the normal end reason of every market pair.
+- **Rebalance Before and After show cents on both sides:** a Before of "248.1737" next to an After of "263.15" now reads "248.17", and an After of 305.40 no longer reads "305.4".
+- **Delever counts Boros gas:** the panel shows the gas line with TWAP on or off, the "est." on the result counts it, and the real cost reads the gas each close paid from Boros. A TWAP Delever that quoted $0.12 had said "$0.09 (est. $0.06)" while it paid $0.12.
+- **One Boros close reads "1 close":** the Delever gas line said "Boros gas · 1 closes".
+- **Real cost adds every charge exactly:** each charge was rounded to cents before it was added, so a Boros fee under half a cent was lost each time. A TWAP Delever that paid $0.081 showed Fees $0.06. Realize adds each order's realized uPnL the same way.
+- **Before and After keep cents on both sides of a row:** "Cash 656.01 → 641" now reads "656.01 → 641.00". A row where both sides are whole still reads "50 → 0".
+- **Boros pair Est. slippage counts only fills worse than mid:** a leg that filled better than its mid showed as a slippage cost on the pair ticket and the roll-over cards.
+- **A TWAP Delever shows the Boros fee and gas:** a row under Fees with what Boros charged for the closes. A TWAP Delever of 0.04 ETH said Fees $0.05 next to Total cost $0.11, with the $0.03 Boros paid nowhere on the card.
+- **Pair ticket Est. price keeps two decimals:** "1,696.9" next to "1,696.71" now reads "1,696.90".
+- **Fixes from an outside audit:** the API token check follows the route the server matched. An
+  empty isolated Boros row no longer hides a cross position on the same market. Delever refuses a
+  Boros market with an isolated position or orders, and Boros legs with no Boros login, before any
+  perp closes. The Boros login accepts only account 0. The dev server refuses framing.
+- **A Delever never closes Boros on another wallet:** it saves the Boros wallet its rows came
+  from, and Resume and Retry refuse while another wallet is logged in. The Boros login cannot
+  change while a Delever with Boros rows runs.
+- **Realize uPnL prices every amount the way the run sends it:** Clear debt, All and Custom
+  each price their own orders, capped at the venue's one-order size. Custom now shows the TWAP
+  price impact line. All, when Clear debt has legs, shows a new price impact, net and All
+  button amount, because it was priced as one big order before.
+- **Move cash no longer stops after Gate sells all the USDC:** Gate shows the sold USDC in the
+  balance for a second or more. Move cash now waits for the balance to drop before it looks
+  for USDC left to sell, so it no longer stops with "did not sell all".
+- **Close Boros keeps its result after Positions refreshes:** the page could crash after a full
+  close. When one leg closed whole and the other in part, the form could say "Position closed"
+  with the rest still open. It now keeps the rest closable.
+- **Stop on a TWAP ends a hedge the venue keeps refusing:** the app sent the refused hedge again
+  every 3 s after Stop, with no limit. A hedge that works still finishes first. After 3 hedges in
+  a row that fill nothing, no more are sent, and the stopped TWAP shows the size not hedged.
+- **Closing the filled leg of a halted slice keeps its hedge on hold:** a failed price read at
+  that moment could lift the hold, so the hedge could go out too.
+- **New tickets and close windows:** "How to fill" cards, one cost table, and the order runs in the
+  same window until it says Done, Partly filled or Stopped. Limit + hedge is now called
+  Maker + taker. Roll over has two steps: choose, then review.
+- **Trade other coins:** the Pair and Single tickets search every CrossEx perp the app can price.
+  These coins get no Telegram alerts, and the ticket says so. A coin stays in Total PnL after its
+  last position closes.
+- **A check before every perp open, for every coin:** the app sizes each leg from its own venue's
+  order book. It refuses an open when a venue gives no price, when the two venues' prices are more
+  than 2% apart, or when the order does not fit in the book within 2% of the price. It never
+  refuses a close for these reasons.
+- **Clear debt is one list of methods:** each transfer route alone and after a Realize, with its
+  cost, the days of interest it equals and the share of the debt it clears. The recommended one
+  shows first. After a Realize, the transfer starts on its own. If it now costs more than shown, it
+  stops, and Resume accepts the new cost.
+- **Delever is one page, sized to an IM-used target.** With debt, the default target is low enough
+  for Clear debt to run after it.
+- **The strategy wizard hedges what Boros filled:** step 2 takes the coin, venues and size from
+  step 1. If the hedge ends short, it shows the amount still open and "Hedge the rest".
+- **Up to 10 TWAPs run at once** on different markets. Clear debt and a TWAP never run together.
+- **Positions refresh right after a trade:** at once, then after 3 and 10 seconds.
+- **Opportunities shows Boros rates with 2 decimals:** a spread rate of 2.43% no longer reads 2.4%.
+- **New user guide** in English and Chinese, with diagrams.
+
 ## 1.7.10 — 2026-11-27
 
 TLDR: You can open the Jan 2027 Hyperliquid ETH and BTC Boros markets, in Single mode or as a

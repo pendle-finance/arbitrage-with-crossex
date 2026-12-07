@@ -2,7 +2,7 @@
   "language": "语言",
   "openOrders_other": "{{count}} 笔限价单",
   "userGuide": "用户指南",
-  "userGuideTitle": "如何读懂机会扫描结果，并建立组合",
+  "userGuideTitle": "了解策略，然后开仓并管理仓位",
   "tabs": {
     "opportunities": "机会",
     "positions": "持仓",
@@ -50,11 +50,11 @@
   "toggleDetails": "展开或收起详情",
   "closeAria": "关闭",
   "finishSetup": "完成设置",
+  "finishSetupShort": "设置",
   "loadingLower": "加载中",
   "freshness": {
     "stale": "数据滞后 {{age}} · 重试中",
     "ago": "{{age}}前",
-    "refetchAll": "全部刷新",
     "refetchStrategy": "刷新"
   },
   "spreadName": "{{base}} Spread",
@@ -77,7 +77,7 @@
   },
   "guideHint": {
     "title": "第一次使用？",
-    "body": "<b>📖 用户指南</b> 解释了机会页的各项假设，以及如何开一个组合。第一次下单前请先阅读。",
+    "body": "<b>📖 用户指南</b>讲解策略原理，以及日常如何管理仓位。下第一笔订单前，请先读“策略原理”。",
     "open": "打开指南"
   },
   "tryAgain": "重试",
@@ -86,7 +86,43 @@
     "loading": "正在加载用户指南",
     "loadFailed": "无法加载指南：{{error}}",
     "openOnGithub": "在 GitHub 上打开：",
-    "renderedFrom": "内容来自 GitHub 上的 <a>{{doc}}</a>。"
+    "renderedFrom": "内容来自 GitHub 上的 <a>{{doc}}</a>。",
+    "chapters": "章节",
+    "start": "开始",
+    "next": "下一章：{{title}}",
+    "yes": "是",
+    "no": "否",
+    "flow": "决策步骤",
+    "diagram": {
+      "payFloating": "支付浮动",
+      "receiveFloating": "收取浮动",
+      "cancelOut": "相互抵消",
+      "noPriceExposure": "没有价格敞口",
+      "longPerp": "做多 {{base}} 永续",
+      "shortPerp": "做空 {{base}} 永续",
+      "pay": "支付",
+      "receive": "收取",
+      "lockedSpread": "锁定利差",
+      "longRate": "做多 {{venue}} {{base}} 利率",
+      "shortRate": "做空 {{venue}} {{base}} 利率",
+      "payFixed": "支付 {{rate}} 固定",
+      "receiveFixed": "收取 {{rate}} 固定",
+      "strategyAria": "四个仓位如何相互抵消，只留下锁定利差",
+      "legsAria": "机会卡片上显示的各条腿",
+      "walletsAria": "上涨之后：一个钱包产生借款，另一个钱包的盈利停留在未实现盈亏",
+      "walletsTitle": "ETH 上涨 15% · 每条腿 $1M · 每个钱包 $100k 现金",
+      "longWallet": "多头腿的钱包",
+      "shortWallet": "空头腿的钱包",
+      "gain": "未实现盈亏 +{{amount}}",
+      "cash": "现金 {{amount}}",
+      "debt": "借款 {{amount}}",
+      "gainStuck": "盈利是真实的，但兑现前无法转移。",
+      "debtNote": "Gate 借给您差额，每小时计息。",
+      "profitAria": "新仓位与展期的预估利润对比：展期不付永续手续费",
+      "profitTitle": "示例 · $200k 本金 8 倍杠杆 · 每条腿 $1.6M · 锁定利差 3% · 90 天",
+      "newPosition": "新仓位",
+      "rollover": "展期（已持有永续）"
+    }
   },
   "unknownLower": "未知",
   "update": {
@@ -129,6 +165,13 @@
     "minutes": "约 {{n}} 分钟",
     "hours": "约 {{n}} 小时",
     "hoursMinutes": "约 {{h}} 小时 {{m}} 分钟"
+  },
+  "approx": {
+    "mark": "约",
+    "seconds": "{{n}} 秒",
+    "minutes": "{{n}} 分钟",
+    "hours": "{{n}} 小时",
+    "hoursMinutes": "{{h}} 小时 {{m}} 分钟"
   },
   "syncAge": {
     "s": "{{n}} 秒前",
@@ -192,6 +235,10 @@
     "available": " — v{{version}} 可更新",
     "commitUnknown": "提交未知",
     "installed": " · 安装于 {{date}}",
+    "checkUpdates": "检查更新",
+    "upToDate": " · 已是最新",
+    "checkFailed": " · 无法连接 GitHub",
+    "checkedRecently": " · 5 分钟内已检查",
     "sourceCheckout": "源码运行"
   },
   "permissions": {
@@ -278,7 +325,10 @@
     "notForThisWallet": "此钱包未设置",
     "skip": "接近清算、开始计息或临近到期时将不会收到预警。",
     "checkingBot": "正在向 Telegram 机器人查询…",
-    "linkedElsewhere": "提醒绑定的是 <a>{{other}}</a>，而不是 <b>{{viewed}}</b>。请以此钱包登录来设置它的提醒。"
+    "linkedElsewhere": "提醒绑定的是 <a>{{other}}</a>，而不是 <b>{{viewed}}</b>。请以此钱包登录来设置它的提醒。",
+    "logInFirst": "请先登录",
+    "logInToSetUp": "登录以设置",
+    "logInFirstBody": "提醒发给在此终端登录的钱包。请以 <a>{{viewed}}</a> 登录来设置它的提醒。"
   },
   "api": {
     "network": "请求 {{path}} 时网络出错：{{error}}",

@@ -76,8 +76,11 @@ export function FeesPanel() {
 
   return (
     <section aria-label={t('opportunities.fees.aria')}>
-      <h2 className="mb-2 text-[14px] font-semibold text-ink-50">
-        <Trans i18nKey="opportunities.fees.heading" components={{ muted: <span className="normal-case text-ink-500" /> }} />
+      <h2 className="mb-3 text-[16px] font-semibold leading-5 text-ink-50">
+        <Trans
+          i18nKey="opportunities.fees.heading"
+          components={{ muted: <span className="text-[12px] font-normal normal-case text-ink-500" /> }}
+        />
       </h2>
       <DataTable
         columns={COLUMNS}

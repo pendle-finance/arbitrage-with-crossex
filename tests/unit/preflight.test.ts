@@ -3,7 +3,8 @@
  * The preflight is the money-safety gate that stops a pair from opening one leg
  * when the account can only fund one (H1). Verifies: reduce-only legs never count,
  * market-leg pricing via the ref-price seam, the venue-leverage fallback, the
- * buffer/fee arithmetic, and fail-open on every read failure.
+ * buffer/fee arithmetic, the refusal of an opening leg with no price, and fail-open
+ * on an account or leverage read failure.
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { ResolvedAction } from '../../src/core/actions';
@@ -124,7 +125,7 @@ describe('preflightMargin', () => {
     await expect(
       preflightMargin(clients, legs, { getReferencePrice, getAccount: async () => acct(String(need - 1)) }),
     ).rejects.toBeInstanceOf(CoreError);
-    expect(getReferencePrice).toHaveBeenCalledWith('ETH_USDT');
+    expect(getReferencePrice).toHaveBeenCalledWith('GATE_FUTURE_ETH_USDT');
   });
 
   it('excludes reduce-only (close) legs entirely — a close is never blocked', async () => {
@@ -159,7 +160,7 @@ describe('preflightMargin', () => {
     expect(getPositionLeverage).toHaveBeenCalledWith(['GATE_FUTURE_ETH_USDT']);
   });
 
-  describe('fail-open (a read failure never blocks — only removes a failure mode)', () => {
+  describe('fail-open (an account or leverage read failure never blocks)', () => {
     const legs = [leg({ type: 'LIMIT', estNotional: 1_000_000, leverage: { requested: 1, max: 50 } })];
 
     it('account read throws → skip (resolves)', async () => {
@@ -174,15 +175,6 @@ describe('preflightMargin', () => {
       ).resolves.toBeUndefined();
     });
 
-    it('unpriceable market leg is exempted (not blocked)', async () => {
-      const mkt = [leg({ estNotional: 0, qty: '5', leverage: { requested: 1, max: 50 } })];
-      const getAccount = vi.fn(async () => acct('0.01'));
-      await expect(
-        preflightMargin(clients, mkt, { getReferencePrice: async () => null, getAccount }),
-      ).resolves.toBeUndefined();
-      expect(getAccount).not.toHaveBeenCalled(); // priced.length 0 → returned before the account read
-    });
-
     it('leverage read fails and leg has no requested leverage → exempted', async () => {
       const noLev = [leg({ type: 'LIMIT', estNotional: 1_000_000, leverage: undefined })];
       await expect(
@@ -191,6 +183,98 @@ describe('preflightMargin', () => {
           getAccount: async () => acct('0.01'),
         }),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('an opening leg with no price', () => {
+    const mkt = [leg({ estNotional: 0, qty: '5', leverage: { requested: 1, max: 50 } })];
+    const noPrice = { getReferencePrice: async () => null, getAccount: async () => acct('0.01') };
+
+    it('is refused: its margin cannot be judged', async () => {
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getPositions: async () => [] })).rejects.toMatchObject({
+        category: 'network',
+        message: 'No ETH price on Gate right now. Nothing was sent. Try again.',
+      });
+    });
+
+    it('a price read that throws is no price', async () => {
+      const getReferencePrice = async () => { throw new Error('429'); };
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getReferencePrice, getPositions: async () => [] })).rejects.toThrow('No ETH price');
+    });
+
+    it('passes when it restores a hedge', async () => {
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getPositions: async () => [], skipUnpriced: true })).resolves.toBeUndefined();
+    });
+
+    it('needs no price when it only shrinks a held position', async () => {
+      const getReferencePrice = vi.fn(async () => null);
+      const getPositions = async () => [{ symbol: 'GATE_FUTURE_ETH_USDT', positionQty: '-5' }];
+      await expect(preflightMargin(clients, mkt, { ...noPrice, getReferencePrice, getPositions })).resolves.toBeUndefined();
+      expect(getReferencePrice).not.toHaveBeenCalled();
+      await expect(
+        preflightMargin(clients, mkt, { ...noPrice, getPositions, getAccount: async () => acct('0.01', 'DUAL') }),
+      ).rejects.toThrow('No ETH price');
+    });
+  });
+
+  describe('realize: a same-contract close frees margin for the reopen', () => {
+    const SYM = 'GATE_FUTURE_ETH_USDT';
+    const PX = 2500;
+    const realize = (notional: number, closeQty = notional / PX) => [
+      leg({ index: 0, symbol: SYM, side: 'SELL', reduceOnly: true, type: 'LIMIT', tif: 'GTC', qty: String(closeQty), estNotional: closeQty * PX }),
+      leg({ index: 1, symbol: SYM, side: 'BUY', qty: String(notional / PX), estNotional: notional, leverage: { requested: 25, max: 25 } }),
+    ];
+    const long = (qty: number) => async () => [{ symbol: SYM, positionQty: String(qty) }];
+
+    it.each([50, 100_000, 6_000_000])('realize reopen credits the close, %d dollar slice', async (notional) => {
+      const free = String((notional / 25) * 0.75);
+      await expect(
+        preflightMargin(clients, realize(notional), { getAccount: async () => acct(free), getPositions: long(notional / PX) }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('charges an open with no close as today', async () => {
+      const reopen = realize(100_000).slice(1);
+      await expect(
+        preflightMargin(clients, reopen, { getAccount: async () => acct('3000'), getPositions: long(40) }),
+      ).rejects.toMatchObject({ category: 'insufficient-margin' });
+    });
+
+    it('credits no more than the live position', async () => {
+      const need = requiredFor(100_000, 25) - (25_000 / 25 - 25_000 * TAKER_FEE_RESERVE);
+      await expect(
+        preflightMargin(clients, realize(100_000), { getAccount: async () => acct(String(need - 1)), getPositions: long(10) }),
+      ).rejects.toMatchObject({ category: 'insufficient-margin' });
+      await expect(
+        preflightMargin(clients, realize(100_000), { getAccount: async () => acct(String(need + 1)), getPositions: long(10) }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('credits nothing for a close on another contract or on the same side', async () => {
+      const [close, reopen] = realize(100_000);
+      for (const other of [{ ...close, symbol: 'OKX_FUTURE_ETH_USDT' }, { ...close, side: 'BUY' as const }]) {
+        await expect(
+          preflightMargin(clients, [other, reopen], { getAccount: async () => acct('3000'), getPositions: long(40) }),
+        ).rejects.toMatchObject({ category: 'insufficient-margin' });
+      }
+    });
+
+    it('credits one close once when two opens share it', async () => {
+      const [close, reopen] = realize(100_000);
+      await expect(
+        preflightMargin(clients, [close, reopen, { ...reopen, index: 2 }], { getAccount: async () => acct('3000'), getPositions: long(80) }),
+      ).rejects.toMatchObject({ category: 'insufficient-margin' });
+    });
+
+    it('credits nothing when the positions read fails', async () => {
+      await expect(
+        preflightMargin(clients, realize(100_000), {
+          getAccount: async () => acct('3000'),
+          getPositions: async () => {
+            throw new Error('boom');
+          },
+        }),
+      ).rejects.toMatchObject({ category: 'insufficient-margin' });
     });
   });
 

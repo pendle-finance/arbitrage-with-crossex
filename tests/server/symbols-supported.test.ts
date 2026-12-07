@@ -24,13 +24,13 @@ const row = (symbol: string, exchange: string) => ({
   delist_time: '0',
 });
 
-describe('GET /api/symbols — supported coins', () => {
+describe('GET /api/symbols — every CrossEx coin', () => {
   let app: FastifyInstance;
   afterEach(async () => {
     await app?.close();
   });
 
-  it('keeps only the supported set', async () => {
+  it('lists every live perp coin, not only the Boros coins (the tickets search them all)', async () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', {
       body: [row('GATE_FUTURE_ETH_USDT', 'GATE'), row('GATE_FUTURE_BTC_USDT', 'GATE'), row('GATE_FUTURE_SOL_USDT', 'GATE')],
@@ -40,7 +40,26 @@ describe('GET /api/symbols — supported coins', () => {
 
     expect(res.statusCode).toBe(200);
     const rows: SymbolRow[] = res.json().data;
-    expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_BTC_USDT', 'GATE_FUTURE_ETH_USDT']);
-    expect(rows.every((r) => r.base !== 'SOL')).toBe(true);
+    expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_BTC_USDT', 'GATE_FUTURE_ETH_USDT', 'GATE_FUTURE_SOL_USDT']);
+  });
+
+  it('leaves out every perp whose book the app cannot read', async () => {
+    app = makeTestApp();
+    mockGateGet('/rule/symbols', {
+      body: [
+        row('GATE_FUTURE_TSLA_USDT', 'GATE'),
+        { ...row('HYPERLIQUID_FUTURE_ETH_USDC', 'HYPERLIQUID'), tag: '' },
+        { ...row('HYPERLIQUID_FUTURE_TSLA_USDC', 'HYPERLIQUID'), tag: 'xyz' },
+        row('HYPERLIQUID_FUTURE_kPEPE_USDC', 'HYPERLIQUID'),
+        row('DERIBIT_FUTURE_ETH_USDC', 'DERIBIT'),
+      ],
+    });
+    mockGateGet('/rule/risk_limits', { body: [] });
+
+    const res = await app.inject({ method: 'GET', url: '/api/symbols', headers: HOST });
+
+    expect((res.json().data as SymbolRow[]).map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_TSLA_USDT', 'HYPERLIQUID_FUTURE_ETH_USDC']);
+    const one = await app.inject({ method: 'GET', url: '/api/symbols/HYPERLIQUID_FUTURE_TSLA_USDC', headers: HOST });
+    expect(one.statusCode, one.body).toBe(200);
   });
 });

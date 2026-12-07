@@ -49,15 +49,18 @@ import {
 } from '../../core/boros/opportunities';
 import { normalizeVenue, type PerpPositionLike } from '../../core/boros/venue';
 import { isSupportedCoin, SUPPORTED_COINS } from '../../core/coins';
+import { convertFill } from '../../core/convert';
 import { classifyGateError, CoreError } from '../../core/errors';
 import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
+import { jobIdOf } from '../rebalanceJob';
 import { currentRebateClient, loggedInRoot } from '../borosRebate';
+import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
 import { LedgerStore } from '../ledgerStore';
-import { earliestSupportedOpenMs, TrackingStartFile } from '../trackingStart';
+import { earliestCountedOpenMs, heldOtherCoins, TrackingStartFile } from '../trackingStart';
 
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
@@ -112,6 +115,12 @@ export interface AssetPerpOpenOut {
    * an hour old. */
   fundingApr7d: number | null;
   quoteTwin: boolean;
+  held: AssetPerpHeldOut | null;
+}
+
+export interface AssetPerpHeldOut {
+  sinceSec: number;
+  bookedUsd: number;
 }
 
 /** Closed positions since `since`, aggregated per symbol. Whole-lifetime
@@ -310,6 +319,12 @@ export interface AssetViewOut {
     /** False when the venue call failed — the total is then missing it. */
     available: boolean;
   };
+  convertLoss: {
+    lossUsd: number;
+    count: number;
+    coversFromSec: number;
+    available: boolean;
+  };
   warnings: string[];
 }
 
@@ -364,11 +379,68 @@ async function fetchInterestPaid(
   return { paidUsd, byCoin, coversFromSec: capped && Number.isFinite(oldest) ? oldest : 0 };
 }
 
+interface TradeLike {
+  symbol?: string;
+  side?: string;
+  qty?: string;
+  price?: string;
+  createTime?: string;
+}
+
+const CONVERT_SYMBOLS = POOLS.filter((p) => p !== 'CROSSEX').flatMap((venue) => [
+  `${venue}_CONVERT_USDT_USDC`,
+  `${venue}_CONVERT_USDC_USDT`,
+]);
+
+async function fetchConvertLoss(
+  deps: AppDeps,
+  sinceSec: number,
+): Promise<{ lossUsd: number; count: number; coversFromSec: number; skipped: string[] }> {
+  const from = Math.max(sinceSec * 1000, GATE_HISTORY_FLOOR_MS);
+  const to = Date.now();
+  let lossUsd = 0;
+  let count = 0;
+  let coversFromSec = 0;
+  const skipped = new Set<string>();
+  for (const symbol of CONVERT_SYMBOLS) {
+    let capped = false;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const { body } = await deps.getClients().crossEx.listCrossexHistoryTrades({
+        symbol,
+        from,
+        to,
+        page,
+        limit: PAGE_LIMIT,
+      });
+      const batch = body as TradeLike[];
+      for (const r of batch) {
+        const t = fin(r.createTime);
+        const sec = t > 0 ? epochToSec(t) : 0;
+        if (sec > 0) oldest = Math.min(oldest, sec);
+        if (sec < sinceSec || String(r.symbol ?? '').toUpperCase() !== symbol) continue;
+        const fill = convertFill(symbol, r.side, r.qty, r.price);
+        if (!fill) {
+          skipped.add(symbol);
+          continue;
+        }
+        lossUsd += fill.costUsd;
+        count += 1;
+      }
+      if (batch.length < PAGE_LIMIT) break;
+      if (page === MAX_PAGES) capped = true;
+    }
+    if (capped && Number.isFinite(oldest)) coversFromSec = Math.max(coversFromSec, oldest);
+  }
+  return { lossUsd, count, coversFromSec, skipped: [...skipped] };
+}
+
 /** Structural subset of the SDK's CrossexHistoricalPosition. */
 interface HistoryPositionLike {
   symbol?: string;
   positionId?: string;
   closedType?: string;
+  positionSide?: string;
   closedPnl?: string;
   fundingFee?: string;
   fee?: string;
@@ -389,6 +461,64 @@ const oldestSec = (rows: HistoryPositionLike[]): number => {
   }
   return oldest;
 };
+
+const REOPEN_GAP_SEC = 600;
+const CLOCK_SKEW_SEC = 60;
+
+interface CloseWindow {
+  fromSec: number;
+  toSec: number;
+}
+
+export function closeAndReopenWindows(
+  legs: readonly { dealId: string; contract: string; reduceOnly: boolean; createdAt: number; resolvedAt: number | null }[],
+  nowSec: number,
+): Map<string, CloseWindow[]> {
+  const opens = new Map<string, number[]>();
+  for (const leg of legs) {
+    const job = jobIdOf(leg.dealId);
+    if (job === null || leg.reduceOnly) continue;
+    const key = `${job} ${leg.contract}`;
+    opens.set(key, [...(opens.get(key) ?? []), epochToSec(leg.createdAt)]);
+  }
+  const out = new Map<string, CloseWindow[]>();
+  for (const leg of legs) {
+    const job = jobIdOf(leg.dealId);
+    if (job === null || !leg.reduceOnly) continue;
+    const toSec = leg.resolvedAt === null ? nowSec : epochToSec(leg.resolvedAt);
+    if (!(opens.get(`${job} ${leg.contract}`) ?? []).some((t) => t >= toSec - CLOCK_SKEW_SEC && t <= toSec + REOPEN_GAP_SEC)) continue;
+    const windows = out.get(leg.contract) ?? [];
+    windows.push({ fromSec: epochToSec(leg.createdAt), toSec });
+    out.set(leg.contract, windows);
+  }
+  return out;
+}
+
+function heldOf(
+  rows: readonly HistoryPositionLike[],
+  symbol: string,
+  side: 'LONG' | 'SHORT',
+  openedAt: number | null,
+  closes: readonly CloseWindow[],
+): AssetPerpHeldOut | null {
+  if (openedAt === null) return null;
+  const mine = rows.flatMap((r) => {
+    const rowSide = (r.positionSide ?? '').toUpperCase();
+    const closedAt = fin(r.updateTime) > 0 ? epochToSec(fin(r.updateTime)) : null;
+    if (r.symbol !== symbol || closedAt === null || ((rowSide === 'LONG' || rowSide === 'SHORT') && rowSide !== side)) return [];
+    return [{ closedAt, openedAt: fin(r.createTime) > 0 ? epochToSec(fin(r.createTime)) : null, pnl: fin(r.closedPnl) }];
+  });
+  const byReopen = (closedAt: number): boolean => closes.some((w) => closedAt >= w.fromSec - CLOCK_SKEW_SEC && closedAt <= w.toSec + CLOCK_SKEW_SEC);
+  let sinceSec = openedAt;
+  for (;;) {
+    const before = mine.flatMap((r) =>
+      r.openedAt !== null && r.openedAt < sinceSec && r.closedAt >= sinceSec - REOPEN_GAP_SEC && byReopen(r.closedAt) ? [r.openedAt] : [],
+    );
+    if (before.length === 0) break;
+    sinceSec = Math.min(...before);
+  }
+  return { sinceSec, bookedUsd: mine.reduce((s, r) => (r.closedAt >= sinceSec ? s + r.pnl : s), 0) };
+}
 
 async function fetchClosedPositions(
   deps: AppDeps,
@@ -419,6 +549,10 @@ export interface AssetViewParams {
   requestedSinceSec: number | null;
   legSince: Map<number, number>;
   fresh: boolean;
+  /** Re-read only the live Gate position reads (after a trade ends). The
+   * Boros history reads share a 30-a-minute pacer; forcing them fresh on
+   * every post-trade refresh queued the view for minutes. */
+  freshLive?: boolean;
 }
 
 /**
@@ -580,8 +714,19 @@ export function createAssetViewBuilder(deps: AppDeps) {
     }
   };
 
+  const readOrLast = async <T>(key: string, ttlMs: number, read: () => Promise<T>, fresh: boolean): Promise<T> => {
+    try {
+      return (await deps.cache.get(key, ttlMs, read, { fresh })).value;
+    } catch (err) {
+      const last = classifyGateError(err).category === 'rate-limited' ? deps.cache.peek<T>(key) : undefined;
+      if (last === undefined) throw err;
+      return last;
+    }
+  };
+
   return async function buildAssetView(params: AssetViewParams): Promise<AssetViewOut> {
     const { address, requestedSinceSec, legSince, fresh } = params;
+    const liveFresh = fresh || params.freshLive === true;
     const nowSec = Math.floor(Date.now() / 1000);
 
     const warnings: string[] = [];
@@ -589,11 +734,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let perpPositions: PerpPositionLike[] = [];
     let perpAvailable = true;
     try {
-      const { value } = await deps.cache.get(
+      const value = await readOrLast(
         'positions',
         TTL.live,
         async () => (await deps.getClients().crossEx.listCrossexPositions()).body,
-        { fresh },
+        liveFresh,
       );
       perpPositions = rememberMarks(value as PerpPositionLike[]).rows;
     } catch (err) {
@@ -611,11 +756,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let perpClosedFromSec = 0;
     if (perpAvailable) {
       try {
-        const { value } = await deps.cache.get(
+        const value = await readOrLast(
           'crossex:closed-positions',
           TTL.boros,
           () => fetchClosedPositions(deps),
-          { fresh },
+          liveFresh,
         );
         closedRows = value.rows;
         perpClosedFromSec = value.coversFromSec;
@@ -629,6 +774,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     }
 
     let defaultSinceSec: number | null = null;
+    let countedCoins: string[] = [];
     {
       const gateRows: Array<{ symbol?: string; createTime?: string; userId?: unknown }> = [
         ...perpPositions,
@@ -636,14 +782,21 @@ export function createAssetViewBuilder(deps: AppDeps) {
       ];
       const owner = gateRows.find((r) => r.userId !== undefined && r.userId !== null && r.userId !== '')?.userId;
       const userId = owner === undefined ? null : String(owner);
-      const saved = trackingStart.read();
-      if (saved && (userId === null || saved.userId === userId)) {
-        defaultSinceSec = Math.floor(saved.firstOpenMs / 1000);
-      } else if (perpAvailable && closedAvailable) {
-        const firstOpenMs = earliestSupportedOpenMs(gateRows);
-        if (firstOpenMs !== null) {
-          trackingStart.write({ userId: userId ?? '', firstOpenMs });
-          defaultSinceSec = Math.floor(firstOpenMs / 1000);
+      const file = trackingStart.read();
+      const saved = file && (userId === null || file.userId === userId) ? file : null;
+      const savedCoins = saved?.coins ?? [];
+      countedCoins = [...new Set([...savedCoins, ...heldOtherCoins(perpPositions)])];
+      const firstOpenMs =
+        saved?.firstOpenMs ?? (perpAvailable && closedAvailable ? earliestCountedOpenMs(gateRows, countedCoins) : null);
+      if (firstOpenMs !== null) {
+        defaultSinceSec = Math.floor(firstOpenMs / 1000);
+        const coins = userId !== null && countedCoins.length > savedCoins.length ? countedCoins : null;
+        if (!saved || coins) {
+          try {
+            trackingStart.write({ userId: userId ?? '', firstOpenMs, ...(coins ? { coins } : {}) });
+          } catch (err) {
+            console.warn(`[asset-view] could not save tracking-start.json (${(err as Error).message})`);
+          }
         }
       }
     }
@@ -659,8 +812,10 @@ export function createAssetViewBuilder(deps: AppDeps) {
       marketsP,
       marketsP.then((ms) =>
         deps.cache
+          // The account's Boros positions: one unpaced read, so a post-trade
+          // refresh (fresh=live) re-reads it too.
           .get(`boros:collaterals:${address}`, TTL.boros, () => fetchBorosCollaterals(fetchImpl, address, ms), {
-            fresh,
+            fresh: liveFresh,
           })
           .then((r) => r.value),
       ),
@@ -953,6 +1108,8 @@ export function createAssetViewBuilder(deps: AppDeps) {
       if (g.earliestSec === null || t < g.earliestSec) g.earliestSec = t;
     };
 
+    const reopenBySymbol = closedAvailable ? closeAndReopenWindows(deps.engine?.store.filledLegs() ?? [], epochToSec(Date.now())) : new Map<string, CloseWindow[]>();
+
     const openFeesBySymbol = new Map<string, number>();
     for (const pos of perpPositions) {
       const qty = fin(pos.positionQty);
@@ -972,10 +1129,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
           ? (feesWindow.get(pos.symbol) ?? 0)
           : Math.abs(fin(pos.fee));
       if (pos.symbol) openFeesBySymbol.set(pos.symbol, (openFeesBySymbol.get(pos.symbol) ?? 0) + feesUsd);
+      const side = (pos.positionSide ?? '').toUpperCase() === 'SHORT' || qty < 0 ? 'SHORT' : 'LONG';
       g.perpOpen.push({
         symbol: pos.symbol ?? '',
         venue: normalizeVenue(exchange),
-        side: (pos.positionSide ?? '').toUpperCase() === 'SHORT' || qty < 0 ? 'SHORT' : 'LONG',
+        side,
         qty: absQty,
         notionalUsd,
         entryPrice: fin(pos.entryPrice),
@@ -989,6 +1147,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         fundingApr7d: fundingApr7dOf(pid, notionalUsd, openedAt),
         quoteTwin: isQuoteTwin(exchange, quote),
+        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? []) : null,
       });
     }
 
@@ -1008,7 +1167,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     for (const r of closedRows) {
       const closedAtRaw = fin(r.updateTime);
       const closedAt = closedAtRaw > 0 ? epochToSec(closedAtRaw) : null;
-      if (sinceSec > 0 && closedAt !== null && closedAt < sinceSec) continue;
+      if (sinceSec > 0 && (closedAt === null || closedAt < sinceSec)) continue;
       const { exchange, base } = parseSymbol(r.symbol ?? '');
       if (!base) continue;
       seen(groupFor(base), closedAt);
@@ -1262,7 +1421,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     // Stable order: biggest live footprint first, then name.
     const assets = [...groups.values()]
-      .filter((g) => g.supported || g.perpOpen.length > 0 || g.borosOpen.length > 0)
+      .filter((g) => g.supported || countedCoins.includes(g.base) || g.borosOpen.length > 0)
       .sort((a, b) => {
         const foot = (g: AssetGroupOut): number =>
           g.perpOpen.reduce((s, l) => s + l.notionalUsd, 0) +
@@ -1298,6 +1457,31 @@ export function createAssetViewBuilder(deps: AppDeps) {
       }
     }
 
+    let convertLoss: AssetViewOut['convertLoss'] = { lossUsd: 0, count: 0, coversFromSec: 0, available: false };
+    try {
+      const { value } = await deps.cache.get(
+        `crossex:convert-loss:${Math.floor(sinceSec / 3600)}`,
+        TTL.trades,
+        () => fetchConvertLoss(deps, sinceSec),
+        { fresh },
+      );
+      const { skipped, ...loss } = value;
+      convertLoss = { ...loss, available: true };
+      if (skipped.length > 0) {
+        warnings.push(`Convert fills on ${skipped.join(', ')} could not be read — left out of the total.`);
+      }
+      if (loss.coversFromSec > sinceSec) {
+        warnings.push(
+          'The Convert history read hit its page cap before covering the whole window — Convert loss may be missing early Converts.',
+        );
+      }
+    } catch (err) {
+      const c = classifyGateError(err);
+      if (c.category !== 'not-configured') {
+        warnings.push(`Convert loss unavailable — the total PnL omits it (${c.category}).`);
+      }
+    }
+
     if (ledger.coversFromSec !== 0 && ledger.coversFromSec > sinceSec) startSync(address, sinceSec);
 
     const out: AssetViewOut = {
@@ -1308,6 +1492,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
       borosMargin,
       supportedCoins: [...SUPPORTED_COINS],
       interest,
+      convertLoss,
       earliestSec,
       coverage: {
         settlementsFromSec: settlements.coversFromSec,
@@ -1335,6 +1520,7 @@ export function assetViewBuilderFor(deps: AppDeps): ReturnType<typeof createAsse
 
 export function assetViewRoutes(deps: AppDeps) {
   const buildAssetView = assetViewBuilderFor(deps);
+  const building = new Map<string, Promise<AssetViewOut>>();
   const fetchImpl: FetchLike = resolveBorosFetch(deps.borosFetch);
   return async function plugin(app: FastifyInstance): Promise<void> {
     /**
@@ -1396,13 +1582,21 @@ export function assetViewRoutes(deps: AppDeps) {
         requestedSinceSec = n;
       }
 
-      const out = await buildAssetView({
-        address: raw.toLowerCase(),
-        requestedSinceSec,
-        legSince,
-        fresh: query.fresh === '1',
-      });
-      return reply.ok(out);
+      // Same view asked again while it builds (polls, several tabs, a
+      // post-trade refresh): share the build instead of stacking another.
+      const key = [raw.toLowerCase(), requestedSinceSec ?? '', query.legSince ?? '', query.fresh ?? ''].join('|');
+      let build = building.get(key);
+      if (!build) {
+        build = buildAssetView({
+          address: raw.toLowerCase(),
+          requestedSinceSec,
+          legSince,
+          fresh: query.fresh === '1',
+          freshLive: query.fresh === 'live',
+        }).finally(() => building.delete(key));
+        building.set(key, build);
+      }
+      return reply.ok(await build);
     });
   };
 }

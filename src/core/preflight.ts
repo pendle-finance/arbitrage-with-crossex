@@ -16,8 +16,8 @@
  *    ordinary opens. Only the excess PAST flat is charged. ONE-WAY MODE ONLY: in hedge
  *    mode that BUY opens a separate long at full IM, so netting would UNDER-require —
  *    the one direction this file must never move in. Gated on positionMode.
- *  - **Fail-open on any READ failure.** If the account / reference-price / leverage
- *    read throws (endpoint down, 429, unreachable), the preflight SKIPS rather than
+ *  - **Fail-open on an account or leverage READ failure.** If that read throws
+ *    (endpoint down, 429, unreachable), the preflight SKIPS rather than
  *    blocks: fail-closed would turn a flaky Gate endpoint into a trading outage that
  *    also blocks hedge-opens and remediation — strictly worse than today for a
  *    delta-neutral book, where the venue is already the authoritative margin check at
@@ -32,8 +32,8 @@ import type { CrossexAccount } from 'gate-api';
 import type { ResolvedAction } from './actions';
 import type { Clients } from './clients';
 import { CoreError } from './errors';
-import { parseSymbol } from './numbers';
-import { resolveReferencePrice } from './orders';
+import { symbolBook, touchOf } from './estimate/books';
+import { noPriceError } from './openCheck';
 
 /** Reserve for entry taker fees, as a fraction of notional. Recorded Gate CrossEx
  * future taker is ~4.8bps (some overrides 4bps); 10bps is ~2x headroom and, being a
@@ -51,8 +51,9 @@ export interface PreflightDeps {
   /** Cache-backed account read (the server passes one keyed on the shared `account`
    * cache); defaults to a direct `getCrossexAccount`. */
   getAccount?: () => Promise<CrossexAccount>;
-  /** Reference price for a BASE_QUOTE pair (test seam); defaults to Gate spot/futures. */
-  getReferencePrice?: (pair: string) => Promise<number | null>;
+  /** Price of one perp on its own venue; defaults to its book's mid. */
+  getReferencePrice?: (symbol: string) => Promise<number | null>;
+  skipUnpriced?: boolean;
   /** Current effective per-symbol leverage (test seam); defaults to Gate CrossEx.
    * Values may be numbers or strings (the SDK returns strings) — coerced below. */
   getPositionLeverage?: (symbols: string[]) => Promise<Record<string, string | number>>;
@@ -70,7 +71,8 @@ interface LegRequirement {
 
 /**
  * Throw `CoreError('insufficient-margin')` when the resolved basket needs more margin
- * than the account has available. Never throws for a read failure (fail-open).
+ * than the account has available, and `noPriceError` when an opening leg has no
+ * price. Never throws for an account or leverage read failure (fail-open).
  */
 export async function preflightMargin(
   clients: Clients,
@@ -81,42 +83,7 @@ export async function preflightMargin(
   const openLegs = resolved.filter((r) => !r.reduceOnly);
   if (openLegs.length === 0) return;
 
-  const refPriceFor =
-    deps.getReferencePrice ??
-    (async (pair: string) => {
-      try {
-        return (await resolveReferencePrice(clients, { pairs: [pair] })).price;
-      } catch {
-        return null;
-      }
-    });
-
-  // Price each open leg. Market opens carry estNotional=0 at execute time (the qty is
-  // already resolved so resolveActions skips the ref lookup), so we must price them
-  // ourselves. A per-leg pricing failure EXEMPTS that leg (fail-open), not the basket.
-  const refCache = new Map<string, number | null>();
-  const priced: Array<{ leg: ResolvedAction; index: number; symbol: string; notional: number; leverage?: number }> = [];
-  for (const leg of openLegs) {
-    let notional = leg.estNotional > 0 ? leg.estNotional : 0;
-    if (notional <= 0) {
-      const { pair } = parseSymbol(leg.symbol);
-      if (!refCache.has(pair)) {
-        try {
-          refCache.set(pair, await refPriceFor(pair));
-        } catch {
-          refCache.set(pair, null);
-        }
-      }
-      const px = refCache.get(pair);
-      if (px == null || !(px > 0)) continue; // unpriceable → exempt this leg
-      notional = Number(leg.qty) * px;
-    }
-    if (!(notional > 0)) continue;
-    priced.push({ leg, index: leg.index, symbol: leg.symbol, notional, leverage: leg.leverage?.requested });
-  }
-  if (priced.length === 0) return; // nothing priceable — no account read needed
-
-  // Read once, after pricing: gives both the comparison and the netting mode. Fail-open.
+  // Gives both the comparison and the netting mode. Fail-open.
   let account: CrossexAccount;
   try {
     account = deps.getAccount ? await deps.getAccount() : (await clients.crossEx.getCrossexAccount()).body;
@@ -132,8 +99,8 @@ export async function preflightMargin(
 
   // Net off the share of each leg that only unwinds. Symbols uppercased both sides (as
   // create.ts/actions.ts do): a casing miss silently charges in full, i.e. the bug back.
+  const posQty = new Map<string, number>();
   if (isOneWayMode(account.positionMode)) {
-    const posQty = new Map<string, number>();
     try {
       const rows = deps.getPositions
         ? await deps.getPositions()
@@ -145,11 +112,27 @@ export async function preflightMargin(
     } catch (err) {
       console.warn(`[preflight] positions read failed — charging every leg in full: ${(err as Error).message}`);
     }
-    for (const p of priced) p.notional *= 1 - offsetFraction(p.leg, posQty.get(p.symbol.toUpperCase()));
   } else {
     console.warn(`[preflight] positionMode '${account.positionMode}' is not one-way — charging every leg in full`);
   }
-  const opening = priced.filter((p) => p.notional > 0);
+
+  // Market opens carry estNotional=0 at execute time (the qty is already resolved so
+  // resolveActions skips the ref lookup), so we must price them ourselves. A leg that
+  // only unwinds needs no margin, so it needs no price either.
+  const priceOf = deps.getReferencePrice ?? (async (symbol: string) => touchOf(await symbolBook(symbol))?.mid ?? null);
+  const opening: Array<{ leg: ResolvedAction; index: number; symbol: string; notional: number; leverage?: number }> = [];
+  for (const leg of openLegs) {
+    const share = 1 - offsetFraction(leg, posQty.get(leg.symbol.toUpperCase()));
+    if (!(share > 0) || !(Number(leg.qty) > 0)) continue;
+    let whole = leg.estNotional;
+    if (!(whole > 0)) {
+      const price = Number(await priceOf(leg.symbol).catch(() => null));
+      if (!(price > 0) && deps.skipUnpriced) continue;
+      if (!(price > 0)) throw noPriceError(leg.symbol);
+      whole = Number(leg.qty) * price;
+    }
+    opening.push({ leg, index: leg.index, symbol: leg.symbol, notional: whole * share, leverage: leg.leverage?.requested });
+  }
   if (opening.length === 0) return;
 
   // Fill in leverage for legs that don't carry a requested value (remediation
@@ -173,14 +156,20 @@ export async function preflightMargin(
     }
   }
 
-  const legs: LegRequirement[] = opening
-    .filter((p) => !!p.leverage && p.leverage > 0)
-    .map((p) => ({ index: p.index, symbol: p.symbol, notional: p.notional, leverage: p.leverage as number }));
+  const sized = opening.filter((p) => !!p.leverage && p.leverage > 0);
+  const legs: LegRequirement[] = sized.map((p) => ({ index: p.index, symbol: p.symbol, notional: p.notional, leverage: p.leverage as number }));
   if (legs.length === 0) return; // nothing we can size confidently → fail-open
+
+  const closing = closeQtyBySymbolSide(resolved, posQty);
+  const freed = sized.reduce((s, p) => {
+    const closed = creditedNotional(p.leg, p.notional, closing);
+    return s + closed / (p.leverage as number) - closed * TAKER_FEE_RESERVE;
+  }, 0);
 
   const required =
     legs.reduce((s, l) => s + l.notional / l.leverage, 0) * PREFLIGHT_MARGIN_BUFFER +
-    legs.reduce((s, l) => s + l.notional, 0) * TAKER_FEE_RESERVE;
+    legs.reduce((s, l) => s + l.notional, 0) * TAKER_FEE_RESERVE -
+    freed;
 
   if (required > available) {
     throw new CoreError(
@@ -202,9 +191,43 @@ function offsetFraction(leg: ResolvedAction, positionQty: number | undefined): n
   return Math.min(qty, Math.abs(positionQty)) / qty;
 }
 
+function closeKey(symbol: string, side: ResolvedAction['side']): string {
+  return `${symbol.toUpperCase()}|${side}`;
+}
+
+function closeQtyBySymbolSide(
+  resolved: ResolvedAction[],
+  posQty: Map<string, number>,
+): Map<string, number> {
+  const closing = new Map<string, number>();
+  for (const c of resolved) {
+    const qty = Number(c.qty);
+    if (!c.reduceOnly || !Number.isFinite(qty) || qty <= 0) continue;
+    const key = closeKey(c.symbol, c.side);
+    closing.set(key, (closing.get(key) ?? 0) + qty);
+  }
+  for (const [key, qty] of closing) {
+    const [symbol, side] = key.split('|');
+    const position = posQty.get(symbol) ?? 0;
+    const reduces = side === 'SELL' ? position > 0 : position < 0;
+    closing.set(key, reduces ? Math.min(qty, Math.abs(position)) : 0);
+  }
+  return closing;
+}
+
+function creditedNotional(open: ResolvedAction, notional: number, closing: Map<string, number>): number {
+  const qty = Number(open.qty);
+  if (!Number.isFinite(qty) || qty <= 0 || !(notional > 0)) return 0;
+  const key = closeKey(open.symbol, open.side === 'BUY' ? 'SELL' : 'BUY');
+  const credited = Math.min(qty, closing.get(key) ?? 0);
+  if (!(credited > 0)) return 0;
+  closing.set(key, (closing.get(key) ?? 0) - credited);
+  return Math.min(notional, (notional * credited) / qty);
+}
+
 /** One-way (netting) mode? Gate reports 'SINGLE'. Anything else — hedge mode, or an
  * unrecognised value — answers NO and charges in full: a wrong YES can half-fill a pair. */
-function isOneWayMode(mode: string | undefined): boolean {
+export function isOneWayMode(mode: string | undefined): boolean {
   const m = (mode ?? '').toUpperCase();
   return m === 'SINGLE' || m === 'ONE_WAY' || m === 'ONEWAY';
 }

@@ -15,6 +15,7 @@ import { del, fetchJson, patchJson, postJson, putJson } from './client';
 import { useTabActive } from '../components/TabBar';
 import { useToast } from '../components/Toast';
 import { uuid } from '../lib/uuid';
+import { stoppingTwap } from '../trade/twapJob';
 import type {
   AssetBorosMargin,
   AssetViewPrefs,
@@ -37,6 +38,8 @@ import type {
   CredentialsInput,
   DisclaimerStatus,
   CrossexAccount,
+  DeleverPlan,
+  DeleverRequest,
   EntryMode,
   ExitMode,
   OpenOrder,
@@ -45,8 +48,13 @@ import type {
   Rebate,
   GoalKind,
   Pool,
+  RealizeExec,
+  RebalanceFixAction,
   RebalanceJob,
   RebalanceView,
+  SliceRunJob,
+  TwapListView,
+  TwapRunView,
   RouteName,
   StartTransferBody,
   SymbolDetail,
@@ -56,6 +64,7 @@ import type {
   TelegramLinkStatus,
   TradesResponse,
   TransferView,
+  TwapStartBody,
   VenueFees,
   UpdateStatus,
   RunUpdateResponse,
@@ -91,6 +100,7 @@ export const qk = {
   activeDeals: ['deals', 'active'] as const,
   alerts: ['alerts'] as const,
   rebalance: ['rebalance'] as const,
+  twap: ['twap'] as const,
   transfer: ['transfer'] as const,
   telegram: ['telegram'] as const,
   telegramLink: ['telegram', 'link'] as const,
@@ -114,11 +124,45 @@ export function useCredentials() {
   });
 }
 
+/**
+ * After a trade ends, the venue can take a few seconds to book it, and the
+ * server caches positions: one re-read at the end can still see the old book,
+ * and the list would then wait for its next poll (30s on Positions). So the
+ * position feeds re-read now and again over the next 10s, bypassing the
+ * server cache while they do.
+ *
+ * Called when a deal's own poll sees it end (a fast close can start and end
+ * between two polls of the working list), when a deal leaves the working list
+ * (a ticket closed early, a run's child order), and after a Boros trade.
+ * Calling it again just restarts the schedule.
+ */
+const SETTLE_READS_MS = [0, 3_000, 10_000];
+let freshUntil = 0;
+let settleTimers: ReturnType<typeof setTimeout>[] = [];
+const settling = (): boolean => Date.now() < freshUntil;
+const freshQuery = (): string => (settling() ? '?fresh=1' : '');
+
+export function refreshAfterTrade(qc: QueryClient): void {
+  freshUntil = Date.now() + SETTLE_READS_MS[SETTLE_READS_MS.length - 1] + 1_000;
+  for (const timer of settleTimers) clearTimeout(timer);
+  settleTimers = SETTLE_READS_MS.map((ms) =>
+    setTimeout(() => {
+      void qc.invalidateQueries({ queryKey: qk.positions });
+      // A poll still in flight was asked before the trade: replace it. The
+      // server shares builds, so the dropped one adds no second build.
+      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
+      void qc.invalidateQueries({ queryKey: qk.account });
+      void qc.invalidateQueries({ queryKey: qk.openOrders });
+    }, ms),
+  );
+}
+
 export function useAccount() {
   const shown = useTabActive();
   return useQuery({
     queryKey: qk.account,
-    queryFn: () => fetchJson<CrossexAccount>('/account'),
+    queryFn: () => fetchJson<CrossexAccount>(`/account${freshQuery()}`),
     enabled: (query) => canFetch(shown, query),
     refetchInterval: shown ? 5_000 : false,
     placeholderData: keepPreviousData,
@@ -129,7 +173,7 @@ export function usePositions(enabled = true) {
   const shown = useTabActive();
   return useQuery({
     queryKey: qk.positions,
-    queryFn: () => fetchJson<PositionsResponse>('/positions'),
+    queryFn: () => fetchJson<PositionsResponse>(`/positions${freshQuery()}`),
     enabled: (query) => enabled && canFetch(shown, query),
     refetchInterval: shown ? 4_000 : false,
     placeholderData: keepPreviousData,
@@ -169,6 +213,9 @@ function assetViewSearch(since: number | undefined, legSince: string): string {
   const p = new URLSearchParams();
   if (since !== undefined) p.set('since', String(since));
   if (legSince) p.set('legSince', legSince);
+  // Settling after a trade: re-read the live position reads only. The Boros
+  // history reads share a 30-a-minute pacer and stay on their cache.
+  if (settling()) p.set('fresh', 'live');
   const s = p.toString();
   return s ? `?${s}` : '';
 }
@@ -424,6 +471,16 @@ export function useVersion() {
   });
 }
 
+/** Re-reads GitHub now instead of waiting out the six-hour cache. The answer
+ * goes under `qk.version`, so the header's update pill sees it at once. */
+export function useCheckForUpdate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => fetchJson<UpdateStatus>('/version?fresh=1'),
+    onSuccess: (data) => qc.setQueryData(qk.version, data),
+  });
+}
+
 /**
  * Watches the installed commit while an update runs, so the page can reload
  * onto the new bundle.
@@ -478,6 +535,20 @@ export function useSymbolsByBase(base: string | null) {
   });
 }
 
+/**
+ * Every live CrossEx perp, every coin — the coin pickers' "Other" search.
+ * Fetched once the search opens, then kept: the listing changes rarely, and a
+ * client-side list is what lets the search filter as fast as the trader types.
+ */
+export function useAllPerps(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.symbols(''),
+    queryFn: () => fetchJson<SymbolRule[]>('/symbols'),
+    enabled,
+    staleTime: 300_000,
+  });
+}
+
 /** One symbol's rule + leverageMax (ticket leverage cap, tick snapping). */
 export function useSymbolDetail(symbol: string | null) {
   return useQuery({
@@ -517,10 +588,7 @@ export function useDealView(id: string | null) {
   useEffect(() => {
     if (!id || mode !== 'DONE' || settled.current === id) return;
     settled.current = id;
-    void qc.invalidateQueries({ queryKey: qk.positions });
-    void qc.invalidateQueries({ queryKey: ['assetView'] });
-    void qc.invalidateQueries({ queryKey: qk.account });
-    void qc.invalidateQueries({ queryKey: qk.openOrders });
+    refreshAfterTrade(qc);
   }, [id, mode, qc]);
 
   return query;
@@ -550,14 +618,27 @@ export function useDealCommand(command: 'convert' | 'repeg' | 'stop' | 'resume')
 
 /** Deals still working (the recovery banner + a tab-reload's way back in). */
 export function useActiveDeals() {
+  const qc = useQueryClient();
   const shown = useTabActive();
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.activeDeals,
     queryFn: () => fetchJson<DealView[]>('/deals?active=1'),
     enabled: (query) => canFetch(shown, query),
     refetchInterval: shown ? 5_000 : false,
     refetchIntervalInBackground: true,
   });
+  // A deal that leaves the working list has ended: refresh the position feeds
+  // even when its ticket was closed before the end, or it was a run's child.
+  const ids = (query.data ?? []).map((deal) => deal.pair.id).join(',');
+  const lastIds = useRef<string | null>(null);
+  useEffect(() => {
+    const before = lastIds.current;
+    lastIds.current = ids;
+    if (before === null || before === '') return;
+    const now = new Set(ids ? ids.split(',') : []);
+    if (before.split(',').some((id) => !now.has(id))) refreshAfterTrade(qc);
+  }, [ids, qc]);
+  return query;
 }
 
 /** Standing engine alerts (walls, quarantines, unresolved orders). */
@@ -585,10 +666,52 @@ export function useRebalance() {
     // trader could pick one. The server re-prices at send
     // and refuses a fee that rose past its tolerance, so a slower quote
     // cannot send a worse move than the one shown.
-    refetchInterval: shown ? (q) => (q.state.data?.job?.status === 'running' ? 1_000 : 10_000) : false,
+    refetchInterval: shown ? (q) => rebalancePollMs(q.state.data?.job ?? null, Date.now()) : false,
     refetchIntervalInBackground: true,
   });
 }
+
+export function rebalancePollMs(job: SliceRunJob | null, now: number): number {
+  if (stoppingTwap(job)) return 1_000;
+  if (job?.status !== 'running') return 10_000;
+  const twap = job.twap;
+  const childLive = job.child != null && job.child.mode !== 'DONE';
+  if (!twap || childLive || job.pauseRequested || twap.nextAt == null) return 1_000;
+  return Math.min(10_000, Math.max(1_000, twap.nextAt - now));
+}
+
+/** How soon to read the TWAPs again: the soonest any running one needs, by
+ * the same rule as a sliced rebalance; 10 s when none runs. */
+export function twapPollMs(jobs: readonly TwapRunView[], now: number): number {
+  return jobs.reduce((soonest, job) => Math.min(soonest, rebalancePollMs(job, now)), 10_000);
+}
+
+export function useTwaps() {
+  const shown = useTabActive();
+  return useQuery({
+    queryKey: qk.twap,
+    queryFn: () => fetchJson<TwapListView>('/twap'),
+    enabled: (query) => canFetch(shown, query),
+    refetchInterval: shown ? (q) => twapPollMs(q.state.data?.jobs ?? [], Date.now()) : false,
+    refetchIntervalInBackground: true,
+  });
+}
+
+/** One TWAP, by id: the run a form or a View link shows. */
+export function useTwap(id: string) {
+  const shown = useTabActive();
+  return useQuery({
+    queryKey: [...qk.twap, id] as const,
+    queryFn: () => fetchJson<TwapRunView>(`/twap/${encodeURIComponent(id)}`),
+    enabled: (query) => canFetch(shown, query),
+    refetchInterval: shown ? (q) => rebalancePollMs(q.state.data ?? null, Date.now()) : false,
+    refetchIntervalInBackground: true,
+  });
+}
+
+/** The running and halted TWAPs. */
+export const liveTwapsOf = (view: TwapListView | undefined): TwapRunView[] =>
+  (view?.jobs ?? []).filter((job) => job.status === 'running' || job.status === 'halted');
 
 export interface CustomMove {
   from: Pool;
@@ -613,32 +736,132 @@ export function useCustomPlan(custom: CustomMove | null) {
   });
 }
 
+export interface RealizeClose {
+  exec: RealizeExec;
+  takerAfterSec?: number | null;
+}
+
+export function useRealizeCustom(
+  usd: number | null,
+  pool: Pool | null = null,
+  twap: { durationSec: number; slices: number } | null = null,
+  close: RealizeClose | null = null,
+) {
+  const query = [
+    usd !== null && usd > 0 ? `realizeUsd=${usd}` : null,
+    pool !== null ? `realizePool=${pool}` : null,
+    twap !== null ? `twapDurationSec=${twap.durationSec}&twapSlices=${twap.slices}` : null,
+    close !== null ? `realizeExec=${close.exec}` : null,
+    close?.takerAfterSec !== undefined ? `realizeTakerAfterSec=${close.takerAfterSec ?? 'never'}` : null,
+  ]
+    .filter((part) => part !== null)
+    .join('&');
+  return useQuery({
+    queryKey: [...qk.rebalance, 'realize', usd ?? 0, pool ?? '', twap?.durationSec ?? 0, twap?.slices ?? 0, close?.exec ?? '', close?.takerAfterSec === null ? 'never' : (close?.takerAfterSec ?? 0)] as const,
+    queryFn: () => fetchJson<RebalanceView>(`/rebalance?${query}`),
+    enabled: query !== '',
+    placeholderData: keepPreviousData,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useDeleverPlan(request: DeleverRequest | null) {
+  return useQuery({
+    queryKey: [...qk.rebalance, 'delever', request] as const,
+    queryFn: () => postJson<DeleverPlan>('/rebalance/delever/plan', request),
+    enabled: request !== null,
+    placeholderData: keepPreviousData,
+    refetchInterval: 10_000,
+  });
+}
+
 export interface StartRebalanceBody extends Partial<CustomMove> {
-  goal: GoalKind;
-  route: RouteName;
+  kind?: 'move' | 'realize' | 'delever';
+  goal?: GoalKind;
+  route?: RouteName;
+  exec?: RealizeExec;
+  realizeUsd?: number;
+  realizeTarget?: 'clear-debt' | 'all' | 'custom';
+  realizePool?: Pool;
+  realizeShown?: { symbol: string; at: 'before' | 'gap' | null; firstQty: number | null }[];
+  delever?: DeleverRequest;
+  maker?: { takerAfterSec: number | null; repegBehindBp: number | null };
+  twap?: { durationSec: number; slices: number; takerAfterSec?: number | null; repegBehindBp?: number | null };
   costUsd: number;
+  /** The route-only cost the Realize form showed for the transfer after it. */
+  thenCostUsd?: number;
 }
 
 export function useStartRebalance() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: StartRebalanceBody) => postJson<{ id: string }>('/rebalance', body),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.rebalance });
-      void qc.invalidateQueries({ queryKey: qk.transfer });
-    },
+    onSuccess: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: qk.rebalance }), qc.invalidateQueries({ queryKey: qk.transfer })]),
     onError: () => {
       void qc.invalidateQueries({ queryKey: qk.rebalance });
     },
   });
 }
 
-export function useRebalanceCommand(cmd: 'resume' | 'abandon') {
+export function useRebalanceCommand(cmd: 'resume' | 'abandon' | 'pause') {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/${cmd}`, {}),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.rebalance });
+      void qc.invalidateQueries({ queryKey: qk.transfer });
+    },
+  });
+}
+
+export function useRebalanceFix() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action }: { id: string; action: RebalanceFixAction | 'unwind' }) =>
+      postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/fix`, { action }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.rebalance });
+      void qc.invalidateQueries({ queryKey: qk.transfer });
+    },
+  });
+}
+
+export function useStartTwap() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: TwapStartBody) => postJson<{ id: string }>('/twap', body),
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: qk.twap }),
+        qc.invalidateQueries({ queryKey: qk.rebalance }),
+        qc.invalidateQueries({ queryKey: qk.transfer }),
+      ]),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: qk.twap });
+    },
+  });
+}
+
+export function useTwapCommand(cmd: 'resume' | 'stop' | 'pause') {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/${cmd}`, {}),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.twap });
+      void qc.invalidateQueries({ queryKey: qk.rebalance });
+      void qc.invalidateQueries({ queryKey: qk.transfer });
+    },
+  });
+}
+
+export function useTwapFix() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'market' | 'unwind' }) =>
+      postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/fix`, { action }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.twap });
       void qc.invalidateQueries({ queryKey: qk.transfer });
     },
   });
@@ -711,7 +934,7 @@ export function useBorosPairContext(address: string | null, active = true) {
     queryKey: qk.borosPairContext(address ?? ''),
     queryFn: () =>
       fetchJson<BorosPairContext>(
-        `/boros/pair/context?address=${encodeURIComponent(address ?? '')}`,
+        `/boros/pair/context?address=${encodeURIComponent(address ?? '')}${settling() ? '&fresh=1' : ''}`,
       ),
     enabled: (query) => Boolean(address) && canFetch(shown, query),
     placeholderData: keepPreviousData,
@@ -758,9 +981,9 @@ export function useExecuteBorosPair() {
     // opened did not appear until some other refetch happened to pull it in.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
-      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      // Boros can take a few seconds to show the trade: re-read over the next 10s.
+      refreshAfterTrade(qc);
       // The header margin reads the same server entry the trade just refreshed.
-      // CrossEx positions are left alone: a Boros trade cannot change them.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
   });
@@ -794,9 +1017,9 @@ export function useExecuteBorosRoll() {
     // invalidated too.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
-      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      // Boros can take a few seconds to show the trade: re-read over the next 10s.
+      refreshAfterTrade(qc);
       // The header margin reads the same server entry the trade just refreshed.
-      // CrossEx positions are left alone: a Boros trade cannot change them.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
   });
@@ -867,9 +1090,9 @@ export function useBorosCancelAndClose() {
     // user reloaded — the close had happened, the page just never re-asked.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
-      void qc.invalidateQueries({ queryKey: ['assetView'] });
+      // Boros can take a few seconds to show the trade: re-read over the next 10s.
+      refreshAfterTrade(qc);
       // The header margin reads the same server entry the trade just refreshed.
-      // CrossEx positions are left alone: a Boros trade cannot change them.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
   });

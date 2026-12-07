@@ -49,9 +49,6 @@ export const EXPIRY_WARN_SEC = 10 * 24 * 3600;
 /** The same window in days, for copy that has to name it. */
 export const EXPIRY_WARN_DAYS = EXPIRY_WARN_SEC / 86_400;
 
-/** No APR below this capital: annualizing dust yields three-digit noise
- * percentages (−587% on $4.41 of margin) that read as alarms. */
-export const MIN_APR_CAPITAL_USD = 100;
 
 // ---------------------------------------------------------------------------
 // Exclusions
@@ -104,6 +101,34 @@ export function pairPerpCloseLegs(pair: Pick<PairEstimate, 'legs'>): PerpCloseLe
   return pair.legs
     .filter((l) => l.kind === 'perp' && l.symbol !== undefined)
     .map((l) => ({ symbol: l.symbol as string, qty: l.sizeToken, venue: l.venue, partial: !sameSize(l.share, 1) }));
+}
+
+export function closedRowSeveralCloses(row: { qty: number; openPx: number; closePx: number; priceUsd: number }): boolean {
+  const rebuilt = Math.abs(row.openPx - row.closePx) * row.qty;
+  const tolerance = Math.abs(row.priceUsd) * 0.01 + 0.01 + row.qty * Math.max(row.openPx, row.closePx) * 1e-4;
+  return Math.abs(rebuilt - Math.abs(row.priceUsd)) > tolerance;
+}
+
+export interface PerpBookedBefore {
+  sinceSec: number;
+  shared: boolean;
+  bySymbol: Record<string, number>;
+}
+
+export function perpBookedSince(
+  legs: readonly PerpCloseLeg[],
+  group: Pick<AssetGroup, 'perpOpen'>,
+  borosOpenedSec: number | null = null,
+): PerpBookedBefore | null {
+  const bySymbol: Record<string, number> = {};
+  let sinceSec = borosOpenedSec ?? Number.POSITIVE_INFINITY;
+  for (const leg of legs) {
+    const held = group.perpOpen.find((o) => o.symbol === leg.symbol)?.held;
+    if (!held) continue;
+    bySymbol[leg.symbol] = held.bookedUsd;
+    sinceSec = Math.min(sinceSec, held.sinceSec);
+  }
+  return Object.keys(bySymbol).length > 0 ? { sinceSec, shared: legs.some((l) => l.partial), bySymbol } : null;
 }
 
 /** The Boros legs of a pair as the close form's StrategyLeg rows: the
@@ -969,6 +994,7 @@ export function deriveAsset(
       // Direction of what to add: the Boros side follows the perp's sign
       // (a long perp is hedged by a long YU); the perp follows the YU's.
       const dir = leg === 'boros' ? v.perpSigned > 0 : v.borosSigned > 0;
+      if (leg === 'boros' && !group.supported) continue;
       gaps.push({
         venue: v.venue,
         action: leg === 'boros' ? (dir ? 'long-boros' : 'short-boros') : dir ? 'long-perp' : 'short-perp',
@@ -1088,10 +1114,11 @@ export function deriveAsset(
     group.earliestSec !== null ? Math.max(sinceSec, group.earliestSec) : sinceSec > 0 ? sinceSec : null;
   const elapsedSec = clockStartSec !== null ? nowSec - clockStartSec : 0;
   const aprEst =
-    clockStartSec !== null && elapsedSec > 3600 && capitalUsd >= MIN_APR_CAPITAL_USD
+    clockStartSec !== null && elapsedSec > 3600 && capitalUsd > 0
       ? pnlUsd / capitalUsd / (elapsedSec / SECONDS_IN_YEAR)
       : null;
-  const roi = capitalUsd >= MIN_APR_CAPITAL_USD ? pnlUsd / capitalUsd : null;
+  // APRs show at any capital (his call 2026-12-04): only no capital at all has none.
+  const roi = capitalUsd > 0 ? pnlUsd / capitalUsd : null;
 
   // Forward locked numbers — deterministic only where the hedge holds.
   const coveredVenues = new Set([...byVenue.values()].filter((v) => v.coveredLoose).map((v) => v.venue));
@@ -1134,7 +1161,7 @@ export function deriveAsset(
   const lockedOk =
     anyLocked && !hasUnknownRate && deltaNeutralLoose && [...byVenue.values()].every((v) => v.coveredLoose);
   const lockedAprFwd =
-    lockedOk && capitalUsd >= MIN_APR_CAPITAL_USD ? lockedCarryPerYearUsd / capitalUsd : null;
+    lockedOk && capitalUsd > 0 ? lockedCarryPerYearUsd / capitalUsd : null;
 
   // A book whose fixed rate cannot be quoted gets an ESTIMATE instead —
   // never in place of one that can (see UnlockedEstimate). `dropBoros` and
@@ -1144,7 +1171,7 @@ export function deriveAsset(
     if (group.perpOpen.length === 0 && group.borosOpen.length === 0) return null;
     const leftOutCapitalUsd = [...dropBoros, ...dropPerps].reduce((t, l) => t + l.imUsd, 0);
     const cap = capitalUsd - leftOutCapitalUsd;
-    if (cap < MIN_APR_CAPITAL_USD) return null;
+    if (!(cap > 0)) return null;
     const droppedShare = new Map<number, number>();
     const droppedGap = new Map<string, number>();
     const addGap = (venue: string, signed: number) => droppedGap.set(venue, (droppedGap.get(venue) ?? 0) + signed);
@@ -1396,7 +1423,7 @@ export function deriveAsset(
       unit,
       notionalUsd,
       capitalUsd: cap,
-      lockedAprFwd: cap >= MIN_APR_CAPITAL_USD && perYear !== 0 && !hasUnknownPairRate ? perYear / cap : null,
+      lockedAprFwd: cap > 0 && perYear !== 0 && !hasUnknownPairRate ? perYear / cap : null,
       exitFeeUsd,
       hedgedSinceSec: hedgedSince > 0 && hedgedSince < nowSec ? hedgedSince : null,
       perpOpenedSec: perpOpened > 0 ? perpOpened : null,
@@ -1489,8 +1516,8 @@ export function deriveAsset(
         imUsd: long.imUsd + short.imUsd + (y?.imUsd ?? 0),
         longYu: y?.side === 'LONG' ? y : null,
         shortYu: y?.side === 'SHORT' ? y : null,
-        missingLong: card.offer.long * f,
-        missingShort: card.offer.short * f,
+        missingLong: group.supported ? card.offer.long * f : 0,
+        missingShort: group.supported ? card.offer.short * f : 0,
         blockedLong: card.blocked.long,
         blockedShort: card.blocked.short,
         excludedNetsLong: card.offer.long > 0 ? excludedNetsOf(group.borosOpen, exclusions, card.longVenue, 'LONG') : [],

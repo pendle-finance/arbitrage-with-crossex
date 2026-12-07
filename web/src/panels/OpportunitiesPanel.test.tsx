@@ -45,6 +45,16 @@ const executeButtons = () => screen.getAllByRole('button', { name: /^Open this s
 /** Every knob is always on screen now — kept so the call sites read as before. */
 const openAssumptions = async () => {};
 
+/** A perp setting is a small menu: open it, pick the option. */
+async function pickSetting(setting: string, option: RegExp | string) {
+  await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${setting}:`) }));
+  await userEvent.click(screen.getByRole('option', { name: option }));
+}
+
+/** A perp setting's trigger names its pick: "Perp entry mode: Limit + Market". */
+const settingPick = (setting: string) =>
+  screen.getByRole('button', { name: new RegExp(`^${setting}:`) }).getAttribute('aria-label')!.split(': ')[1];
+
 /** The canonical pair with a cost overridden, keeping the server's identity
  * exact: netFixedApr = execSpreadApr − totalUsd/NT and estProfit = net × NT. */
 function pairWithCosts(over: Partial<OpportunityPair['costs']>): OpportunityPair {
@@ -281,16 +291,13 @@ describe('OpportunitiesPanel — capital basis', () => {
       '$9',
     );
     expect(screen.getByTitle('$10,000 per position')).toHaveTextContent('$10k');
-    // The asset line names the underlying (via its badge) and both venue legs
-    // by side. The leg capsule writes the venue and its direction as separate
-    // elements, so each is asserted on its own row rather than as one string.
+    // The asset line names the underlying and both venues by side: each venue
+    // with its L / S (the side's full word on hover).
     expect(screen.getByText('ETH')).toBeInTheDocument();
-    const shortLeg = screen.getByText('Hyperliquid').closest('.leg-cap');
-    expect(shortLeg).not.toBeNull();
-    expect(shortLeg).toHaveTextContent('SHORT');
-    const longLeg = screen.getByText('Binance').closest('.leg-cap');
-    expect(longLeg).not.toBeNull();
-    expect(longLeg).toHaveTextContent('LONG');
+    expect(screen.getByText('Hyperliquid').parentElement).toHaveTextContent(/^Hyperliquid\s*S$/);
+    expect(screen.getByText('Binance').parentElement).toHaveTextContent(/^Binance\s*L$/);
+    expect(screen.getByTitle('Short')).toHaveTextContent('S');
+    expect(screen.getByTitle('Long')).toHaveTextContent('L');
   });
 
   it('hides a loss-making group — costs can swallow the whole spread', async () => {
@@ -380,13 +387,11 @@ describe('OpportunitiesPanel — collateral bracket', () => {
     await waitFor(() => expect(toggles()).toHaveLength(1));
     expect(screen.getByTitle('$10,000 per position ≈ 5.2632 ETH')).toHaveTextContent('$10k (5.26 ETH)');
 
-    // Expanded, the notional is stated ONCE for all four legs rather than
-    // repeated on each row: every leg carries the same size, so four copies of
-    // it were four chances to misread it as four different numbers.
+    // Opened, the notional is NOT repeated: the row above already states it,
+    // and every leg carries the same size.
     await userEvent.click(toggles()[0]);
-    expect(screen.getByText(/2 perps \+ 2 Boros positions ·/)).toHaveTextContent(
-      '2 perps + 2 Boros positions · $10k (5.26 ETH) notional each',
-    );
+    expect(screen.queryByText(/notional each/)).toBeNull();
+    expect(screen.getAllByTitle('$10,000 per position ≈ 5.2632 ETH')).toHaveLength(1);
   });
 
   it('keeps USDT groups and unpriceable collateral pure-dollar', async () => {
@@ -426,24 +431,36 @@ describe('OpportunitiesPanel — collapse', () => {
     expect(
       screen.getByRole('button', { name: /^Open this strategy — ETH Long [A-Za-z]+ \/ Short Hyperliquid/ }),
     ).toBeInTheDocument();
-    expect(toggles()[0]).toHaveTextContent('More details');
+    // The caret: a real button, its state in aria-expanded, its words on hover.
+    expect(toggles()[0]).toHaveAttribute('title', 'More details');
     expect(toggles()[0]).toHaveAttribute('aria-expanded', 'false');
     expect(container.querySelector('[data-waterfall]')).toBeNull();
     expect(screen.queryByText('Boros taker fee')).not.toBeInTheDocument();
-    expect(screen.queryByText(/2 perps \+ 2 Boros positions ·/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Net effect')).not.toBeInTheDocument();
 
     await userEvent.click(toggles()[0]);
-    expect(toggles()[0]).toHaveTextContent('Hide details');
+    expect(toggles()[0]).toHaveAttribute('title', 'Hide details');
     expect(toggles()[0]).toHaveAttribute('aria-expanded', 'true');
 
-    // The body is the 4-leg explainer, the net-effect sentence and the charts.
-    expect(screen.getByText(/2 perps \+ 2 Boros positions ·/)).toBeInTheDocument();
+    // The body is the net-effect sentence, the legs and the charts.
     // Two legs read "Short ETH" — the CrossEx perp and the Boros rate leg. The
-    // suffix tag on each is what tells them apart, exactly as designed.
+    // tag on each is what tells them apart, exactly as designed.
     expect(screen.getAllByText('Short ETH')).toHaveLength(2);
     expect(screen.getByRole('link', { name: /Long ETH funding on Boros/ })).toBeInTheDocument();
+    // The legs sit under their venue: each perp with its max leverage, each
+    // Boros leg with the fixed rate it locks — the short receives (no sign),
+    // the long pays ("−").
+    expect(screen.getByText('Funding is rich here').parentElement).toHaveTextContent('Hyperliquid');
+    expect(screen.getAllByText(/^up to \d+× leverage$/)).toHaveLength(2);
+    const fixed = screen.getAllByText(/ fixed$/).map((el) => el.textContent);
+    expect(fixed).toHaveLength(2);
+    expect(fixed.filter((x) => x!.startsWith('−'))).toHaveLength(1);
+    // The legs come after the net effect, which leads the opened card.
     const netEffect = screen.getByText('Net effect').parentElement as HTMLElement;
-    expect(netEffect.textContent).toMatch(/Locks a 4\.4% funding spread/);
+    expect(
+      netEffect.compareDocumentPosition(screen.getAllByText('Short ETH')[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(netEffect.textContent).toMatch(/Locks a 4\.40% funding spread/);
     expect(netEffect.textContent).toMatch(/7\.0% APR on \$1\.5k capital/);
 
     // The waterfalls ARE the breakdown; the cost names live on their axes.
@@ -466,7 +483,7 @@ describe('OpportunitiesPanel — collapse', () => {
 
     await waitFor(() => expect(toggles()).toHaveLength(1));
     await openAssumptions();
-    await userEvent.click(screen.getByRole('radio', { name: /Roll over/ }));
+    await pickSetting('Perps at maturity', /Roll over/);
     await userEvent.click(toggles()[0]);
 
     // Rolling shows only as the ABSENCE of the two exit segments below — the
@@ -525,7 +542,7 @@ describe('OpportunitiesPanel — breakdown waterfalls', () => {
       (makeOpportunityPair().estProfitUsd as number).toFixed(2),
     );
     expect(profit.getAttribute('data-tone')).toBe('pos');
-    expect(profit.className).toContain('emerald');
+    expect(profit.className).toContain('grass');
   });
 
   it('scales the two plots independently — capital dwarfs profit but both fill', async () => {
@@ -579,7 +596,7 @@ describe('OpportunitiesPanel — breakdown waterfalls', () => {
     const profit = seg(container, 'profit')!;
     expect(Number(profit.getAttribute('data-level'))).toBeLessThan(0);
     expect(profit.getAttribute('data-tone')).toBe('neg');
-    expect(profit.className).toContain('rose');
+    expect(profit.className).toContain('guava');
     expect(container.querySelector('[data-axis="zero"]')).not.toBeNull();
   });
 
@@ -610,14 +627,14 @@ describe('OpportunitiesPanel — breakdown waterfalls', () => {
 
     const spread = seg(container, 'spread')!;
     expect(Number(spread.getAttribute('data-level'))).toBeLessThan(0);
-    expect(spread.className).toContain('rose');
+    expect(spread.className).toContain('guava');
     expect(spread.getAttribute('data-dir')).toBe('down');
     expect(seg(container, 'opp-boros-impact')).toBeNull();
   });
 
   it('"I have existing perp position" re-prices the row with no perp entry cost, off by default', async () => {
     const container = await expandOne();
-    const hero = () => container.querySelector('.text-\\[28px\\]')!.textContent!;
+    const hero = () => container.querySelector('.text-\\[24px\\]')!.textContent!;
     const box = screen.getByRole('checkbox', { name: 'I already hold the perps' });
     // Nothing held (no tracked address here) → a new position, full cost.
     expect(box).not.toBeChecked();
@@ -688,7 +705,7 @@ describe('OpportunitiesPanel — the assumptions strip', () => {
     expect(screen.getByLabelText('Capital (USD)')).toHaveValue('500,000');
   });
 
-  it('labels the perp entry modes as "2 market orders" and "Limit + hedge"', async () => {
+  it('labels the perp entry modes as "2 market orders" and "Limit + Market"', async () => {
     const urls: string[] = [];
     server.use(opportunitiesHandler(makeOpportunitiesResult(), { urls }));
     renderWithClient(<OpportunitiesPanel />);
@@ -698,14 +715,13 @@ describe('OpportunitiesPanel — the assumptions strip', () => {
 
     // Names the two ways the perp legs get opened; "2 market orders" says how
     // many orders go out, which "Both market" left the reader to infer.
-    const entry = screen.getByRole('radiogroup', { name: 'Perp entry mode' });
-    expect(within(entry).getByRole('radio', { name: 'Limit + hedge' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    expect(within(entry).getByRole('radio', { name: '2 market orders' })).toBeInTheDocument();
+    expect(settingPick('Perp entry mode')).toBe('Limit + Market');
+    await userEvent.click(screen.getByRole('button', { name: /^Perp entry mode:/ }));
+    const entry = screen.getByRole('listbox', { name: 'Perp entry mode' });
+    expect(within(entry).getByRole('option', { name: 'Limit + Market' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(entry).getByRole('option', { name: '2 market orders' })).toBeInTheDocument();
     // Both old labels named the mechanism; the new ones name the orders sent.
-    expect(within(entry).queryByRole('radio', { name: /Both market|Maker \+ hedge/ })).toBeNull();
+    expect(within(entry).queryByRole('option', { name: /Both market|Maker \+ hedge/ })).toBeNull();
   });
 
   it('debounces a size typed into the box into the query, and lights no preset for it', async () => {
@@ -822,17 +838,15 @@ describe('OpportunitiesPanel — the assumptions strip', () => {
     await waitFor(() => expect(toggles()).toHaveLength(1));
     await openAssumptions();
     await userEvent.click(screen.getByRole('radio', { name: '$100k' }));
-    await userEvent.click(screen.getByRole('radio', { name: /Limit \+ hedge/ }));
-    await userEvent.click(screen.getByRole('radio', { name: /Roll over/ }));
+    await pickSetting('Perp entry mode', /2 market orders/);
+    await pickSetting('Perps at maturity', /Close positions/);
     first.unmount();
 
     renderWithClient(<OpportunitiesPanel />);
     await waitFor(() => expect(toggles()).toHaveLength(1));
-    // The strip itself is deliberately NOT persisted — it folds away again.
-    await openAssumptions();
-    for (const name of ['$100k', /Limit \+ hedge/, /Roll over/] as const) {
-      expect(screen.getByRole('radio', { name })).toHaveAttribute('aria-checked', 'true');
-    }
+    expect(screen.getByRole('radio', { name: '$100k' })).toHaveAttribute('aria-checked', 'true');
+    expect(settingPick('Perp entry mode')).toBe('2 market orders');
+    expect(settingPick('Perps at maturity')).toBe('Close positions');
   });
 
   it.each([
@@ -883,7 +897,7 @@ describe('OpportunitiesPanel — empty and error states', () => {
     expect(await screen.findByText('No fixed-return opportunities')).toBeInTheDocument();
     expect(
       screen.getByText(
-        /\$200,000 capital at market size, limit \+ hedge perp entry and roll over/,
+        /\$200,000 capital at market size, limit \+ market perp entry and roll over/,
       ),
     ).toBeInTheDocument();
   });
@@ -979,8 +993,7 @@ describe('OpportunitiesPanel → wizard intent, perp half', () => {
     await waitFor(() => expect(toggles()).toHaveLength(1));
     // The panel's entry mode is what step 2 gets armed with.
     await openAssumptions();
-    const panelModes = screen.getByRole('radiogroup', { name: 'Perp entry mode' });
-    await userEvent.click(within(panelModes).getByRole('radio', { name: /Limit \+ hedge/ }));
+    await pickSetting('Perp entry mode', /Limit \+ Market/);
     await userEvent.click(
       screen.getByRole('button', { name: /^Open this strategy — ETH Long [A-Za-z]+ \/ Short Hyperliquid/ }),
     );
@@ -992,7 +1005,6 @@ describe('OpportunitiesPanel → wizard intent, perp half', () => {
     expect(sent.crossexLongVenue).toBe('BINANCE');
     expect(sent.crossexShortVenue).toBe('HYPERLIQUID');
     expect(sent.notionalUsd).toBe(10_000);
-    expect(sent.perpMode).toBe('maker');
   });
 });
 
@@ -1405,7 +1417,8 @@ describe('OpportunitiesPanel — filters', () => {
         }),
       ),
     );
-    await userEvent.click(screen.getByTitle('Refresh'));
+    // A new size is a new read (the list has no refresh button of its own).
+    await userEvent.click(screen.getByRole('radio', { name: '$100k' }));
 
     await waitFor(() => expect(chip(/^BTC 0$/)).toBeInTheDocument());
     expect(chip(/^BTC 0$/)).toHaveAttribute('aria-pressed', 'true');

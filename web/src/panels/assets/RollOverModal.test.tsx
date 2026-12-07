@@ -7,14 +7,17 @@
  * drives the review. The pick page still prices its options over
  * /boros/pair/simulate, so those mocks stay.
  */
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, http } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
-import type { AssetBorosOpen, AssetGroup, AssetPerpOpen, BorosRollGate } from '../../api/types';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AssetBorosOpen, AssetGroup, AssetPerpOpen, BorosPairFunding, BorosRollGate, PreviewResult } from '../../api/types';
+import { previewFor } from '../../test/fixtures';
 import { server } from '../../test/server';
 import { renderWithClient } from '../../test/utils';
+import { OPPORTUNITIES_STORAGE_KEY } from '../../lib/storage';
 import { STRATEGY_STORAGE_KEY } from '../HomeControls';
+import { TradeFlowProvider, useTradeFlowOptional } from '../../trade/TradeFlow';
 import { RollOverModal } from './AssetCard';
 import { deriveAsset } from './assetModel';
 
@@ -111,7 +114,10 @@ const context = () => ({
   defaultSlippageApr: 0.0025,
   maxSlippageApr: 0.1,
 });
-const venueOf = (marketId: number) => (marketId === GATE_OLD || marketId === GATE_NEW ? 'Gate' : 'Hyperliquid');
+/** The venue a simulated leg names; a spread market names its own pair of
+ * venues, as the server's market does. */
+const venueOf = (marketId: number) =>
+  marketId === SPREAD_NEW ? 'HL-GATE' : marketId === GATE_OLD || marketId === GATE_NEW ? 'Gate' : 'Hyperliquid';
 /**
  * Each leg's book, as the depth ladder the server quotes: `fitSize` sits 0.1%
  * from mid (inside the 1% seed), `deepSize` more sits 1.3% out — reachable
@@ -121,6 +127,7 @@ const venueOf = (marketId: number) => (marketId === GATE_OLD || marketId === GAT
  */
 let fitSize: number | undefined;
 let deepSize = 60;
+let deepApr = 0.013;
 let bandApr: number | undefined;
 const simLeg = (marketId: number, direction: 'long' | 'short', size: number, intent: string) => ({
   marketId,
@@ -135,7 +142,7 @@ const simLeg = (marketId: number, direction: 'long' | 'short', size: number, int
   bookStatus: 'ok',
   marginRequired: 5,
   slippageApr: 0.0025,
-  depth: fitSize === undefined ? undefined : [[0.001, fitSize], [0.013, fitSize + deepSize]],
+  depth: fitSize === undefined ? undefined : [[0.001, fitSize], [deepApr, fitSize + deepSize]],
   maxToleranceApr: bandApr ?? null,
   /**
    * A CLOSE ends flat (the exit); an OPEN adds to what the new markets
@@ -163,6 +170,7 @@ const simulation = (body: StepInput & { intent: string }) => ({
   estSpreadApr: 0.04,
   worstSpreadApr: 0.035,
   costToCrossSize: 0.02,
+  slippageApr: 0.001,
   feeDragApr: 0.003,
   marginRequiredTotal: 8,
   hedgedSize: body.legs[0].size,
@@ -183,6 +191,30 @@ const rollGateBase = () => ({
   warnings: [] as string[],
   margin: { need: 5, availableBefore: 895, availableAfter: 900, shortfall: 0 } as BorosRollGate['margin'],
 });
+
+/**
+ * Choose → review: presses the forward button ("Roll over ›" / "Open new
+ * maturity ›") once the option is priced and the size settled. A no-op on
+ * the review page, which has no size box.
+ */
+async function toReview(dialog: HTMLElement): Promise<void> {
+  if (within(dialog).queryByLabelText(/^Size to (roll|open) /) === null) return;
+  const next = await within(dialog).findByRole('button', { name: /^(Roll over|Open new maturity)$/ }, { timeout: 4_000 });
+  await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
+  fireEvent.click(next);
+  await within(dialog).findByRole('button', { name: 'Back' });
+}
+
+/** A review card by its name: the summary, a batch ("Exit", "Roll into",
+ * "Open"), or the margin card. */
+const region = (dialog: HTMLElement, name: string): HTMLElement => within(dialog).getByRole('region', { name });
+const MARGIN_CARD = 'Do you have enough margin?';
+/** One label/value row's whole text. */
+const rowText = (scope: HTMLElement, label: string | RegExp): string =>
+  (within(scope).getByText(label).closest('.justify-between') as HTMLElement).textContent ?? '';
+/** A batch card's "Position after" lines — the only rows in it with an arrow. */
+const positionLines = (card: HTMLElement): string[] =>
+  [...card.querySelectorAll('.justify-between')].map((e) => e.textContent ?? '').filter((t) => t.includes('→'));
 
 type Leg = { marketId: number; direction: 'long' | 'short'; slippageApr: number; size: number; clientOrderId?: string };
 type Step = { legs: Leg[] };
@@ -303,12 +335,8 @@ function install(
 async function armAndHold(user: ReturnType<typeof userEvent.setup>) {
   renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
   const dialog = await screen.findByRole('dialog');
-  // PICK: the one target maturity is auto-selected; "Roll over →" opens the
-  // review once the venue context is in.
-  const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-  await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-  await user.click(next);
   // REVIEW: the hold unlocks once the roll is quoted and the agent is live.
+  await toReview(dialog);
   const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
   await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
   await user.pointer({ keys: '[MouseLeft>]', target: confirm });
@@ -319,11 +347,16 @@ beforeEach(() => {
   localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: ADDRESS }));
   fitSize = undefined;
   deepSize = 60;
+  deepApr = 0.013;
   bandApr = undefined;
   spreadListed = false;
   spreadCloseOnly = false;
   otherCollateral = false;
   hlNewCloseOnly = false;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('RollOverModal — the pick page', () => {
@@ -342,19 +375,19 @@ describe('RollOverModal — the pick page', () => {
     // back: 85.5. Sizing at the seed defaulted a live 870 ETH pair to 0.0095
     // ETH off one stray level (his catch 2026-09-23).
     await waitFor(() => expect(box).toHaveValue('85.5'), { timeout: 4_000 });
-    expect(within(dialog).getByText('86%')).toBeInTheDocument();
+    expect(within(dialog).getByText('ETH · 86%')).toBeInTheDocument();
     // The size speaks for itself: no sentence explaining it (his call 2026-09-20).
     expect(within(dialog).queryByRole('note')).not.toBeInTheDocument();
 
     // The four grips: each sets the share and counts as the trader's choice,
     // so the default's note goes and no later quote moves the size back.
-    const shortcuts = within(dialog).getByRole('group', { name: 'Share shortcuts' });
-    expect(within(shortcuts).getAllByRole('button').map((b) => b.textContent)).toEqual(['25%', '50%', '75%', '100%']);
-    await user.click(within(shortcuts).getByRole('button', { name: '75%' }));
+    const shortcuts = within(dialog).getByRole('radiogroup', { name: 'Share shortcuts' });
+    expect(within(shortcuts).getAllByRole('radio').map((b) => b.textContent)).toEqual(['25%', '50%', '75%', '100%', 'Custom %']);
+    await user.click(within(shortcuts).getByRole('radio', { name: '75%' }));
     expect(box).toHaveValue('75');
-    await user.click(within(shortcuts).getByRole('button', { name: '25%' }));
+    await user.click(within(shortcuts).getByRole('radio', { name: '25%' }));
     expect(box).toHaveValue('25');
-    await user.click(within(shortcuts).getByRole('button', { name: '100%' }));
+    await user.click(within(shortcuts).getByRole('radio', { name: '100%' }));
     expect(box).toHaveValue('100');
   });
 
@@ -364,7 +397,7 @@ describe('RollOverModal — the pick page', () => {
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    await within(dialog).findByText('Locked spread', undefined, { timeout: 4_000 });
+    await within(dialog).findAllByText(/^\d+\.\d+%$/, undefined, { timeout: 4_000 });
     await new Promise((r) => setTimeout(r, 300));
     expect(within(dialog).getByLabelText('Size to roll (ETH)')).toHaveValue('100');
   });
@@ -383,7 +416,7 @@ describe('RollOverModal — the pick page', () => {
 
     // 75 needs the level 1.3% out: 1.3% × 1.1 headroom = 1.43%, on BOTH
     // batches (both books are this ladder). No warning — it is just done.
-    await user.click(within(dialog).getByRole('button', { name: '75%' }));
+    await user.click(within(dialog).getByRole('radio', { name: '75%' }));
     await waitFor(() => {
       const last = pairSims.at(-1)!;
       expect(last.legs[0].size).toBe(75);
@@ -393,7 +426,7 @@ describe('RollOverModal — the pick page', () => {
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
 
     // The review inherits it rather than falling back to the 1% seed.
-    await user.click(within(dialog).getByRole('button', { name: 'Roll over' }));
+    await toReview(dialog);
     await waitFor(() => {
       const last = rollSims.at(-1)!;
       expect(last.exit.legs[0].slippageApr).toBeCloseTo(0.0143, 9);
@@ -412,7 +445,7 @@ describe('RollOverModal — the pick page', () => {
     // The default already sits inside what the book holds: no warning.
     await waitFor(() => expect(box).toHaveValue('66.5'), { timeout: 4_000 });
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '75%' }));
+    await user.click(within(dialog).getByRole('radio', { name: '75%' }));
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent(/Size too big: .+ does not hold this much liquidity\. The most that rolls now is 70 ETH\./);
     // One click takes the most that rolls, less the buffer: 70 × 0.95.
@@ -432,10 +465,29 @@ describe('RollOverModal — the pick page', () => {
     // Past the band nothing more counts: the default is what fills inside
     // it, 40, less the buffer.
     await waitFor(() => expect(box).toHaveValue('38'), { timeout: 4_000 });
-    await user.click(within(dialog).getByRole('button', { name: '75%' }));
+    await user.click(within(dialog).getByRole('radio', { name: '75%' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       /Size too big: .+ only fills it past the venue's rate limit\. The most that rolls now is 40 ETH\./,
     );
+  });
+
+  it('a cleared size keeps the hold on screen, disabled', async () => {
+    const user = userEvent.setup();
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const box = within(dialog).getByLabelText('Size to roll (ETH)');
+    await waitFor(() => expect(box).toHaveValue('100'), { timeout: 4_000 });
+    await user.clear(box);
+    expect(await within(dialog).findByRole('button', { name: 'Roll over' })).toBeDisabled();
+  });
+
+  it('the header is the title alone; the venues sit in the steps below', async () => {
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading').textContent).toBe('Roll over Boros position');
+    await waitFor(() => expect(within(dialog).getAllByText(/Gate/).length).toBeGreaterThan(0));
   });
 
   it('with no ladder reported, or one that holds the position many times over, the whole position is the default', async () => {
@@ -443,8 +495,7 @@ describe('RollOverModal — the pick page', () => {
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    // Wait for the option to be priced (its Locked spread line), then a beat.
-    await within(dialog).findByText('Locked spread', undefined, { timeout: 4_000 });
+    await within(dialog).findAllByText(/^\d+\.\d+%$/, undefined, { timeout: 4_000 });
     await new Promise((r) => setTimeout(r, 300));
     expect(within(dialog).getByLabelText('Size to roll (ETH)')).toHaveValue('100');
   });
@@ -483,12 +534,10 @@ describe('RollOverModal — spread target', () => {
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(entries.length).toBeGreaterThan(0), { timeout: 4_000 });
     expect(entries.at(-1)!.legs).toEqual([expect.objectContaining({ marketId: SPREAD_NEW, direction: 'short' })]);
-    expect((await within(dialog).findAllByText(/4\.00%/)).length).toBeGreaterThan(0);
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
+    await toReview(dialog);
     const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    expect((await within(dialog).findAllByText(/4\.00%/)).length).toBeGreaterThan(0);
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
     expect(sent[0].entry.legs).toEqual([expect.objectContaining({ marketId: SPREAD_NEW, direction: 'short', size: 100 })]);
@@ -507,12 +556,28 @@ describe('RollOverModal — spread target', () => {
     });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: 'Open only (keep old positions)' }));
-    const next = await within(dialog).findByRole('button', { name: 'Open new maturity' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    expect(await within(dialog).findByText(/^ETH Spread HL-GATE · /)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    await toReview(dialog);
     await waitFor(() => expect(entries.at(-1)!.legs).toEqual([expect.objectContaining({ marketId: SPREAD_NEW, direction: 'short' })]), { timeout: 4_000 });
+    const open = region(dialog, 'Open');
+    // Margin is the total only, no per-market row; the one position under it
+    // does not repeat the market's name.
+    expect(await within(open).findByText('Margin usage', undefined, { timeout: 4_000 })).toBeInTheDocument();
+    expect(within(open).queryByText(/margin$/)).toBeNull();
+    expect(rowText(open, 'Position after')).toBe('Position after100 ETH→200 ETH');
+  });
+
+  it('the Open only hover says the old positions stay open with no perps', async () => {
+    const user = userEvent.setup();
+    install({});
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    await within(dialog).findByText('Size to open');
+    await user.hover(within(dialog).getByText('Open only (keep old positions)'));
+    const card = await screen.findByRole('tooltip');
+    expect(card).toHaveTextContent('Your perps hedge the new positions.');
+    expect(card).toHaveTextContent(/positions stay open with no perps until they mature/);
   });
 
   it('a close-only single at the target maturity is no target: the window does not open on a market that takes no open', async () => {
@@ -527,7 +592,7 @@ describe('RollOverModal — spread target', () => {
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText(/No later maturity on both venues yet/, undefined, { timeout: 4_000 })).toBeInTheDocument();
     expect(entries).toEqual([]);
-    expect(within(dialog).getByRole('button', { name: 'Roll over' })).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: 'Roll over' })).not.toBeInTheDocument();
   });
 
   it('a close-only spread at the target maturity counts as no spread: the roll goes into the two singles', async () => {
@@ -589,7 +654,9 @@ describe('RollOverModal — the atomic roll', () => {
     expect(new Set(Object.values(body.clientOrderIds)).size).toBe(4);
     expect(Object.values(body.clientOrderIds).every(Boolean)).toBe(true);
 
-    expect(await within(dialog).findByText(/Rolled 100 ETH/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Rolled 100 ETH to/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('status')).toHaveTextContent(/Exit · .*2 of 2 legs/);
     // No second send, and no alert on a clean roll.
     await new Promise((r) => setTimeout(r, 250));
     expect(sent).toHaveLength(1);
@@ -613,7 +680,9 @@ describe('RollOverModal — the atomic roll', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent(/Nothing was traded/);
     expect(alert).toHaveTextContent(/Gate ETH 30 Oct 2026: not enough margin/);
-    // Both sides are reported, grouped Exit / Re-entry.
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Back' })).toHaveClass('flex-1');
+    await user.click(within(dialog).getByRole('button', { name: 'Legs' }));
     expect(within(dialog).getByText('Exit')).toBeInTheDocument();
     expect(within(dialog).getByText('Re-entry')).toBeInTheDocument();
 
@@ -626,6 +695,102 @@ describe('RollOverModal — the atomic roll', () => {
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('a re-quote that widens the bound during a refused send does not reach Retry: it re-sends the first body, and the pick stays off screen', async () => {
+    const user = userEvent.setup();
+    fitSize = 40;
+    const sent: RollBody[] = [];
+    install({
+      onRollExecute: async (body, n) => {
+        sent.push(body);
+        if (n > 1) return okRoll(body);
+        deepApr = 0.016;
+        await new Promise((r) => setTimeout(r, 11_000));
+        return HttpResponse.json(executeBody(body, refusedResult(body, `entry:${GATE_NEW}`, 'insufficient-margin', 'not enough margin')));
+      },
+    });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByLabelText('Size to roll (ETH)')).toHaveValue('95'), { timeout: 4_000 });
+    await toReview(dialog);
+    const confirm = await within(dialog).findByRole('button', { name: 'Roll over' }, { timeout: 4_000 });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
+    expect(sent[0].exit.legs[0].slippageApr).toBeCloseTo(0.0143, 9);
+    // The size was fixed on the choose step; the review has no box to edit.
+    expect(within(dialog).queryByLabelText('Size to roll (ETH)')).not.toBeInTheDocument();
+    const retry = await within(dialog).findByRole('button', { name: 'Retry' }, { timeout: 15_000 });
+    expect(within(dialog).queryByLabelText('Size to roll (ETH)')).not.toBeInTheDocument();
+    await user.pointer({ keys: '[MouseLeft>]', target: retry });
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 4_000 });
+    expect(sent[1]).toEqual(sent[0]);
+  }, 30_000);
+
+  it('a roll refused for slippage: Back reopens the review, and the raised bound goes out with the same ids', async () => {
+    const user = userEvent.setup();
+    const sent: RollBody[] = [];
+    install({
+      onRollExecute: (body, n) => {
+        sent.push(body);
+        if (n === 1) return HttpResponse.json(executeBody(body, refusedResult(body, `entry:${GATE_NEW}`, 'slippage-exceeds-max', 'fills past your max slippage')));
+        return okRoll(body);
+      },
+    });
+    const dialog = await armAndHold(user);
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
+    await user.click(await within(dialog).findByRole('button', { name: 'Back' }));
+    // Back is the REVIEW, not the pick: the size and maturity stay fixed, and
+    // the max slippage is raised right here.
+    expect(within(dialog).queryByLabelText('Size to roll (ETH)')).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
+    const [, entryMax] = within(dialog).getAllByTitle(/Change max slippage/);
+    await user.click(entryMax);
+    const entrySlip = within(dialog).getByLabelText('Re-entry max slippage, % APR');
+    await user.clear(entrySlip);
+    await user.type(entrySlip, '2');
+    const confirm = within(dialog).getByRole('button', { name: 'Roll over' });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 4_000 });
+    expect(sent[1].entry.legs[0].slippageApr).toBeCloseTo(0.02, 9);
+    expect(sent[1].exit.legs[0].size).toBe(sent[0].exit.legs[0].size);
+    expect(sent[1].clientOrderIds).toEqual(sent[0].clientOrderIds);
+  });
+
+  it.each([
+    [409, true],
+    [500, false],
+  ])('a %i on send offers Back only when the server refused before sending: %s', async (status, back) => {
+    const user = userEvent.setup();
+    install({
+      onRollExecute: () =>
+        HttpResponse.json({ ok: false, error: { category: status === 409 ? 'validation' : 'upstream', message: 'refused', retryable: false } }, { status }),
+    });
+    const dialog = await armAndHold(user);
+    await within(dialog).findByRole('button', { name: 'Retry' }, { timeout: 4_000 });
+    expect(within(dialog).queryByRole('button', { name: 'Back' }) !== null).toBe(back);
+  });
+
+  it('the forward button waits while a typed size settles, and the new positions show at that size, one line per market', async () => {
+    const user = userEvent.setup();
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
+    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
+    const box = within(dialog).getByLabelText('Size to roll (ETH)');
+    await user.clear(box);
+    await user.type(box, '50');
+    expect(next).toBeDisabled();
+    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
+    await toReview(dialog);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
+    // Two separate markets: "Position after", then each market by name.
+    const into = region(dialog, 'Roll into');
+    expect(positionLines(into)).toEqual(['Gate50 ETH→100 ETH', 'Hyperliquid50 ETH→100 ETH']);
+    expect(rowText(region(dialog, 'Summary'), 'Size')).toMatch(/50 ETH/);
+  });
+
   it('an unconfirmed roll shows a rose warning and offers no retry', async () => {
     const user = userEvent.setup();
     const sent: RollBody[] = [];
@@ -635,7 +800,7 @@ describe('RollOverModal — the atomic roll', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/did not confirm this roll/);
     expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
     // No straggling resend from the unknown verdict.
     await new Promise((r) => setTimeout(r, 250));
     expect(sent).toHaveLength(1);
@@ -649,7 +814,7 @@ describe('RollOverModal — the atomic roll', () => {
         sent.push(body);
         if (n === 1) {
           return HttpResponse.json(
-            { ok: false, error: { category: 'validation', message: 'the book moved', retryable: false }, data: { blockers: [] } },
+            { ok: false, error: { category: 'validation', message: 'Exit: the book moved', retryable: false }, data: { blockers: [] } },
             { status: 409 },
           );
         }
@@ -659,8 +824,9 @@ describe('RollOverModal — the atomic roll', () => {
     const dialog = await armAndHold(user);
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
 
-    expect(await within(dialog).findByText(/Roll — not sent/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/the book moved/)).toBeInTheDocument();
+    expect(await within(dialog).findByText('Roll not sent')).toBeInTheDocument();
+    expect(within(dialog).getByText('the book moved')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Retry' })).toHaveClass('h-9');
 
     const retry = within(dialog).getByRole('button', { name: 'Retry' });
     await user.pointer({ keys: '[MouseLeft>]', target: retry });
@@ -688,11 +854,12 @@ describe('RollOverModal — the review page', () => {
     install({ onRollExecute: (body) => { sent.push(body); return okRoll(body); }, onRollSimulate: (b) => sims.push(b) });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
+
+    // Max slippage is not on Choose: it is set on the review.
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
 
     // A roll IS a close of these legs: no box to tick, no acknowledgement blocker.
+    await toReview(dialog);
     const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
     expect(within(dialog).queryByText(/Tick the acknowledgement/)).not.toBeInTheDocument();
@@ -704,11 +871,11 @@ describe('RollOverModal — the review page', () => {
     await user.click(exitMax);
     const exitSlip = within(dialog).getByLabelText('Exit max slippage, % APR');
     await user.clear(exitSlip);
-    await user.type(exitSlip, '1');
+    await user.type(exitSlip, '1.5');
     await waitFor(() => {
       const last = sims.at(-1)!;
-      expect(last.exit.legs[0].slippageApr).toBeCloseTo(0.01, 9);
-      expect(last.exit.legs[1].slippageApr).toBeCloseTo(0.01, 9);
+      expect(last.exit.legs[0].slippageApr).toBeCloseTo(0.015, 9);
+      expect(last.exit.legs[1].slippageApr).toBeCloseTo(0.015, 9);
       // Untouched, so still on its seed (the 1% fallback for these markets).
       expect(last.entry.legs[0].slippageApr).toBeCloseTo(0.01, 9);
     }, { timeout: 4_000 });
@@ -723,12 +890,74 @@ describe('RollOverModal — the review page', () => {
       expect(last.entry.legs[1].slippageApr).toBeCloseTo(0.02, 9);
     }, { timeout: 4_000 });
 
-    // The hold sends ONE roll, each batch at its own tolerance.
+    // The hold sends ONE roll, each batch at the tolerance set on the review.
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
-    expect(sent[0].exit.legs[0].slippageApr).toBeCloseTo(0.01, 9);
+    expect(sent[0].exit.legs[0].slippageApr).toBeCloseTo(0.015, 9);
+    expect(sent[0].exit.legs[1].slippageApr).toBeCloseTo(0.015, 9);
+    expect(sent[0].entry.legs[0].slippageApr).toBeCloseTo(0.02, 9);
     expect(sent[0].entry.legs[1].slippageApr).toBeCloseTo(0.02, 9);
+  });
+
+  it('a max slippage out of range on the review blocks the hold and says why', async () => {
+    const user = userEvent.setup();
+    install({});
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await toReview(dialog);
+    const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    const [, entryMax] = within(dialog).getAllByTitle(/Change max slippage/);
+    await user.click(entryMax);
+    const entrySlip = within(dialog).getByLabelText('Re-entry max slippage, % APR');
+    await user.clear(entrySlip);
+    await waitFor(() => expect(confirm).toBeDisabled(), { timeout: 4_000 });
+    await user.type(entrySlip, '2');
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+  });
+
+  it('the review fixes size and maturity as chosen — no box, no shares, no maturities — and Back keeps them', async () => {
+    const user = userEvent.setup();
+    const sims: RollBody[] = [];
+    install({ onRollSimulate: (b) => sims.push(b) });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    const box = within(dialog).getByLabelText('Size to roll (ETH)');
+    await waitFor(() => expect(box).toHaveValue('100'), { timeout: 4_000 });
+    // A non-default choice: 50%.
+    await user.click(within(dialog).getByRole('radio', { name: '50%' }));
+    await toReview(dialog);
+
+    await waitFor(() => expect(sims.length).toBeGreaterThan(0), { timeout: 4_000 });
+    const last = sims.at(-1)!;
+    expect(last.exit.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_OLD, 50], [HL_OLD, 50]]);
+    expect(last.entry.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_NEW, 50], [HL_NEW, 50]]);
+    expect(rowText(region(dialog, 'Summary'), 'Size')).toMatch(/50 ETH/);
+    // No size box, no shares, no maturities: the only inputs are the
+    // slippage editors, closed until opened.
+    expect(within(dialog).queryByLabelText('Size to roll (ETH)')).not.toBeInTheDocument();
+    expect(within(dialog).queryAllByRole('textbox')).toHaveLength(0);
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
+    expect(within(dialog).getAllByTitle(/Change max slippage/)).toHaveLength(2);
+
+    // A bound raised on the review re-prices at the SAME size and markets.
+    await user.click(within(dialog).getAllByTitle(/Change max slippage/)[1]);
+    const entrySlip = within(dialog).getByLabelText('Re-entry max slippage, % APR');
+    await user.clear(entrySlip);
+    await user.type(entrySlip, '1.2');
+    await waitFor(() => {
+      const q = sims.at(-1)!;
+      expect(q.entry.legs.map((l) => [l.marketId, l.size, l.slippageApr])).toEqual([[GATE_NEW, 50, 0.012], [HL_NEW, 50, 0.012]]);
+      expect(q.exit.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_OLD, 50], [HL_OLD, 50]]);
+    }, { timeout: 4_000 });
+
+    // Back: the pick as the trader left it, with no slippage editor on it.
+    await user.click(within(dialog).getByRole('button', { name: 'Back' }));
+    expect(within(dialog).getByLabelText('Size to roll (ETH)')).toHaveValue('50');
+    const options = within(dialog).getAllByRole('radio', { name: /2026|2027/ });
+    expect(options.filter((o) => o.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
   });
 
   it('F-D: a new market that holds the other side asks for the tick, shows it, and sends it', async () => {
@@ -763,9 +992,7 @@ describe('RollOverModal — the review page', () => {
     );
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
+    await toReview(dialog);
 
     const box = await within(dialog).findByRole('checkbox');
     expect(within(dialog).getByText(/I understand this closes my existing .* position of 0\.004 ETH, realizing its PnL, and opens/)).toBeInTheDocument();
@@ -782,7 +1009,6 @@ describe('RollOverModal — the review page', () => {
   });
 
   it('reads the margin, the warnings and the blockers straight from the roll gate', async () => {
-    const user = userEvent.setup();
     install({
       gate: () =>
         rollGate({
@@ -793,26 +1019,42 @@ describe('RollOverModal — the review page', () => {
     });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
+    await toReview(dialog);
 
-    // The blocker is listed and holds the confirm shut.
+    // A refusal the cards do not explain is listed once, and holds the confirm shut.
     expect(await within(dialog).findByText(/Re-entry Gate ETH 30 Oct 2026: Insufficient liquidity/)).toBeInTheDocument();
+    expect(within(dialog).getAllByText(/Insufficient liquidity/)).toHaveLength(1);
     expect(within(dialog).getByRole('button', { name: 'Roll over' })).toBeDisabled();
     // The gate warning renders (the two-batch flow dropped these).
     expect(within(dialog).getByText(/auto-top-up gas by about \$2/)).toBeInTheDocument();
-    // The margin figures and the shortfall line come straight from gate.margin.
-    const required = within(dialog).getByText('Margin required');
-    const row = required.parentElement!.parentElement as HTMLElement;
-    expect(within(row).getByText('5 ETH')).toBeInTheDocument();
-    // Before → after, as the venue simulated it.
-    expect(within(dialog).getByText(/4 ETH → -2 ETH/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/About 2 ETH short — the venue refuses the roll/)).toBeInTheDocument();
+    const fund = region(dialog, MARGIN_CARD);
+    expect(rowText(fund, 'Margin required')).toBe('Margin requiredfor the new positions5 ETH ≈ $12,500');
+    expect(rowText(fund, 'Available margin')).toMatch(/^Available marginBefore → after4→-2 ETH ≈ -\$5,000$/);
+    expect(within(fund).getByText(/^About 2 ETH short — the venue refuses the roll\./)).toBeInTheDocument();
+    expect(within(fund).getByLabelText('Not enough margin')).toHaveClass('text-guava');
+    expect(fund).toHaveClass('border-amber-500/40');
   });
 
-  it('a batch the venue refused for margin shows the account once the old legs are closed, and the shortfall from it', async () => {
-    const user = userEvent.setup();
+  for (const [label, before, gap, qty] of [
+    ['$50', 0.004, 0.0200001234, '0.020001 ETH'],
+    ['$6M', 900, 2400.123456, '2,400.13 ETH'],
+  ] as const) {
+    it(`a roll short by ${label} says the shortfall once, rounded up, and keeps the larger suggested top-up in the margin card`, async () => {
+      install({
+        gate: () => rollGate({ margin: { need: before + gap, availableBefore: before, availableAfter: -gap, shortfall: gap, suggestedTopUp: gap * 2 } as BorosRollGate['margin'] }),
+      });
+      renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+      const dialog = await screen.findByRole('dialog');
+      await toReview(dialog);
+      const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+      const short = await within(fund).findByText(/^About .* short — /, undefined, { timeout: 4_000 });
+      expect(short.textContent).toBe(`About ${qty} short — the venue refuses the roll. Top up before rolling, or roll a smaller size.`);
+      expect(within(fund).getByText('Suggested top-up amount')).toBeInTheDocument();
+      expect(within(dialog).getAllByText(/ short — /)).toHaveLength(1);
+    });
+  }
+
+  it('a batch the venue refused for margin: the card shows before → after the closes and the shortfall, and the refusal is not said twice', async () => {
     install({
       gate: () =>
         rollGate({
@@ -823,67 +1065,162 @@ describe('RollOverModal — the review page', () => {
     });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    expect(await within(dialog).findByText(/Not enough margin/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/0\.0525 ETH → 0\.084 ETH/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/after the old positions close/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/About 0\.029 ETH short — the venue refuses the roll/)).toBeInTheDocument();
+    await toReview(dialog);
+    const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+    await within(fund).findByText(/^About 0\.029 ETH short — the venue refuses the roll\./, undefined, { timeout: 4_000 });
+    expect(rowText(fund, 'Available margin')).toBe('Available marginBefore → after the old positions close0.0525→0.084 ETH ≈ $210');
+    // The margin card already says it: no red "The venue refuses this roll" box.
+    expect(within(dialog).queryByText(/The venue refuses this roll/)).toBeNull();
+    expect(within(dialog).queryByText(/Not enough margin\. Add margin/)).toBeNull();
     expect(within(dialog).queryByText('Simulation failed')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Roll over' })).toBeDisabled();
   });
 
-  it('a comfortably funded roll shows the required and available margin with no shortfall', async () => {
-    const user = userEvent.setup();
-    install();
+  it('a comfortably funded roll ticks the margin card green and shows the suggested top-up in it', async () => {
+    install({
+      gate: () => rollGate({ margin: { need: 5, availableBefore: 895, availableAfter: 900, shortfall: 0, suggestedTopUp: 2.5 } as BorosRollGate['margin'] }),
+    });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    const required = await within(dialog).findByText('Margin required');
-    const row = required.parentElement!.parentElement as HTMLElement;
-    expect(within(row).getByText('5 ETH')).toBeInTheDocument();
-    expect(within(dialog).getByText(/895 ETH → 900 ETH/)).toBeInTheDocument();
-    expect(within(dialog).queryByText(/short — the venue refuses/)).not.toBeInTheDocument();
+    await toReview(dialog);
+    const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+    await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
+    expect(fund).toHaveClass('border-emerald-500/25');
+    expect(within(fund).getByText(MARGIN_CARD)).toBeInTheDocument();
+    expect(rowText(fund, 'Suggested top-up amount')).toMatch(/\+2\.5 ETH ≈ \$6,250/);
+    expect(rowText(fund, 'Available margin')).toBe('Available marginBefore → after895→900 ETH ≈ $2,250,000');
+    expect(within(fund).queryByText(/ short — /)).toBeNull();
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('the confirm stays disabled until a fresh quote lands', async () => {
-    const user = userEvent.setup();
+  it('a margin refusal with no figure for the account still shows the cross and one plain sentence', async () => {
+    install({
+      gate: () =>
+        rollGate({
+          blockers: [{ code: 'venue-refused', message: 'The venue refuses this roll — Not enough margin. Add margin or roll a smaller size.' }],
+          margin: { need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, shortfall: 0, marginRefused: true },
+        }),
+    });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await toReview(dialog);
+    const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+    await within(fund).findByLabelText('Not enough margin', undefined, { timeout: 4_000 });
+    expect(within(fund).getByText(/^Not enough margin — the venue refuses the roll\./)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/The venue refuses this roll/)).toBeNull();
+  });
+
+  it('a refusal that is not only about margin stays in the blocker box beside the margin card', async () => {
+    const mixed = 'The venue refuses this roll:\n• Re-entry · Gate ETH 30 Oct 2026: Not enough margin.\n• Exit · Hyperliquid ETH 25 Sep 2026: Insufficient liquidity.\nFix: Add margin or roll a smaller size.\nFix: Reduce the size.';
+    install({
+      gate: () => rollGate({ blockers: [{ code: 'venue-refused', message: mixed }], margin: { need: 5, availableBefore: 4, availableAfter: -2, shortfall: 2 } }),
+    });
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await toReview(dialog);
+    expect(await within(dialog).findByText(/Insufficient liquidity/, undefined, { timeout: 4_000 })).toBeInTheDocument();
+    expect(within(region(dialog, MARGIN_CARD)).getByText(/^About 2 ETH short/)).toBeInTheDocument();
+  });
+
+  it('a quote that has aged out takes the tick off the margin card, with no cross', async () => {
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await toReview(dialog);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
+    const fund = region(dialog, MARGIN_CARD);
+    expect(within(fund).getByLabelText('Enough margin')).toBeInTheDocument();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 60_000);
+    await waitFor(() => expect(within(fund).queryByLabelText('Enough margin')).toBeNull(), { timeout: 3_000 });
+    expect(within(fund).queryByLabelText('Not enough margin')).toBeNull();
+  });
+
+  it('a pending quote shows the margin card with no mark, then ticks it once the roll can fund', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     install({ rollSimGate: gate });
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
-    // No quote yet → the "Waiting for a quote" blocker holds it shut.
-    expect(confirm).toBeDisabled();
-    expect(within(dialog).getByText('Waiting for a quote.')).toBeInTheDocument();
+    await toReview(dialog);
+    const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+    expect(within(fund).queryByLabelText('Not enough margin')).toBeNull();
+    expect(within(fund).queryByLabelText('Enough margin')).toBeNull();
+    // Both cards wait for the quote, the tolerance still editable.
+    expect(within(region(dialog, 'Exit')).getByText('Pricing…')).toBeInTheDocument();
+    expect(within(region(dialog, 'Roll into')).getByTitle('Change max slippage')).toBeInTheDocument();
     release();
-    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
   });
 
-  it('the exit shows the PnL of closing, not a spread: (locked − exec) × size × years, per leg', async () => {
+  it('two steps: the picker on Choose; on Review the summary, then 1 Exit and 2 Roll into, then 3 the margin card — every row shown, no Details toggle', async () => {
+    install();
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} picker={<div>Pair picker</div>} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    // Choose: the picker, no cards, no Back.
+    expect(within(dialog).getByRole('heading', { name: 'Roll over Boros position' })).toBeInTheDocument();
+    expect(within(dialog).getByText('Pair picker')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('region', { name: 'Exit' })).toBeNull();
+    await toReview(dialog);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
+    expect(within(dialog).queryByText('Pair picker')).not.toBeInTheDocument();
+
+    // In page order: Summary, How it executes, 1 Exit, 2 Roll into, 3 margin.
+    const order = ['Summary', 'Exit', 'Roll into', MARGIN_CARD].map((name) => region(dialog, name));
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    const how = within(dialog).getByText('How it executes');
+    expect(how.compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const [, exit, into] = order;
+    expect(exit.textContent).toMatch(/^1Exit\d{4}-\d{2}-\d{2}/);
+    expect(into.textContent).toMatch(/^2Roll into\d{4}-\d{2}-\d{2}/);
+    expect(region(dialog, MARGIN_CARD).textContent).toMatch(/^3Do you have enough margin\?/);
+
+    // Exit: the trade PnL, its slippage, the margin it frees, its fee, and
+    // where each old position ends — two markets, so each by name.
+    for (const label of ['Est. total trade PnL', 'Margin freed', 'Trade fee · 2 markets', 'Position after']) {
+      expect(within(exit).getByText(label)).toBeInTheDocument();
+    }
+    expect(positionLines(exit)).toEqual(['Gate100 ETH→0 ETH', 'Hyperliquid100 ETH→0 ETH']);
+    // Roll into: the spread, liquidation, total margin, fee, slippage and the
+    // positions after — no per-market margin rows repeating the total.
+    for (const label of ['Est. spread after settlement fees', 'Liquidation APR', 'Margin usage', 'Trade fee · 2 markets', 'Position after']) {
+      expect(within(into).getByText(label)).toBeInTheDocument();
+    }
+    expect(within(into).queryByText(/^(Gate|Hyperliquid) margin$/)).toBeNull();
+    // Slippage is a tolerance, never a cost: each card's line carries its Max
+    // control and no dollar figure.
+    for (const card of [exit, into]) {
+      const line = rowText(card, 'Slippage');
+      expect(line).toMatch(/^SlippageEst\. \d[\d.,]*% \/ Max \d[\d.,]*% APR$/);
+    }
+    // Nothing folded away.
+    expect(within(dialog).queryByRole('button', { name: /Details|Less|steps/ })).toBeNull();
+    expect(within(dialog).queryByText('Total cost')).toBeNull();
+  });
+
+  it('the summary: You lock, the term, Size, Est. profit at maturity and Cost today with its parts on hover', async () => {
     const user = userEvent.setup();
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    // Gate LONG locked 4%, closed at 6% → gains 2% × 100 ETH × 8/365y; the
-    // Hyperliquid SHORT locked 8%, closed at 6% → gains the same. 0.0877 ETH
-    // at $2,500 = $219.18, before the fees PairCosts lists.
-    const label = await within(dialog).findByText(/Est\. total trade PnL/);
-    expect(within(dialog).getByText('$219.18')).toBeInTheDocument();
-    const title = label.getAttribute('title') ?? '';
-    // One row per leg: "venue · locked → exec" on the left, its PnL on the right.
-    expect(title).toMatch(/Gate · 4\.00% → 6\.00%\t\$109\.59/);
-    expect(title).toMatch(/Hyperliquid · 8\.00% → 6\.00%\t\$109\.59/);
+    // $1,232.87 of carry, less $100 of fees, plus a $219.18 exit gain.
+    const option = () => within(dialog).getAllByRole('radio').find((r) => /left/.test(r.textContent ?? '')) as HTMLElement;
+    await waitFor(() => expect(option().textContent).toMatch(/\$1,352\.05\$100\.00$/), { timeout: 4_000 });
+    await toReview(dialog);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
+    const summary = region(dialog, 'Summary');
+    expect(summary.textContent).toMatch(/^You lock\+?\d[\d.]*%45dNet of fees and exit PnL/);
+    expect(summary.textContent).toMatch(/Size100 ETH/);
+    expect(summary.textContent).toMatch(/Est\. profit at maturity\+?\$1,352\.05/);
+    expect(summary.textContent).toMatch(/Cost today[-−]\$100\.00/);
+    await user.hover(within(summary).getByText('Cost today'));
+    const card = await screen.findByRole('tooltip');
+    expect(card.textContent).toBe('Exit fee−$50.00Re-entry fee−$50.00');
+    // The exit's PnL in its own card, the same figure.
+    expect(rowText(region(dialog, 'Exit'), 'Est. total trade PnL')).toMatch(/\$219\.18$/);
   });
 });
 
@@ -915,6 +1252,70 @@ describe('RollOverModal — open only (keep old legs)', () => {
       replayed: false,
     });
 
+  it('open only: the review fixes the mode, size and maturity as chosen, the Open max slippage is set there and sent, and Back keeps the pick', async () => {
+    const user = userEvent.setup();
+    const sims: PairSimBody[] = [];
+    const opened: PairExecBody[] = [];
+    install({ onPairSimulate: (b) => sims.push(b) });
+    server.use(
+      http.post('/api/boros/pair/execute', async ({ request }) => {
+        const body = (await request.json()) as PairExecBody;
+        opened.push(body);
+        return HttpResponse.json(pairExecuteBody(body));
+      }),
+    );
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    const box = within(dialog).getByLabelText('Size to open (ETH)');
+    await user.clear(box);
+    await user.type(box, '30');
+    // No slippage editor on Choose.
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
+    await toReview(dialog);
+
+    await waitFor(() => {
+      const last = sims.filter((b) => b.intent === 'open').at(-1)!;
+      expect(last.legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_NEW, 30], [HL_NEW, 30]]);
+    }, { timeout: 4_000 });
+    expect(rowText(region(dialog, 'Summary'), 'Size')).toMatch(/30 ETH/);
+    expect(within(dialog).queryByLabelText('Size to open (ETH)')).not.toBeInTheDocument();
+    expect(within(dialog).queryAllByRole('textbox')).toHaveLength(0);
+    expect(within(dialog).queryByRole('radiogroup')).not.toBeInTheDocument();
+
+    // The Open bound is the review's: set here, priced and sent at 30.
+    await user.click(within(dialog).getByTitle(/Change max slippage/));
+    const slip = within(dialog).getByLabelText('Max slippage, % APR');
+    await user.clear(slip);
+    await user.type(slip, '1.7');
+    await waitFor(() => {
+      const last = sims.filter((b) => b.intent === 'open').at(-1)!;
+      expect(last.legs.map((l) => [l.marketId, l.size, l.slippageApr])).toEqual([[GATE_NEW, 30, 0.017], [HL_NEW, 30, 0.017]]);
+    }, { timeout: 4_000 });
+
+    // Back first: the pick as the trader left it, open-only at 30.
+    await user.click(within(dialog).getByRole('button', { name: 'Back' }));
+    expect(within(dialog).getByLabelText('Size to open (ETH)')).toHaveValue('30');
+    expect(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(dialog).queryByTitle(/Change max slippage/)).not.toBeInTheDocument();
+
+    // Forward again, raise the bound on the review, and send it.
+    await toReview(dialog);
+    const confirm = await within(dialog).findByRole('button', { name: 'Open new maturity' });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.click(within(dialog).getByTitle(/Change max slippage/));
+    const slip2 = within(dialog).getByLabelText('Max slippage, % APR');
+    // A fresh review starts from the seed the pick settled on.
+    expect(slip2).not.toHaveValue('1.7');
+    await user.clear(slip2);
+    await user.type(slip2, '1.8');
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+    await waitFor(() => expect(opened).toHaveLength(1), { timeout: 4_000 });
+    expect(opened[0].legs.map((l) => [l.marketId, l.size])).toEqual([[GATE_NEW, 30], [HL_NEW, 30]]);
+    for (const l of opened[0].legs) expect(l.slippageApr).toBeCloseTo(0.018, 9);
+  });
+
   it('sends a pair OPEN at the target market ids and size, not a roll, and shows no exit', async () => {
     const user = userEvent.setup();
     const opened: PairExecBody[] = [];
@@ -935,16 +1336,15 @@ describe('RollOverModal — open only (keep old legs)', () => {
     const dialog = await screen.findByRole('dialog');
 
     // Switch to open-only; the primary button renames accordingly.
-    await user.click(within(dialog).getByRole('button', { name: 'Open only (keep old positions)' }));
-    const next = await within(dialog).findByRole('button', { name: 'Open new maturity' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
 
     // The review has NO exit batch — just the new legs.
     expect(within(dialog).queryByText('Exit')).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Re-entry')).not.toBeInTheDocument();
-    expect(within(dialog).getByText(/Your perps hedge the new positions\. The .* positions stay open, with no perps/)).toBeInTheDocument();
+    expect(within(dialog).queryByText('Stay open, no perps')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Matures')).not.toBeInTheDocument();
 
+    await toReview(dialog);
     const confirm = await within(dialog).findByRole('button', { name: 'Open new maturity' });
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
@@ -965,25 +1365,136 @@ describe('RollOverModal — open only (keep old legs)', () => {
     expect(await within(dialog).findByText(/Opened 100 ETH/)).toBeInTheDocument();
   });
 
-  it('prices the options without an exit: the cost is the opening fee alone', async () => {
-    // The old legs stay open, so no exit fee is paid and no exit PnL realised.
+  it('with "close the perps at maturity" chosen in Opportunities, the option APR pays the perp close', async () => {
+    install();
+    const aprOf = async () => {
+      renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+      const dialog = await screen.findByRole('dialog');
+      const [option] = await within(dialog).findAllByRole('radio', { name: /2026|2027/ });
+      let text = '';
+      await waitFor(
+        () => {
+          text = option.children[1].textContent ?? '';
+          expect(text).toMatch(/%/);
+        },
+        { timeout: 4_000 },
+      );
+      cleanup();
+      return Number.parseFloat(text.replace(/[^\d.-]/g, ''));
+    };
+    const rolled = await aprOf();
+
+    const bodies: { actions: { kind: string; symbol: string }[] }[] = [];
+    server.use(
+      http.post('/api/preview', async ({ request }) => {
+        const body = (await request.json()) as { actions: { kind: 'close-position'; symbol: string }[] };
+        bodies.push(body);
+        return HttpResponse.json(
+          env({
+            makerLeg: null,
+            previews: body.actions.map((a) =>
+              previewFor(a, {
+                qty: '30',
+                estNotional: 60_000,
+                fees: { takerRate: 0.0005, makerRate: 0.0002, specialOverride: false, quote: 'USDT', est: { taker: 30 } },
+                fillEstimate: { midPrice: 2000, avgPrice: 2001, slippagePct: 0.05 } as PreviewResult['fillEstimate'],
+              }),
+            ),
+          }),
+        );
+      }),
+    );
+    localStorage.setItem(OPPORTUNITIES_STORAGE_KEY, JSON.stringify({ exitMode: 'close', entryMode: 'both-market' }));
+    const closed = await aprOf();
+
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies[0].actions.every((a) => a.kind === 'close-position')).toBe(true);
+    expect(closed).toBeLessThan(rolled);
+  });
+
+  it('prices the options without an exit: the cost is the opening fee alone, with no exit PnL', async () => {
     const user = userEvent.setup();
     install();
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    const costRow = async (label: string) => (await within(dialog).findByText(label)).parentElement as HTMLElement;
+    expect((await within(dialog).findAllByText('$100.00', undefined, { timeout: 4_000 })).length).toBeGreaterThan(0);
 
-    // Close & reopen: the round trip, both fees and the exit PnL behind the ⓘ.
-    const roundTrip = await costRow('Rollover cost');
-    await waitFor(() => expect(roundTrip.querySelector('[title]')?.getAttribute('title')).toMatch(/Exit PnL/));
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    // The same $1,232.87 carry, less only the $50 opening fee.
+    expect((await within(dialog).findAllByText('$1,182.88', undefined, { timeout: 4_000 })).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText('$50.00').length).toBeGreaterThan(0);
+    await waitFor(() => expect(within(dialog).queryByText('$100.00')).not.toBeInTheDocument());
+  });
 
-    await user.click(within(dialog).getByRole('button', { name: 'Open only (keep old positions)' }));
-    const opening = await costRow('Opening cost');
-    // 0.02 ETH to cross the entry books at $2,500: the opening fee, nothing else.
-    await waitFor(() => expect(opening).toHaveTextContent(/50\.00/));
-    const split = opening.querySelector('[title]')?.getAttribute('title') ?? '';
-    expect(split).toMatch(/^Opening fee\t.\$50\.00/);
-    expect(split).not.toMatch(/Exit fee|Exit PnL\t/);
+  const openWithFunding = async (funding: BorosPairFunding[]) => {
+    const user = userEvent.setup();
+    install();
+    server.use(
+      http.post('/api/boros/pair/simulate', async ({ request }) => {
+        const body = (await request.json()) as PairSimBody;
+        return HttpResponse.json(
+          env({
+            simulation: simulation(body),
+            gate: { ...pairGate(), funding },
+            eligibility: { eligible: true, code: null, reason: null },
+            simulatedAtMs: Date.now(),
+            gasBalanceUsd: 5,
+          }),
+        );
+      }),
+    );
+    renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    await toReview(dialog);
+    return dialog;
+  };
+
+  for (const [label, before, after, qty] of [
+    ['$50', 0.004, -0.02, '0.02 ETH'],
+    ['$6M', 900, -2_400, '2,400 ETH'],
+  ] as const) {
+    it(`an open short by ${label} shows the red cross and says the shortfall once, in the margin card`, async () => {
+      const dialog = await openWithFunding([{ marketId: null, availableBefore: before, availableAfter: after, suggestedTopUp: 1 }]);
+      const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD }, { timeout: 4_000 });
+      const short = await within(fund).findByText(/^About .* short — /, undefined, { timeout: 4_000 });
+      expect(short.textContent).toBe(`About ${qty} short — the venue refuses the open. Top up before opening, or open a smaller size.`);
+      expect(within(fund).getByLabelText('Not enough margin')).toHaveClass('text-guava');
+      expect(within(dialog).queryByText('Suggested top-up amount') !== null).toBe(1 > -after);
+      expect(within(dialog).getAllByText(/ short — /)).toHaveLength(1);
+      // Summary, then the one Open card, then the margin card.
+      const open = region(dialog, 'Open');
+      expect(region(dialog, 'Summary').compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(open.compareDocumentPosition(fund) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  }
+
+  it('an open that can fund ticks the margin card and puts the suggested top-up in it', async () => {
+    const dialog = await openWithFunding([{ marketId: null, availableBefore: 900, availableAfter: 895, suggestedTopUp: 2.5 }]);
+    const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+    const suggested = await within(fund).findByText('Suggested top-up amount', undefined, { timeout: 4_000 });
+    expect((suggested.closest('.justify-between') as HTMLElement).textContent).toMatch(/\+2\.5 ETH/);
+    await within(fund).findByLabelText('Enough margin', undefined, { timeout: 4_000 });
+    expect(fund.textContent).toMatch(/^2Do you have enough margin\?/);
+    expect(rowText(fund, 'Margin required')).toBe('Margin requiredfor the new positions8 ETH ≈ $20,000');
+    expect(rowText(fund, 'Available margin')).toMatch(/^Available margin900→895 ETH ≈ \$/);
+  });
+
+  it('the open-only review: a summary net of fees, one Open card and no Exit card', async () => {
+    const user = userEvent.setup();
+    const dialog = await openWithFunding([{ marketId: null, availableBefore: 900, availableAfter: 895, suggestedTopUp: null }]);
+    const open = await within(dialog).findByRole('region', { name: 'Open' });
+    await waitFor(() => expect(within(open).getByText('Margin usage')).toBeInTheDocument(), { timeout: 4_000 });
+    expect(open.textContent).toMatch(/^1Open\d{4}-\d{2}-\d{2}/);
+    expect(within(dialog).queryByRole('region', { name: 'Exit' })).toBeNull();
+    expect(within(dialog).queryByRole('region', { name: 'Roll into' })).toBeNull();
+    expect(positionLines(open)).toEqual(['Gate100 ETH→200 ETH', 'Hyperliquid100 ETH→200 ETH']);
+    const summary = region(dialog, 'Summary');
+    expect(summary.textContent).toMatch(/^You lock\+?\d[\d.]*%45dNet of fees(?! and)/);
+    expect(summary.textContent).toMatch(/Cost today-\$50\.00/);
+    await user.hover(within(summary).getByText('Cost today'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Open fee−$50.00');
+    expect(within(dialog).queryByRole('button', { name: /Details|Less|steps/ })).toBeNull();
   });
 
   it('offers no Retry after a partial fill — the same ids would only replay it', async () => {
@@ -1007,10 +1518,8 @@ describe('RollOverModal — open only (keep old legs)', () => {
     );
     renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
     const dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: 'Open only (keep old positions)' }));
-    const next = await within(dialog).findByRole('button', { name: 'Open new maturity' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    await toReview(dialog);
     const confirm = await within(dialog).findByRole('button', { name: 'Open new maturity' });
     await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
@@ -1018,6 +1527,51 @@ describe('RollOverModal — open only (keep old legs)', () => {
     expect(await within(dialog).findByText(/the rest did not fill\. Open the rest from Fixed Rate Pairs\./)).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument();
     expect(sends).toBe(1);
+  });
+
+  it('a part open keeps its result and arms Fixed Rate Pairs with the rest', async () => {
+    const user = userEvent.setup();
+    let closed = 0;
+    install();
+    server.use(
+      http.post('/api/boros/pair/execute', async ({ request }) => {
+        const body = (await request.json()) as PairExecBody;
+        const full = pairExecuteBody(body) as { data: { result: Record<string, unknown> } };
+        Object.assign(full.data.result, {
+          legs: [legFill(body.legs[0].marketId, body.legs[0].direction, 60), legFill(body.legs[1].marketId, body.legs[1].direction, 60)],
+          hedgedSize: 60,
+          unhedgedSize: 0,
+          unhedgedLeg: null,
+          partial: true,
+        });
+        return HttpResponse.json(full);
+      }),
+    );
+    let flow: ReturnType<typeof useTradeFlowOptional> = null;
+    function Probe() {
+      flow = useTradeFlowOptional();
+      return null;
+    }
+    renderWithClient(
+      <TradeFlowProvider>
+        <Probe />
+        <RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => (closed += 1)} />
+      </TradeFlowProvider>,
+    );
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: 'Open only (keep old positions)' }));
+    await toReview(dialog);
+    const confirm = await within(dialog).findByRole('button', { name: 'Open new maturity' });
+    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+
+    expect(await within(dialog).findByText(/the rest did not fill/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Open the rest' }));
+    const armed = (flow as ReturnType<typeof useTradeFlowOptional>)?.borosOpenPrefill;
+    expect(armed).toMatchObject({ base: 'ETH', longVenue: pair.longVenue, shortVenue: pair.shortVenue, maturity: NEW });
+    expect(armed?.sizeBase).toBeCloseTo(pair.size - 60, 9);
+    expect((flow as ReturnType<typeof useTradeFlowOptional>)?.railOpen).toBe(true);
+    expect(closed).toBe(1);
   });
 });
 
@@ -1064,7 +1618,7 @@ describe('RollOverModal — per-venue exposure', () => {
     const dialog = await screen.findByRole('dialog');
     if (share) {
       await waitFor(() => expect(opens.length).toBeGreaterThan(0), { timeout: 4_000 });
-      await user.click(within(within(dialog).getByRole('group', { name: 'Share shortcuts' })).getByRole('button', { name: share }));
+      await user.click(within(within(dialog).getByRole('radiogroup', { name: 'Share shortcuts' })).getByRole('radio', { name: share }));
     }
     const size = Number((within(dialog).getByLabelText('Size to roll (ETH)') as HTMLInputElement).value);
     await waitFor(
@@ -1092,11 +1646,9 @@ describe('RollOverModal — per-venue exposure', () => {
       await user.clear(box);
       await user.type(box, typed);
     }
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    const confirm = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(confirm).not.toBeDisabled(), { timeout: 4_000 });
+    await toReview(dialog);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
+    const confirm = within(dialog).getByRole('button', { name: 'Roll over' });
     await user.pointer({ keys: '[MouseLeft>]', target: confirm });
     await waitFor(() => expect(sent).toHaveLength(1), { timeout: 4_000 });
     const sizes = (legs: Leg[]) => Object.fromEntries(legs.map((l) => [l.marketId, l.size]));
@@ -1142,25 +1694,23 @@ describe('RollOverModal — per-venue exposure', () => {
       await user.clear(box);
       await user.type(box, typed);
     }
-    const next = await within(dialog).findByRole('button', { name: 'Roll over' });
-    await waitFor(() => expect(next).not.toBeDisabled(), { timeout: 4_000 });
-    await user.click(next);
-    await within(dialog).findByText('How it executes');
+    await toReview(dialog);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Roll over' })).not.toBeDisabled(), { timeout: 4_000 });
     return dialog.textContent ?? '';
   };
 
   it('G10: a part roll says the kept part loses its orders too; a whole roll keeps the plain line', async () => {
     const p = bookOf({ gate: 0.3598764, hl: 0.3598764 }, 0);
     const part = await reviewAt(p, '0.2');
-    expect(part).toMatch(/Your orders on the \S+ markets are cancelled, also for the part you keep\. Place them again after the roll\./);
+    expect(part).toMatch(/Open orders · \S+Cancelled, also on the part kept/);
     cleanup();
     const whole = await reviewAt(p);
-    expect(whole).toMatch(/Open orders on the \S+ markets are cancelled with the roll\./);
-    expect(whole).not.toMatch(/also for the part you keep/);
+    expect(whole).toMatch(/Open orders · \S+Cancelled/);
+    expect(whole).not.toMatch(/also on the part kept/);
     cleanup();
     // No resting order on the old markets: no cancel line at all.
     const none = await reviewAt(p, '0.2', []);
-    expect(none).not.toMatch(/are cancelled/);
+    expect(none).not.toMatch(/Open orders/);
   });
 
   for (const [label, single, spread] of [

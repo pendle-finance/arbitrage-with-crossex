@@ -5,12 +5,18 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAccount, usePositions, useRebalance, useTransfer } from '../api/queries';
 import type { CrossexAccount, PositionsResponse, RebalanceStep, RebalanceView, TransferView } from '../api/types';
-import type { RebalanceJob, RouteName } from '../api/types';
-import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased } from '../test/fixtures';
-import { transferHandler, transferViews } from '../test/fixtures';
+import type { Pool, RebalanceBucket, RebalanceJob, RouteName, SliceOption } from '../api/types';
+import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, transferOf, whaleRebalanceViews } from '../test/fixtures';
+import { extraRebalanceViews, transferHandler, transferViews, twapFixtures, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
-import { RebalanceModal } from './RebalanceModal';
+import { fmtUsd, num, sigGrouped } from '../lib/fmt';
+import { rebalanceHandler } from '../test/fixtures';
+import { RebalanceModal, RebalanceModalHost } from './RebalanceModal';
+import { DebtOptions } from './RebalanceMethods';
+import { RebalanceOpenerProvider, useRebalanceOpener, type RebalanceTab } from './rebalanceOpener';
+import { shownTwapDuration } from '../test/twapDuration';
+import { readFillCard } from '../test/fillCards';
 
 const NO_POSITIONS: PositionsResponse = { positions: [], exposure: [] };
 
@@ -64,9 +70,6 @@ const subs = (label: string): string[] => {
   return [...(dt?.parentElement?.querySelectorAll('dd') ?? [])].slice(1).map((dd) => dd.textContent ?? '');
 };
 
-const barRows = (name: string): string[] =>
-  [...screen.getByRole('group', { name }).querySelectorAll('[data-bar-row]')].map((row) => row.textContent ?? '');
-
 const rowOf = (name: string) => screen.getByRole('radio', { name }).closest('label') as HTMLElement;
 
 // The preset toggle is a radiogroup too, so route radios are read inside theirs.
@@ -74,7 +77,8 @@ const routeGroup = () => within(dialog()).getByRole('radiogroup', { name: 'Route
 
 const pickedRow = () => within(routeGroup()).getByRole('radio', { checked: true }).closest('label') as HTMLElement;
 
-const holdButton = () => screen.getByRole('button', { name: /^Hold to rebalance( anyway)?$/ });
+const HOLD = /^Hold to (rebalance|clear debt|move)/;
+const holdButton = () => screen.getByRole('button', { name: HOLD });
 
 interface StartBody {
   route: string;
@@ -140,14 +144,26 @@ const routeNames = () =>
   within(routeGroup()).getAllByRole('radio')
     .map((radio) => document.getElementById(radio.getAttribute('aria-labelledby') ?? '')?.textContent);
 
+const innerItems = (): HTMLElement[] => {
+  const items = within(dialog()).getAllByRole('listitem');
+  const nested = items.filter((item) => item.parentElement?.closest('li'));
+  return nested.length > 0 ? nested : items;
+};
+
 const stepTexts = () =>
-  within(dialog())
-    .getAllByRole('listitem')
-    .map((row) => [...row.querySelectorAll('span')].map((span) => span.textContent).filter(Boolean));
+  innerItems().map((row) =>
+    [...row.children]
+      .flatMap((el) => (el.children.length > 1 ? [...el.children] : [el]))
+      .map((el) => el.textContent)
+      .filter(Boolean),
+  );
+
+const moreSteps = () => screen.queryByRole('button', { name: 'Show steps' });
 
 async function openSteps(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement[]> {
-  await user.click(screen.getByRole('button', { name: 'Show steps' }));
-  return within(dialog()).getAllByRole('listitem');
+  const more = moreSteps();
+  if (more) await user.click(more);
+  return innerItems();
 }
 
 function Loaded() {
@@ -155,7 +171,7 @@ function Loaded() {
   return reads.every(Boolean) ? <span>reads loaded</span> : null;
 }
 
-async function hoverCard(user: ReturnType<typeof userEvent.setup>, name: string) {
+async function hoverCard(user: ReturnType<typeof userEvent.setup>, name: string | RegExp) {
   const [trigger] = await within(dialog()).findAllByRole('button', { name });
   const card = await waitFor(async () => {
     if (!screen.queryByRole('tooltip')) {
@@ -189,22 +205,10 @@ function withLoopTime(seconds: number): RebalanceView {
   return { ...view, plans: plansOf({ ...view.plans.even, recommended: 'loop', routes: { ...view.plans.even.routes, loop } }) };
 }
 
-function withConvertAfter(hyperliquidEquity: number, marginFreedUsd: number): RebalanceView {
-  const view = rebalanceViews.twoBorrows;
-  const convert = view.plans.even.routes.convert!;
-  const after = [
-    convert.after[0],
-    { coin: 'USDC', venue: 'HYPERLIQUID', cash: hyperliquidEquity + 12, equity: hyperliquidEquity },
-    { coin: 'USDC', venue: 'LIGHTER', cash: -120, equity: -132 },
-  ];
-  const routes = { ...view.plans.even.routes, convert: { ...convert, marginFreedUsd, savesPerDayUsd: 0, after } };
-  return { ...view, plans: plansOf({ ...view.plans.even, routes }) };
-}
-
 
 const resumeButton = () => within(dialog()).getByRole('button', { name: /^Resum/ });
 
-const abandonButton = () => within(dialog()).getByRole('button', { name: 'Abandon' });
+const abandonButton = () => within(dialog()).getByRole('button', { name: 'Hold to abandon' });
 
 describe('RebalanceModal plan state', () => {
   beforeEach(() => {
@@ -220,7 +224,6 @@ describe('RebalanceModal plan state', () => {
     const modal = dialog();
     expect(modal).toHaveAttribute('aria-modal', 'true');
     expect(document.body.style.overflow).toBe('hidden');
-    expect(within(modal).getByText('Route')).toBeInTheDocument();
     expect(within(modal).getByRole('radiogroup', { name: 'Route' })).toBeInTheDocument();
     expect(holdButton()).toBeInTheDocument();
   });
@@ -228,7 +231,7 @@ describe('RebalanceModal plan state', () => {
   it('opens with every route listed, the recommended one selected with its time and fee in the row', async () => {
     show(rebalanceViews.twoBorrows);
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
     expect(within(pickedRow()).getByText('Recommended')).toBeInTheDocument();
     expect(pickedRow()).toHaveTextContent('about 2 min');
     expect(pickedRow()).toHaveTextContent('Fee $0.46');
@@ -237,22 +240,11 @@ describe('RebalanceModal plan state', () => {
   it.each([
     [30, 'about 30s'],
     [900, 'about 15 min'],
-    [62520, 'about 17 h 22 m'],
+    [62520, 'about 17h 22m'],
   ])('the picked route row carries the fee and the %i second estimate', (seconds, time) => {
     show(withLoopTime(seconds));
     expect(pickedRow()).toHaveTextContent('Fee $3.41');
     expect(pickedRow()).toHaveTextContent(time);
-  });
-
-  it('states price impact apart from the fee, in the row and the facts', () => {
-    const view = withLoopTime(120);
-    const loop = { ...view.plans.even.routes.loop!, costUsd: 232.2, priceImpactUsd: 232 };
-    show({ ...view, plans: plansOf({ ...view.plans.even, routes: { ...view.plans.even.routes, loop } }) });
-    expect(pickedRow()).toHaveTextContent('Fee $0.20');
-    expect(pickedRow()).toHaveTextContent('+ $232.00 price impact');
-    expect(Object.keys(facts())).toEqual(['Interest', 'Fee', 'Price impact', 'Frees']);
-    expect(facts().Fee).toBe('$0.20');
-    expect(facts()['Price impact']).toBe('$232.00');
   });
 
   it('says the route once: no summary line above the hold', () => {
@@ -265,7 +257,7 @@ describe('RebalanceModal plan state', () => {
     show(rebalanceViews.twoBorrows);
     await user.click(pickedRow());
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
   });
 
   it('opens every route inline in the same modal', async () => {
@@ -273,7 +265,7 @@ describe('RebalanceModal plan state', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(within(dialog()).getByRole('radiogroup', { name: 'Route' })).toBeInTheDocument();
     expect(within(routeGroup()).getAllByRole('radio').map((radio) => radio.getAttribute('value') ?? radio.id)).toHaveLength(2);
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeInTheDocument();
   });
 
@@ -292,9 +284,9 @@ describe('RebalanceModal plan state', () => {
     await user.click(screen.getByRole('radio', { name: 'Convert' }));
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).not.toBeChecked();
     expect(screen.queryByRole('button', { name: 'Show all routes' })).toBeNull();
-    await user.click(screen.getByRole('radio', { name: 'Spot loop, then Convert' }));
+    await user.click(screen.getByRole('radio', { name: 'Spot loop + Convert' }));
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
     expect(pickedRow()).toHaveTextContent('Fee $0.46');
   });
@@ -310,86 +302,29 @@ describe('RebalanceModal plan state', () => {
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(1);
   });
 
-  it('shows one After rebalance row per wallet, each on its gold mark', async () => {
-    show(rebalanceViews.twoBorrows);
-    const group = screen.getByRole('group', { name: 'After rebalance' });
-    expect(barRows('After rebalance')).toEqual([
-      'USDT · CrossEx623.50',
-      'USDC · Hyperliquid549.08',
-      'USDC · Lighter74.88',
-    ]);
-    expect(group.querySelectorAll('[data-bar-target]')).toHaveLength(3);
-  });
-
-  it('a negative cash bar reads red and a positive one reads green', async () => {
-    show(rebalanceViews.accountARunning);
-    const now = screen.getByRole('group', { name: 'Now' });
-    expect(now.querySelector('[data-bar-row="USDT/CROSSEX"] [data-bar-cash]')?.className).toContain('bg-grass');
-    expect(now.querySelector('[data-bar-row="USDC/HYPERLIQUID"] [data-bar-cash]')?.className).toContain('bg-guava');
-    cleanup();
-
-    show(rebalanceViews.twoBorrows);
-    const after = screen.getByRole('group', { name: 'After rebalance' });
-    expect(after.querySelector('[data-bar-row="USDC/LIGHTER"] [data-bar-cash]')?.className).toContain('bg-grass');
-  });
-
-  it('the On the way bar keeps its gold mark, not a cash color', async () => {
-    const running = rebalanceViews.exampleERunning;
-    show({ ...running, job: { ...running.job, inTransit: { coin: 'USDC', qty: 745.44, at: 'MOVING' } } });
-    const row = screen.getByRole('group', { name: 'Now' }).querySelector('[data-bar-row="spot"]') as HTMLElement;
-    expect(row.querySelector('[data-bar-cash]')?.className).toContain('bg-gold');
-    expect(row.querySelector('[data-zero-line]')?.className).toContain('bg-ink-200');
-  });
-
-  it('gives a wallet with no position share three numbers and a gold mark at zero', async () => {
-    show(rebalanceViews.accountARunning);
-    const row = screen.getByRole('group', { name: 'Now' }).querySelector('[data-bar-row="USDC/GATE"]') as HTMLElement;
-    expect(row.querySelector('[data-bar-target]')).not.toBeNull();
-    fireEvent.mouseMove(row.querySelector('[data-bar-hit]') as HTMLElement, { clientX: 100, clientY: 40 });
-    const tip = screen.getByRole('tooltip');
-    expect(tip.textContent).toMatch(/Cash.*Unrealized PnL.*Balanced target/);
-    const numbers = [...tip.querySelectorAll('.num')].map((el) => el.textContent);
-    expect(numbers).toHaveLength(3);
-    expect(numbers[2]).toBe('0.00');
-  });
-
-  it('shows interest a month now and after, the fee and Frees as three labelled facts, with no sub-lines', async () => {
-    show(rebalanceViews.twoBorrows, { account: accountBodies.ethTwoVenues, positions: positionsBodies.ethTwoVenues });
-    await waitFor(() => expect(facts().Interest).toBe('$1.19 → $0.00 a month'));
-    const shown = facts();
-    expect(shown.Fee).toBe('$0.46');
-    expect(shown.Frees).toBe('$48.80');
-    // Liquidation is an ACCOUNT fact, not a property of this route, and it
-    // read as a fourth cost of rebalancing — so it is not here.
-    expect(shown.Liquidation).toBeUndefined();
-    for (const label of ['Interest', 'Fee', 'Frees']) expect(subs(label)).toEqual([]);
-  });
-
-  it('folds the step list behind one control, over one hold to confirm button', async () => {
+  it('folds two steps behind Show steps, over one hold to confirm button', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.twoBorrows);
-    expect(dialog().querySelector('ol')).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Hold to rebalance' })).toHaveLength(1);
-    await user.click(screen.getByRole('button', { name: 'Show steps' }));
-    expect(within(dialog()).getAllByRole('listitem')).toHaveLength(2);
-    await user.click(screen.getByRole('button', { name: 'Hide steps' }));
-    expect(dialog().querySelector('ol')).toBeNull();
+    expect(within(dialog()).queryAllByRole('listitem')).toHaveLength(0);
+    expect(moreSteps()).toBeInTheDocument();
+    expect(await openSteps(user)).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: HOLD })).toHaveLength(1);
   });
 
-  it('carries only what the decision needs, never Borrowing or Interest paid', async () => {
+  it('carries only what the decision needs, never the Debt or Interest paid facts', async () => {
     show(rebalanceViews.twoBorrows, { account: accountBodies.ethTwoVenues, positions: positionsBodies.ethTwoVenues });
-    await waitFor(() => expect(facts().Interest).toMatch(/→/));
-    expect(screen.queryByText('Borrowing')).toBeNull();
+    await screen.findByText('Pays back in');
+    // "Debt" may label a row in the After box; the card's facts strip (a dl) never shows here.
+    expect([...document.querySelectorAll('dt')].map((dt) => dt.textContent)).not.toContain('Debt');
     expect(screen.queryByText('Interest paid')).toBeNull();
     expect(screen.queryByText('Interest now')).toBeNull();
-    expect(Object.keys(facts())).toEqual(['Interest', 'Fee', 'Frees']);
   });
 
   it('explains a round and why more than one in the step control hover', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.twoBorrows);
-    expect((await hoverCard(user, 'Show steps')).text).toBe(
-      'A round is one trip through Gate spot, capped by your free margin. Gate locks $48.80 of initial margin for your borrow. Each round repays some borrow, so the next round is bigger.',
+    expect((await hoverCard(user, /^A round is one trip/)).text).toBe(
+      'A round is one trip through Gate spot, capped by your free margin. Gate locks $48.80 of initial margin for your debt. Each round repays some of it, so the next round is bigger.',
     );
   });
 
@@ -404,7 +339,8 @@ describe('RebalanceModal plan state', () => {
     const { next } = showPolled([rebalanceViews.twoBorrows, elsewhere]);
     expect(holdButton()).toBeEnabled();
     await next();
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh route' })).toHaveClass('w-full');
     await user.click(screen.getByRole('button', { name: 'Refresh route' }));
     expect(holdButton()).toBeEnabled();
   });
@@ -416,7 +352,7 @@ describe('RebalanceModal plan state', () => {
     expect(holdButton()).toBeEnabled();
     await next();
     expect(pickedRow()).toHaveTextContent('Fee $4.12');
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Refresh route' }));
     expect(holdButton()).toBeEnabled();
   });
@@ -447,7 +383,7 @@ describe('RebalanceModal plan state', () => {
     const { next } = showPolled([rebalanceViews.twoBorrows, withMixCost(1.47)]);
     await next();
     expect(pickedRow()).toHaveTextContent('Fee $1.47');
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
     expect(screen.getByRole('button', { name: 'Refresh route' })).toBeInTheDocument();
   });
 
@@ -469,12 +405,12 @@ describe('RebalanceModal plan state', () => {
   it('hold waits for a moving transfer or a running deal', async () => {
     show(rebalanceViews.twoBorrows, { transfer: transferViews.moving });
     expect(await within(dialog()).findByText('Transfer running')).toBeInTheDocument();
-    expect(holdButton()).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /^Hold to/ })).toBeNull();
     cleanup();
 
     show(rebalanceViews.twoBorrows, { transfer: transferViews.lockDeal });
     expect(await within(dialog()).findByText('Deal running')).toBeInTheDocument();
-    expect(holdButton()).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /^Hold to/ })).toBeNull();
   });
 });
 
@@ -487,27 +423,34 @@ describe('RebalanceModal run states', () => {
     vi.useRealTimers();
   });
 
+  it('a move whose last round is past its usual time reads Longer than usual, never about 0s', async () => {
+    const running = rebalanceViews.accountARunning;
+    const steps = running.job!.steps.map((step) => (step.round !== null && step.round < 5 ? { ...step, status: 'done' as const } : step.round === 5 ? { ...step, status: 'running' as const, startedAt: REBALANCE_NOW - 3 * 3_600_000 } : step));
+    const last = steps.findIndex((step) => step.round === 5);
+    show({ ...running, job: { ...running.job!, createdAt: REBALANCE_NOW - 3 * 3_600_000, steps, stepIndex: last } });
+    expect(facts()['Time left']).toBe('Longer than usual');
+  });
+
   it('shows the running state: route, round, time left, progress, wallets and the money on the way', async () => {
     show(rebalanceViews.accountARunning);
     expect(screen.getByText('Running')).toBeInTheDocument();
-    expect(facts()).toEqual({ For: 'Rebalance', Route: 'Spot loop', Round: '3 of 5', 'Time left': 'about 6 min' });
+    expect(facts()).toEqual({ Route: 'Spot loop', Round: '3 of 5', 'Time left': 'about 6 min' });
     expect(subs('Time left')).toEqual(['4m 58s passed']);
     expect(screen.getByRole('progressbar')).toBeInTheDocument();
-    expect(barRows('Now')).toEqual([
-      'USDT · CrossEx92.54',
-      'USDC · Hyperliquid-92.71',
-      'USDC · Gate20.94',
-      'On the way36.58',
-    ]);
+    expect(screen.queryByRole('group', { name: 'Now' })).toBeNull();
+    expect(dialog().textContent).toContain('Move 36.58 USDC to the CrossEx Hyperliquid wallet');
   });
 
   it('says the running job keeps going after the modal closes', async () => {
     const { onClose } = show(rebalanceViews.accountARunning);
     expect(
-      within(dialog()).getByText('Started 4m 58s ago. You can close this. The rebalance keeps going.'),
+      within(dialog()).getByText('Started 4m 58s ago. You can close this. The move keeps going.'),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'close' })).toBeInTheDocument();
+    // The run's state sits on the title line.
+    expect(within(dialog()).getByText('Running')).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('shows a halted state: the reason, where the money is, then Resume and Abandon', async () => {
@@ -516,9 +459,9 @@ describe('RebalanceModal run states', () => {
     expect(screen.getByRole('alert').textContent).toBe(
       'Stopped in round 3 of 5.Gate paused transfers into the CrossEx Hyperliquid wallet.',
     );
-    expect(barRows('Where your money is')).toContain('Gate spot36.58');
+    expect(screen.queryByRole('group', { name: 'Where your money is' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Abandon' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Hold to abandon' })).toBeEnabled();
     expect(within(dialog()).getByText('Abandon leaves the 36.58 USDC in Gate spot.')).toBeInTheDocument();
   });
 
@@ -538,6 +481,7 @@ describe('RebalanceModal run states', () => {
         ...running,
         status: 'done',
         inTransit: null,
+        totalCostUsd: 0.25,
         steps: running.steps.map(
           (step): RebalanceStep =>
             step.status === 'done'
@@ -549,13 +493,81 @@ describe('RebalanceModal run states', () => {
     const { onClose, next } = showPolled([rebalanceViews.accountARunning, done]);
     expect(screen.getByText('Running')).toBeInTheDocument();
     await next();
-    expect(screen.getByText('Balanced')).toBeInTheDocument();
-    expect(facts()).toEqual({ For: 'Rebalance', Route: 'Spot loop', Moved: '$175.63', Took: '4m 18s', Cost: '$0.26' });
-    expect(barRows('Now')).toContain('USDT · CrossEx92.54');
+    expect(screen.getAllByText('Done')[0]).toBeInTheDocument();
+    expect(screen.getByText('Moved $175.63')).toBeInTheDocument();
+    expect(facts()).toEqual({ Route: 'Spot loop', Took: '4m 18s', 'Total cost': '$0.25 (est. $0.26)' });
+    expect(screen.queryByRole('group', { name: 'Now' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    // Close is the one way out once the run has finished under the dialog.
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Close' }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    // A Move cash run moves no position: its confirmation has Done only.
+    expect(within(dialog()).getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
+  });
+
+  it('a move started from the form that opened on Realize uPnL shows its run', async () => {
+    expect(rebalanceViews.ownerAccount.fullPlan?.needsRealize).toBe(true);
+    const { next } = showPolled([rebalanceViews.ownerAccount, { ...rebalanceViews.ownerAccount, job: rebalanceViews.accountARunning.job }]);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    await next();
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    expect(facts().Route).toBe('Spot loop');
+  });
+
+  const doneWith = (edit: (b: RebalanceBucket) => RebalanceBucket, leftUsd: number) => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    expect(job.steps.every((step) => step.to === 'HYPERLIQUID')).toBe(true);
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    return showPolled([running, { ...running, buckets: running.buckets.map(edit), job: { ...job, goal: 'repay', status: 'done', inTransit: null, steps, leftUsd } }]);
+  };
+  const hlBorrow = (borrow: number) => (b: RebalanceBucket): RebalanceBucket =>
+    b.coin === 'USDC' && b.venue === 'HYPERLIQUID' ? { ...b, borrow, ratePerYear: 0.1, interestPerDayUsd: (Math.max(0, borrow - 10_000) * 0.1) / 365 } : b;
+
+  it('a done move that could not move all of its plan says how much was not moved and what the receiving wallet still pays a day', async () => {
+    const { next } = doneWith(hlBorrow(60_000), 8.01);
+    await next();
+    expect(screen.getByText('Moved $175.63 of $175.88')).toBeInTheDocument();
+    expect(facts()['Not moved']).toBe('$8.01 · $0.0022 a day');
+  });
+
+  it('a done move whose leftover sits inside the free Hyperliquid borrow shows no daily cost', async () => {
+    const { next } = doneWith(hlBorrow(9_000), 8.01);
+    await next();
+    expect(facts()['Not moved']).toBe('$8.01');
+  });
+
+  it('a done move shows the real cost it paid beside the estimate held', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    const { next } = showPolled([running, { ...running, job: { ...job, status: 'done', inTransit: null, steps, totalCostUsd: 0.12, costUsd: 0.26 } }]);
+    await next();
+    expect(facts()['Total cost']).toBe('$0.12 (est. $0.26)');
+  });
+
+  it('a done move with no real cost on file shows no cost row', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    const { next } = showPolled([running, { ...running, job: { ...job, status: 'done', inTransit: null, steps, totalCostUsd: null, costUsd: 0.26 } }]);
+    await next();
+    expect(facts()['Total cost']).toBeUndefined();
+  });
+
+  it('a done move says how much USDC is left in USDC · Gate', async () => {
+    const { next } = doneWith((b) => (b.coin === 'USDC' && b.venue === 'GATE' ? { ...b, cash: 400 } : b), 400);
+    await next();
+    expect(screen.getByText(/USDC is in USDC · Gate\. It counts as margin/)).toHaveTextContent('400');
+  });
+
+  it('a done move with nothing left out shows no Not moved line', async () => {
+    const running = rebalanceViews.accountARunning;
+    const job = running.job!;
+    const steps = job.steps.map((step): RebalanceStep => (step.status === 'done' ? step : { ...step, status: 'done', qty: step.arrives ?? step.planned, doneAt: job.updatedAt }));
+    const { next } = showPolled([running, { ...running, job: { ...job, status: 'done', inTransit: null, steps, leftUsd: 0.5 } }]);
+    await next();
+    expect(screen.getByText('Moved $175.63')).toBeInTheDocument();
+    expect(facts()['Not moved']).toBeUndefined();
   });
 });
 
@@ -654,162 +666,12 @@ const HELD_LEGACY_50 = doneJob('loop', 50, 1.1, [
 
 const SELL_ONLY = doneJob('loop', 50, 0.1, [landedStep('Sell USDC', 49.9, 1, USDT_WAY)]);
 
-const withFee = (view: RebalanceView, costUsd: number): RebalanceView => ({
-  ...view,
-  plans: plansOf({
-    ...view.plans.even,
-    routes: {
-      ...view.plans.even.routes,
-      ...(view.plans.even.routes.mix ? { mix: { ...view.plans.even.routes.mix, costUsd } } : {}),
-      convert: { ...view.plans.even.routes.convert, costUsd },
-    },
-  }),
-});
-
-/**
- * The verdict, now a boxed VerdictAlert shared with the Balances card rather
- * than a bare <p>. Returns its sentence, its tone, and the supporting sub-line
- * where the verdict has one. The `sr-only` severity prefix is dropped so
- * expectations read as the trader sees them.
- */
-const worthBoxes = () => {
-  // The verdict leads the plan: it sits ABOVE the route list it judges.
-  const route = routeGroup().parentElement as HTMLElement;
-  return [...(route.parentElement?.querySelectorAll(':scope > div[class*="alert-"]') ?? [])].filter(
-    (box) => box.compareDocumentPosition(route) & Node.DOCUMENT_POSITION_FOLLOWING,
-  );
-};
-const worth = () => {
-  const TONE: Record<string, string> = { 'alert-blue': 'info', 'alert-amber': 'warn', 'alert-red': 'act' };
-  return worthBoxes().map((box) => {
-    const [head, sub] = [...box.querySelectorAll(':scope > span:not([aria-hidden]) > span')];
-    const visible = [...(head?.childNodes ?? [])]
-      .filter((n) => !(n instanceof HTMLElement && n.classList.contains('sr-only')))
-      .map((n) => n.textContent ?? '')
-      .join('');
-    const tone = Object.keys(TONE).find((cls) => box.className.includes(cls));
-    return { text: visible, tone: tone ? TONE[tone] : null, ...(sub ? { sub: sub.textContent } : {}) };
-  });
-};
-
 describe('RebalanceModal is it worth it', () => {
-  // Lighter's borrow at a round 0.04 a day. The mix route repays all of it.
-  const at4c = { ...rebalanceViews.twoBorrows, buckets: rebased(rebalanceViews.twoBorrows.buckets, { 'USDC/LIGHTER': { interestPerDayUsd: 0.04 } }) };
-
-  it.each([
-    ['a $0.46 fee against $0.04 a day', 0.46, 'The fee equals 12 days of the interest it saves.'],
-    ['a fee of exactly 30 days', 1.2, 'The fee equals 30 days of the interest it saves.'],
-    ['a fee of exactly 1 day', 0.04, 'The fee equals 1 day of the interest it saves.'],
-    ['a fee under 1 day', 0.03, 'The fee equals less than a day of the interest it saves.'],
-  ])('%s says how many days of interest the fee equals', (_, fee, text) => {
-    show(withFee(at4c, fee));
-    expect(worth()).toEqual([{ text: 'Rebalance recommended.', tone: 'act', sub: text }]);
-    expect(facts().Fee).toBe(`$${fee.toFixed(2)}`);
-    expect(facts().Interest).toBe('$1.20 → $0.00 a month');
-  });
-
-  it.each([
-    ['a fee a cent over 30 days', 1.21],
-    ['a $20 fee against $0.04 a day', 20],
-  ])('%s says it is not worth it yet, and the hold still works', async (_, fee) => {
-    const sent = starts();
-    show(withFee(at4c, fee), { holdMs: 50 });
-    expect(worth()).toEqual([{ text: 'Not worth it yet. The fee is more than 30 days of the interest it saves.', tone: 'warn' }]);
-    expect(facts().Interest).toBe('$1.20 → $0.00 a month');
-    fireEvent.pointerDown(holdButton());
-    await waitFor(() => expect(sent).toHaveLength(1));
-  });
-
-  it('uses the interest the route stops, not the daily saving the server rounds to cents', () => {
-    // 114.70 USDC on Lighter at 10.95% costs 0.03441 a day; the server rounds it to 0.03.
-    const view = withFee(
-      {
-        ...rebalanceViews.twoBorrows,
-        buckets: rebased(rebalanceViews.twoBorrows.buckets, {
-          'USDC/LIGHTER': { cash: -114.7, equity: -114.7, borrow: 114.7, interestPerDayUsd: (114.7 * 0.1095) / 365 },
-        }),
-      },
-      1,
-    );
-    const mix = { ...view.plans.even.routes.mix!, savesPerDayUsd: 0.03 };
-    show({ ...view, plans: plansOf({ ...view.plans.even, routes: { ...view.plans.even.routes, mix } }) });
-    expect(facts().Interest).toBe('$1.03 → $0.00 a month');
-    expect(worth()).toEqual([{ text: 'Rebalance recommended.', tone: 'act', sub: 'The fee equals 30 days of the interest it saves.' }]);
-  });
-
-  it('a Hyperliquid borrow under 10,000 USDC costs nothing, so it says so instead of weighing the fee', () => {
-    show(rebalanceViews.hyperliquidFreeBorrow);
-    expect(facts().Interest).toBe('$0.00 → $0.00 a month');
-    // It used to read "the fee is more than 30 days of the interest it saves"
-    // against that very $0.00 — a judgement divided by zero interest.
-    expect(worth()).toEqual([
-      {
-        text: 'No interest yet. Nothing to move.',
-        tone: 'info',
-        sub: `Rebalancing is optional and costs ${facts().Fee}.`,
-      },
-    ]);
-  });
-
-  it('no borrow says so, names the fee the optional move costs, and drops the confirm to an outline', () => {
+  it('no borrow keeps the outline hold with its plain label, never anyway', () => {
     show(rebalanceViews.accountB);
-    // "Not necessary" above a solid, armed confirm and a priced fee read as a
-    // contradiction: the verdict now leads, and the move is plainly a choice.
-    expect(worth()).toEqual([
-      {
-        text: 'No borrow. Nothing to move.',
-        tone: 'info',
-        sub: `Rebalancing is optional and costs ${facts().Fee}.`,
-      },
-    ]);
-    const hold = screen.getByRole('button', { name: 'Hold to rebalance anyway' });
+    const hold = screen.getByRole('button', { name: HOLD });
     expect(hold.className).toContain('bg-transparent');
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).not.toBeInTheDocument();
-  });
-
-  it('a verdict that recommends the move keeps the solid confirm and its plain label', () => {
-    show(withFee(at4c, 0.46));
-    const hold = screen.getByRole('button', { name: 'Hold to rebalance' });
-    expect(hold.className).toContain('bg-info');
-  });
-
-  it('an unknown borrow rate shows rate unknown and names the failed read', () => {
-    const view = rebalanceViews.twoBorrows;
-    show(withFee({ ...view, buckets: rebased(view.buckets, { 'USDC/LIGHTER': { ratePerYear: null, interestPerDayUsd: 0 } }) }, 20));
-    expect(facts().Interest).toBe('Rate unknown');
-    // The dialog prices a fee, so it must not stay silent about why there is
-    // no verdict to weigh it against.
-    expect(worth()).toEqual([{ text: 'Could not read the borrow interest rate. Check the fee before you move anything.', tone: 'warn' }]);
-  });
-
-  it('a free route gives no verdict', () => {
-    show(withFee(at4c, 0));
-    expect(facts().Fee).toBe('$0.00');
-    expect(worth()).toEqual([]);
-  });
-
-  it('with every route blocked, the window gives no verdict', () => {
-    const plan = at4c.plans.even;
-    const blocked = Object.fromEntries(
-      Object.entries(plan.routes).map(([name, route]) => [name, route && { ...route, available: false, reason: 'Gate is closed for spot.' }]),
-    ) as typeof plan.routes;
-    show({ ...at4c, plans: plansOf({ ...plan, routes: blocked }) });
-    expect(worth()).toEqual([]);
-  });
-
-  it('a $6M book: $5,502.59 against $170.62 a day is not worth it yet, and the month figures keep every digit', () => {
-    show(rebalanceViews.bigBorrows);
-    expect(facts().Interest).toBe('$5,118.60 → $0.00 a month');
-    expect(facts().Fee).toBe('$5,502.59');
-    expect(worth()).toEqual([{ text: 'Not worth it yet. The fee is more than 30 days of the interest it saves.', tone: 'warn' }]);
-    cleanup();
-
-    show(withFee(rebalanceViews.bigBorrows, 5118.6));
-    expect(worth()).toEqual([{ text: 'Rebalance recommended.', tone: 'act', sub: 'The fee equals 30 days of the interest it saves.' }]);
-    cleanup();
-
-    show(withFee(rebalanceViews.bigBorrows, 5118.61));
-    expect(worth()).toEqual([{ text: 'Not worth it yet. The fee is more than 30 days of the interest it saves.', tone: 'warn' }]);
+    expect(screen.queryByText(/anyway/)).toBeNull();
   });
 });
 
@@ -821,30 +683,30 @@ describe('RebalanceModal moved amount', () => {
   }
 
   it.each([
-    ['a Convert after an inserted Sell', 'Balanced', '$175.58', rebalanceViews.accountADone.job],
-    ['the balancedDone fixture', 'Balanced', '$477.24', rebalanceViews.balancedDone.job],
-    ['the mixDone fixture', 'Balanced', '$10,839.23', rebalanceViews.mixDone.job],
-    ['the lighterConvertDone fixture', 'Balanced', '$498.00', rebalanceViews.lighterConvertDone.job],
-    ['a toward-USDT loop, then a Convert after an inserted Sell', 'Balanced', '$1,742.44', TOWARD_USDT_MIX],
-    ['$50 that all landed', 'Balanced', '$49.95', FULL_50],
+    ['a Convert after an inserted Sell', 'Done', '$175.58', rebalanceViews.accountADone.job],
+    ['the balancedDone fixture', 'Done', '$477.24', rebalanceViews.balancedDone.job],
+    ['the mixDone fixture', 'Done', '$10,839.23', rebalanceViews.mixDone.job],
+    ['the lighterConvertDone fixture', 'Done', '$498.00', rebalanceViews.lighterConvertDone.job],
+    ['a toward-USDT loop, then a Convert after an inserted Sell', 'Done', '$1,742.44', TOWARD_USDT_MIX],
+    ['$50 that all landed', 'Done', '$49.95', FULL_50],
     ['$50 that moved 29.97', 'Done', '$29.97', SHORT_50],
     ['$6M with a round of 4,896,572.39 unsold', 'Done', '$1,103,426.61', SHORT_6M],
-    ['$6M Convert in 12 chunks of 500,000, each quoted 0.3% under spot', 'Balanced', '$5,982,000.00', QUOTE_6M],
-    ['$6M Convert in 12 chunks that each landed 498,500.009, added before rounding', 'Balanced', '$5,982,000.10', QUOTE_6M_FRACTIONS],
+    ['$6M Convert in 12 chunks of 500,000, each quoted 0.3% under spot', 'Done', '$5,982,000.00', QUOTE_6M],
+    ['$6M Convert in 12 chunks that each landed 498,500.009, added before rounding', 'Done', '$5,982,000.10', QUOTE_6M_FRACTIONS],
     ['the short Account A fixture', 'Done', '$105.56', rebalanceViews.accountADoneShort.job],
     ['$6M round that sold held cash and left 1,958,628.96', 'Done', '$2,937,943.43', HELD_SHORT_6M],
     ['$50 round that sold held cash and left 20', 'Done', '$30.00', HELD_SHORT_50],
-    ['a toward-USDT loop whose Sells cover held cash', 'Balanced', '$1,243.44', HELD_FULL],
-    ['$6M round whose Sells cover held cash', 'Balanced', '$4,896,572.39', HELD_FULL_6M],
-    ['a 1.6.1 round with no held cash on record', 'Balanced', '$50.00', HELD_LEGACY_50],
-    ['a round Sell with no To Gate', 'Balanced', '$49.90', SELL_ONLY],
+    ['a toward-USDT loop whose Sells cover held cash', 'Done', '$1,243.44', HELD_FULL],
+    ['$6M round whose Sells cover held cash', 'Done', '$4,896,572.39', HELD_FULL_6M],
+    ['a 1.6.1 round with no held cash on record', 'Done', '$50.00', HELD_LEGACY_50],
+    ['a round Sell with no To Gate', 'Done', '$49.90', SELL_ONLY],
   ])('%s: chip %s, Moved %s', async (_, chip, moved, job) => {
     await finish(job);
     // "Balanced" is the green chip, "Done" is not. The tone token is `grass`
     // (the house green) — the chip no longer spells it `emerald`.
-    expect(screen.getByText(chip).className.includes('grass')).toBe(chip === 'Balanced');
-    expect(screen.queryByText(chip === 'Done' ? 'Balanced' : 'Done')).toBeNull();
-    expect(facts().Moved).toBe(moved);
+    expect(screen.getAllByText(chip).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Balanced')).toBeNull();
+    expect(screen.getByText(`Moved ${moved}`)).toBeInTheDocument();
   });
 });
 
@@ -856,7 +718,7 @@ describe('RebalanceModal money controls', () => {
     await user.click(screen.getByRole('radio', { name: 'Convert' }));
     expect(within(dialog()).getByText('Convert')).toBeInTheDocument();
     fireEvent.pointerDown(holdButton());
-    await waitFor(() => expect(sent).toEqual([{ goal: 'even', route: 'convert', costUsd: rebalanceViews.exampleD.plans.even.routes.convert.costUsd }]));
+    await waitFor(() => expect(sent).toEqual([{ kind: 'move', goal: 'even', route: 'convert', costUsd: rebalanceViews.exampleD.plans.even.routes.convert.costUsd }]));
   });
 
   it('the hold sends the cost of the route on screen', async () => {
@@ -864,7 +726,7 @@ describe('RebalanceModal money controls', () => {
     show(withMixCost(4.12), { holdMs: 50 });
     expect(pickedRow()).toHaveTextContent('Fee $4.12');
     fireEvent.pointerDown(holdButton());
-    await waitFor(() => expect(sent).toEqual([{ goal: 'even', route: 'mix', costUsd: 4.12 }]));
+    await waitFor(() => expect(sent).toEqual([{ kind: 'move', goal: 'even', route: 'mix', costUsd: 4.12 }]));
   });
 
   it('a plan-changed refusal swaps the hold for Refresh route, so it cannot be sent twice', async () => {
@@ -875,7 +737,7 @@ describe('RebalanceModal money controls', () => {
     // Refresh route — so a second submit is impossible, rather than merely
     // disabled. The guard itself (setAccepted(null)) is unchanged.
     expect(await screen.findByRole('button', { name: 'Refresh route' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(sent).toHaveLength(1);
   });
@@ -901,15 +763,15 @@ describe('RebalanceModal money controls', () => {
     expect(pickedRow()).toHaveTextContent('Fee $0.46');
     fireEvent.pointerDown(holdButton());
     await waitFor(() => expect(pickedRow()).toHaveTextContent('Fee $4.12'));
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Refresh route' }));
     expect(screen.queryByRole('button', { name: 'Refresh route' })).toBeNull();
     expect(holdButton()).toBeEnabled();
     fireEvent.pointerDown(holdButton());
     await waitFor(() =>
       expect(sent).toEqual([
-        { goal: 'even', route: 'mix', costUsd: shownCost },
-        { goal: 'even', route: 'mix', costUsd: 4.12 },
+        { kind: 'move', goal: 'even', route: 'mix', costUsd: shownCost },
+        { kind: 'move', goal: 'even', route: 'mix', costUsd: 4.12 },
       ]),
     );
   });
@@ -932,7 +794,7 @@ describe('RebalanceModal money controls', () => {
     expect(screen.getByRole('radio', { name: 'Spot loop' })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
     fireEvent.pointerDown(holdButton());
-    await waitFor(() => expect(sent).toEqual([{ goal: 'even', route: 'convert', costUsd: rebalanceViews.accountABlocked.plans.even.routes.convert.costUsd }]));
+    await waitFor(() => expect(sent).toEqual([{ kind: 'move', goal: 'even', route: 'convert', costUsd: rebalanceViews.accountABlocked.plans.even.routes.convert.costUsd }]));
   });
 
   it('blocked row is disabled and shows its reason', async () => {
@@ -948,9 +810,9 @@ describe('RebalanceModal money controls', () => {
     const { next } = showPolled([rebalanceViews.accountA, rebalanceViews.accountADone], { holdMs: 50 });
     await user.click(screen.getByRole('radio', { name: 'Convert' }));
     fireEvent.pointerDown(holdButton());
-    await waitFor(() => expect(sent).toEqual([{ goal: 'even', route: 'convert', costUsd: rebalanceViews.accountA.plans.even.routes.convert.costUsd }]));
+    await waitFor(() => expect(sent).toEqual([{ kind: 'move', goal: 'even', route: 'convert', costUsd: rebalanceViews.accountA.plans.even.routes.convert.costUsd }]));
     await next();
-    expect(await screen.findByText('Balanced')).toBeInTheDocument();
+    expect((await screen.findAllByText('Done'))[0]).toBeInTheDocument();
     expect(facts().Route).toBe('Convert');
     cleanup();
 
@@ -995,16 +857,16 @@ describe('RebalanceModal stopped controls', () => {
     show(rebalanceViews.accountARunning);
     expect(facts().Round).toBe('3 of 5');
     expect(within(dialog()).queryByRole('button', { name: /^(Stop|Cancel|Abandon|Resume)$/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
   });
 
   it('halted buttons', async () => {
     show(rebalanceViews.accountAHalted);
     const resume = within(dialog()).getAllByRole('button', { name: 'Resume' });
-    const abandon = within(dialog()).getAllByRole('button', { name: 'Abandon' });
+    const abandon = within(dialog()).getAllByRole('button', { name: 'Hold to abandon' });
     expect(resume.map((el) => el.tagName)).toEqual(['BUTTON']);
     expect(abandon.map((el) => el.tagName)).toEqual(['BUTTON']);
-    expect(screen.queryByRole('button', { name: 'Hold to rebalance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
   });
 
   it('clicking the Resume text sends resume', async () => {
@@ -1051,7 +913,7 @@ describe('RebalanceModal stopped controls', () => {
     const user = userEvent.setup();
     const sent = commands();
     show(rebalanceViews.accountAHalted);
-    for (const name of ['Resume', 'Abandon']) {
+    for (const name of ['Resume']) {
       const button = within(dialog()).getByRole('button', { name });
       await waitFor(() => expect(button).toBeEnabled());
       button.focus();
@@ -1076,18 +938,8 @@ describe('RebalanceModal where the money is', () => {
     expect(screen.getByRole('alert').textContent).toBe(
       'Stopped in round 3 of 5.The app restarted during the run. Nothing failed. Press Resume.',
     );
-    expect(barRows('Where your money is')).toEqual([
-      'USDT · CrossEx92.54',
-      'USDC · Hyperliquid-92.71',
-      'USDC · Gate57.52',
-    ]);
+    expect(screen.queryByRole('group', { name: 'Where your money is' })).toBeNull();
     expect(within(dialog()).getByText('End the rebalance for good. Funds stay where they are.')).toBeInTheDocument();
-  });
-
-  it('running toward USDT shows on the way', async () => {
-    const running = rebalanceViews.exampleERunning;
-    show({ ...running, job: { ...running.job, inTransit: { coin: 'USDC', qty: 745.44, at: 'MOVING' } } });
-    expect(barRows('Now')).toContain('On the way745.44');
   });
 
   it('halted toward USDT on the way', async () => {
@@ -1101,9 +953,6 @@ describe('RebalanceModal where the money is', () => {
         inTransit: { coin: 'USDC', qty: 745.44, at: 'MOVING' },
       },
     });
-    const rows = barRows('Where your money is');
-    expect(rows).toContain('On the way745.44');
-    expect(rows.filter((row) => row.startsWith('Gate spot'))).toEqual([]);
     expect(within(dialog()).getByText('Abandon leaves 745.44 USDC in transit. It is not margin until it lands.')).toBeInTheDocument();
   });
 
@@ -1153,7 +1002,6 @@ describe('RebalanceModal where the money is', () => {
   });
 
   it('a two-half Convert that stopped, then finished, reads as one Convert', async () => {
-    const user = userEvent.setup();
     const done = rebalanceViews.lighterConvertDone;
     const halted: RebalanceView = {
       ...rebalanceViews.lighterAcross,
@@ -1168,9 +1016,10 @@ describe('RebalanceModal where the money is', () => {
     const { next } = showPolled([halted, done]);
     expect(screen.getByRole('alert').textContent).toBe('Stopped at Convert.Convert quote was more than 0.3% under the Gate spot price.');
     await next();
-    expect(screen.getByText('Balanced')).toBeInTheDocument();
-    expect(facts()).toEqual({ For: 'Rebalance', Route: 'Convert', Moved: '$498.00', Took: '2s', Cost: '$2.00' });
-    await user.click(screen.getByRole('button', { name: 'Show steps' }));
+    expect(screen.getAllByText('Done')[0]).toBeInTheDocument();
+    expect(screen.getByText('Moved $498.00')).toBeInTheDocument();
+    expect(facts()).toEqual({ Route: 'Convert', Took: '2s', 'Total cost': '$2.00 (est. $2.00)' });
+    await openSteps(userEvent.setup());
     const rows = within(dialog()).getAllByRole('listitem');
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain(
@@ -1190,20 +1039,20 @@ describe('RebalanceModal route and step content', () => {
 
   it('D lists its route rows, recommended first', async () => {
     show(rebalanceViews.exampleD);
-    expect(routeNames()).toEqual(['Spot loop, then Convert', 'Convert']);
+    expect(routeNames()).toEqual(['Spot loop + Convert', 'Convert']);
   });
 
   it('D recommended is picked', async () => {
     show(rebalanceViews.exampleD);
-    expect(within(dialog()).getByText('Spot loop, then Convert')).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    expect(within(dialog()).getByText('Spot loop + Convert')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
   });
 
   it('D tag on mix only', async () => {
     show(rebalanceViews.exampleD);
     const tags = within(dialog()).getAllByText('Recommended');
     expect(tags).toHaveLength(1);
-    expect(rowOf('Spot loop, then Convert')).toContainElement(tags[0]);
+    expect(rowOf('Spot loop + Convert')).toContainElement(tags[0]);
   });
 
   it('A two route rows', async () => {
@@ -1220,15 +1069,15 @@ describe('RebalanceModal route and step content', () => {
 
   it('D mix row text', async () => {
     show(rebalanceViews.exampleD);
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('about 13 min');
-    expect(rowOf('Spot loop, then Convert').textContent).not.toMatch(/\d+ rounds?/);
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('$15.68');
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('about 13 min');
+    expect(rowOf('Spot loop + Convert').textContent).not.toMatch(/\d+ rounds?/);
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('$15.68');
   });
 
   it('E mix row text', async () => {
     show(rebalanceViews.exampleE);
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('about 6.5 min');
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('$2.04');
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('about 6.5 min');
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('$2.04');
   });
 
   it('clicking anywhere in a route row picks it and keeps every route open', async () => {
@@ -1237,26 +1086,23 @@ describe('RebalanceModal route and step content', () => {
     await user.click(within(rowOf('Convert')).getByText('Convert'));
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
-    await user.click(within(rowOf('Spot loop, then Convert')).getByText('Recommended'));
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    await user.click(within(rowOf('Spot loop + Convert')).getByText('Recommended'));
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
     await user.click(within(rowOf('Convert')).getByText('Instant'));
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
-    await user.click(within(rowOf('Spot loop, then Convert')).getByText('about 13 min'));
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    await user.click(within(rowOf('Spot loop + Convert')).getByText('about 13 min'));
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
   });
 
-  it('convert pick redraws after bars', async () => {
+  it('five steps fold behind Show steps, which opens all five, and Hide steps folds again', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.accountA);
-    await user.click(screen.getByRole('radio', { name: 'Convert' }));
-    expect(barRows('After rebalance')).toEqual(['USDT · CrossEx28.54', 'USDC · Hyperliquid28.53', 'USDC · Gate0.00']);
-  });
-
-  it('five rounds shown', async () => {
-    const user = userEvent.setup();
-    show(rebalanceViews.accountA);
+    expect(within(dialog()).queryAllByRole('listitem')).toHaveLength(0);
+    expect(moreSteps()).toBeInTheDocument();
     expect(await openSteps(user)).toHaveLength(5);
+    await user.click(screen.getByRole('button', { name: 'Hide steps' }));
+    expect(within(dialog()).queryAllByRole('listitem')).toHaveLength(0);
   });
 
   it('round 4 text', async () => {
@@ -1266,29 +1112,14 @@ describe('RebalanceModal route and step content', () => {
     expect(within(row).getByText('Buy 23.77 USDC, move 44.71 USDC to the CrossEx Hyperliquid wallet')).toBeInTheDocument();
   });
 
-  it('round 4 sub text', async () => {
+  it('a planned step row carries no arrives or borrow line', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.accountA);
-    const row = (await openSteps(user))[3];
-    expect(within(row).getByText('44.66 arrives · borrow left 11.53')).toBeInTheDocument();
+    await openSteps(user);
+    expect(within(dialog()).queryByText(/arrives|debt left|borrow paid/)).toBeNull();
   });
 
-  it('last round pays the borrow', async () => {
-    const user = userEvent.setup();
-    show(rebalanceViews.accountA);
-    const row = (await openSteps(user))[4];
-    expect(within(row).getByText('40.10 arrives · borrow paid')).toBeInTheDocument();
-  });
-
-  it('no borrow shows arrives only', async () => {
-    const user = userEvent.setup();
-    show(rebalanceViews.accountB);
-    const [row] = await openSteps(user);
-    expect(within(row).getByText('477.24 arrives')).toBeInTheDocument();
-    expect(within(dialog()).queryByText(/borrow paid/)).toBeNull();
-  });
-
-  it('no borrow job row shows arrives only', async () => {
+  it('a done job row carries no arrives line', async () => {
     const user = userEvent.setup();
     const job = rebalanceViews.balancedDone.job;
     const running: RebalanceView = {
@@ -1304,10 +1135,9 @@ describe('RebalanceModal route and step content', () => {
     };
     const { next } = showPolled([running, { ...rebalanceViews.accountB, job }]);
     await next();
-    expect(screen.getByText('Balanced')).toBeInTheDocument();
+    expect(screen.getAllByText('Done')[0]).toBeInTheDocument();
     const [row] = await openSteps(user);
-    expect(within(row).getByText('477.24 arrives')).toBeInTheDocument();
-    expect(within(dialog()).queryByText(/borrow paid/)).toBeNull();
+    expect(within(row).queryByText(/arrives/)).toBeNull();
   });
 
   it('running mix at the Convert row', async () => {
@@ -1327,13 +1157,12 @@ describe('RebalanceModal route and step content', () => {
     });
     let rows = await openSteps(user);
     expect(rows).toHaveLength(7);
-    expect(within(rows[6]).getByText('Convert')).toBeInTheDocument();
     expect(within(rows[6]).getByText('Instant')).toBeInTheDocument();
     expect(facts().Round).toBe('6 of 6');
     cleanup();
 
     show(rebalanceViews.exampleDRunningConvert);
-    expect(facts().Route).toBe('Spot loop, then Convert');
+    expect(facts().Route).toBe('Spot loop + Convert');
     expect(facts()).not.toHaveProperty('Round');
     rows = await openSteps(user);
     expect(rows[6]).toHaveAttribute('aria-current', 'step');
@@ -1345,7 +1174,7 @@ describe('RebalanceModal route and step content', () => {
     show(rebalanceViews.accountARunning);
     const rows = await openSteps(user);
     expect(within(rows[2]).getByText('Gate spot to the CrossEx Hyperliquid wallet')).toBeInTheDocument();
-    expect(within(rows[3]).getByText('44.66 arrives · borrow left 11.53')).toBeInTheDocument();
+    expect(within(rows[3]).queryByText(/arrives/)).toBeNull();
   });
 
   it('each step names the wallet it moves to', async () => {
@@ -1353,13 +1182,13 @@ describe('RebalanceModal route and step content', () => {
     show(rebalanceViews.lighterSplit);
     await openSteps(user);
     expect(stepTexts()).toEqual([
-      ['Round 1', 'Buy 249.83 USDC, move it to the CrossEx Hyperliquid wallet', '249.78 arrives', 'about 2 min'],
-      ['Convert', 'Convert 250.29 USDT to USDC in the CrossEx Lighter wallet', '249.78 arrives', 'Instant'],
+      ['1', 'Buy 249.83 USDC, move it to the CrossEx Hyperliquid wallet', 'about 2 min'],
+      ['2', 'Convert 250.29 USDT to USDC in the CrossEx Lighter wallet', 'Instant'],
     ]);
     await user.click(screen.getByRole('radio', { name: 'Spot loop' }));
     expect(stepTexts()).toEqual([
-      ['Round 1', 'Buy 249.63 USDC, move it to the CrossEx Hyperliquid wallet', '249.58 arrives', 'about 2 min'],
-      ['Round 2', 'Buy 250.61 USDC, move it to the CrossEx Lighter wallet', '249.58 arrives', 'about 4 min'],
+      ['1', 'Buy 249.63 USDC, move it to the CrossEx Hyperliquid wallet', 'about 2 min'],
+      ['2', 'Buy 250.61 USDC, move it to the CrossEx Lighter wallet', 'about 4 min'],
     ]);
   });
 
@@ -1371,13 +1200,11 @@ describe('RebalanceModal route and step content', () => {
     await openSteps(user);
     expect(stepTexts()).toEqual([
       [
-        'Round 1',
         'Move 500.00 USDC from the CrossEx Hyperliquid wallet to the CrossEx Lighter wallet',
         'Gate spot to the CrossEx Lighter wallet',
         '6m 40s of about 10 min',
       ],
     ]);
-    expect(barRows('Now')).toEqual(expect.arrayContaining(['USDC · Lighter0.00', 'On the way499.00']));
   });
 });
 
@@ -1404,7 +1231,7 @@ describe('RebalanceModal hovers and facts', () => {
   it('the step control names the margin the borrow holds', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.exampleD);
-    expect((await hoverCard(user, 'Show steps')).text).toContain('Gate locks $1,922.48 of initial margin for your borrow.');
+    expect((await hoverCard(user, /^A round is one trip/)).text).toContain('Gate locks $1,922.48 of initial margin for your debt.');
   });
 
   it('recommended hover', async () => {
@@ -1430,13 +1257,7 @@ describe('RebalanceModal hovers and facts', () => {
     show(rebalanceViews.accountA, { transfer: transferViews.accountB });
     await within(dialog()).findByRole('button', { name: 'Transfer' });
     await check([
-      ['Route', 'How the money moves. Fee includes Gate fees and the spot spread.'],
       ['Recommended', 'Best balance of fee and time: a longer route has to save more, and each extra hour counts for more than the last.'],
-      ['USDT · CrossEx', 'CrossEx wallet. Margin for Gate, Binance, OKX and Bybit legs.'],
-      ['USDC · Hyperliquid', 'CrossEx wallet. Margin for Hyperliquid legs.'],
-      ['USDC · Gate', 'CrossEx wallet. USDC left from a spot buy. Still margin. Rebalance empties it.'],
-      ['Frees', 'Initial margin the repaid borrow no longer locks.'],
-      ['Interest', "Borrow interest for 30 days at today's rates, now and after this rebalance."],
       ['Gate spot', 'Not margin.'],
     ]);
     await check([
@@ -1450,25 +1271,13 @@ describe('RebalanceModal hovers and facts', () => {
 
     show(rebalanceViews.exampleD);
     await check([
-      ['Spot loop, then Convert', 'Spot loop for up to 6 rounds, then Convert the rest.'],
+      ['Spot loop + Convert', 'Spot loop for up to 6 rounds, then Convert the rest.'],
     ]);
-    cleanup();
-
-    show(rebalanceViews.accountARunning);
-    await check([
-      ['Now', 'Equity = cash + unrealized PnL.'],
-      ['On the way', 'In transit through Gate spot. Not margin.'],
-    ]);
-    cleanup();
-
-    show(rebalanceViews.accountAHalted);
-    await check([['Gate spot', 'Not margin.']]);
   }, 60_000);
 
   it('hovers for a move into two wallets', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.lighterSplit);
-    expect((await hoverCard(user, 'USDC · Lighter')).text).toBe('CrossEx wallet. Margin for Lighter legs.');
     expect((await hoverCard(user, 'Spot loop')).text).toBe(
       'Buy USDC in CrossEx, move it through Gate spot into the CrossEx Hyperliquid wallet and the CrossEx Lighter wallet. Gate has no direct transfer between CrossEx wallets. Repeats in rounds.',
     );
@@ -1487,29 +1296,6 @@ describe('RebalanceModal hovers and facts', () => {
 
 
 
-
-  it('has no lead line, but still names what a picked route that repays no borrow frees and saves', async () => {
-    const user = userEvent.setup();
-    show(withConvertAfter(-112, 0));
-    expect(screen.queryByText(/^Moves \$/)).toBeNull();
-    await user.click(screen.getByRole('radio', { name: 'Convert' }));
-    expect(screen.queryByText(/^Moves \$/)).toBeNull();
-    expect(facts().Frees).toBe('$0.00');
-    expect(dialog().textContent).not.toMatch(/repays [\d$]|interest stops|No borrow|no borrow to repay|no interest to stop/);
-    cleanup();
-
-    show(rebalanceViews.accountB);
-  });
-
-  it('the Frees and Interest facts change with the route the trader picks, with no lead line', async () => {
-    const user = userEvent.setup();
-    show(withConvertAfter(-12, 20));
-    expect(screen.queryByText(/^Moves \$/)).toBeNull();
-    await user.click(screen.getByRole('radio', { name: 'Convert' }));
-    expect(screen.queryByText(/^Moves \$/)).toBeNull();
-    expect(facts().Frees).toBe('$20.00');
-    await user.click(screen.getByRole('radio', { name: 'Spot loop, then Convert' }));
-  });
 
 
 
@@ -1541,6 +1327,14 @@ describe('RebalanceModal Gate spot lines', () => {
     await waitFor(() => expect(line('Gate spot has 318.42 USDT. Move it in to use it.')).toBeInTheDocument());
     await user.click(within(dialog()).getByRole('button', { name: 'Transfer' }));
     expect(onTransfer).toHaveBeenCalledWith('USDT', 'CROSSEX');
+  });
+
+  it('the spot money line sits above the pinned hold, so nothing scrolls under it', async () => {
+    show(rebalanceViews.accountB, { transfer: transferViews.accountB });
+    await waitFor(() => expect(line('Gate spot has 318.42 USDT. Move it in to use it.')).toBeInTheDocument());
+    const spot = line('Gate spot has 318.42 USDT. Move it in to use it.') as HTMLElement;
+    const hold = within(dialog()).getByRole('button', { name: /^Hold to/ });
+    expect(spot.compareDocumentPosition(hold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('no spot line under 1', async () => {
@@ -1585,14 +1379,11 @@ describe('RebalanceModal presets and custom amount', () => {
 
   it('opens on Clear debt when the card leads with it, with Balance positions off and every label worded for it', () => {
     show(NO_LEGS_BORROW);
-    expect(within(presets()).getByRole('radio', { name: 'Clear debt' })).toBeChecked();
+    expect(within(presets()).getByRole('radio', { name: /^Clear debt/ })).toBeChecked();
     const even = within(presets()).getByRole('radio', { name: 'Balance positions' });
     expect(even).toBeDisabled();
     expect(even).toHaveAttribute('title', 'No open positions');
-    expect(screen.getByRole('button', { name: 'Hold to clear debt' })).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: 'After clearing debt' })).toBeInTheDocument();
-    expect(within(dialog()).getByText('Clear debt recommended.')).toBeInTheDocument();
-    expect(within(dialog()).getByText('You cannot withdraw cash while a wallet borrows.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hold to move' })).toBeInTheDocument();
     expect(within(dialog()).queryByText('Position share')).toBeNull();
   });
 
@@ -1615,7 +1406,7 @@ describe('RebalanceModal presets and custom amount', () => {
   it('with legs, opens on Balance positions', () => {
     show(rebalanceViews.twoBorrows);
     expect(within(presets()).getByRole('radio', { name: 'Balance positions' })).toBeChecked();
-    expect(within(presets()).getByRole('radio', { name: 'Clear debt' })).toBeDisabled();
+    expect(within(presets()).getByRole('radio', { name: /^Clear debt/ })).toBeDisabled();
     expect(holdButton()).toBeInTheDocument();
   });
 
@@ -1631,20 +1422,18 @@ describe('RebalanceModal presets and custom amount', () => {
     );
     const sent = starts();
     show(view, { holdMs: 50 });
-    await user.click(screen.getByRole('button', { name: 'Custom amount' }));
-    expect(within(presets()).queryByRole('radio', { checked: true })).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
+    expect(within(presets()).getByRole('radio', { checked: true })).toHaveAccessibleName('Custom amount');
     expect(screen.getByRole('textbox', { name: 'Amount' })).toHaveValue('22.18');
-    expect(screen.getByRole('combobox', { name: 'From' })).toHaveValue('HYPERLIQUID');
-    expect(screen.getByRole('combobox', { name: 'To' })).toHaveValue('CROSSEX');
-    expect(screen.getByRole('button', { name: 'Use a preset' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'From' })).toHaveTextContent('USDC · Hyperliquid');
+    expect(screen.getByRole('button', { name: 'To' })).toHaveTextContent('USDT · CrossEx');
     await user.clear(screen.getByRole('textbox', { name: 'Amount' }));
     await user.type(screen.getByRole('textbox', { name: 'Amount' }), '50');
-    const hold = await screen.findByRole('button', { name: 'Hold to move' }, { timeout: 3000 });
-    expect(screen.getByRole('group', { name: 'After the move' })).toBeInTheDocument();
+    const hold = await screen.findByRole('button', { name: /^Hold to move/ }, { timeout: 3000 });
     expect(within(dialog()).queryByText('Position share')).toBeNull();
     fireEvent.pointerDown(hold);
     await waitFor(() =>
-      expect(sent).toEqual([{ goal: 'custom', route: 'convert', costUsd: 0.04, from: 'HYPERLIQUID', to: 'CROSSEX', amount: 50 }]),
+      expect(sent).toEqual([{ kind: 'move', goal: 'custom', route: 'convert', costUsd: 0.04, from: 'HYPERLIQUID', to: 'CROSSEX', amount: 50 }]),
     );
   });
 
@@ -1662,20 +1451,19 @@ describe('RebalanceModal presets and custom amount', () => {
     );
     const sent = starts();
     show(view, { holdMs: 50 });
-    await user.click(screen.getByRole('button', { name: 'Custom amount' }));
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
     await user.clear(screen.getByRole('textbox', { name: 'Amount' }));
     await user.type(screen.getByRole('textbox', { name: 'Amount' }), '50');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Hold to move' })).toBeEnabled(), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Hold to move/ })).toBeEnabled(), { timeout: 3000 });
     await user.clear(screen.getByRole('textbox', { name: 'Amount' }));
     await user.type(screen.getByRole('textbox', { name: 'Amount' }), '60');
     // The last quote stays on screen, but it was priced for 50: the hold
     // waits rather than send it, and says why.
-    expect(screen.getByRole('button', { name: 'Hold to move' })).toBeDisabled();
-    expect(screen.getByText('Pricing the move.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Hold to move' })).toBeEnabled(), { timeout: 3000 });
+    expect(screen.getByRole('button', { name: 'Refreshing…' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Hold to move/ })).toBeEnabled(), { timeout: 3000 });
     expect(screen.queryByRole('button', { name: 'Refresh route' })).toBeNull();
-    expect(screen.queryByText('Pricing the move.')).toBeNull();
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hold to move' }));
+    expect(screen.queryByText('Refreshing…')).toBeNull();
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^Hold to move/ }));
     await waitFor(() => expect(sent).toEqual([expect.objectContaining({ goal: 'custom', amount: 60 })]));
   });
 
@@ -1697,10 +1485,10 @@ describe('RebalanceModal presets and custom amount', () => {
       }),
     );
     show(view, { holdMs: 50 });
-    await user.click(screen.getByRole('button', { name: 'Custom amount' }));
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
     await user.clear(screen.getByRole('textbox', { name: 'Amount' }));
     await user.type(screen.getByRole('textbox', { name: 'Amount' }), '50');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Hold to move' })).toBeEnabled(), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Hold to move/ })).toBeEnabled(), { timeout: 3000 });
     costUsd = 9;
     // Quotes poll every 10 s.
     expect(await screen.findByRole('button', { name: 'Refresh route' }, { timeout: 12_000 })).toBeInTheDocument();
@@ -1709,21 +1497,877 @@ describe('RebalanceModal presets and custom amount', () => {
   it('an empty custom amount asks for one, and Use a preset goes back', async () => {
     const user = userEvent.setup();
     show(NO_LEGS_BORROW);
-    await user.click(screen.getByRole('button', { name: 'Custom amount' }));
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
     await user.clear(screen.getByRole('textbox', { name: 'Amount' }));
     expect(await screen.findByText('Type an amount to move.', {}, { timeout: 2000 })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Hold to/ })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Use a preset' }));
-    expect(within(presets()).getByRole('radio', { name: 'Clear debt' })).toBeChecked();
-    expect(screen.getByRole('button', { name: 'Hold to clear debt' })).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: /^Clear debt/ }));
+    expect(within(presets()).getByRole('radio', { name: /^Clear debt/ })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Hold to move' })).toBeInTheDocument();
   });
 
   it('a running or finished job names its goal', async () => {
     const running = rebalanceViews.accountARunning;
     show({ ...running, job: { ...running.job, goal: 'repay' } });
-    expect(facts()).toMatchObject({ For: 'Clear debt' });
+    expect(screen.getByText('Move cash · Clear debt')).toBeInTheDocument();
     cleanup();
     const done = rebalanceViews.convertDone;
     show({ ...done, job: { ...done.job, goal: 'custom' } });
+  });
+});
+
+function customPlans(plans: Record<number, RebalanceView['plans']['custom']>) {
+  const view = rebalanceViews.ownerBook;
+  server.use(
+    http.get('/api/rebalance', ({ request }) => {
+      const amount = Number(new URL(request.url).searchParams.get('amount'));
+      const custom = plans[amount] ?? null;
+      return HttpResponse.json(env(custom ? { ...view, plans: { ...view.plans, custom } } : view));
+    }),
+  );
+}
+
+async function typeCustom(user: ReturnType<typeof userEvent.setup>, amount: string) {
+  await user.clear(screen.getByRole('textbox', { name: 'Amount' }));
+  await user.type(screen.getByRole('textbox', { name: 'Amount' }), amount);
+}
+
+describe('RebalanceModal close and reopen, before the hold', () => {
+
+  it('days line is the After card last row: Pays back in, then the days in the After column', () => {
+    show(rebalanceViews.ownerBook);
+    const last = screen.getByRole('table').lastElementChild as HTMLElement;
+    expect(last.getAttribute('role')).toBe('row');
+    expect(last.className).toContain('border-t');
+    expect(within(last).getByRole('rowheader').textContent).toBe('Pays back in');
+    const cell = within(last).getByRole('cell');
+    expect(cell.dataset.column).toBe('after');
+    expect(cell.textContent).toBe('21 days');
+  });
+
+  it('above the most shows the amber line, and above the most disables the hold', async () => {
+    const user = userEvent.setup();
+    const custom = rebalanceViews.ownerBook.plans.custom!;
+    customPlans({ 50000: { ...custom, goal: { kind: 'custom', from: 'HYPERLIQUID', to: 'CROSSEX', amount: 50000 } } });
+    show(rebalanceViews.ownerBook);
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
+    await typeCustom(user, '50000');
+    expect(await screen.findByText('Up to 3,140.00 USDC from this wallet.', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Hold to move/ })).toBeDisabled();
+    expect(screen.queryByText('Total cost')).toBeNull();
+  });
+
+  it('the cap line keeps cents and never rounds above the cap', async () => {
+    const user = userEvent.setup();
+    const custom = rebalanceViews.ownerBook.plans.custom!;
+    customPlans({ 3140.9: { ...custom, goal: { kind: 'custom', from: 'HYPERLIQUID', to: 'CROSSEX', amount: 3140.9 }, customMaxUsd: 3140.678 } });
+    show(rebalanceViews.ownerBook);
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
+    await typeCustom(user, '3140.9');
+    expect(await screen.findByText('Up to 3,140.67 USDC from this wallet.', {}, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it('above the most on a $6,000,000 book names the whole 10,500,000 cap', async () => {
+    const user = userEvent.setup();
+    const custom = whaleRebalanceViews.realizeWhale.plans.custom!;
+    customPlans({ 12000000: { ...custom, goal: { kind: 'custom', from: 'HYPERLIQUID', to: 'CROSSEX', amount: 12000000 } } });
+    show(whaleRebalanceViews.realizeWhale);
+    await user.click(screen.getByRole('radio', { name: 'Custom amount' }));
+    await typeCustom(user, '12000000');
+    expect(await screen.findByText('Up to 10,500,000.00 USDC from this wallet.', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Hold to move/ })).toBeDisabled();
+  });
+
+});
+
+function showOn(view: RebalanceView, tab?: RebalanceTab) {
+  serve({});
+  renderWithClient(<RebalanceModal view={view} tab={tab} onClose={vi.fn()} />);
+}
+
+/** A clearing method in the form's Method list, by the start of its name. */
+const methodRadio = (name: string) => within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { name: new RegExp(`^${name}`) });
+const showAllMethods = () => fireEvent.click(screen.getByRole('button', { name: 'Show all options' }));
+const methodNames = () =>
+  within(screen.getByRole('radiogroup', { name: 'Method' }))
+    .getAllByRole('radio')
+    .map((radio) => radio.textContent!.match(/^(Realize uPnL, then )?(Spot loop \+ Convert|Spot loop|Convert)/)![0]);
+/** Six ways to clear it: Spot loop blocked on the cash alone, Realize then Spot loop recommended. */
+const manyWays = (best: RouteName = 'loop'): RebalanceView => {
+  const base = rebalanceViews.recommendedRealize;
+  const { convert } = base.plans.repay.routes;
+  const loop = { ...convert, available: false, reason: 'Gate paused USDC transfers.' };
+  const repay = { ...base.plans.repay, routes: { loop, mix: convert, convert } };
+  const each = (costUsd: number) => ({ costUsd, debtLeftUsd: 0, days: 3 });
+  return { ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, route: best, routes: { loop: each(21), mix: each(23), convert: each(24) } } };
+};
+const heading = () => within(dialog()).getByRole('heading');
+const boxOf = (label: string) => screen.getByText(label, { selector: 'span' }).closest('.card') as HTMLElement;
+const owner = rebalanceViews.ownerAccount;
+const amountPresets = () => within(screen.getByRole('radiogroup', { name: 'Amount presets' })).getAllByRole('radio');
+const pastBookOf = (o: SliceOption | null): SliceOption | null => o && { ...o, pastBook: true };
+
+function Opener({ tab }: { tab?: RebalanceTab }) {
+  const open = useRebalanceOpener();
+  return <button type="button" onClick={() => open(tab ? { tab } : undefined)}>open</button>;
+}
+
+describe('RebalanceModal flow', () => {
+  it('no tabs: the goal, then every way to clear the debt, titled by the goal; no Delever among them', () => {
+    showOn(owner);
+    expect(heading()).toHaveTextContent('Clear debt');
+    showAllMethods();
+    const methods = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
+    expect(methods.map((m) => m.textContent?.match(/^(Convert|Realize uPnL, then Convert)/)?.[0])).toEqual(['Realize uPnL, then Convert', 'Convert']);
+    expect(within(dialog()).queryByRole('radio', { name: /^Delever/ })).toBeNull();
+    // The route is picked here: no second Route list.
+    expect(screen.queryByRole('radiogroup', { name: 'Route' })).toBeNull();
+  });
+
+  it('each way says whether it clears the debt and what it costs', () => {
+    showOn(owner);
+    showAllMethods();
+    const realize = methodRadio('Realize uPnL, then Convert');
+    expect(realize).toHaveTextContent(owner.fullPlan!.clearsBorrow ? 'Clears debt' : /Clears part|Blocked/);
+    // The cost, then the same cost read as days of the debt's interest.
+    expect(realize).toHaveTextContent(new RegExp(`${fmtUsd(owner.fullPlan!.routes!.convert!.costUsd).replace(/[$.]/g, '\\$&')}(\\d+ days?|less than a day) of interest$`));
+    expect(methodRadio('Convert')).toHaveTextContent(/(Clears debt|Clears \d+%)\$[\d,.]+(\d+ days?|less than a day) of interest$/);
+  });
+
+  it('the plan run reads the same days of interest as the card', () => {
+    showOn(owner);
+    const days = owner.fullPlan!.days!;
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent(new RegExp(`${days} days of interest$`));
+  });
+
+  it('a refused realize says why in the row, under its name', () => {
+    showOn(extraRebalanceViews.refusedNoFeeRate);
+    const realize = methodRadio('Realize uPnL, then Convert');
+    expect(realize).toBeDisabled();
+    expect(realize).toHaveTextContent('fee rate not loaded');
+    expect(realize).not.toHaveAttribute('title');
+  });
+
+  it('arrow keys move the pick between the ways that can run, with one tab stop', async () => {
+    const user = userEvent.setup();
+    showOn(owner);
+    showAllMethods();
+    const radios = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
+    const live = radios.filter((r) => !(r as HTMLButtonElement).disabled);
+    expect(live.length).toBeGreaterThan(1);
+    const checked = live.find((r) => r.getAttribute('aria-checked') === 'true')!;
+    expect(radios.filter((r) => r.tabIndex === 0)).toEqual([checked]);
+    checked.focus();
+    await user.keyboard('{ArrowDown}');
+    const next = live[(live.indexOf(checked) + 1) % live.length];
+    expect(next).toHaveAttribute('aria-checked', 'true');
+    expect(next).toHaveFocus();
+    expect(radios.filter((r) => r.tabIndex === 0)).toEqual([next]);
+    await user.keyboard('{ArrowUp}');
+    expect(checked).toHaveAttribute('aria-checked', 'true');
+    expect(checked).toHaveFocus();
+  });
+
+  it('realizing first, when the cash alone clears it, shows greyed out as unnecessary', () => {
+    showOn(rebalanceViews.recommendedCashOnly);
+    showAllMethods();
+    const realize = methodRadio('Realize uPnL, then Convert');
+    expect(realize).toBeDisabled();
+    // Why it is off is said in the row, not in a hover.
+    expect(realize).toHaveTextContent('Not needed: cash clears it');
+    expect(realize).not.toHaveAttribute('title');
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('the method list opens on the recommended way alone', () => {
+    showOn(manyWays());
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop']);
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveTextContent('Recommended');
+    expect(screen.getByRole('button', { name: 'Show all options' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('all options: the recommended way, then the ways that can run, then the greyed ones; a poll moves no row', async () => {
+    const { next } = showPolled([manyWays(), manyWays('mix')]);
+    showAllMethods();
+    const order = ['Realize uPnL, then Spot loop', 'Spot loop + Convert', 'Convert', 'Realize uPnL, then Spot loop + Convert', 'Realize uPnL, then Convert', 'Spot loop'];
+    expect(methodNames()).toEqual(order);
+    expect(methodRadio('Spot loop(?! \\+)')).toBeDisabled();
+    await next();
+    await waitFor(() => expect(methodRadio('Realize uPnL, then Spot loop \\+ Convert')).toHaveTextContent('Recommended'));
+    expect(methodNames()).toEqual(order);
+    expect(screen.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('a picked way stays in the closed list, and the arrow keys walk only the rows shown', async () => {
+    const user = userEvent.setup();
+    showOn(manyWays());
+    methodRadio('Realize uPnL, then Spot loop').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveAttribute('aria-checked', 'true');
+    showAllMethods();
+    await user.click(methodRadio('Convert'));
+    await user.click(screen.getByRole('button', { name: 'Show fewer' }));
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop', 'Convert']);
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+    methodRadio('Convert').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(methodNames()).toEqual(['Realize uPnL, then Spot loop']);
+    expect(methodRadio('Realize uPnL, then Spot loop')).toHaveFocus();
+  });
+
+  it('with no way to recommend, every row shows with its reason and no button', () => {
+    const base = manyWays();
+    const off = { ...base.plans.repay.routes.convert, available: false, reason: 'Gate paused USDC transfers.' };
+    const repay = { ...base.plans.repay, routes: { loop: off, mix: null, convert: off }, recommended: null };
+    showOn({ ...base, plans: { ...base.plans, repay }, fullPlan: { ...base.fullPlan!, refused: { reason: 'no-margin', bp: null } } });
+    expect(methodNames()).toEqual(['Spot loop', 'Convert', 'Realize uPnL, then Spot loop', 'Realize uPnL, then Spot loop + Convert', 'Realize uPnL, then Convert']);
+    expect(methodRadio('Convert')).toHaveTextContent('Gate paused USDC transfers.');
+    expect(screen.queryByRole('button', { name: /Show all options|Show fewer/ })).toBeNull();
+  });
+
+  it('cash short and no profit: the Realize row says there is no profit, not that the cash clears it', () => {
+    for (const realize of [rebalanceViews.cashShort.realize, null]) {
+      showOn({ ...rebalanceViews.cashShort, realize });
+      showAllMethods();
+      const row = methodRadio('Realize uPnL, then Convert');
+      expect(row).toBeDisabled();
+      expect(row).toHaveTextContent('No profit to realize');
+      expect(row).not.toHaveTextContent('Not needed');
+      expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+      cleanup();
+    }
+  });
+
+  it('cash short with profit the plan does not realize: the Realize row claims neither', () => {
+    const realize = rebalanceViews.recommendedRealize.realize;
+    for (const fullPlan of [rebalanceViews.cashShort.fullPlan, null]) {
+      showOn({ ...rebalanceViews.cashShort, realize, fullPlan });
+      showAllMethods();
+      const row = methodRadio('Realize uPnL, then Convert');
+      expect(row).toBeDisabled();
+      expect(row).toHaveTextContent('Not in this plan');
+      expect(row).not.toHaveTextContent(/No profit|Not needed/);
+      cleanup();
+    }
+  });
+
+  it('an abandoned delever with a boros gap opens on its run, as the Delever dialog, with the close hold', async () => {
+    showOn(extraRebalanceViews.deleverAbandonedGap);
+    expect(heading()).toHaveTextContent('Delever');
+    expect(within(dialog()).queryByRole('radiogroup', { name: 'Method' })).toBeNull();
+    expect(await screen.findByText(/^Boros [\d.,]+ YU has no perp behind it$/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Hold to close [\d.,]+ YU on Boros/ })).toBeInTheDocument();
+  });
+
+  it('an abandoned delever with the boros gap closed opens on the form and locks nothing', async () => {
+    const view = extraRebalanceViews.deleverAbandonedGap;
+    showOn({ ...view, job: { ...view.job!, borosGapYu: 0 } });
+    expect(heading()).not.toHaveTextContent('Delever');
+    expect(screen.queryByText('New deals and transfers wait until it ends.')).toBeNull();
+  });
+
+  it('a running job titles the dialog by what it does, not by the form', () => {
+    showOn(rebalanceViews.ownerRealizeRunning);
+    expect(heading()).toHaveTextContent('Clear debt');
+    cleanup();
+    showOn(rebalanceViews.accountARunning);
+    expect(rebalanceViews.accountARunning.job!.goal).toBe('even');
+    expect(heading()).toHaveTextContent('Move cash');
+    cleanup();
+    showOn({ ...rebalanceViews.accountARunning, job: { ...rebalanceViews.accountARunning.job!, goal: 'repay' } });
+    expect(heading()).toHaveTextContent('Clear debt');
+  });
+
+  it('a Realize done in full is headed Done; one a profit stop cut short, Partly filled', async () => {
+    const running = rebalanceViews.ownerRealizeRunning;
+    const done = rebalanceViews.ownerRealizeDone;
+    const headOf = async (job: RebalanceJob) => {
+      const { next } = showPolled([running, { ...done, job }]);
+      await next();
+      const head = await within(dialog()).findByText(/^(Done|Partly filled)$/, { selector: 'span.font-semibold' });
+      const text = head.textContent;
+      cleanup();
+      return text;
+    };
+    expect(await headOf(done.job!)).toBe('Done');
+    const lead = done.job!.realize!.legs[0]!;
+    const stop = { symbol: lead.symbol, exchange: lead.exchange, base: lead.base, side: lead.side, entry: 1, mark: 1, closedQty: 0.1, plannedQty: 0.2, at: 1 };
+    expect(await headOf({ ...done.job!, profitStops: [stop] })).toBe('Partly filled');
+  });
+
+  it('Next after a Realize with no transfer of its own opens Move cash on the recommended route, not the Realize job\'s', async () => {
+    // A second way to clear it, so the recommended one is not the only pick.
+    const base = rebalanceViews.ownerRealizeDone;
+    const repay = { ...base.plans.repay, routes: { ...base.plans.repay.routes, loop: base.plans.repay.routes.convert } };
+    const done = { ...base, plans: { ...base.plans, repay } };
+    const label = { mix: 'Mix', loop: 'Spot loop', convert: 'Convert' } as const;
+    expect(repay.recommended).toBe('convert');
+    const other: RouteName = 'loop';
+    const next = async (job: RebalanceJob) => {
+      const { next: poll } = showPolled([{ ...rebalanceViews.ownerRealizeRunning, plans: done.plans }, { ...done, job }]);
+      await poll();
+      fireEvent.click(await within(dialog()).findByRole('button', { name: 'Next: Move cash' }));
+      const picked = within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { checked: true });
+      const text = picked.getAttribute('aria-label') ?? picked.textContent ?? '';
+      cleanup();
+      return text;
+    };
+    expect(await next({ ...done.job!, route: other, then: null })).toMatch(new RegExp(`^${label[repay.recommended as RouteName]}`));
+    expect(await next({ ...done.job!, route: repay.recommended as RouteName, then: { goal: 'repay', route: other, shownCostUsd: 1, state: 'pending' } })).toMatch(
+      new RegExp(`^${label[other]}`),
+    );
+  });
+
+  it('View position is grey only while Next: Move cash is on screen', async () => {
+    const done = rebalanceViews.ownerRealizeDone;
+    const primary = async (view: RebalanceView) => {
+      const { next } = showPolled([rebalanceViews.ownerRealizeRunning, view]);
+      await next();
+      const position = await within(dialog()).findByRole('button', { name: 'View position' });
+      const shown = { next: within(dialog()).queryByRole('button', { name: 'Next: Move cash' }) !== null, blue: position.className.includes('btn-primary') };
+      cleanup();
+      return shown;
+    };
+    expect(await primary(done)).toEqual({ next: true, blue: false });
+    expect(await primary({ ...done, buckets: done.buckets.map((bucket) => ({ ...bucket, borrow: 0 })) })).toEqual({ next: false, blue: true });
+  });
+
+  it('a TWAP delever run shows its chip on the title line', () => {
+    showOn(twapFixtures.normal.deleverRunning.rebalance);
+    expect(heading()).toHaveTextContent('Delever');
+    expect(within(dialog()).getAllByText('Running').length).toBeGreaterThan(0);
+  });
+
+  const REASON = 'Clear debt cannot move cash now. The debt is still open.';
+  const noCash = (over: Partial<RebalanceView> = {}): RebalanceView => {
+    const { repay } = owner.plans;
+    const idle = { ...repay.routes.convert, available: false, reason: REASON, costUsd: 0, steps: [] };
+    return { ...owner, plans: { ...owner.plans, repay: { ...repay, balanced: true, moves: 0, recommended: null, routes: { mix: null, loop: idle, convert: idle } } }, ...over };
+  };
+  const presetOf = (name: RegExp) => within(screen.getByRole('radiogroup', { name: 'Preset' })).getByRole('radio', { name });
+
+  it('with no cash and uPnL that pays, Clear debt opens on the Realize form, and again after a visit to Custom', () => {
+    showOn(noCash());
+    expect(presetOf(/Clear debt/)).toBeEnabled();
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('textbox', { name: 'Amount to realize' })).toBeInTheDocument();
+    fireEvent.click(presetOf(/Custom/));
+    expect(screen.queryByRole('textbox', { name: 'Amount to realize' })).toBeNull();
+    fireEvent.click(presetOf(/Clear debt/));
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('textbox', { name: 'Amount to realize' })).toBeInTheDocument();
+  });
+
+  it('with no cash and a refused Realize, the Realize rows show and say why', () => {
+    showOn(noCash({ fullPlan: { ...owner.fullPlan!, routes: {}, clearsBorrow: false, refused: { reason: 'no-margin', bp: null } } }));
+    expect(presetOf(/Clear debt/)).toBeEnabled();
+    expect(methodNames()).toEqual(['Spot loop', 'Convert', 'Realize uPnL, then Spot loop', 'Realize uPnL, then Convert']);
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent('no margin to reopen');
+    expect(methodRadio('Convert')).toHaveTextContent(REASON);
+  });
+
+  it('a row reads the share its route clears, and never 100% with debt left', () => {
+    const withLeft = (borrow: number, left: number): RebalanceView => {
+      const { convert } = owner.plans.repay.routes;
+      const usdt = (usd: number) => ({ cash: -usd, equity: -usd });
+      const after = convert.after.map((w) => (w.coin === 'USDT' ? { ...w, ...usdt(left) } : w));
+      const repay = { ...owner.plans.repay, routes: { mix: null, loop: null, convert: { ...convert, after } } };
+      return { ...owner, plans: { ...owner.plans, repay }, buckets: owner.buckets.map((b) => (b.coin === 'USDT' ? { ...b, ...usdt(borrow), borrow } : b)) };
+    };
+    for (const [left, text] of [[60_000, 'Clears 40%'], [200, 'Clears 99%']] as const) {
+      showOn(withLeft(100_000, left));
+      showAllMethods();
+      expect(methodRadio('Convert')).toHaveTextContent(text);
+      cleanup();
+    }
+  });
+
+  it('a Realize row that leaves debt open reads Clears part, also when that debt pays no interest', () => {
+    const full = owner.fullPlan!;
+    const rowAt = (debtLeftUsd: number) => {
+      showOn({ ...owner, fullPlan: { ...full, clearsBorrow: true, routes: { convert: { ...full.routes!.convert!, debtLeftUsd } } } });
+      const text = methodRadio('Realize uPnL, then Convert').textContent;
+      cleanup();
+      return text;
+    };
+    expect(rowAt(5_000)).toContain('Clears part');
+    expect(rowAt(0)).toContain('Clears debt');
+  });
+
+  it('a Realize row that is not the plan run reads its own days of interest', () => {
+    const full = owner.fullPlan!;
+    const convert = { costUsd: full.costUsd + 5, debtLeftUsd: 0, days: 77 };
+    showOn({ ...owner, fullPlan: { ...full, routes: { convert } } });
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent(/77 days of interest$/);
+  });
+
+  it('with no cash and no Realize, Clear debt is off and its hover says the debt is open', () => {
+    showOn(noCash({ fullPlan: null }));
+    expect(presetOf(/Clear debt/)).toBeDisabled();
+    expect(presetOf(/Clear debt/)).toHaveAttribute('title', REASON);
+  });
+
+  it('a poll that finds no Realize needed falls back to the transfer, and no off row reads checked', async () => {
+    const unneeded = { ...owner, fullPlan: { ...owner.fullPlan!, needsRealize: false } };
+    const { next } = showPolled([owner, unneeded]);
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    await next();
+    await waitFor(() => expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true'));
+    const group = screen.getByRole('radiogroup', { name: 'Method' });
+    for (const radio of within(group).getAllByRole('radio')) {
+      if (radio.hasAttribute('disabled')) expect(radio).toHaveAttribute('aria-checked', 'false');
+    }
+    expect(within(group).getAllByRole('radio', { checked: true })).toHaveLength(1);
+  });
+
+  it('a row that cannot run never reads checked, even when the value names it', () => {
+    const unneeded = { ...owner, fullPlan: { ...owner.fullPlan!, needsRealize: false } };
+    renderWithClient(<DebtOptions view={unneeded} plan={unneeded.plans.repay} value={{ realize: true, route: 'convert' }} onChange={vi.fn()} />);
+    const realizeRow = within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { name: /^Realize uPnL/ });
+    expect(realizeRow).toBeDisabled();
+    expect(realizeRow).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('opens on the way that clears it', () => {
+    showOn(owner);
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    cleanup();
+    showOn(owner, 'move');
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('opens on the method that clears it from the opener, or on the one the opener names', async () => {
+    serve({});
+    server.use(rebalanceHandler(owner));
+    renderWithClient(
+      <RebalanceOpenerProvider>
+        <Opener />
+        <RebalanceModalHost />
+      </RebalanceOpenerProvider>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'open' }));
+    expect(await screen.findByRole('radio', { name: /^Realize uPnL, then Convert/ })).toHaveAttribute('aria-checked', 'true');
+    cleanup();
+    serve({});
+    server.use(rebalanceHandler(owner));
+    renderWithClient(
+      <RebalanceOpenerProvider>
+        <Opener tab="move" />
+        <RebalanceModalHost />
+      </RebalanceOpenerProvider>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'open' }));
+    expect(await screen.findByRole('radio', { name: /^Convert/ })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('a running job opens on its run, in place of the form', () => {
+    showOn(rebalanceViews.ownerRealizeRunning, 'move');
+    expect(within(dialog()).queryByRole('radiogroup', { name: 'Method' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
+    cleanup();
+    showOn({ ...owner, job: rebalanceViews.moveRunning.job });
+    expect(within(dialog()).queryByRole('radiogroup', { name: 'Method' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Hold to/ })).toBeNull();
+  });
+});
+
+describe('RebalanceModal Move cash tab', () => {
+  it('from row', () => {
+    showOn(owner, 'move');
+    const from = boxOf('From');
+    expect(from.textContent).toContain('USDC · Hyperliquid');
+    expect(from.textContent).toContain('−55.98 USDC');
+    expect(boxOf('After').textContent).toContain('55.98');
+  });
+
+  it('to row', () => {
+    showOn(owner, 'move');
+    const to = boxOf('To');
+    expect(to.textContent).toContain('USDT · CrossEx');
+    expect(to.textContent).toContain('repays the debt');
+    const route = owner.plans.repay.routes.convert;
+    const usdtAfter = route.after.find((row) => row.venue === 'CROSSEX')!.equity;
+    const usdtBefore = owner.buckets.find((bucket) => bucket.venue === 'CROSSEX')!.equity;
+    expect(to.textContent).toContain('+55.87 USDT');
+    expect(boxOf('After').textContent).toContain(num(usdtBefore));
+    expect(boxOf('After').textContent).toContain(num(usdtAfter));
+  });
+
+  it('no separate Cost box: the picked route row carries the total, fee and price impact', async () => {
+    showOn(owner, 'move');
+    expect(screen.queryByText('Total cost')).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /^Balance positions/ }));
+    const routes = screen.getByRole('radiogroup', { name: 'Route' });
+    expect(routes.textContent).toMatch(/\$[\d,.]+.*Fee \$[\d,.]+.*Price impact \$[\d,.]+/);
+  });
+
+  it('interest a month in move cash', () => {
+    showOn(rebalanceViews.recommendedCashOnly, 'move');
+    const row = screen.getByText('Interest a month').parentElement!.parentElement as HTMLElement;
+    expect(row.textContent).toMatch(/\$28\.80.*\$0\.00/);
+  });
+
+  it('cash short line', async () => {
+    showOn(rebalanceViews.cashShort, 'move');
+    await userEvent.click(screen.getByRole('radio', { name: /^Clear debt/ }));
+    expect(screen.getByText(/^[\d,.]+ USDT of debt left\. No more cash in USDC · Hyperliquid\.$/)).toBeInTheDocument();
+  });
+
+  it('picking a realize-first way swaps in the realize form, and back', async () => {
+    showOn(owner, 'move');
+    await userEvent.click(methodRadio('Realize uPnL, then Convert'));
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radiogroup', { name: 'Amount presets' })).toBeInTheDocument();
+    showAllMethods();
+    await userEvent.click(methodRadio('Convert'));
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('radiogroup', { name: 'Amount presets' })).toBeNull();
+  });
+
+  it('move blocked by IM links delever', async () => {
+    const view = rebalanceViews.imFull;
+    const fromCrossex = (plan: typeof view.plans.repay) => ({
+      ...plan,
+      routes: { ...plan.routes, convert: { ...plan.routes.convert, steps: plan.routes.convert.steps.map((step) => ({ ...step, from: 'CROSSEX' as const, to: 'HYPERLIQUID' as const })) } },
+    });
+    showOn({ ...view, plans: { ...view.plans, repay: fromCrossex(view.plans.repay), even: fromCrossex(view.plans.even) } }, 'move');
+    expect(screen.getByText('IM used 91.4%')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Delever a pair' }));
+    expect(heading()).toHaveTextContent('Delever');
+  });
+});
+
+describe('RebalanceModal Realize uPnL tab', () => {
+  const orders = () => within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio');
+  it('Realize shows no Max not hedged, as a row, a column or a yellow warning', () => {
+    showOn(owner);
+    expect(screen.queryByText('Max not hedged')).toBeNull();
+    expect(screen.queryByText(/Not hedged/)).toBeNull();
+    expect(document.querySelector('.text-gold')).toBeNull();
+  });
+
+  it('Maker + taker has the order settings, and the start sends them; Taker + taker has none', async () => {
+    serve({});
+    const sent = starts();
+    renderWithClient(<RebalanceModal view={owner} onClose={vi.fn()} holdMs={50} />);
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Never' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Off' }));
+    const hold = screen.getByRole('button', { name: 'Hold to realize, then Convert' });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect((sent[0] as { maker?: unknown }).maker).toEqual({ takerAfterSec: null, repegBehindBp: null });
+    await userEvent.click(orders()[1]!);
+    expect(screen.queryByRole('button', { name: /Order settings/ })).toBeNull();
+  });
+
+  it('a 10 min wait before taker shows as about 10 min for the one order', async () => {
+    showOn(owner);
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: '10m' }));
+    expect(readFillCard(orders()[0]!).time).toBe('about 10 min');
+  });
+
+  it('maker + taker first and default, as one order with no slices', () => {
+    showOn(owner);
+    const maker = readFillCard(orders()[0]!);
+    expect(maker.title).toBe('Maker + taker');
+    expect(maker.cost).toMatch(/^\$[\d,.]+$/);
+    expect(maker.time).toMatch(/^about \d/);
+    expect(maker.time).not.toContain('a slice');
+    expect(orders()[0]).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('switch', { name: 'Split the close' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Slice size' })).toBeNull();
+  });
+
+  it('taker + taker second, as one order', () => {
+    showOn(owner);
+    const market = readFillCard(orders()[1]!);
+    expect(market.title).toBe('Taker + taker');
+    expect(market.cost).toMatch(/^\$[\d,.]+$/);
+    expect(market.time).toMatch(/^about \d/);
+    expect(market.time).not.toContain('a slice');
+  });
+
+  it('TWAP starts off when the server says one order is fine', () => {
+    showOn(owner);
+    expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('a $6M realize the server marks for TWAP starts with TWAP on at the server span, and Market takes the Market span', async () => {
+    const view = whaleRebalanceViews.realizeWhale;
+    const on = { on: true, maker: { durationSec: 36_000, intervalSec: 300 }, market: { durationSec: 7_200, intervalSec: 60 } };
+    const marked = { ...view, realize: { ...view.realize!, twapDefault: { clearDebt: on, all: on, custom: on } } };
+    const asked: URLSearchParams[] = [];
+    serve({});
+    server.use(http.get('/api/rebalance', ({ request }) => {
+      asked.push(new URL(request.url).searchParams);
+      return HttpResponse.json(env(marked));
+    }));
+    renderWithClient(<RebalanceModal view={marked} tab="realize" onClose={vi.fn()} />);
+    expect(marked.realize.clearDebt!.legs[0]!.realizedUsd).toBeGreaterThan(5_900_000);
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'true'));
+    expect(shownTwapDuration()).toBe('10h');
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('120');
+    await waitFor(() => expect(asked.some((q) => q.get('twapDurationSec') === '36000' && q.get('twapSlices') === '120')).toBe(true));
+    await userEvent.click(orders()[1]!);
+    await waitFor(() => expect(shownTwapDuration()).toBe('2h'));
+    expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('120');
+  });
+
+  it('a trader who turns the suggested TWAP off keeps it off', async () => {
+    const view = whaleRebalanceViews.realizeWhale;
+    const on = { on: true, maker: { durationSec: 36_000, intervalSec: 300 }, market: { durationSec: 7_200, intervalSec: 60 } };
+    const marked = { ...view, realize: { ...view.realize!, twapDefault: { clearDebt: on, all: on, custom: on } } };
+    serve({});
+    server.use(http.get('/api/rebalance', () => HttpResponse.json(env(marked))));
+    renderWithClient(<RebalanceModal view={marked} tab="realize" onClose={vi.fn()} />);
+    const toggle = screen.getByRole('switch', { name: 'TWAP' });
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await userEvent.click(orders()[1]!);
+    await userEvent.click(amountPresets()[1]!);
+    expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('realize amount: the box holds the lit preset, and typing lights none', async () => {
+    const asked: string[] = [];
+    serve({});
+    server.use(http.get('/api/rebalance', ({ request }) => {
+      asked.push(new URL(request.url).search);
+      return HttpResponse.json(env(owner));
+    }));
+    renderWithClient(<RebalanceModal view={owner} onClose={vi.fn()} />);
+    const chips = amountPresets();
+    expect(chips.map((chip) => chip.textContent)).toEqual([expect.stringMatching(/^Debt \([\d,]+ USDC\)$/), expect.stringMatching(/^All \([\d,]+ USDC\)$/)]);
+    expect(chips[0]).toHaveAttribute('aria-checked', 'true');
+    const box = screen.getByRole('textbox', { name: 'Amount to realize' });
+    expect(box).toHaveValue(chips[0]!.textContent!.match(/[\d,]+/)![0].replaceAll(',', ''));
+    await userEvent.click(chips[1]!);
+    const allText = chips[1]!.textContent!.match(/[\d,]+/)![0].replaceAll(',', '');
+    expect(box).toHaveValue(allText);
+    await userEvent.type(box, '{backspace}');
+    expect(amountPresets().every((chip) => chip.getAttribute('aria-checked') === 'false')).toBe(true);
+    expect(screen.queryByText('Type an amount to realize.')).toBeNull();
+    await userEvent.type(box, allText.slice(-1));
+    expect(amountPresets()[1]).toHaveAttribute('aria-checked', 'true');
+    await userEvent.clear(box);
+    await userEvent.type(box, '999999999');
+    expect(amountPresets().every((chip) => chip.getAttribute('aria-checked') === 'false')).toBe(true);
+    await waitFor(() => expect(asked.some((search) => search.includes('realizeUsd='))).toBe(true));
+    const query = new URLSearchParams(asked.find((search) => search.includes('realizeUsd=')));
+    expect(Number(query.get('realizeUsd'))).toBeLessThan(999999999);
+    expect(query.get('realizePool')).toBe('HYPERLIQUID');
+  });
+
+  it('realize wallet: one wallet in profit shows the same picker, with that one wallet', async () => {
+    showOn(owner);
+    const picker = screen.getByRole('button', { name: 'Wallet' });
+    expect(picker).toHaveTextContent(/^USDC · HyperliquiduPnL [\d,]+ USDC$/);
+    expect(picker.querySelector(".text-emerald-400")).not.toBeNull();
+    await userEvent.click(picker);
+    const options = within(screen.getByRole('listbox', { name: 'Wallet' })).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([expect.stringMatching(/^USDC · HyperliquiduPnL [\d,]+ USDC$/)]);
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('combobox', { name: 'Wallet' })).toBeNull();
+    expect(screen.queryByText(/^Wallet: /)).toBeNull();
+  });
+
+  it('realize wallet: two wallets in profit give a picker, and the pick prices and starts from that wallet', async () => {
+    const twoPools = { ...owner, realize: { ...owner.realize!, pools: ['HYPERLIQUID', 'CROSSEX'] as Pool[] } };
+    const onCrossex = { ...twoPools, realize: { ...twoPools.realize, pool: 'CROSSEX' as Pool, clearDebt: null } };
+    const asked: string[] = [];
+    serve({});
+    const sent = starts();
+    server.use(http.get('/api/rebalance', ({ request }) => {
+      const search = new URL(request.url).search;
+      asked.push(search);
+      return HttpResponse.json(env(search.includes('realizePool=CROSSEX') ? onCrossex : twoPools));
+    }));
+    renderWithClient(<RebalanceModal view={twoPools} onClose={vi.fn()} holdMs={50} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Wallet' }));
+    const options = within(screen.getByRole('listbox', { name: 'Wallet' })).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringMatching(/^USDC · HyperliquiduPnL [\d,]+ USDC$/),
+      expect.stringMatching(/^USDT · CrossExuPnL [\d,]+ USDT$/),
+    ]);
+    await userEvent.click(options[1]);
+    await waitFor(() => expect(asked.some((search) => search.includes('realizePool=CROSSEX'))).toBe(true));
+    const chips = await waitFor(() => {
+      const found = amountPresets();
+      expect(found[0]).toBeDisabled();
+      expect(found[0]).toHaveTextContent(/^Debt \(0 USDT\)$/);
+      return found;
+    });
+    expect(chips[1]).toHaveAttribute('aria-checked', 'true');
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^Hold to realize/ }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ kind: 'realize', realizeTarget: 'all', realizePool: 'CROSSEX' });
+  });
+
+  it('realize All: the After box shows the Convert paying down the borrow in the target wallet', async () => {
+    showOn(owner);
+    const chips = amountPresets();
+    await userEvent.click(chips[1]!);
+    const legs = owner.realize!.all!.legs;
+    const landed = legs.reduce((total, leg) => total + (leg.convert ? leg.convert.amount - leg.convert.feeUsd : 0), 0);
+    const borrow = owner.buckets.find((b) => b.coin === 'USDT' && b.venue === 'CROSSEX')!.borrow;
+    expect(landed).toBeGreaterThan(0);
+    const usdt = await screen.findByRole('rowgroup', { name: 'USDT · CrossEx' });
+    const row = within(usdt).getAllByRole('row').find((r) => within(r).queryByRole('rowheader')?.textContent === 'Debt')!;
+    const [before, after] = within(row).getAllByRole('cell');
+    expect(before!.textContent).toBe(sigGrouped(borrow));
+    expect(after!.textContent).toBe(num(Math.max(0, borrow - landed)));
+  });
+
+  it('realize hold label', async () => {
+    showOn(owner);
+    expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' })).toBeInTheDocument();
+  });
+
+  it('while a new custom amount prices, the hold reads Refreshing and nothing above or below it moves', async () => {
+    serve({});
+    server.use(http.get('/api/rebalance', () => new Promise(() => {})));
+    renderWithClient(<RebalanceModal view={owner} onClose={vi.fn()} />);
+    await screen.findByRole('switch', { name: 'TWAP' });
+    const box = screen.getByRole('textbox', { name: 'Amount to realize' });
+    await userEvent.clear(box);
+    await userEvent.type(box, '5000');
+    expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
+    expect(screen.getAllByText('Refreshing…')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Refreshing…/ })).toBeDisabled();
+  });
+
+  it('a slice row marked past the book does not block a plan the server priced as fine', async () => {
+    const slices = owner.realize!.slices;
+    const marked = { ...owner, realize: { ...owner.realize!, slices: { ...slices, clearDebt: pastBookOf(slices.clearDebt), all: pastBookOf(slices.all) } } };
+    showOn(marked);
+    expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' })).toBeInTheDocument();
+    expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
+  });
+
+  it('a small Custom amount behind a preset past the book can start', async () => {
+    const refused = rebalanceViews.realizeRefused;
+    const priced = { ...refused, realize: { ...refused.realize!, custom: owner.realize!.clearDebt, transfers: { ...refused.realize!.transfers, custom: transferOf({ borrow: 7169.33, cash: 55.98 }, 500) } } };
+    serve({});
+    server.use(http.get('/api/rebalance', () => HttpResponse.json(env(priced))));
+    renderWithClient(<RebalanceModal view={refused} onClose={vi.fn()} />);
+    expect(screen.getByText('Turn on TWAP to close it in parts.')).toBeInTheDocument();
+    const box = screen.getByRole('textbox', { name: 'Amount to realize' });
+    await userEvent.clear(box);
+    await userEvent.type(box, '500');
+    expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' }, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
+  });
+
+  it('with TWAP on and its plan still pricing, the one order refusal does not show', async () => {
+    serve({});
+    server.use(http.get('/api/rebalance', () => new Promise(() => {})));
+    renderWithClient(<RebalanceModal view={rebalanceViews.realizeRefused} onClose={vi.fn()} />);
+    expect(screen.getByText('Turn on TWAP to close it in parts.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
+  });
+
+  it('with TWAP on and its slices still past the book, the tab asks for a smaller amount', async () => {
+    const refused = rebalanceViews.realizeRefused;
+    serve({});
+    server.use(http.get('/api/rebalance', () => HttpResponse.json(env(refused))));
+    renderWithClient(<RebalanceModal view={refused} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
+    expect(await screen.findByText('Pick a smaller Custom amount.')).toBeInTheDocument();
+    expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
+  });
+
+  it('a realize past the book shows why in place of the hold and keeps the TWAP switch', () => {
+    showOn(rebalanceViews.realizeRefused);
+    expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
+    expect(screen.getAllByText('Order book too thin to price.').length).toBeGreaterThan(0);
+    expect(screen.getByText('Turn on TWAP to close it in parts.')).toBeInTheDocument();
+    expect(screen.getByRole('radiogroup', { name: 'How to fill' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'TWAP' })).toBeInTheDocument();
+  });
+
+  it('a margin refusal wins over a thin book, and hides the orders', () => {
+    const view = rebalanceViews.imFull;
+    const slices = view.realize!.slices;
+    showOn({ ...view, realize: { ...view.realize!, slices: { clearDebt: pastBookOf(slices.clearDebt), all: pastBookOf(slices.all), custom: pastBookOf(slices.custom) } } });
+    expect(screen.queryByText('Order book too thin to price.')).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'How to fill' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
+  });
+
+});
+
+describe('RebalanceModal TWAP run', () => {
+  const closeText = () => within(dialog()).queryByText('Close', { selector: 'button' });
+
+  // A TWAP order is an order run, not a rebalance: it shows in the form that
+  // sent it (or its own run window), never in this modal.
+  it('a stopped TWAP order shows no run here, only the form, and locks nothing', () => {
+    show(twapFixtures.normal.stopped.rebalance);
+    expect(screen.queryByText(/^Stopped at slice/)).toBeNull();
+    expect(closeText()).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+    expect(within(dialog()).queryByText('New deals and transfers wait until it ends.')).toBeNull();
+  });
+
+  it('a done TWAP order shows no result here, only the form', () => {
+    show(twapFixtures.normal.done.rebalance);
+    expect(screen.queryByText('Took')).toBeNull();
+    expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+  });
+
+  // A TWAP runs in its own store: Clear debt, Realize and Delever do not wait
+  // for it. The server refuses only a run on one of its contracts.
+  it('a running TWAP order shows no run view and leaves the forms open', async () => {
+    show(twapFixtures.normal.running.rebalance);
+    server.use(...twapHandler([twapFixtures.normal.running.twap!]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(dialog()).queryByText(/^Slice \d+ of \d+$/)).toBeNull();
+    expect(within(dialog()).queryByText(/^(Paused|Stopped|Running|Not hedged)$/)).toBeNull();
+    expect(within(dialog()).queryByText('New deals and transfers wait until it ends.')).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+  });
+
+  it('a halted TWAP order leaves the forms open too, with no state chip', async () => {
+    show(twapFixtures.normal.refused.rebalance);
+    server.use(...twapHandler([twapFixtures.normal.refused.twap!]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(dialog()).queryByText(/^(Paused|Stopped|Running|Not hedged)$/)).toBeNull();
+    expect(within(dialog()).queryByText('New deals and transfers wait until it ends.')).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+  });
+
+  it('a delever that finishes while open ends on the confirmation, with View position as its one way out', async () => {
+    const { onClose, next } = showPolled([rebalanceViews.deleverRunning, rebalanceViews.deleverDone]);
+    expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
+    await next();
+    expect(within(dialog()).getAllByText('Done').length).toBeGreaterThan(0);
+    expect(within(dialog()).queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'View position' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const opened: unknown[] = [];
+    const listen = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener('crossex:open-tab', listen);
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'View position' }));
+    window.removeEventListener('crossex:open-tab', listen);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual(['positions']);
+  });
+
+  it('a refused pause on a slice run says why', async () => {
+    server.use(
+      http.post('/api/rebalance/:id/pause', () =>
+        HttpResponse.json({ ok: false, error: { category: 'validation', label: 'NOT_RUNNING', message: 'Nothing to pause.', retryable: false } }, { status: 409 }),
+      ),
+    );
+    show(rebalanceViews.deleverRunning);
+    fireEvent.click(screen.getByRole('button', { name: 'Pause after this step' }));
+    expect(await screen.findByText('Nothing to pause.')).toBeTruthy();
   });
 });

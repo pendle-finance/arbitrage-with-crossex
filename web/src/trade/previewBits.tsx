@@ -12,7 +12,7 @@ import type {
 import { Chip } from '../components/Chip';
 import { SideChip } from '../components/VenueChip';
 import { SignedNumber } from '../components/SignedNumber';
-import { bps, fmtUsd, sig } from '../lib/fmt';
+import { bps, fmtUsd, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 
@@ -37,10 +37,10 @@ export function feeText(fees: FeeEstimate | undefined): string {
   if (!fees) return '—';
   const { est, quote } = fees;
   if (est.maker !== undefined && est.taker !== undefined) {
-    return t('pairTicket.fee.rangeText', { maker: sig(est.maker), taker: sig(est.taker), quote });
+    return t('pairTicket.fee.rangeText', { maker: sigGrouped(est.maker), taker: sigGrouped(est.taker), quote });
   }
-  if (est.taker !== undefined) return t('pairTicket.fee.takerText', { amount: sig(est.taker), quote, rate: bps(fees.takerRate) });
-  if (est.maker !== undefined) return t('pairTicket.fee.makerText', { amount: sig(est.maker), quote, rate: bps(fees.makerRate) });
+  if (est.taker !== undefined) return t('pairTicket.fee.takerText', { amount: sigGrouped(est.taker), quote, rate: bps(fees.takerRate) });
+  if (est.maker !== undefined) return t('pairTicket.fee.makerText', { amount: sigGrouped(est.maker), quote, rate: bps(fees.makerRate) });
   return '—';
 }
 
@@ -59,9 +59,9 @@ export function feeKind(fees: FeeEstimate | undefined): string {
 export function feeAmount(fees: FeeEstimate | undefined): string {
   if (!fees) return '—';
   const { est, quote } = fees;
-  if (est.maker !== undefined && est.taker !== undefined) return `${sig(est.maker)}–${sig(est.taker)} ${quote}`;
-  if (est.taker !== undefined) return `${sig(est.taker)} ${quote}`;
-  if (est.maker !== undefined) return `${sig(est.maker)} ${quote}`;
+  if (est.maker !== undefined && est.taker !== undefined) return `${sigGrouped(est.maker)}–${sigGrouped(est.taker)} ${quote}`;
+  if (est.taker !== undefined) return `${sigGrouped(est.taker)} ${quote}`;
+  if (est.maker !== undefined) return `${sigGrouped(est.maker)} ${quote}`;
   return '—';
 }
 
@@ -70,8 +70,76 @@ export function estFeeOf(p: PreviewResult): number {
   return p.fees?.est.taker ?? p.fees?.est.maker ?? 0;
 }
 
+export function legNotional(p: PreviewResult): number | null {
+  const mid = p.fillEstimate?.midPrice;
+  const q = Number(p.qty);
+  return mid && Number.isFinite(q) ? q * mid : (p.estNotional ?? null);
+}
+
+/** One leg's share of a way's cost. */
+export type CostLeg = { symbol: string; fee: number; slip: number };
+
+export type CostParts = { fee: number; slip: number; legs: CostLeg[] };
+
+/**
+ * Each way's cost split into fees and slippage (book impact), in total and
+ * per leg: the maker way rests one leg at the maker fee and hedges the other
+ * at the taker fee plus its impact (sliced when TWAP is on); the market way
+ * takes both.
+ */
+export function pairModeParts(
+  previews: readonly (PreviewResult | undefined)[] | undefined,
+  makerIdx: number | null,
+  slicedLegs: readonly number[] | null = null,
+): { maker: CostParts | null; market: CostParts | null } {
+  const legs = (previews ?? []).map((p) => {
+    const n = p?.fees ? legNotional(p) : null;
+    const impact = p?.fillEstimate ? (Math.max(0, p.fillEstimate.slippagePct) / 100) * (n ?? 0) : 0;
+    return p?.fees && n !== null ? { symbol: p.symbol, n, fees: p.fees, impact } : null;
+  });
+  const [a, b] = legs;
+  if (legs.length !== 2 || !a || !b) return { maker: null, market: null };
+  const asMaker = (l: typeof a) => l.fees.est.maker ?? l.n * l.fees.makerRate;
+  const takerFee = (l: typeof a) => l.fees.est.taker ?? l.n * l.fees.takerRate;
+  const sliced = slicedLegs?.length === 2 ? slicedLegs : null;
+  const of = (ab: [CostLeg, CostLeg]): CostParts => ({ fee: ab[0].fee + ab[1].fee, slip: ab[0].slip + ab[1].slip, legs: ab });
+  const taking = (l: typeof a, slip: number): CostLeg => ({ symbol: l.symbol, fee: takerFee(l), slip });
+  const resting = (l: typeof a): CostLeg => ({ symbol: l.symbol, fee: asMaker(l), slip: 0 });
+  const restOn = (mi: number): CostParts =>
+    of(mi === 0 ? [resting(a), taking(b, sliced ? sliced[1]! : b.impact)] : [taking(a, sliced ? sliced[0]! : a.impact), resting(b)]);
+  const total = (c: CostParts) => c.fee + c.slip;
+  const maker = makerIdx === 0 || makerIdx === 1 ? restOn(makerIdx) : [restOn(0), restOn(1)].reduce((x, y) => (total(y) < total(x) ? y : x));
+  return { maker, market: of([taking(a, a.impact), taking(b, b.impact)]) };
+}
+
+/**
+ * What TWAP changes on the maker way: only the hedge leg crosses the book,
+ * so its impact at once against summed over the slices. (The book's own
+ * figure counts both legs, which a resting leg never pays.)
+ */
+export function makerTwapImpact(
+  previews: readonly (PreviewResult | undefined)[] | undefined,
+  makerIdx: number | null,
+  slicedLegs: readonly number[] | null | undefined,
+): { whole: number; sliced: number } | null {
+  if (!slicedLegs) return null;
+  const whole = pairModeParts(previews, makerIdx).maker;
+  const sliced = pairModeParts(previews, makerIdx, slicedLegs).maker;
+  return whole && sliced ? { whole: whole.slip, sliced: sliced.slip } : null;
+}
+
+export function pairModeFees(
+  previews: readonly (PreviewResult | undefined)[] | undefined,
+  makerIdx: number | null,
+  slicedLegs: readonly number[] | null = null,
+): { maker: number | null; market: number | null } {
+  const parts = pairModeParts(previews, makerIdx, slicedLegs);
+  const sum = (c: CostParts | null) => (c === null ? null : c.fee + c.slip);
+  return { maker: sum(parts.maker), market: sum(parts.market) };
+}
+
 /** Violations (red, blocking) + warnings (dim) as a compact list. */
-export function ViolationList({ violations, warnings }: { violations: Violation[]; warnings?: string[] }) {
+export function ViolationList({ violations, warnings }: { violations: Pick<Violation, 'message'>[]; warnings?: string[] }) {
   if (!violations.length && !(warnings ?? []).length) return null;
   return (
     <ul className="flex flex-col gap-0.5 text-[11px]">
@@ -95,7 +163,7 @@ export function PreviewFallback({ isError, error }: { isError: boolean; error: u
   return isError ? (
     <span className="text-rose-400">{t('pairTicket.preview.failed', { message: (error as Error).message })}</span>
   ) : (
-    <span className="text-ink-500">{t('trade.execute.pricing')}</span>
+    <span className="text-ink-500">{t('common.refreshing')}</span>
   );
 }
 
@@ -140,15 +208,21 @@ export function estimateMargin(
   previews: PreviewResult[],
   positions: CrossexPosition[] | undefined,
   positionMode?: string,
-): { required: number; gateRequired: number; confident: boolean } {
+): { required: number; gateRequired: number; confident: boolean; legs: Record<string, number> } {
   const canNet = isOneWayMode(positionMode);
   let required = 0;
+  const legs: Record<string, number> = {};
   let notionalSum = 0;
   // Positions unknown while netting is live: an unwind is indistinguishable from an open
   // and would false-block. `[]` is an answer, `undefined` is not. Not-confident fails open.
   let confident = !(canNet && positions === undefined);
   for (const p of previews) {
+    legs[p.symbol] = 0;
     if (p.reduceOnly) continue; // a close consumes no margin
+    if (!(p.estNotional > 0)) {
+      confident = false;
+      continue;
+    }
     // Case-normalized like every other position lookup here (core/actions.ts, create.ts).
     const pos = positions?.find((x) => (x.symbol ?? '').toUpperCase() === p.symbol.toUpperCase());
     const notional = p.estNotional * (canNet ? 1 - offsetFraction(p, pos) : 1);
@@ -156,12 +230,13 @@ export function estimateMargin(
     const posLev = Number(pos?.leverage);
     const known = p.leverage?.requested || (Number.isFinite(posLev) && posLev > 0 ? posLev : 0);
     if (!known) confident = false; // fell back to 1x worst case
-    required += notional / (known || 1);
+    legs[p.symbol] = notional / (known || 1);
+    required += legs[p.symbol]!;
     notionalSum += notional;
   }
   // `required` is the honest IM figure the ticket prints; `gateRequired` is
   // what the server preflight will actually demand (buffer + fee reserve).
-  return { required, gateRequired: required * PREFLIGHT_MARGIN_BUFFER + notionalSum * TAKER_FEE_RESERVE, confident };
+  return { required, gateRequired: required * PREFLIGHT_MARGIN_BUFFER + notionalSum * TAKER_FEE_RESERVE, confident, legs };
 }
 
 /** One-way (netting) mode? In hedge mode a BUY against a short opens a SEPARATE long at
@@ -232,7 +307,7 @@ export function ClosePreviewPanel({
   }
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-ink-800 bg-ink-950/60 px-3 py-2.5 text-[11px]">
-      {estimating && <span className="text-amber-400">{t('trade.execute.pricing')}</span>}
+      {estimating && <span className="text-amber-400">{t('common.refreshing')}</span>}
       {previews.map((p, i) => {
         const realized = realizedFor?.(p, i) ?? null;
         return (
@@ -240,7 +315,7 @@ export function ClosePreviewPanel({
             <span className="flex items-center gap-1.5 text-ink-300">
               <SideChip side={p.side} />
               <span className="text-ink-200">{labelFor(p, i)}</span>
-              <span className="num ml-auto text-ink-100">{p.qty ? sig(p.qty) : '—'}</span>
+              <span className="num ml-auto text-ink-100">{p.qty ? qtyGrouped(p.qty) : '—'}</span>
             </span>
             {hedgeAtMarket && i > 0 ? (
               <span className="flex justify-between text-ink-400">
@@ -250,7 +325,7 @@ export function ClosePreviewPanel({
             ) : (
               <span className="flex justify-between text-ink-400">
                 <span title={t('trade.close.limitPxTitle')}>{t('pairTicket.preview.limitPx')}</span>
-                <span className="num text-ink-100">{p.price ? sig(p.price) : '—'}</span>
+                <span className="num text-ink-100">{p.price ? sigGrouped(p.price) : '—'}</span>
               </span>
             )}
             {p.fillEstimate && (

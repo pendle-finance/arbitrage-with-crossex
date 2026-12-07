@@ -43,7 +43,7 @@ export type PerpLimitBreach =
 export async function perpLimitBreach(
   deps: AppDeps,
   legs: readonly PerpLegPlan[],
-  opts: { share?: number; fresh?: boolean } = {},
+  opts: { share?: number; fresh?: boolean; skipUnpriced?: boolean } = {},
 ): Promise<PerpLimitBreach | null> {
   const share = opts.share ?? 1;
   const fresh = opts.fresh ?? false;
@@ -89,6 +89,7 @@ export async function perpLimitBreach(
   for (const leg of legs) {
     const limit = await positionLimitFor(deps, leg.contract, false);
     const price = Number(await engine.venue.refPrice(leg.contract).catch(() => null));
+    if (!(price > 0) && opts.skipUnpriced) continue;
     if (!(price > 0)) return { contract: leg.contract, reason: 'no-price' };
     const sign = leg.side === 'BUY' ? 1 : -1;
     const before = heldQty(positions, leg.contract) + sign * (await pendingQty(leg.contract, leg.side));

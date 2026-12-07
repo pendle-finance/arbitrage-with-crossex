@@ -5,17 +5,21 @@
  * `estimateFill` down its fallback chain.
  */
 import axios from 'axios';
+import { parseSymbol } from '../numbers';
 
 export interface NormalizedBook {
   /** [price, baseQty], sorted best-first: bids desc, asks asc. */
   bids: Array<[number, number]>;
   asks: Array<[number, number]>;
   ts: number;
+  cut?: { bids: boolean; asks: boolean };
 }
 
 type Level = [number, number];
 
 const TIMEOUT_MS = 2500;
+
+export const NEAR_MID = 0.02;
 
 /** The venue's own instrument id for a CrossEx BASE/QUOTE; null = venue unsupported. */
 export function nativeSymbol(exchange: string, base: string, quote: string): string | null {
@@ -25,6 +29,7 @@ export function nativeSymbol(exchange: string, base: string, quote: string): str
       return `${base}_USDT`;
     case 'BINANCE':
     case 'BYBIT':
+    case 'ASTER':
       return `${base}${quote}`;
     case 'OKX':
       return `${base}-${quote}-SWAP`;
@@ -33,7 +38,7 @@ export function nativeSymbol(exchange: string, base: string, quote: string): str
       return base;
     // Kraken linear perps are PF_<BASE>USD regardless of the CrossEx quote label.
     case 'KRAKEN':
-      return `PF_${base}USD`;
+      return `PF_${base === 'BTC' ? 'XBT' : base}USD`;
     default:
       return null;
   }
@@ -147,12 +152,42 @@ export function touchOf(book: NormalizedBook | null): { bestBid: number; bestAsk
   return { bestBid: bestBid as number, bestAsk: bestAsk as number, mid: ((bestBid as number) + (bestAsk as number)) / 2 };
 }
 
+export function depthOf(leg: { book: NormalizedBook | null; side: 'BUY' | 'SELL' }): number | null {
+  if (!leg.book) return null;
+  const levels = leg.side === 'BUY' ? leg.book.asks : leg.book.bids;
+  return levels.reduce((total, [, size]) => (size > 0 ? total + size : total), 0);
+}
+
+type BookSide = 'bids' | 'asks';
+
+const sideTaken = (side: 'BUY' | 'SELL'): BookSide => (side === 'BUY' ? 'asks' : 'bids');
+
+const distanceOf = (price: number, mid: number): number => Math.abs(price / mid - 1);
+
+export function visibleNearMid(leg: { book: NormalizedBook | null; side: 'BUY' | 'SELL' }): number | null {
+  const mid = touchOf(leg.book)?.mid;
+  if (!leg.book || !mid) return null;
+  return leg.book[sideTaken(leg.side)].reduce((total, [price, size]) => (distanceOf(price, mid) <= NEAR_MID ? total + size : total), 0);
+}
+
+export function estimatedNearMid(leg: { book: NormalizedBook | null; side: 'BUY' | 'SELL' }): number | null {
+  const visible = visibleNearMid(leg);
+  const mid = touchOf(leg.book)?.mid;
+  if (visible === null || !leg.book || !mid) return null;
+  const side = sideTaken(leg.side);
+  const reach = distanceOf(leg.book[side][leg.book[side].length - 1][0], mid);
+  return leg.book.cut?.[side] && reach > 0 && reach < NEAR_MID ? visible * (NEAR_MID / reach) : visible;
+}
+
 interface BookSource {
   method: 'GET' | 'POST';
-  url: (base: string, quote: string, marketId: string | null) => string;
+  levels?: number;
+  wideLevels?: number;
+  url: (base: string, quote: string, marketId: string | null, levels: number) => string;
   body?: (base: string, quote: string) => unknown;
   /** sizeMult scales venue sizes to base qty (1 where sizes are already base). */
   parse: (json: unknown, sizeMult: number) => NormalizedBook | null;
+  rows?: (json: unknown) => Record<BookSide, number>;
   /** Instrument-metadata lookup yielding sizeMult (contract → base); memoized per symbol. */
   meta?: {
     url: (base: string, quote: string) => string;
@@ -164,12 +199,16 @@ interface BookSource {
   };
 }
 
+const HL_LEVELS = 20;
+const OKX_BOOKS_MAX_LEVELS = 400;
+
 /** Table-driven venue config — the venue set is open-ended; unknown venues just miss here. */
 const BOOK_SOURCES: Record<string, BookSource> = {
   GATE: {
     method: 'GET',
-    url: (base, quote) =>
-      `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${nativeSymbol('GATE', base, quote)}&limit=50`,
+    levels: 50,
+    url: (base, quote, _marketId, levels) =>
+      `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${nativeSymbol('GATE', base, quote)}&limit=${levels}`,
     parse: parseGateBook,
     meta: {
       url: (base, quote) => `https://api.gateio.ws/api/v4/futures/usdt/contracts/${nativeSymbol('GATE', base, quote)}`,
@@ -181,18 +220,35 @@ const BOOK_SOURCES: Record<string, BookSource> = {
   },
   BINANCE: {
     method: 'GET',
-    url: (base, quote) => `https://fapi.binance.com/fapi/v1/depth?symbol=${nativeSymbol('BINANCE', base, quote)}&limit=100`,
+    levels: 100,
+    wideLevels: 1000,
+    url: (base, quote, _marketId, levels) =>
+      `https://fapi.binance.com/fapi/v1/depth?symbol=${nativeSymbol('BINANCE', base, quote)}&limit=${levels}`,
+    parse: parseBinanceBook,
+  },
+  // Aster's futures API is a copy of Binance's: same path, same depth shape.
+  ASTER: {
+    method: 'GET',
+    levels: 100,
+    wideLevels: 1000,
+    url: (base, quote, _marketId, levels) =>
+      `https://fapi.asterdex.com/fapi/v1/depth?symbol=${nativeSymbol('ASTER', base, quote)}&limit=${levels}`,
     parse: parseBinanceBook,
   },
   BYBIT: {
     method: 'GET',
-    url: (base, quote) =>
-      `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${nativeSymbol('BYBIT', base, quote)}&limit=100`,
+    levels: 100,
+    wideLevels: 1000,
+    url: (base, quote, _marketId, levels) =>
+      `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${nativeSymbol('BYBIT', base, quote)}&limit=${levels}`,
     parse: parseBybitBook,
   },
   OKX: {
     method: 'GET',
-    url: (base, quote) => `https://www.okx.com/api/v5/market/books?instId=${nativeSymbol('OKX', base, quote)}&sz=100`,
+    levels: 100,
+    wideLevels: 1000,
+    url: (base, quote, _marketId, levels) =>
+      `https://www.okx.com/api/v5/market/${levels > OKX_BOOKS_MAX_LEVELS ? 'books-full' : 'books'}?instId=${nativeSymbol('OKX', base, quote)}&sz=${levels}`,
     parse: parseOkxBook,
     meta: {
       url: (base, quote) =>
@@ -205,6 +261,7 @@ const BOOK_SOURCES: Record<string, BookSource> = {
   },
   HYPERLIQUID: {
     method: 'POST',
+    levels: HL_LEVELS,
     url: () => 'https://api.hyperliquid.xyz/info',
     body: (base) => ({ type: 'l2Book', coin: base }),
     parse: parseHlBook,
@@ -216,15 +273,26 @@ const BOOK_SOURCES: Record<string, BookSource> = {
   },
   LIGHTER: {
     method: 'GET',
-    url: (_base, _quote, marketId) =>
-      `https://mainnet.zklighter.elliot.ai/api/v1/orderBookOrders?market_id=${marketId}&limit=250`,
+    levels: 250,
+    url: (_base, _quote, marketId, levels) =>
+      `https://mainnet.zklighter.elliot.ai/api/v1/orderBookOrders?market_id=${marketId}&limit=${levels}`,
     parse: parseLighterBook,
+    rows: (json) => {
+      const j = json as { bids?: unknown[]; asks?: unknown[] } | null;
+      return { bids: j?.bids?.length ?? 0, asks: j?.asks?.length ?? 0 };
+    },
     market: {
       url: 'https://mainnet.zklighter.elliot.ai/api/v1/orderBooks',
       extract: lighterMarketId,
     },
   },
 };
+
+function withCut(book: NormalizedBook | null, levels: number | undefined, rows?: Record<BookSide, number>): NormalizedBook | null {
+  if (!book || levels === undefined) return book;
+  const cut = { bids: (rows?.bids ?? book.bids.length) >= levels, asks: (rows?.asks ?? book.asks.length) >= levels };
+  return cut.bids || cut.asks ? { ...book, cut } : book;
+}
 
 export const BOOK_VENUES: ReadonlySet<string> = new Set(Object.keys(BOOK_SOURCES));
 
@@ -233,13 +301,126 @@ export const BOOK_VENUES: ReadonlySet<string> = new Set(Object.keys(BOOK_SOURCES
 const sizeMultCache = new Map<string, number>();
 const marketIdCache = new Map<string, string>();
 
+const HL_INFO_URL = 'https://api.hyperliquid.xyz/info';
+const HL_COARSE_SIG_FIGS = [4, 3];
+const GATE_DEPTH_LEVELS = 300;
+const GATE_COARSE_TICKS = 10;
+const BUCKET_EPSILON = 1e-6;
+
+export const sigFigsWidth =
+  (sigFigs: number) =>
+  (price: number): number =>
+    10 ** (Math.floor(Math.log10(price)) - sigFigs + 1);
+
+function beyondSide(fine: Level[], coarse: Level[], width: (price: number) => number, side: 'bid' | 'ask'): Level[] {
+  const last = fine.at(-1)?.[0];
+  if (last === undefined) return fine;
+  const extra = coarse.flatMap(([price, qty]): Level[] => {
+    const step = width(price);
+    const edge =
+      side === 'ask'
+        ? Math.ceil(price / step - BUCKET_EPSILON) * step
+        : Math.floor(price / step + BUCKET_EPSILON) * step;
+    const clear = side === 'ask' ? edge - step >= last : edge + step <= last;
+    return clear && edge > 0 ? [[edge, qty]] : [];
+  });
+  return [...fine, ...extra];
+}
+
+export function deepenBook(
+  fine: NormalizedBook,
+  coarse: NormalizedBook | null,
+  width: (price: number) => number,
+): NormalizedBook {
+  if (!coarse) return fine;
+  return {
+    bids: beyondSide(fine.bids, coarse.bids, width, 'bid'),
+    asks: beyondSide(fine.asks, coarse.asks, width, 'ask'),
+    ts: fine.ts,
+    ...(coarse.cut ? { cut: coarse.cut } : {}),
+  };
+}
+
+const orNull = <T>(read: Promise<T>): Promise<T | null> => read.catch(() => null);
+
+const gateContracts = new Map<string, { multiplier: number; tick: number }>();
+
+async function gateContract(contract: string): Promise<{ multiplier: number; tick: number } | null> {
+  const cached = gateContracts.get(contract);
+  if (cached) return cached;
+  const { data } = await axios.get(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${contract}`, {
+    timeout: TIMEOUT_MS,
+  });
+  const spec = data as { quanto_multiplier?: string; order_price_round?: string } | null;
+  const multiplier = Number(spec?.quanto_multiplier);
+  const tick = Number(spec?.order_price_round);
+  if (!(Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(tick) && tick > 0)) return null;
+  const found = { multiplier, tick };
+  gateContracts.set(contract, found);
+  return found;
+}
+
+async function deepHlBook(base: string): Promise<NormalizedBook | null> {
+  const read = (sigFigs?: number): Promise<NormalizedBook | null> =>
+    orNull(
+      axios
+        .post(HL_INFO_URL, { type: 'l2Book', coin: base, ...(sigFigs ? { nSigFigs: sigFigs } : {}) }, { timeout: TIMEOUT_MS })
+        .then(({ data }) => withCut(parseHlBook(data), HL_LEVELS)),
+    );
+  const [fine, ...coarse] = await Promise.all([read(), ...HL_COARSE_SIG_FIGS.map((sigFigs) => read(sigFigs))]);
+  if (!fine) return null;
+  return coarse.reduce<NormalizedBook>(
+    (book, next, index) => deepenBook(book, next, sigFigsWidth(HL_COARSE_SIG_FIGS[index])),
+    fine,
+  );
+}
+
+async function deepGateBook(base: string, quote: string): Promise<NormalizedBook | null> {
+  const contract = nativeSymbol('GATE', base, quote);
+  const spec = contract ? await gateContract(contract) : null;
+  if (!contract || !spec) return null;
+  const url = `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${contract}&limit=${GATE_DEPTH_LEVELS}`;
+  const interval = Number((spec.tick * GATE_COARSE_TICKS).toPrecision(12));
+  const read = (address: string): Promise<NormalizedBook | null> =>
+    orNull(axios.get(address, { timeout: TIMEOUT_MS }).then(({ data }) => withCut(parseGateBook(data, spec.multiplier), GATE_DEPTH_LEVELS)));
+  const [fine, coarse] = await Promise.all([read(url), read(`${url}&interval=${interval}`)]);
+  return fine && deepenBook(fine, coarse, () => interval);
+}
+
+export async function fetchDeepBook(exchange: string, base: string, quote: string): Promise<NormalizedBook | null> {
+  try {
+    switch (exchange.toUpperCase()) {
+      case 'HYPERLIQUID':
+        return await deepHlBook(base);
+      case 'GATE':
+        return await deepGateBook(base, quote);
+      default:
+        return await fetchVenueBook(exchange, base, quote);
+    }
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchWideBook(exchange: string, base: string, quote: string): Promise<NormalizedBook | null> {
+  const levels = BOOK_SOURCES[exchange.toUpperCase()]?.wideLevels;
+  return levels ? fetchVenueBook(exchange, base, quote, levels) : null;
+}
+
 /**
  * Fetch + normalize a venue's public book. Unknown venue (e.g. DERIBIT), HTTP error,
  * missing instrument, or an unparseable/empty book all return null — NEVER throws.
  */
-export async function fetchVenueBook(exchange: string, base: string, quote: string): Promise<NormalizedBook | null> {
+export async function fetchVenueBook(
+  exchange: string,
+  base: string,
+  quote: string,
+  asked?: number,
+): Promise<NormalizedBook | null> {
   const src = BOOK_SOURCES[exchange.toUpperCase()];
   if (!src) return null;
+  const levels = asked ?? src.levels;
+  const startedAt = Date.now();
   try {
     let sizeMult = 1;
     if (src.meta) {
@@ -267,13 +448,25 @@ export async function fetchVenueBook(exchange: string, base: string, quote: stri
         marketIdCache.set(key, marketId);
       }
     }
-    const url = src.url(base, quote, marketId);
+    const url = src.url(base, quote, marketId, levels ?? 0);
     const { data } =
       src.method === 'POST'
         ? await axios.post(url, src.body?.(base, quote), { timeout: TIMEOUT_MS })
         : await axios.get(url, { timeout: TIMEOUT_MS });
-    return src.parse(data, sizeMult);
-  } catch {
+    const book = withCut(src.parse(data, sizeMult), levels, src.rows?.(data));
+    if (!book) console.warn(`[books] ${exchange.toUpperCase()} ${base}/${quote} book came back empty or unreadable`);
+    return book;
+  } catch (err) {
+    const e = err as { code?: string; response?: { status?: number }; message?: string };
+    console.warn(
+      `[books] ${exchange.toUpperCase()} ${base}/${quote} book read failed after ${Date.now() - startedAt} ms: ` +
+        `${e.response?.status ?? e.code ?? ''} ${e.message ?? String(err)}`,
+    );
     return null;
   }
 }
+
+export const symbolBook = (symbol: string): Promise<NormalizedBook | null> => {
+  const { exchange, base, quote } = parseSymbol(symbol);
+  return fetchVenueBook(exchange, base, quote);
+};
