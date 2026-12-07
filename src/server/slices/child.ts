@@ -6,7 +6,7 @@ import type { DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
 import { project } from '../../engine/decide';
 import { commands } from '../../engine/loop';
-import type { PairMode, PairRow } from '../../engine/types';
+import { HEDGE_HELD, type PairMode, type PairRow } from '../../engine/types';
 import type { TtlCache } from '../cache';
 import { childIdFor, FIX_UNCONFIRMED, isChildOf } from '../rebalanceJob';
 import { haltWalled, isWalledStop } from '../walledStop';
@@ -43,7 +43,7 @@ export const ENGINE_MISSING = 'The order engine is not running. Restart the app,
 /** A fix waits this long for Gate to confirm an order before it gives up. */
 const FIX_WAIT_MS = 600_000;
 /** A hedge held off for good: the engine never sends it on its own. */
-export const HEDGE_HELD = Number.MAX_SAFE_INTEGER;
+export { HEDGE_HELD };
 export const CLOSE_NOT_REDUCE_ONLY = (symbol: string): string => `The ${symbol} close was not reduce-only, so nothing was sent. Stop the run and check Positions.`;
 
 const QTY_SCALE = 1e8;
@@ -184,9 +184,16 @@ export async function heldSettled(deps: FixDeps, halted: PairRow): Promise<PairR
   }
 }
 
-/** Stops every live child of a run; `keepHalted` leaves halted ones as they are. */
-export async function stopLiveChild(deps: Pick<SliceEngine, 'store' | 'engineWake'>, job: { id: string }, keepHalted = false): Promise<void> {
+/** Stops every live child of a run; `keepHalted` leaves halted ones as they are.
+ * A stopped TWAP stops its slice for good: the engine gives up a hedge the
+ * venue keeps refusing instead of retrying it forever. */
+export async function stopLiveChild(
+  deps: Pick<SliceEngine, 'store' | 'engineWake'>,
+  job: { id: string; kind?: string; status?: string },
+  keepHalted = false,
+): Promise<void> {
   const live = childrenOf(deps.store, job, { activeOnly: true }).filter((pair) => !keepHalted || pair.mode !== 'HALTED');
-  for (const pair of live) commands.stop(deps.store, pair.id);
+  const stop = job.kind === 'twap' && job.status === 'abandoned' ? commands.stopForGood : commands.stop;
+  for (const pair of live) stop(deps.store, pair.id);
   if (live.length > 0) deps.engineWake();
 }

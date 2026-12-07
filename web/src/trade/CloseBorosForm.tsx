@@ -145,16 +145,13 @@ export function CloseBorosForm({
   const [batchError, setBatchError] = useState<string | null>(null);
   const [rest, setRest] = useState<{ marketId: number; wei: bigint }[] | null>(null);
 
-  /** The legs as they were when the close was sent. A leg this form closed
-   * drops out of the live book once Positions refreshes; without it the
-   * confirmation had nothing to report on, and the empty list crashed the
-   * page. Legs still open keep their live figures. */
+  const closable = useMemo(() => legs.filter((l) => l.marketId !== undefined), [legs]);
+  /** The legs this form sent a close for, as they were when sent. A closed
+   * leg drops out of `legs` once Positions refreshes; the result still names
+   * its venue and collateral from here. Only the result reads them: what is
+   * left to close is always the live book. */
   const [sentLegs, setSentLegs] = useState<readonly CloseLeg[]>([]);
-  const closable = useMemo(() => {
-    const live = legs.filter((l) => l.marketId !== undefined);
-    const gone = sentLegs.filter((s) => s.marketId !== undefined && !live.some((l) => l.marketId === s.marketId));
-    return [...live, ...gone];
-  }, [legs, sentLegs]);
+  const reported = useMemo(() => [...closable, ...sentLegs.filter((s) => !closable.some((l) => l.marketId === s.marketId))], [closable, sentLegs]);
   const pending = useMemo(() => closable.filter((l) => !done.some((d) => d.marketId === l.marketId)), [closable, done]);
   const collaterals = [...new Set(closable.map((l) => (l.collateral ?? '').toUpperCase()))];
   const legsBlocked = collaterals.length > 1;
@@ -293,7 +290,7 @@ export function CloseBorosForm({
   const agentBlocked = agent.isSuccess && !canTrade;
   const agentReason = t('pairTicket.closeBoros.agentReason');
 
-  const allDone = closable.length > 0 && done.length === closable.length;
+  const allDone = done.length > 0 && pending.length === 0;
   /**
    * What the venue still holds on legs that DID satisfy their request, split
    * by WHOSE it is.
@@ -307,12 +304,11 @@ export function CloseBorosForm({
    */
   const residualLines = (pick: (d: (typeof done)[number]) => number): { key: string; prefix: string; amount: number }[] => {
     const open = done.filter((d) => pick(d) > 0);
-    if (open.length === 0) return [];
-    const same = open.length === closable.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
+    const same = open.length > 0 && open.length === reported.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
     if (same) return [{ key: 'all', prefix: '', amount: pick(open[0]) }];
     return open.map((d) => {
-      const leg = closable.find((l) => l.marketId === d.marketId);
-      return { key: String(d.marketId), prefix: closable.length > 1 && leg ? `${venueLabel(leg)}: ` : '', amount: pick(d) };
+      const leg = reported.find((l) => l.marketId === d.marketId);
+      return { key: String(d.marketId), prefix: reported.length > 1 && leg ? `${venueLabel(leg)}: ` : '', amount: pick(d) };
     });
   };
   const residualYours = residualLines((d) => d.yours);
@@ -400,7 +396,7 @@ export function CloseBorosForm({
     setPartial([]);
     setBatchError(null);
     if (legsBlocked) return;
-    setSentLegs(legs);
+    setSentLegs((prev) => [...prev.filter((p) => !closable.some((l) => l.marketId === p.marketId)), ...closable]);
     onSent?.();
 
     if (atomic && closeReq) {
@@ -463,16 +459,12 @@ export function CloseBorosForm({
     }
   };
 
-  if (closable.length === 0) {
-    return <p className="text-[12px] text-ink-400">{t('pairTicket.closeBoros.noLegs')}</p>;
-  }
-
   if (allDone) {
-    const unit = closable[0]?.collateral ?? '';
+    const unit = reported[0]?.collateral ?? '';
     const box = (
       <ResultBox
         tone="done"
-        title={t('pairTicket.closeBoros.closedDoneTitle', { count: closable.length })}
+        title={t('pairTicket.closeBoros.closedDoneTitle', { count: done.length })}
         lines={[
           ...residualYours.map((r) => `${r.prefix}${t('pairTicket.closeBoros.residualYours', { amount: `${sigGrouped(r.amount)} ${unit}` })}`),
           ...residualOthers.map((r) => `${r.prefix}${t('pairTicket.closeBoros.residualOthers', { amount: `${sigGrouped(r.amount)} ${unit}` })}`),
@@ -489,6 +481,10 @@ export function CloseBorosForm({
     ) : (
       box
     );
+  }
+
+  if (closable.length === 0) {
+    return <p className="text-[12px] text-ink-400">{t('pairTicket.closeBoros.noLegs')}</p>;
   }
 
   const unit0 = closable[0]?.collateral ?? '';

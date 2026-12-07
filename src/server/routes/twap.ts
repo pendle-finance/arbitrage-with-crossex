@@ -324,7 +324,7 @@ export function twapRoutes(deps: AppDeps) {
       const live = jobOr404(store, id);
       if (!isLive(live)) return conflict(reply, `TWAP ${live.id} is ${live.status}`);
       if (fixing.has(id)) return conflict(reply, FIX_RUNNING);
-      await stopLiveChild(engine, live);
+      await stopLiveChild(engine, { ...live, status: 'abandoned' });
       const ended = jobOr404(store, id);
       ended.status = 'abandoned';
       ended.twap.nextAt = null;

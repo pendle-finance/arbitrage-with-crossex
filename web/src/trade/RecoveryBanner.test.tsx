@@ -386,6 +386,18 @@ describe('RecoveryBanner', () => {
     expect(await screen.findByText(/^Delever · /)).toBeInTheDocument();
   });
 
+  it('the stopped note waits until the slice has ended', async () => {
+    let job = twapJob();
+    serveRun(() => job);
+    renderBanner([]);
+    await screen.findByText(/TWAP · ETH pair open/);
+    job = twapJob({ status: 'abandoned', child: { id: 'c', mode: 'STOPPING' } as never });
+    await waitFor(() => expect(screen.queryByText(/TWAP · ETH pair open/)).toBeNull(), { timeout: 4000 });
+    expect(screen.queryByText(/^TWAP stopped at slice/)).toBeNull();
+    job = twapJob({ status: 'abandoned', child: null });
+    expect(await screen.findByText(/^TWAP stopped at slice .* · ETH pair open$/, {}, { timeout: 4000 })).toBeInTheDocument();
+  });
+
   it('never deal keeps its band', async () => {
     renderBanner([makeDealView({ pair: { id: 'plain1', mode: 'OPENING', deadlineAt: null } })]);
     expect(await findBand()).toHaveTextContent(/deal is still working/i);

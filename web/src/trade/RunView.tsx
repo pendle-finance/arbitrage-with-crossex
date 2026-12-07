@@ -15,6 +15,7 @@ import { spanText } from '../lib/span';
 import { dealSlippage } from './dealSlippage';
 import { FoldRow } from './FoldRow';
 import { EstimateRow } from './PairTicketBits';
+import { stoppingTwap } from './twapJob';
 import {
   clockSpan,
   feeText,
@@ -199,6 +200,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   const slice = twap?.slice ?? 0;
   const of = twap?.of ?? 0;
   const running = job.status === 'running';
+  const stopping = stoppingTwap(job);
   const halted = job.status === 'halted';
   const pausing = running && job.pauseRequested === true;
   const kind = halted ? (job.haltKind ?? null) : null;
@@ -298,7 +300,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     </div>
   );
 
-  const chip = running ? (
+  const chip = running || stopping ? (
     <Chip tone="info">{t('common.running')}</Chip>
   ) : job.status === 'done' ? null : job.status === 'abandoned' ? (
     <Chip>{t('common.stopped')}</Chip>
@@ -308,7 +310,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
 
   const progress =
     total > 0 && job.status !== 'done'
-      ? { ratio: makerFilled / total, tone: job.status === 'abandoned' || redHalt ? 'stopped' : 'running' } as const
+      ? { ratio: makerFilled / total, tone: (job.status === 'abandoned' && !stopping) || redHalt ? 'stopped' : 'running' } as const
       : null;
   const resting = running && !pausing && child !== null && child.mode === 'OPENING';
   const graph = resting && child ? <SliceGraph key={`${child.id}-graph`} childId={child.id} oneLeg={!pair} /> : null;
@@ -326,7 +328,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   // Taker + taker (a taker wait of 0) never rests a limit order: no book fold.
   const canRest = twap?.takerAfterSec !== 0;
 
-  const base = { title, chip, progress, busy: running, graph, bookSlot: running && canRest, priceBox, orders: job.orders ?? [], lines, footer: running || halted, ownAccount: true, slices: of };
+  const base = { title, chip, progress, busy: running || stopping, graph, bookSlot: running && canRest, priceBox, orders: job.orders ?? [], lines, footer: running || halted, ownAccount: true, slices: of };
   const sliceLabel = t('trade.twap.run.slice', { i: slice, n: of });
 
   if (job.status === 'done') {
@@ -345,6 +347,11 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     const endNote = job.kind === 'twap' ? (job.endNote ?? null) : null;
     const firstLine = <ResultBox tone="done" title={doneTitle} rows={toResultRows(doneRows)} lines={endNote ? [localizeServerText(endNote)] : undefined} />;
     return { ...base, firstLine, rows: [], acts: null };
+  }
+
+  if (stopping) {
+    const firstLine = <div className="text-[12px] text-amber-300">{t('trade.twap.run.stopping', { i: slice })}</div>;
+    return { ...base, firstLine, sliceRows: [{ label: sliceLabel, value: '' }], rows: [...filledRows(), ...notHedgedRow()], acts: null };
   }
 
   if (job.status === 'abandoned') {

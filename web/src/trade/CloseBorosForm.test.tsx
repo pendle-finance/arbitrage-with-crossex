@@ -309,6 +309,31 @@ describe('CloseBorosForm — saying that it landed', () => {
     expect(armed()).toBeNull();
   });
 
+  it('the share another position holds keeps its unit when the refresh drops the closed leg', async () => {
+    // The card's own 0.01 closed, so Positions drops this card's leg while the
+    // other pair's 0.02 stays open on the venue. The line about that 0.02 must
+    // still say what it is counted in.
+    server.use(...ready(), closeReturns({ closed: false, fill: fill(MINE), openSize: 0.03 }));
+    function Harness() {
+      const [legs, setLegs] = useState([leg()]);
+      return (
+        <>
+          <button type="button" onClick={() => setLegs([])}>
+            refresh
+          </button>
+          <CloseBorosForm legs={legs} />
+        </>
+      );
+    }
+    renderWithClient(<Harness />);
+    await confirmClose();
+    const line = (await screen.findByText(/another pair's share of the same position, not yours/)).textContent;
+    expect(line).toMatch(/^0\.02 \S+ more is open/);
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+    expect(screen.getByText(/^Position closed$/)).toBeInTheDocument();
+    expect(screen.getByText(/another pair's share of the same position, not yours/).textContent).toBe(line);
+  });
+
   it('refuses a slippage the quote endpoint would refuse — 10% is the cap everywhere', async () => {
     // The form used to accept up to 50% while /simulate rejects above 10%: every
     // quoted number went blank and the hold still sent that bound.
@@ -601,6 +626,52 @@ describe('CloseBorosForm — two legs close as one batch', () => {
       (within(screen.getByRole('list')).getByText(name).closest('li') as HTMLElement).querySelector('[data-step-dot]')?.getAttribute('data-step-dot');
     await waitFor(() => expect(dotOf('Hyperliquid')).toBe('done'));
     expect(dotOf('Gate')).toBe('pending');
+  });
+
+  const Refreshing = ({ after }: { after: StrategyLeg[] }) => {
+    const [legs, setLegs] = useState(pairLegs);
+    return (
+      <>
+        <button onClick={() => setLegs(after)}>refresh</button>
+        <CloseBorosForm legs={legs} />
+      </>
+    );
+  };
+
+  it('keeps the closed result when the closed legs leave the book', async () => {
+    server.use(...quoted(), executeReturns([legFill(MARKET, 'short'), legFill(OTHER, 'long')], []));
+    renderWithClient(<Refreshing after={[]} />);
+    await holdBoth();
+    await screen.findByText('2 positions closed', {}, { timeout: 3_000 });
+    fireEvent.click(screen.getByText('refresh'));
+    expect(screen.getByText('2 positions closed')).toBeInTheDocument();
+  });
+
+  it('a part-filled leg stays closable when the closed leg leaves the book', async () => {
+    const sent: { size: number }[] = [];
+    server.use(
+      ...quoted(),
+      executeReturns(
+        [
+          legFill(MARKET, 'short'),
+          legFill(OTHER, 'long', { filledSize: 0.004, shortfallSize: 0.006, failure: { code: 'insufficient-depth', message: 'book ran out' } }),
+        ],
+        [],
+      ),
+      http.post('/api/boros/pair/market/:id/cancel-and-close', async ({ request, params }) => {
+        sent.push({ market: Number(params.id), ...((await request.json()) as object) } as never);
+        return HttpResponse.json(env({ marketId: OTHER, cancelled: true, closed: true, fill: legFill(OTHER, 'long', { filledSize: 0.006 }) }));
+      }),
+    );
+    renderWithClient(<Refreshing after={[{ ...pairLegs()[1], notionalToken: 0.006 }]} />);
+    await holdBoth();
+    await screen.findByText(/Filled 0\.004/, {}, { timeout: 3_000 });
+    fireEvent.click(screen.getByText('refresh'));
+    expect(screen.queryByText(/positions? closed/i)).toBeNull();
+    await confirmClose();
+    await waitFor(() => expect(sent).toHaveLength(1), { timeout: 3_000 });
+    expect(sent[0]).toMatchObject({ market: OTHER, size: 0.006 });
+    expect(await screen.findByText('2 positions closed', {}, { timeout: 3_000 })).toBeInTheDocument();
   });
 
   it('a full close of two legs shows each leg going to zero, not one shared size', async () => {
