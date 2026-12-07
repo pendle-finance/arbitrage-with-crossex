@@ -7,6 +7,8 @@ import { useTabActive } from '../components/TabBar';
 import { useDebounced } from '../lib/useDebounced';
 import type { TwapInput } from './TwapArea';
 
+const symbolsOf = (json: string): string => (JSON.parse(json) as ActionInput[]).map((a) => a.symbol).join();
+
 /**
  * Debounced live preview: POST /api/preview once the actions have been stable
  * for `debounceMs`, then keep them fresh on `refetchInterval` while unchanged.
@@ -74,9 +76,11 @@ export function usePreviewDebounced(
     opts.tolerate(JSON.parse(shown.current.json) as ActionInput[], JSON.parse(json) as ActionInput[]);
   const estimating = changed && !tolerated;
 
+  const sameSymbols = json !== '' && shown.current !== null && shown.current.json !== '' && symbolsOf(shown.current.json) === symbolsOf(json);
+
   return {
     ...query,
-    previews: json !== '' && debounced !== '' ? query.data?.previews : undefined,
+    previews: sameSymbols && debounced !== '' ? query.data?.previews : undefined,
     estimating,
     /** When the shown previews were fetched (0 = none yet). */
     shownAt: shown.current?.at ?? 0,

@@ -74,6 +74,7 @@
     "noPositionToClose": "没有可平的仓位。",
     "cancelledNoPosition": "挂单已撤销，但没有可平的仓位。",
     "nothingClosed": "没有平掉任何仓位。",
+    "maybeClosed": "此次平仓可能已成交。请先查看持仓，再重新打开此窗口。",
     "noLegs": "此组合没有 Boros 仓位。",
     "closedDoneTitle_other": "已平仓 {{count}} 个仓位",
     "residualYours": "此仓位仍有 {{amount}} 未平。您只平了一部分。",

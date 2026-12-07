@@ -261,11 +261,13 @@ describe('Close Boros in the pair window', () => {
           { status: 502 },
         ),
     ],
-  ])('%s: the button stays off once the pair has left Positions', async (_, first) => {
+  ])('%s: the button goes off at once and stays off after the refresh', async (_, first) => {
     serve(first);
     renderWithClient(<Host after={book(yu(HYPERLIQUID, 'HYPERLIQUID', 'SHORT', 12))} />);
     await hold('Close 2 positions');
     await screen.findByText(/May have filled/, {}, { timeout: 3_000 });
+    expect(screen.getByRole('button', { name: /^Close (2 )?positions?$/ })).toBeDisabled();
+    expect(screen.getByText(/This close may have filled/)).toBeInTheDocument();
     fireEvent.click(screen.getByText('refresh'));
     await waitFor(() => expect(screen.getByRole('button', { name: /^Close (2 )?positions?$/ })).toBeDisabled());
     expect(screen.getByText(/May have filled/)).toBeInTheDocument();
@@ -274,16 +276,17 @@ describe('Close Boros in the pair window', () => {
   });
 
   it.each([
-    ['both legs', book()],
-    ['one leg', book(yu(HYPERLIQUID, 'HYPERLIQUID', 'SHORT', 12))],
-  ])('%s closed somewhere else: says Closed and offers no close', async (_, after) => {
+    ['both legs', book(), 'status', 'Closed'],
+    ['one leg', book(yu(HYPERLIQUID, 'HYPERLIQUID', 'SHORT', 12)), 'alert', 'This pair changed'],
+    ['the perps', { ...WHOLE, perpOpen: [] }, 'alert', 'This pair changed'],
+  ])('%s closed somewhere else: says what is true and offers no close', async (_, after, role, text) => {
     serve(PART);
     renderWithClient(<Host after={after} />);
     const button = await screen.findByRole('button', { name: 'Close 2 positions' });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(screen.getByText('refresh'));
-    expect(screen.getAllByRole('status')).toHaveLength(1);
-    expect(screen.getByRole('status')).toHaveTextContent('Closed');
+    expect(screen.getByRole(role)).toHaveTextContent(text);
+    if (role === 'alert') expect(screen.queryByRole('status')).toBeNull();
     for (const b of screen.queryAllByRole('button', { name: /^Close (\d )?positions?$/ })) expect(b).toBeDisabled();
   });
 });

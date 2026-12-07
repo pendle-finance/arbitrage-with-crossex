@@ -60,7 +60,7 @@ vi.mock('../PerpOnlyBox', () => ({
 }));
 
 vi.mock('../../trade/CloseBorosForm', () => ({
-  CloseBorosForm: ({ legs, underPicker, closed, onSent }: { legs: { marketId: number; spreadVenues: unknown }[]; underPicker?: boolean; closed?: boolean; onSent?: () => void }) => {
+  CloseBorosForm: ({ legs, underPicker, closed, changed, onSent }: { legs: { marketId: number; spreadVenues: unknown }[]; underPicker?: boolean; closed?: boolean; changed?: boolean; onSent?: () => void }) => {
     const id = useMount();
     const [sent, setSent] = useState(false);
     return (
@@ -70,7 +70,7 @@ vi.mock('../../trade/CloseBorosForm', () => ({
         {sent && <span>Closed</span>}
         <button
           type="button"
-          disabled={closed}
+          disabled={closed || changed}
           onClick={() => {
             setSent(true);
             onSent?.();
@@ -164,14 +164,15 @@ const group = (base: string, qty: number, px: number, days: number, ids: [number
 const entriesOf = (...groups: AssetGroup[]) => pairEntriesOf(groups, { exclusions: {}, sinceSec: 0, nowSec: NOW });
 
 const ETH = group('ETH', 100, 2500, 8, [1, 2]);
+const ETH_FLAT: AssetGroup = { ...ETH, perpOpen: [], borosOpen: [] };
 const BTC = group('BTC', 2, 90_000, 8, [11, 12]);
 const HYPE = group('HYPE', 500, 40, 8, [21, 22]);
 const BTC_MATURED = group('BTC', 3, 90_000, -1, [31, 32]);
 
 const [ethEntry] = entriesOf(ETH);
 
-function Refetchable({ next, children }: { next: () => PairEntry[]; children: () => ReactNode }) {
-  const [, setTick] = useState(0);
+function Refetchable({ next, children }: { next: () => PairEntry[]; children: (refetched: boolean) => ReactNode }) {
+  const [tick, setTick] = useState(0);
   return (
     <>
       <button
@@ -183,15 +184,15 @@ function Refetchable({ next, children }: { next: () => PairEntry[]; children: ()
       >
         Refetch
       </button>
-      {children()}
+      {children(tick > 0)}
     </>
   );
 }
 
-function closeModal(kind: 'perps' | 'boros', next: () => PairEntry[] = () => openState.entries, eth: AssetGroup = ETH, onClose: () => void = () => {}) {
+function closeModal(kind: 'perps' | 'boros', next: () => PairEntry[] = () => openState.entries, eth: AssetGroup = ETH, onClose: () => void = () => {}, after: AssetGroup = eth) {
   return renderWithClient(
     <Refetchable next={next}>
-      {() => <ClosePairModal kind={kind} pair={ethEntry.pair} group={eth} livePositions={new Map()} onClose={onClose} />}
+      {(refetched) => <ClosePairModal kind={kind} pair={ethEntry.pair} group={refetched ? after : eth} livePositions={new Map()} onClose={onClose} />}
     </Refetchable>,
   );
 }
@@ -280,7 +281,7 @@ describe('ClosePairModal', () => {
 
   it('a pair that closes fully turns the hold off, so a second press cannot close another pair\'s share', async () => {
     const user = userEvent.setup();
-    closeModal('perps', () => entriesOf(BTC, HYPE));
+    closeModal('perps', () => entriesOf(BTC, HYPE), ETH, undefined, ETH_FLAT);
     await user.click(screen.getByRole('button', { name: 'Close both' }));
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     const mounted = screen.getByTestId('perp-form').dataset.mount;
@@ -294,9 +295,21 @@ describe('ClosePairModal', () => {
 
   it('a pair that closes fully before anything is sent here shows Closed', async () => {
     const user = userEvent.setup();
-    closeModal('perps', () => entriesOf(BTC, HYPE));
+    closeModal('perps', () => entriesOf(BTC, HYPE), ETH, undefined, ETH_FLAT);
     await user.click(screen.getByRole('button', { name: 'Refetch' }));
     expect(screen.getByRole('status')).toHaveTextContent('Closed');
+    expect(screen.getByRole('button', { name: 'Close both' })).toBeDisabled();
+  });
+
+  it.each([
+    ['the Boros side closed elsewhere', { ...ETH, borosOpen: [] }],
+    ['one perp closed elsewhere', { ...ETH, perpOpen: ETH.perpOpen.slice(1) }],
+  ])('%s while a perp is still open: says the pair changed, never Closed', async (_, after) => {
+    const user = userEvent.setup();
+    closeModal('perps', () => entriesOf(BTC, HYPE), ETH, undefined, after);
+    await user.click(screen.getByRole('button', { name: 'Refetch' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('This pair changed');
+    expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('button', { name: 'Close both' })).toBeDisabled();
   });
 

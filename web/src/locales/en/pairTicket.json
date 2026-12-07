@@ -74,6 +74,7 @@
     "noPositionToClose": "There was no open position to close.",
     "cancelledNoPosition": "Resting orders were cancelled, but there was no open position to close.",
     "nothingClosed": "Nothing was closed.",
+    "maybeClosed": "This close may have filled. Check Positions, then open this window again.",
     "noLegs": "This pair has no Boros position.",
     "closedDoneTitle_one": "Position closed",
     "closedDoneTitle_other": "{{count}} positions closed",

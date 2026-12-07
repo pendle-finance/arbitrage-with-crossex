@@ -17,6 +17,7 @@ import {
   perpBookedSince,
   perpOnlyCloseLegs,
   type PairEstimate,
+  type PerpCloseLeg,
   type PerpOnlyPair,
 } from './assetModel';
 import {
@@ -109,6 +110,16 @@ function usePairChoice(
   );
 }
 
+function GoneBox({ legs, group }: { legs: readonly PerpCloseLeg[]; group: AssetGroup }) {
+  const { t } = useTranslation();
+  const open = legs.some((l) => group.perpOpen.some((o) => o.symbol === l.symbol));
+  return open ? (
+    <ResultBox tone="part" title={t('assetCard.row.pairChanged')} />
+  ) : (
+    <ResultBox tone="done" title={t('assetCard.row.closed')} />
+  );
+}
+
 export function ClosePairModal({
   kind,
   pair,
@@ -156,7 +167,7 @@ export function ClosePairModal({
           {picker}
           {/* The Boros form says this itself; a perp close that never became a
               run (a failed send) still needs it here. */}
-          {gone && kind === 'perps' && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
+          {gone && kind === 'perps' && <GoneBox legs={perpLegs} group={group} />}
           {kind === 'perps' ? (
             <ClosePairForm
               key={picked.open.key}
@@ -175,7 +186,8 @@ export function ClosePairModal({
               legs={borosLegs}
               perpsUnhedged={perpSizeOf(picked)}
               underPicker
-              closed={gone}
+              closed={gone && borosLegs.length === 0}
+              changed={gone && borosLegs.length > 0}
               onDone={onClose}
               onSent={onSent}
             />
@@ -221,7 +233,7 @@ export function ClosePerpOnlyModal({
       ) : (
         <div className="flex flex-col gap-4">
           {picker}
-          {gone && <ResultBox tone="done" title={t('assetCard.row.closed')} />}
+          {gone && <GoneBox legs={legs} group={group} />}
           <ClosePairForm
             key={picked.key}
             base={picked.group.base}
