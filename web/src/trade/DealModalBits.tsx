@@ -187,10 +187,11 @@ export function dealRunProps(
     const slip = b ? dealSlippage({ longAvg: buyIsA ? avgA : avgB, shortAvg: buyIsA ? avgB : avgA, qty, close }) : null;
     if (!slip) return [];
     const sign = slip.usd >= 0 ? '+' : '−';
-    const amount = `${sign}${sigGrouped(Math.abs(slip.usd / qty))}`;
+    // Both legs together, in dollars: the price gap times the matched size.
+    // Green is in your favor, red against; the colour says it, no word.
+    const amount = `${sign}$${sigGrouped(Math.abs(slip.usd))}`;
     const pct = `${sign}${fmtPct(Math.abs(slip.pct), 3)}`;
-    const word = t(slip.word === 'Favorable' ? 'trade.deal.favorable' : 'trade.deal.adverse');
-    return [{ label: <SlipLabel label={label} />, value: `${t('trade.twap.run.slippageValue', { amount, pct })} ${word}`, tone: slip.usd >= 0 ? 'gain' : 'loss' }];
+    return [{ label: <SlipLabel label={label} />, value: t('trade.twap.run.slippageValue', { amount, pct }), tone: slip.usd >= 0 ? 'gain' : 'loss' }];
   };
   const gapRow = (qty: number): RunRow[] =>
     b ? [{ label: t('trade.twap.run.notHedged'), value: qty > 0 ? `${qtyText(qty)} ${coin}${usdOf(qty) ? ` (${usdOf(qty)})` : ''}` : `0 ${coin}` }] : [];

@@ -18,6 +18,7 @@
  * shortfall — so the form shows what the close will DO rather than what the
  * position currently IS.
  */
+import { RunDoneActions, RunDoneHead } from './RunPanel';
 import { Check, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { sigFigsDirectional } from '../lib/ticks';
@@ -29,8 +30,8 @@ import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
-import { EstimateAge, EstimateRow, SlippageLine, SummaryCard, VenueName, VenueRows } from './PairTicketBits';
-import { TotalCostRow, TradeFeeRow } from './BorosPairBits';
+import { BeforeConfirm, EstimateAge, EstimateRow, NoticeLine, SlippageLine, SummaryHero, SummaryRule, VenueName, VenueRows } from './PairTicketBits';
+import { TradeFeeRow } from './BorosPairBits';
 import { CloseSizePresets } from '../panels/ClosePairFormBits';
 import {
   useBorosAgent,
@@ -44,7 +45,7 @@ import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { uuid } from '../lib/uuid';
 import { useActiveWallet } from '../panels/trackedAddress';
 import type { StepRow } from '../panels/RebalanceBits';
-import { StepsFold } from '../panels/RebalancePlanBits';
+import { StepList } from '../panels/RebalanceBits';
 import { BorosLogInButton } from './BorosAgentSetup';
 import { localizeServerText } from '../i18n/serverMessages';
 
@@ -93,6 +94,7 @@ export function CloseBorosForm({
   closed = false,
   onClosed,
   onSent,
+  onDone,
 }: {
   legs: CloseLeg[];
   perpsUnhedged?: { qty: number; coin: string } | null;
@@ -109,6 +111,7 @@ export function CloseBorosForm({
    * ones where the number matters.
    */
   onClosed?: (leg: StrategyLeg, filled: number) => void;
+  /** Closes the host from the confirmation once every leg closed. */
   onDone?: () => void;
 }) {
   const { t } = useTranslation();
@@ -143,6 +146,12 @@ export function CloseBorosForm({
   const [rest, setRest] = useState<{ marketId: number; wei: bigint }[] | null>(null);
 
   const closable = useMemo(() => legs.filter((l) => l.marketId !== undefined), [legs]);
+  /** The legs this form sent a close for, as they were when sent. A closed
+   * leg drops out of `legs` once Positions refreshes; the result still names
+   * its venue and collateral from here. Only the result reads them: what is
+   * left to close is always the live book. */
+  const [sentLegs, setSentLegs] = useState<readonly CloseLeg[]>([]);
+  const reported = useMemo(() => [...closable, ...sentLegs.filter((s) => !closable.some((l) => l.marketId === s.marketId))], [closable, sentLegs]);
   const pending = useMemo(() => closable.filter((l) => !done.some((d) => d.marketId === l.marketId)), [closable, done]);
   const collaterals = [...new Set(closable.map((l) => (l.collateral ?? '').toUpperCase()))];
   const legsBlocked = collaterals.length > 1;
@@ -295,11 +304,11 @@ export function CloseBorosForm({
    */
   const residualLines = (pick: (d: (typeof done)[number]) => number): { key: string; prefix: string; amount: number }[] => {
     const open = done.filter((d) => pick(d) > 0);
-    const same = open.length > 0 && open.length === closable.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
+    const same = open.length > 0 && open.length === reported.length && open.every((d) => sigGrouped(pick(d)) === sigGrouped(pick(open[0])));
     if (same) return [{ key: 'all', prefix: '', amount: pick(open[0]) }];
     return open.map((d) => {
-      const leg = closable.find((l) => l.marketId === d.marketId);
-      return { key: String(d.marketId), prefix: closable.length > 1 && leg ? `${venueLabel(leg)}: ` : '', amount: pick(d) };
+      const leg = reported.find((l) => l.marketId === d.marketId);
+      return { key: String(d.marketId), prefix: reported.length > 1 && leg ? `${venueLabel(leg)}: ` : '', amount: pick(d) };
     });
   };
   const residualYours = residualLines((d) => d.yours);
@@ -387,6 +396,7 @@ export function CloseBorosForm({
     setPartial([]);
     setBatchError(null);
     if (legsBlocked) return;
+    setSentLegs((prev) => [...prev.filter((p) => !closable.some((l) => l.marketId === p.marketId)), ...closable]);
     onSent?.();
 
     if (atomic && closeReq) {
@@ -450,8 +460,8 @@ export function CloseBorosForm({
   };
 
   if (allDone) {
-    const unit = closable[0]?.collateral ?? '';
-    return (
+    const unit = reported[0]?.collateral ?? '';
+    const box = (
       <ResultBox
         tone="done"
         title={t('pairTicket.closeBoros.closedDoneTitle', { count: done.length })}
@@ -460,6 +470,16 @@ export function CloseBorosForm({
           ...residualOthers.map((r) => `${r.prefix}${t('pairTicket.closeBoros.residualOthers', { amount: `${sigGrouped(r.amount)} ${unit}` })}`),
         ]}
       />
+    );
+    // The same confirmation every order ends on.
+    return onDone ? (
+      <div className="flex flex-col gap-4">
+        <RunDoneHead />
+        {box}
+        <RunDoneActions onExit={onDone} />
+      </div>
+    ) : (
+      box
     );
   }
 
@@ -474,12 +494,6 @@ export function CloseBorosForm({
   const money = (n: number) =>
     inUsd ? <SignedNumber value={n * (px as number)} format={(v) => fmtUsd(v)} /> : <SignedNumber value={n} format={(v) => fmtTokenQty(v, unit0)} />;
   const nowSec = Date.now() / 1000;
-  const yearsOf = (l: CloseLeg): number | null =>
-    l.maturity
-      ? Math.max(0, l.maturity - nowSec) / 31_536_000
-      : simulation
-        ? Math.max(0, simulation.secondsToMaturity) / 31_536_000
-        : null;
   const legFacts = closable.map((l) => {
     const q = simLegFor(l);
     const value = sizeOf(l);
@@ -494,18 +508,6 @@ export function CloseBorosForm({
     ? legFacts.reduce((s, f) => s + (f.estPnl ?? 0), 0)
     : null;
   const pendingFacts = legFacts.filter((f) => pending.includes(f.l));
-  const slipCost = (aprOf: (f: (typeof legFacts)[number]) => number | null): number | null => {
-    if (pendingFacts.length === 0) return null;
-    let sum = 0;
-    for (const f of pendingFacts) {
-      const apr = aprOf(f);
-      const years = yearsOf(f.l);
-      if (apr === null || years === null) return null;
-      sum += Math.max(0, apr) * f.value * years;
-    }
-    return sum;
-  };
-  const estSlipCost = simulation ? slipCost((f) => f.q?.estSlippageApr ?? null) : null;
   const atMax = closesAll;
   const legShared = (l: CloseLeg): boolean => {
     const open = Math.abs(rowOf(l.marketId)?.currentSize ?? 0);
@@ -568,10 +570,10 @@ export function CloseBorosForm({
   const feeOf = (q: BorosSimulatedLeg | null, unit: string) =>
     q?.takerFeeCost === undefined ? '—' : inUsd ? fmtUsd(q.takerFeeCost * (px as number)) : fmtTokenQty(q.takerFeeCost, unit);
 
-  type Notice = { key: string; tone: 'amber' | 'rose' | 'dim'; text: string };
+  type Notice = { key: string; tone: 'warn' | 'block' | 'info'; text: string };
   const notices: Notice[] = [];
-  if (agentBlocked && !loginLabel) notices.push({ key: 'agent', tone: 'amber', text: agentReason });
-  if (legsBlocked) notices.push({ key: 'legs', tone: 'amber', text: legsReason });
+  if (agentBlocked && !loginLabel) notices.push({ key: 'agent', tone: 'warn', text: agentReason });
+  if (legsBlocked) notices.push({ key: 'legs', tone: 'warn', text: legsReason });
   for (const f of legFacts) {
     const id = f.l.marketId as number;
     const unit = f.l.collateral ?? '';
@@ -582,32 +584,49 @@ export function CloseBorosForm({
     const part = partial.find((x) => x.marketId === id);
     const q = f.q;
     if (finished && finished.yours > 0) {
-      notices.push({ key: `yours-${id}`, tone: 'dim', text: t('pairTicket.closeBoros.legClosedYours', { prefix, amount: `${sigGrouped(finished.yours)} ${unit}` }) });
+      notices.push({ key: `yours-${id}`, tone: 'info', text: t('pairTicket.closeBoros.legClosedYours', { prefix, amount: `${sigGrouped(finished.yours)} ${unit}` }) });
     }
-    if (!finished && belowMin) notices.push({ key: `min-${id}`, tone: 'rose', text: `${prefix}${localizeServerText(belowMin.message)}` });
+    if (!finished && belowMin) notices.push({ key: `min-${id}`, tone: 'block', text: `${prefix}${localizeServerText(belowMin.message)}` });
     if (!finished && q && q.shortfallSize > Math.max(1e-6, f.value * 1e-6)) {
-      notices.push({ key: `short-${id}`, tone: 'amber', text: t('pairTicket.closeBoros.bookShort', { prefix, amount: sigGrouped(q.estFillSize), unit }) });
+      notices.push({ key: `short-${id}`, tone: 'warn', text: t('pairTicket.closeBoros.bookShort', { prefix, amount: sigGrouped(q.estFillSize), unit }) });
     }
     if (!finished && q && q.bookStatus === 'unavailable') {
-      notices.push({ key: `book-${id}`, tone: 'amber', text: t('pairTicket.closeBoros.bookUnavailable', { prefix }) });
+      notices.push({ key: `book-${id}`, tone: 'warn', text: t('pairTicket.closeBoros.bookUnavailable', { prefix }) });
     }
     if (part) {
-      notices.push({ key: `part-${id}`, tone: 'amber', text: t('pairTicket.closeBoros.partFilled', { prefix, filled: sigGrouped(part.filled), left: sigGrouped(part.left), unit }) });
+      notices.push({ key: `part-${id}`, tone: 'warn', text: t('pairTicket.closeBoros.partFilled', { prefix, filled: sigGrouped(part.filled), left: sigGrouped(part.left), unit }) });
     }
-    if (err) notices.push({ key: `err-${id}`, tone: 'rose', text: `${prefix}${err.message}` });
+    if (err) notices.push({ key: `err-${id}`, tone: 'block', text: `${prefix}${err.message}` });
   }
-  for (const b of batchBlockers) notices.push({ key: `batch-${b.code}-${b.marketId ?? ''}`, tone: 'rose', text: localizeServerText(b.message) });
-  if (batchError) notices.push({ key: 'batch-error', tone: 'rose', text: batchError });
-  if (!loginLabel && unquoted) notices.push({ key: 'unquoted', tone: 'amber', text: t('pairTicket.closeBoros.unquoted', { slip: slipStr }) });
-  const toneClass = { amber: 'text-amber-400/90', rose: 'text-rose-400', dim: 'text-ink-400' } as const;
+  // Not part of the trade, but what it leaves behind: the perps this close
+  // un-hedges keep paying floating funding.
+  if (perpsUnhedged && perpsLeft !== null) {
+    notices.push({ key: 'perps', tone: 'warn', text: t('pairTicket.closeBoros.perpsLeftOpen', { qty: sigGrouped(perpsLeft), coin: perpsUnhedged.coin }) });
+  }
+  for (const b of batchBlockers) notices.push({ key: `batch-${b.code}-${b.marketId ?? ''}`, tone: 'block', text: localizeServerText(b.message) });
+  if (batchError) notices.push({ key: 'batch-error', tone: 'block', text: batchError });
+  if (!loginLabel && unquoted) notices.push({ key: 'unquoted', tone: 'warn', text: t('pairTicket.closeBoros.unquoted', { slip: slipStr }) });
 
   const beforeAfter = (before: number, after: number) => `${sigGrouped(before)} ${unit0} → ${sigGrouped(after)} ${unit0}`;
-  const positionAfter =
-    atMax && !flatAfter
-      ? t('pairTicket.closeBoros.sharedOpen')
-      : closable.length === 1
-        ? beforeAfter(heldOf(closable[0]), flatAfter ? 0 : leftOf(closable[0]))
-        : null;
+  /**
+   * The market's whole position before and after, in numbers. A leg shared
+   * with another pair keeps that pair's part open after closing this one's
+   * — said as the figure it stays at, not as "shared part stays open".
+   */
+  const venueAfter = (l: CloseLeg): { before: number; after: number; others: boolean } => {
+    // The venue's whole position: its live size, or — with none quoted — this
+    // pair's part scaled up by its share, so a kept remainder never reads as flat.
+    const open = Math.abs(rowOf(l.marketId)?.currentSize ?? 0);
+    const share = l.share ?? 1;
+    const before = !legShared(l) ? heldOf(l) : open > 0 ? open : share > 0 && share < 1 ? heldOf(l) / share : heldOf(l);
+    const after = Math.max(0, before - (flatAfter ? heldOf(l) : heldOf(l) - leftOf(l)));
+    return { before, after, others: legShared(l) && after > 0 };
+  };
+  const afterText = (l: CloseLeg) => {
+    const v = venueAfter(l);
+    return `${beforeAfter(v.before, v.after)}${v.others ? ` ${t('pairTicket.closeBoros.otherPairsPart')}` : ''}`;
+  };
+  const positionAfter = closable.length === 1 ? afterText(closable[0]) : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -629,151 +648,137 @@ export function CloseBorosForm({
         )}
       </CloseSizePresets>
 
-      <StepsFold rows={stepRows} head={null} />
+      {/* What closes, always in view: one row a market — a spread market is
+          one row, two separate markets two. */}
+      <StepList rows={stepRows} />
 
-      <SummaryCard
-        title={t('accounts.moveCash.cost')}
-        aside={
-          <EstimateAge
-            dataUpdatedAt={sim.dataUpdatedAt}
-            estimating={sim.isPlaceholderData || (sim.isFetching && !sim.data)}
-            isError={sim.isError}
-          />
-        }
-      >
-        {closable.length === 1 ? (
-          <>
-            <EstimateRow
-              label={t('trade.closeBoros.markCol')}
-              value={knownRate(closable[0].markApr) ? fmtPct(closable[0].markApr) : '—'}
+      {/* The summary: what the close books as the headline, then the rates
+          it closes at and what is left, then what it costs, ruled apart. */}
+      <section aria-label={t('pairTicket.bits.summary')} className="card flex flex-col p-4">
+        <SummaryHero
+          label={
+            <>
+              {t('pairTicket.closeBoros.estPnl')} <span className="text-ink-500">{t('pairTicket.closeBoros.beforeFee')}</span>
+            </>
+          }
+          aside={
+            <EstimateAge
+              dataUpdatedAt={sim.dataUpdatedAt}
+              estimating={sim.isPlaceholderData || (sim.isFetching && !sim.data)}
+              isError={sim.isError}
             />
-            <EstimateRow label={t('pairTicket.closeBoros.estRate')} value={rateOf(legFacts[0].q)} />
-          </>
-        ) : (
-          <table className="w-full">
-            <thead>
-              <tr className="text-[11px] text-ink-400">
-                <th className="pb-1 text-left font-normal">{t('common.position')}</th>
-                <th className="pb-1 text-right font-normal">{t('trade.closeBoros.markCol')}</th>
-                <th className="pb-1 text-right font-normal">{t('pairTicket.closeBoros.estRate')}</th>
-                <th className="pb-1 text-right font-normal">{t('pairTicket.borosBits.tradeFee')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {legFacts.map((f) => {
-                const id = f.l.marketId as number;
-                const finished = done.find((d) => d.marketId === id);
-                const venues = spreadOf(f.l);
-                return (
-                  <tr key={id} className="border-t border-ink-800/80">
-                    <td className="py-1.5 text-[12px] text-ink-50">
-                      <span className="flex items-center gap-1.5">
-                        <VenueName venue={f.l.venue} spreadVenues={venues} name={venueLabel(f.l)} />
-                        <Chip sm tone={f.l.side === 'LONG' ? 'green' : 'red'} className="font-semibold">
-                          {t(f.l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
-                        </Chip>
-                        {finished && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
-                            {t('pairTicket.closeBoros.closedTag')}
-                            <Check size={12} aria-hidden />
-                          </span>
-                        )}
-                      </span>
-                    </td>
-                    <td className="num py-1.5 text-right text-[12px] text-ink-300">
-                      {knownRate(f.l.markApr) ? fmtPct(f.l.markApr) : '—'}
-                    </td>
-                    <td className="num py-1.5 text-right text-[12.5px] text-ink-50">{rateOf(f.q)}</td>
-                    <td className="num py-1.5 text-right text-[12px] text-ink-50">{feeOf(f.q, f.l.collateral ?? '')}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-        <SlippageLine
-          unit="apr"
-          est={estSlippageApr}
-          cost={estSlipCost === null ? null : inUsd ? fmtUsd(estSlipCost * (px as number), Math.abs(estSlipCost * (px as number)) < 100 ? 2 : 0) : fmtTokenQty(estSlipCost, unit0)}
-          max={slipInvalid ? null : slipPct / 100}
-          open={slipOpen}
-          onToggle={() => setSlipOpen((v) => !v)}
-          value={slipStr}
-          onChange={setSlipEdited}
-          invalid={slipInvalid}
-          invalidText={t('pairTicket.closeBoros.slipInvalid', { max: MAX_SLIP_PCT })}
-          inputAriaLabel={t('pairTicket.closeBoros.slipAria')}
-          hint={t('trade.close.bandHint')}
-        />
-        {simulation ? (
-          <TradeFeeRow sim={simulation} />
-        ) : (
-          <EstimateRow label={t('pairTicket.borosBits.tradeFee')} value="—" />
-        )}
-        <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-          {simulation ? (
-            <TotalCostRow sim={simulation} slippage={estSlipCost} />
-          ) : (
-            <EstimateRow strong label={t('pairTicket.borosBits.totalCost')} value="—" />
-          )}
-        </div>
-      </SummaryCard>
-
-      <SummaryCard title={t('accounts.moveCash.after')}>
-        <VenueRows
-          strong
-          label={t('pairTicket.closeBoros.estPnl')}
-          sub={t('pairTicket.closeBoros.beforeFee')}
-          value={totalPnl !== null ? money(totalPnl) : <span className="text-ink-500">—</span>}
-          rows={
-            closable.length > 1
-              ? legFacts.map((f) => ({ ...venueRowOf(f.l), value: f.estPnl !== null ? money(f.estPnl) : '—' }))
-              : []
           }
-        />
-        <VenueRows
-          label={t('pairTicket.borosBits.positionAfter')}
-          value={positionAfter ?? ''}
-          rows={
-            positionAfter === null
-              ? pendingFacts.map((f) => ({
-                  ...venueRowOf(f.l),
-                  tone: 'text-ink-300',
-                  value: `${sigGrouped(heldOf(f.l))} ${f.l.collateral ?? ''} → ${sigGrouped(leftOf(f.l))} ${f.l.collateral ?? ''}`,
-                }))
-              : []
-          }
-        />
-        {cancelFacts.map((f) => (
-          <EstimateRow
-            key={`orders-${f.l.marketId}`}
-            label={ordersLabel(f.l)}
-            value={t(leftOf(f.l) > 0 || legShared(f.l) ? 'assetCard.roll.cancelledPart' : 'assetCard.roll.cancelled')}
-          />
-        ))}
-        {perpsUnhedged && perpsLeft !== null && (
-          <EstimateRow
-            label={t('accounts.closePair.after.perps')}
-            value={
-              <span className="text-rose-400">
-                {t('pairTicket.closeBoros.perpsUnhedged', { qty: sigGrouped(perpsLeft), coin: perpsUnhedged.coin })}
-              </span>
-            }
-          />
-        )}
-      </SummaryCard>
-
-      <div className="flex flex-col gap-1.5">
-        {(sim.isError || notices.length > 0) && (
-          <div className="flex flex-col gap-1">
-            {sim.isError && <QueryError title={t('pairTicket.closeBoros.quoteFailed')} error={sim.error} onRetry={() => sim.refetch()} />}
-            {notices.map((n) => (
-              <p key={n.key} className={`text-[11px] leading-relaxed ${toneClass[n.tone]}`}>
-                {n.text}
-              </p>
+        >
+          {totalPnl !== null ? money(totalPnl) : <span className="text-ink-500">—</span>}
+        </SummaryHero>
+        {closable.length > 1 && (
+          <div className="mt-2 flex flex-col gap-1">
+            {legFacts.map((f) => (
+              <div key={f.l.marketId} className="flex items-baseline justify-between gap-3 text-[11.5px] text-ink-400">
+                <VenueName venue={f.l.venue} spreadVenues={spreadOf(f.l)} name={venueLabel(f.l)} />
+                <span className="num shrink-0 text-[12px]">{f.estPnl !== null ? money(f.estPnl) : '—'}</span>
+              </div>
             ))}
           </div>
         )}
+        <SummaryRule />
+        <div className="flex flex-col gap-1.5">
+          {closable.length === 1 ? (
+            <EstimateRow label={t('pairTicket.closeBoros.estRate')} value={rateOf(legFacts[0].q)} />
+          ) : (
+              <table className="w-full">
+                <thead>
+                  <tr className="text-[11px] text-ink-400">
+                    <th className="pb-1 text-left font-normal">{t('common.position')}</th>
+                    <th className="pb-1 text-right font-normal">{t('pairTicket.closeBoros.estRate')}</th>
+                    <th className="pb-1 text-right font-normal">{t('pairTicket.borosBits.tradeFee')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {legFacts.map((f) => {
+                    const id = f.l.marketId as number;
+                    const finished = done.find((d) => d.marketId === id);
+                    const venues = spreadOf(f.l);
+                    return (
+                      <tr key={id} className="border-t border-ink-800/80">
+                        <td className="py-1.5 text-[12px] text-ink-50">
+                          <span className="flex items-center gap-1.5">
+                            <VenueName venue={f.l.venue} spreadVenues={venues} name={venueLabel(f.l)} />
+                            <Chip sm tone={f.l.side === 'LONG' ? 'green' : 'red'} className="font-semibold">
+                              {t(f.l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}
+                            </Chip>
+                            {finished && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                                {t('pairTicket.closeBoros.closedTag')}
+                                <Check size={12} aria-hidden />
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                            <td className="num py-1.5 text-right text-[12.5px] text-ink-50">{rateOf(f.q)}</td>
+                        <td className="num py-1.5 text-right text-[12px] text-ink-50">{feeOf(f.q, f.l.collateral ?? '')}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+          )}
+          <VenueRows
+            label={t('pairTicket.borosBits.positionAfter')}
+            value={positionAfter ?? ''}
+            rows={
+              positionAfter === null
+                ? pendingFacts.map((f) => ({
+                    ...venueRowOf(f.l),
+                    tone: 'text-ink-300',
+                    value: afterText(f.l),
+                  }))
+                : []
+            }
+          />
+          {cancelFacts.map((f) => (
+            <EstimateRow
+              key={`orders-${f.l.marketId}`}
+              label={ordersLabel(f.l)}
+              value={t(leftOf(f.l) > 0 || legShared(f.l) ? 'assetCard.roll.cancelledPart' : 'assetCard.roll.cancelled')}
+            />
+          ))}
+        </div>
+        <SummaryRule />
+        <div className="flex flex-col gap-1.5">
+          <SlippageLine
+            unit="apr"
+            est={estSlippageApr}
+              max={slipInvalid ? null : slipPct / 100}
+            open={slipOpen}
+            onToggle={() => setSlipOpen((v) => !v)}
+            value={slipStr}
+            onChange={setSlipEdited}
+            invalid={slipInvalid}
+            invalidText={t('pairTicket.closeBoros.slipInvalid', { max: MAX_SLIP_PCT })}
+            inputAriaLabel={t('pairTicket.closeBoros.slipAria')}
+            hint={t('trade.close.bandHint')}
+          />
+          {simulation ? (
+            <TradeFeeRow sim={simulation} />
+          ) : (
+            <EstimateRow label={t('pairTicket.borosBits.tradeFee')} value="—" />
+          )}
+        </div>
+      </section>
+
+      {sim.isError && <QueryError title={t('pairTicket.closeBoros.quoteFailed')} error={sim.error} onRetry={() => sim.refetch()} />}
+      {notices.length > 0 && (
+        <BeforeConfirm blocked={notices.some((n) => n.tone === 'block')}>
+          {notices.map((n) => (
+            <NoticeLine key={n.key} tone={n.tone}>
+              {n.text}
+            </NoticeLine>
+          ))}
+        </BeforeConfirm>
+      )}
+
+      <div className="flex flex-col">
         {loginLabel ? (
           <BorosLogInButton />
         ) : (

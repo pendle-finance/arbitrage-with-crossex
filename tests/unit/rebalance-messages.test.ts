@@ -445,7 +445,7 @@ describe('reopen halt texts', () => {
     expect(REOPEN_HALT.noCash('CROSSEX')).toBe('Not enough margin, and no cash left to convert. Move USDT into USDT · CrossEx, then Resume.');
     expect(REOPEN_HALT.noCash('HYPERLIQUID')).toBe('Not enough margin, and no cash left to convert. Move USDC into USDC · Hyperliquid, then Resume.');
     expect(REOPEN_HALT.noCash('LIGHTER')).toBe('Not enough margin, and no cash left to convert. Move USDC into USDC · Lighter, then Resume.');
-    expect(REOPEN_HALT.noBorrow('CROSSEX')).toBe('Not enough margin. USDC · Hyperliquid has no borrow for a Convert to repay. Add margin, then Resume.');
+    expect(REOPEN_HALT.noBorrow('CROSSEX')).toBe('Not enough margin. USDC · Hyperliquid has no debt for a Convert to repay. Add margin, then Resume.');
   });
 
   it('a perp with no other perp says smaller than before and names no other leg', () => {

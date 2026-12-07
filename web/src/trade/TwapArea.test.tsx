@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useEffect, useRef } from 'react';
@@ -12,6 +12,9 @@ import { PairTicket } from './PairTicket';
 import { StrategyWizard } from './StrategyWizard';
 import { useTradeFlow, type StrategyWizardIntent } from './TradeFlow';
 import { TwapArea, useTwapDefault, useTwapInput, type TwapInput } from './TwapArea';
+import { setTwapDuration, shownTwapDuration } from '../test/twapDuration';
+import { shownText } from '../test/resultGrid';
+import { twapImpactFigures, twapSplits } from '../test/twapImpact';
 
 const ETH_PLAN: TwapPlanView = {
   slices: 12,
@@ -95,6 +98,12 @@ function Ticket({
 
 const twapSwitch = () => screen.getByRole('switch', { name: 'TWAP' });
 const toggleRow = () => twapSwitch().closest('div') as HTMLElement;
+/** The whole TWAP header: the switch row with the saving, and the impact line under it. */
+const twapHead = () => toggleRow().parentElement as HTMLElement;
+const splits = () => twapSplits() as HTMLElement;
+/** The line under the switch: "Splits the taker order" plus the trade-off. */
+const whyLine = () => splits().parentElement as HTMLElement;
+const impactFigures = twapImpactFigures;
 const box = (name: string) => screen.getByRole('textbox', { name });
 
 async function turnOn() {
@@ -115,36 +124,45 @@ describe('TwapArea', () => {
   it('price impact sits on the TWAP row, off and on, once, in dollars', async () => {
     const impact: PriceImpactPreview = { whole: 1_320, sliced: 240, slicedLegs: [240] };
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-    expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact.*\$1,320.*\$240/);
-    expect(toggleRow()).not.toHaveTextContent(/if TWAP is on/);
-    expect(screen.getByText(/^Price impact/).closest('div')).toHaveClass('opacity-60');
+    expect(toggleRow()).toHaveTextContent(/TWAP.*Saves \$1,080/);
+    expect(twapHead()).toHaveTextContent(/TWAP.*Saves \$1,080.*Splits the taker order.* · slower, price can move/);
+    expect(twapHead()).not.toHaveTextContent(/if TWAP is on/);
+    expect(twapHead()).not.toHaveTextContent(/Price impact/);
+    expect(await impactFigures()).toBe('$1,320$240');
+    expect(screen.getByText('Saves $1,080')).toHaveClass('opacity-80');
     await turnOn();
-    expect(screen.getByText(/^Price impact/).closest('div')).not.toHaveClass('opacity-60');
-    expect(toggleRow()).toHaveTextContent(/TWAP.*Price impact.*\$1,320.*\$240/);
-    expect(screen.getAllByText(/^Price impact/)).toHaveLength(1);
-    expect(screen.getAllByText('$240')).toHaveLength(1);
-    expect(screen.getByText('$240')).toHaveClass('text-grass');
-    expect(screen.getByText(/^Price impact/).closest('div')).toHaveClass('whitespace-nowrap');
+    expect(screen.getByText('Saves $1,080')).not.toHaveClass('opacity-80');
+    expect(twapHead()).toHaveTextContent(/TWAP.*Saves \$1,080.*Splits the taker order/);
+    expect(await impactFigures()).toBe('$1,320$240');
+    expect(screen.getAllByRole('button', { name: /^Splits the taker order/ })).toHaveLength(1);
+    expect(screen.getAllByText(/Saves \$1,080/)).toHaveLength(1);
+    expect(screen.getByText('Saves $1,080')).toHaveClass('text-grass');
   });
 
   it('with TWAP off, the TWAP row shows the impact even when slicing saves nothing', async () => {
-    const cases: { impact: PriceImpactPreview; numbers: RegExp }[] = [
-      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, numbers: /\$2\.00.*\$2\.00/ },
-      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, numbers: /\$2\.00.*\$2\.60/ },
-      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, numbers: /\$2\.00.*\$2\.00/ },
-      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, numbers: /\$0\.50.*\$0\.20/ },
-      { impact: { whole: 61_200, sliced: 18_400, slicedLegs: [18_400] }, numbers: /\$61,200.*\$18,400/ },
-      { impact: { whole: null, sliced: 240, slicedLegs: [240] }, numbers: /Book too thin to price.*\$240/ },
+    const slow = 'Splits the taker order · slower, price can move';
+    const cases: { impact: PriceImpactPreview; head: string; line: string; figures: string }[] = [
+      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, head: 'Little gain', line: 'Splits the taker order', figures: '$2.00$2.00' },
+      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, head: 'Little gain', line: 'Splits the taker order', figures: '$2.00$2.60' },
+      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, head: 'Little gain', line: 'Splits the taker order', figures: '$2.00$2.00' },
+      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, head: 'Little gain', line: 'Splits the taker order', figures: '$0.50$0.20' },
+      { impact: { whole: 61_200, sliced: 18_400, slicedLegs: [18_400] }, head: 'Saves $42,800', line: slow, figures: '$61,200$18,400' },
+      { impact: { whole: null, sliced: 240, slicedLegs: [240] }, head: 'Book too thin to price', line: slow, figures: '—$240' },
     ];
-    for (const { impact, numbers } of cases) {
+    for (const { impact, head, line, figures } of cases) {
       const view = renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
-      expect(screen.getByText(/^Price impact/).closest('div')).toHaveClass('opacity-60');
-      expect(toggleRow()).toHaveTextContent(numbers);
+      expect(screen.getByText(head)).toHaveClass('opacity-80');
+      expect(toggleRow()).toHaveTextContent(head);
+      expect(shownText(whyLine())).toBe(line);
+      expect(await impactFigures()).toBe(figures);
       view.unmount();
     }
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 2, sliced: 2, slicedLegs: [2] }} />);
     await turnOn();
-    expect(toggleRow()).toHaveTextContent(/Price impact.*\$2\.00.*\$2\.00/);
+    expect(toggleRow()).toHaveTextContent('Little gain');
+    expect(screen.getByText('Little gain')).toHaveClass('text-ink-400');
+    expect(whyLine()).not.toHaveTextContent(/slower/);
+    expect(await impactFigures()).toBe('$2.00$2.00');
   });
 
   it('with no impact read, no price impact shows off or on', async () => {
@@ -171,12 +189,14 @@ describe('TwapArea', () => {
     expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
   });
 
-  it('the label is "Price impact" with no percent; the figures are dollars only', async () => {
+  it('the impact sits behind "Splits the taker order" with no percent; the figures are dollars only', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />);
     await turnOn();
-    expect(screen.getByText('Price impact')).toBeInTheDocument();
-    expect(toggleRow()).not.toHaveTextContent(/%/);
-    expect(toggleRow()).toHaveTextContent(/\$4\.12.*\$1\.03/);
+    expect(splits()).toBeInTheDocument();
+    expect(twapHead()).not.toHaveTextContent(/%/);
+    const figures = await impactFigures();
+    expect(figures).toMatch(/\$4\.12.*\$1\.03/);
+    expect(figures).not.toMatch(/%/);
   });
 
   it('too many slices reads as a count and a max', async () => {
@@ -189,8 +209,8 @@ describe('TwapArea', () => {
   it('dollars keep 2 decimals under $100 so a drop never rounds flat', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />);
     await turnOn();
-    expect(screen.getByText('$4.12')).toBeInTheDocument();
-    expect(screen.getByText('$1.03')).toBeInTheDocument();
+    expect(await impactFigures()).toBe('$4.12$1.03');
+    expect(screen.getByText('Little gain')).toBeInTheDocument();
   });
 
   it('last slice keeps the lot digit and a comma at whale size', async () => {
@@ -206,15 +226,15 @@ describe('TwapArea', () => {
   it('the impact pair shows one order against the slices with no total label', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 1_320, sliced: 240, slicedLegs: [120, 120] }} />);
     await turnOn();
-    const row = screen.getByText(/Price impact/).closest('div.flex') as HTMLElement;
-    expect(row).toHaveTextContent(/Price impact.*\$1,320.*\$240/);
-    expect(row).not.toHaveTextContent(/\btotal\b/);
+    expect(await impactFigures()).toBe('$1,320$240');
+    expect(twapHead()).not.toHaveTextContent(/\btotal\b/);
   });
 
   it('price impact reads too thin when the book ends before the whole size', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: null, sliced: 240, slicedLegs: [240] }} />);
     await turnOn();
-    expect(screen.getByText(/Price impact/).closest('div.flex')).toHaveTextContent(/Price impact.*Book too thin to price.*\$240/);
+    expect(toggleRow()).toHaveTextContent(/TWAP.*Book too thin to price/);
+    expect(await impactFigures()).toBe('—$240');
   });
 
   it('area opens with two equal boxes', async () => {
@@ -223,16 +243,17 @@ describe('TwapArea', () => {
     await turnOn();
     expect(screen.queryByRole('textbox', { name: 'Interval' })).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Slice size' })).not.toBeInTheDocument();
-    const labels = ['Duration', 'Slices'].map((name) => box(name).closest('label') as HTMLElement);
-    expect(new Set(labels.map((label) => label.className)).size).toBe(1);
-    expect(labels[0].parentElement).toHaveClass('grid-cols-2');
-    expect(labels.every((label) => label.parentElement === labels[0].parentElement)).toBe(true);
+    // Duration (a count and its unit) and Slices share one row that wraps
+    // Duration onto its own full row on a narrow ticket.
+    const grid = box('Slices').closest('.flex-wrap') as HTMLElement;
+    expect(grid).toContainElement(box('Duration'));
+    expect(grid).toContainElement(screen.getByRole('button', { name: 'Duration unit' }));
   });
 
   it('default plan 1h 12 slices', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
     await turnOn();
-    expect(box('Duration')).toHaveValue('1h');
+    expect(shownTwapDuration()).toBe('1h');
     expect(box('Slices')).toHaveValue('12');
     expect(screen.getByText('Every 5m · 57.803 ETH a slice · Last slice 57.807 ETH')).toBeInTheDocument();
   });
@@ -265,8 +286,42 @@ describe('TwapArea', () => {
     await turnOn();
     await userEvent.clear(box('Slices'));
     await userEvent.type(box('Slices'), '7');
-    expect(box('Duration')).toHaveValue('1h');
+    expect(shownTwapDuration()).toBe('1h');
     expect(screen.getByText('Every 8m 34s · 99.1 ETH a slice · Last slice 99.2 ETH')).toBeInTheDocument();
+  });
+
+  it('the duration is a count and a unit; switching the unit keeps the count', async () => {
+    renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
+    await turnOn();
+    setTwapDuration('45m');
+    expect(shownTwapDuration()).toBe('45m');
+    await userEvent.click(screen.getByRole('button', { name: 'Duration unit' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Hours' }));
+    expect(shownTwapDuration()).toBe('45h');
+  });
+
+  it('typing a fraction keeps the unit the box showed: 2h then 2.25 is 2.25 hours', async () => {
+    const seen: TwapInput[] = [];
+    renderWithClient(
+      <Ticket
+        previewOf={(input) => {
+          seen.push(input);
+          return ethPreview(input);
+        }}
+        coin="ETH"
+      />,
+    );
+    await turnOn();
+    setTwapDuration('2h');
+    expect(shownTwapDuration()).toBe('2h');
+    // Type it the way a trader does, keystroke by keystroke: "2." must not
+    // flip the box to minutes before the "25" lands.
+    await userEvent.clear(box('Duration'));
+    await userEvent.type(box('Duration'), '2.25');
+    expect(shownTwapDuration()).toBe('2.25h');
+    expect(seen.at(-1)?.durationSec).toBe(8_100);
+    await userEvent.tab();
+    expect(shownTwapDuration()).toBe('2.25h');
   });
 
   it('a slice count that is not a whole number turns red and reverts on blur to the last whole number typed', async () => {
@@ -287,7 +342,7 @@ describe('TwapArea', () => {
     await userEvent.type(box('Duration'), 'abc');
     expect(box('Duration')).toHaveAttribute('aria-invalid', 'true');
     await userEvent.tab();
-    expect(box('Duration')).toHaveValue('1h');
+    expect(shownTwapDuration()).toBe('1h');
     expect(box('Duration')).not.toHaveAttribute('aria-invalid');
   });
 
@@ -382,12 +437,12 @@ describe('TwapArea', () => {
   it('no switch with market', async () => {
     server.use(...baseHandlers(), ...symbolHandlers([ETH_GATE]));
     renderWithClient(<PairTicket />);
-    await userEvent.click(await screen.findByRole('radio', { name: /market/i }));
-    expect(screen.getByRole('radio', { name: /market/i })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    expect(screen.getByRole('radio', { name: /^Taker \+ taker/ })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: 'TWAP' })).not.toBeInTheDocument();
   });
 
-  it('wizard has no switch', async () => {
+  it('the wizard offers TWAP on the perp step', async () => {
     const intent: StrategyWizardIntent = {
       base: 'ETH',
       borosLongVenue: 'BINANCE',
@@ -396,7 +451,6 @@ describe('TwapArea', () => {
       crossexLongVenue: 'OKX',
       crossexShortVenue: 'GATE',
       notionalUsd: 10_000,
-      perpMode: 'maker',
       initialStep: 2,
     };
     function Launch() {
@@ -428,8 +482,9 @@ describe('TwapArea', () => {
         <StrategyWizard />
       </>,
     );
-    await screen.findByLabelText(/Size per leg/, undefined, { timeout: 4000 });
-    await waitFor(() => expect(screen.queryByRole('switch', { name: 'TWAP' })).not.toBeInTheDocument());
+    // The hedge itself is read-only on the perp step; how it fills is not.
+    await screen.findByRole('region', { name: 'The perp hedge, set by step 1' }, { timeout: 4000 });
+    expect(await screen.findByRole('switch', { name: 'TWAP' })).toBeInTheDocument();
   });
 });
 

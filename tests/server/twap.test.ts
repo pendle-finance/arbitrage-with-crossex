@@ -6,19 +6,22 @@ import nock from 'nock';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Store } from '../../src/engine/db';
 import { fx, fxFloorToStep, fxStr } from '../../src/engine/fx';
-import { tickPair, type LoopDeps } from '../../src/engine/loop';
+import { commands, tickPair, type LoopDeps } from '../../src/engine/loop';
 import { TTL, TtlCache } from '../../src/server/cache';
-import { isChildOf, JobFile, newTwapJob, TransferFile, type Job } from '../../src/server/rebalanceJob';
-import { bootHaltTwap, loadTwapChildren, twapViewOf, type TwapRunDeps } from '../../src/server/twapRun';
+import { isChildOf, JobFile, newJob, TransferFile } from '../../src/server/rebalanceJob';
+import { loadTwapChildren, twapViewOf } from '../../src/server/slices/view';
+import { newTwapJob, type TwapJob, TwapStore } from '../../src/server/twap/twapJob';
+import { bootHaltTwap, sleepHaltTwap, SleepWatch, type TwapEngineDeps } from '../../src/server/twap/twapRunner';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp } from './helpers/gate-nock';
 import { asset, waitFor } from './helpers/rebalance';
 
 const API = '/api/v4';
 const BOT_HOST = 'https://boros-bot-notification.pendle.finance';
-const RUNNING_TEXT = 'A TWAP is running. Orders and transfers wait until it ends.';
-const PAUSED_TEXT = 'A TWAP is paused. Orders wait until it ends.';
+const RUNNING_TEXT = 'A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.';
+const PAUSED_TEXT = 'A TWAP is paused. Orders wait until you resume or stop it.';
 const ERROR_TEXT = 'A TWAP stopped on an error. Orders and transfers wait until you resume or stop it.';
+const TWAP_CLASH_TEXT = 'A TWAP is trading ETH_USDC on Hyperliquid. Wait for it to end, or stop it.';
 
 const apps: FastifyInstance[] = [];
 
@@ -97,11 +100,13 @@ interface World {
   venue: FakeVenue;
   clock: VirtualClock;
   jobs: JobFile;
+  twaps: TwapStore;
   dataDir: string;
   cache: TtlCache;
   loop: LoopDeps;
   gate: { rules: unknown[]; account: unknown; fees: unknown[] | null; positions: unknown[]; botCalls: number };
   waiters: Array<() => void>;
+  watch: SleepWatch;
 }
 
 function mockVenueReads(w: World): void {
@@ -138,21 +143,24 @@ function mockVenueReads(w: World): void {
   }
 }
 
-function boot(from?: Partial<Pick<World, 'store' | 'venue' | 'clock' | 'jobs' | 'dataDir' | 'gate'>>): World {
+function boot(from?: Partial<Pick<World, 'store' | 'venue' | 'clock' | 'jobs' | 'twaps' | 'dataDir' | 'gate'>>): World {
   const dataDir = from?.dataDir ?? mkdtempSync(path.join(tmpdir(), 'twap-'));
   const store = from?.store ?? new Store(':memory:');
   const venue = from?.venue ?? new FakeVenue();
   const clock = from?.clock ?? new VirtualClock();
   const jobs = from?.jobs ?? new JobFile(dataDir);
+  const twaps = from?.twaps ?? new TwapStore(dataDir);
   const cache = new TtlCache();
   const waiters: Array<() => void> = [];
   const sleep = (): Promise<void> => new Promise<void>((resolve) => waiters.push(resolve));
   const park = (): Promise<void> => new Promise<void>(() => undefined);
+  const watch = new SleepWatch();
   const app = makeTestApp({
     cache,
     dataDir,
     engine: { store, venue, clock },
     rebalance: { jobs, sleep },
+    twaps: { jobs: twaps, sleep, watch },
     transfer: { jobs: new TransferFile(dataDir), sleep: park },
   });
   apps.push(app);
@@ -162,23 +170,26 @@ function boot(from?: Partial<Pick<World, 'store' | 'venue' | 'clock' | 'jobs' | 
     venue,
     clock,
     jobs,
+    twaps,
     dataDir,
     cache,
     loop: { store, venue, clock },
     gate: from?.gate ?? { rules: [ruleRow(A_CONTRACT), ruleRow(B_CONTRACT)], account: fixture('account.json'), fees: null, positions: [], botCalls: 0 },
     waiters,
+    watch,
   };
   if (!from?.gate) mockVenueReads(w);
   return w;
 }
 
-const job = (w: World): Job => w.jobs.read()!;
+const job = (w: World): TwapJob => w.twaps.list()[0];
+const twapOrNull = (w: World): TwapJob | null => w.twaps.list()[0] ?? null;
 const childId = (w: World, slice: number, k = 1): string => `${job(w).id}-s${slice}-${k}`;
 const child = (w: World, slice: number) => w.store.getPair(childId(w, slice));
 
 async function settle(w: World): Promise<void> {
-  await waitFor(() => w.waiters.length > 0 || w.jobs.read()?.status !== 'running', 'a runner pass', 10_000);
-  if (w.jobs.read()?.status !== 'running') await new Promise((resolve) => setTimeout(resolve, 30));
+  await waitFor(() => w.waiters.length > 0 || twapOrNull(w)?.status !== 'running', 'a runner pass', 10_000);
+  if (twapOrNull(w)?.status !== 'running') await new Promise((resolve) => setTimeout(resolve, 30));
 }
 
 async function pass(w: World): Promise<void> {
@@ -240,7 +251,6 @@ const dealBody = (over: Record<string, unknown> = {}) => ({
 });
 
 const startBody = (over: Record<string, unknown> = {}, deal: Record<string, unknown> = {}) => ({
-  kind: 'twap',
   clientId: 'client-1',
   durationSec: 3600,
   slices: 12,
@@ -252,7 +262,7 @@ const post = (w: World, url: string, payload: Record<string, unknown> = {}) =>
   w.app.inject({ method: 'POST', url: `/api/${url}`, headers: HOST, payload });
 
 async function start(w: World, over: Record<string, unknown> = {}, deal: Record<string, unknown> = {}): Promise<string> {
-  const res = await post(w, 'rebalance', startBody(over, deal));
+  const res = await post(w, 'twap', startBody(over, deal));
   expect(res.statusCode, res.body).toBe(202);
   await settle(w);
   return res.json().data.id as string;
@@ -270,7 +280,7 @@ const plainDeal = (id: string, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function writeTwap(w: World, status: Job['status'], over: Partial<Job> = {}): Job {
+function writeTwap(w: World, status: TwapJob['status'], over: Partial<TwapJob> = {}): TwapJob {
   const made = newTwapJob(
     {
       userId: null,
@@ -284,16 +294,17 @@ function writeTwap(w: World, status: Job['status'], over: Partial<Job> = {}): Jo
     w.clock.now(),
   );
   const written = { ...made, status, ...over };
-  w.jobs.write(written);
+  w.twaps.write(written);
   return written;
 }
 
-const twapDeps = (w: World, createChild: TwapRunDeps['createChild']): TwapRunDeps => ({
+const twapDeps = (w: World, createChild: TwapEngineDeps['createChild']): TwapEngineDeps => ({
   store: w.store,
   engineWake: () => undefined,
   createChild,
   now: w.clock.now,
-  jobs: w.jobs,
+  jobs: w.twaps,
+  watch: new SleepWatch(),
   readFees: async () => ({}),
 });
 
@@ -301,7 +312,7 @@ const LOT = fx('0.001');
 const PLAIN_QTY = /^\d+(\.\d+)?$/;
 const onLots = (qty: string): boolean => PLAIN_QTY.test(qty) && fx(qty) % LOT === 0n;
 const lotsPart = (qty: string, num: bigint, den: bigint): string => fxStr(fxFloorToStep((fx(qty) * num) / den, LOT));
-const rebalanceFiles = (w: World): string[] => readdirSync(w.dataDir).filter((name) => name.startsWith('rebalance'));
+const runFiles = (w: World): string[] => readdirSync(w.dataDir).filter((name) => name.startsWith('rebalance') || name.startsWith('twaps'));
 
 const RUNGS = [
   { usd: 50, qty: '0.021' },
@@ -314,7 +325,7 @@ const RUNGS = [
 describe('TWAP start', { timeout: 30_000 }, () => {
   it('start posts one job', async () => {
     const w = boot();
-    const res = await post(w, 'rebalance', startBody());
+    const res = await post(w, 'twap', startBody());
     expect(res.statusCode, res.body).toBe(202);
     expect(Object.keys(res.json().data)).toEqual(['id']);
     await settle(w);
@@ -327,18 +338,30 @@ describe('TWAP start', { timeout: 30_000 }, () => {
 
   it('start refuses over 100 slices', async () => {
     const w = boot();
-    const res = await post(w, 'rebalance', startBody({ slices: 101, durationSec: 86_400 }));
+    const res = await post(w, 'twap', startBody({ slices: 101, durationSec: 86_400 }));
     expect(res.statusCode, res.body).toBe(400);
     expect(res.json().error.message).toContain('101 slices. Max 100');
-    expect(w.jobs.read()).toBeNull();
+    expect(twapOrNull(w)).toBeNull();
+  });
+
+  it.each([
+    ['a side that is neither BUY nor SELL', {}, { a: { symbol: A_CONTRACT, side: 'buy' } }],
+    ['a hedge leg with no symbol', {}, { b: { side: 'SELL' } }],
+    ['a reduce-only that is not true or false', {}, { a: { symbol: A_CONTRACT, side: 'BUY', reduceOnly: 'yes' } }],
+  ])('start refuses %s and writes no job', async (_what, over, deal) => {
+    const w = boot();
+    const res = await post(w, 'twap', startBody(over, deal));
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.message).toBe('A TWAP needs a client id, a deal, a duration and a slice count.');
+    expect(twapOrNull(w)).toBeNull();
   });
 
   it('start refuses over 24h', async () => {
     const w = boot();
-    const res = await post(w, 'rebalance', startBody({ durationSec: 90_000 }));
+    const res = await post(w, 'twap', startBody({ durationSec: 90_000 }));
     expect(res.statusCode, res.body).toBe(400);
     expect(res.json().error.message).toBe('Duration at most 24h.');
-    expect(w.jobs.read()).toBeNull();
+    expect(twapOrNull(w)).toBeNull();
   });
 
   it('start re-checks venue minimums', async () => {
@@ -356,20 +379,21 @@ describe('TWAP start', { timeout: 30_000 }, () => {
     }));
     await w.cache.get('rules:all', TTL.static, async () => cached);
     w.gate.rules = [ruleRow(A_CONTRACT, { minSize: '0.2' }), ruleRow(B_CONTRACT)];
-    const res = await post(w, 'rebalance', startBody());
+    const res = await post(w, 'twap', startBody());
     expect(res.statusCode, res.body).toBe(400);
     expect(res.json().error.message).toMatch(/^Hyperliquid takes at least 0\.2 ETH \(\$[\d,.]+\) a slice\.$/);
-    expect(w.jobs.read()).toBeNull();
+    expect(twapOrNull(w)).toBeNull();
   });
 
   it('repeated start returns the running job', async () => {
     const w = boot();
-    const first = await post(w, 'rebalance', startBody());
+    const first = await post(w, 'twap', startBody());
     expect(first.statusCode, first.body).toBe(202);
-    const second = await post(w, 'rebalance', startBody());
+    const second = await post(w, 'twap', startBody());
     expect(second.statusCode, second.body).toBe(202);
     expect(second.json().data.id).toBe(first.json().data.id);
-    expect(readdirSync(w.dataDir).filter((name) => name.startsWith('rebalance'))).toHaveLength(1);
+    expect(runFiles(w)).toHaveLength(1);
+    expect(w.twaps.list()).toHaveLength(1);
     expect(job(w).id).toBe(first.json().data.id);
   });
 });
@@ -519,7 +543,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
     const id = childId(w, 1);
     await fillChild(w, id, '0.05');
     expect(child(w, 1)!.mode).toBe('OPENING');
-    const res = await post(w, `rebalance/${job(w).id}/pause`);
+    const res = await post(w, `twap/${job(w).id}/pause`);
     expect(res.statusCode, res.body).toBe(200);
     expect(child(w, 1)!.mode).toBe('STOPPING');
     await tickLive(w);
@@ -539,7 +563,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
     w.venue.nextCreate.push('unknown-lost');
     await step(w);
     expect(child(w, 1)!.mode).toBe('CONVERTING');
-    const res = await post(w, `rebalance/${job(w).id}/pause`);
+    const res = await post(w, `twap/${job(w).id}/pause`);
     expect(res.statusCode, res.body).toBe(200);
     await pass(w);
     expect(child(w, 1)!.mode).not.toBe('DONE');
@@ -560,7 +584,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
     await runFullSlices(w, 2);
     await untilSlice(w, 3);
     await fillChild(w, childId(w, 3), '0.1');
-    const res = await post(w, `rebalance/${job(w).id}/pause`);
+    const res = await post(w, `twap/${job(w).id}/pause`);
     expect(res.statusCode, res.body).toBe(200);
     await tickLive(w);
     await pass(w);
@@ -571,7 +595,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
   it('resume replans the rest', async () => {
     const w = await pausedAfterThree();
     const resumedAt = w.clock.now();
-    const res = await post(w, `rebalance/${job(w).id}/resume`);
+    const res = await post(w, `twap/${job(w).id}/resume`);
     expect(res.statusCode, res.body).toBe(200);
     await settle(w);
     const twap = job(w).twap!;
@@ -588,7 +612,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
 
   it('slice numbers keep counting', async () => {
     const w = await pausedAfterThree();
-    await post(w, `rebalance/${job(w).id}/resume`);
+    await post(w, `twap/${job(w).id}/resume`);
     await settle(w);
     expect(w.store.getPair(`${job(w).id}-s4-1`)).not.toBeNull();
     expect(w.store.getPair(`${job(w).id}-s1-2`)).toBeNull();
@@ -599,7 +623,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
     const w = boot();
     await start(w);
     await fillChild(w, childId(w, 1), '0.05');
-    const res = await post(w, `rebalance/${job(w).id}/abandon`);
+    const res = await post(w, `twap/${job(w).id}/stop`);
     expect(res.statusCode, res.body).toBe(200);
     expect(child(w, 1)!.mode).toBe('STOPPING');
     expect(job(w).status).toBe('abandoned');
@@ -648,7 +672,7 @@ describe('TWAP restart, sleep and Never', { timeout: 30_000 }, () => {
     expect(child(again, 4)).toBeNull();
     expect(child(again, 5)).toBeNull();
     expect(job(again).status).toBe('halted');
-    const res = await post(again, `rebalance/${job(again).id}/resume`);
+    const res = await post(again, `twap/${job(again).id}/resume`);
     expect(res.statusCode, res.body).toBe(200);
     await settle(again);
     expect(child(again, 4)).not.toBeNull();
@@ -672,6 +696,25 @@ describe('TWAP restart, sleep and Never', { timeout: 30_000 }, () => {
     expect(iocOnA()).toBe(0);
     const truth = w.venue.truth();
     expect(truth.aTrue).toBe(truth.bTrue);
+  });
+
+  it('a sleep the boot halts on is not seen again by the loop the Resume starts', async () => {
+    const w = boot();
+    await start(w);
+    await runFullSlices(w, 1);
+    await untilSlice(w, 2);
+    await fillChild(w, childId(w, 2));
+    const from = w.clock.now();
+    w.clock.advance(40 * 60_000);
+    // The engine loop's sleep halt, as the boot wires it: the shared watch.
+    sleepHaltTwap({ ...twapDeps(w, async () => undefined), watch: w.watch }, job(w), { fromMs: from, toMs: w.clock.now() });
+    expect(job(w)).toMatchObject({ status: 'halted', haltKind: 'sleep' });
+    await pass(w);
+    w.clock.advance(5 * 60_000);
+    const res = await post(w, `twap/${job(w).id}/resume`);
+    expect(res.statusCode, res.body).toBe(200);
+    await pass(w);
+    expect(job(w), stateOf(w)).toMatchObject({ status: 'running', haltKind: null, sleptFrom: from });
   });
 
   it('never carries the rest', async () => {
@@ -760,10 +803,24 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     return watched;
   }
 
+  it('a fix on a hedge-margin halt whose slice ended hedged resumes the TWAP', async () => {
+    const w = await hedgeRefused();
+    const id = childId(w, 1);
+    commands.resumeAfterHalt(w.store, id);
+    for (let i = 0; i < 10 && w.store.getPair(id)!.mode !== 'DONE'; i += 1) await tickLive(w);
+    expect(w.store.getPair(id)!.mode).toBe('DONE');
+    const halted = job(w);
+    w.twaps.write({ ...halted, notHedgedQty: 0, follow: null });
+    const res = await drive(w, post(w, `twap/${halted.id}/fix`, { action: 'market' }));
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().data).toMatchObject({ status: 'running', haltKind: null, haltReason: null });
+    await untilSlice(w, 2);
+  });
+
   it('fix market hedges the gap', async () => {
     const w = await hedgeRefused();
     expect(w.venue.truth().bTrue).toBe(0n);
-    const res = await drive(w, post(w, `rebalance/${job(w).id}/fix`, { action: 'market' }));
+    const res = await drive(w, post(w, `twap/${job(w).id}/fix`, { action: 'market' }));
     expect(res.statusCode, res.body).toBe(200);
     await tickLive(w);
     const truth = w.venue.truth();
@@ -776,7 +833,7 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     const w = await hedgeRefused();
     w.gate.positions = [longPosition(A_CONTRACT, '0.152')];
     w.cache.bust('positions');
-    const res = await drive(w, post(w, `rebalance/${job(w).id}/fix`, { action: 'unwind' }));
+    const res = await drive(w, post(w, `twap/${job(w).id}/fix`, { action: 'unwind' }));
     expect(res.statusCode, res.body).toBe(200);
     const unwind = w.store.getPair(`${job(w).id}-f1`)!;
     expect(unwind, `${res.body} ${stateOf(w)}`).not.toBeNull();
@@ -801,21 +858,21 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
       unwinds(world)
         .flatMap((pair) => world.store.listOrders(pair.id))
         .reduce((sum, order) => sum + fx(order.cumQty), 0n);
-    const first = await drive(w, post(w, `rebalance/${halted.id}/fix`, { action: 'unwind' }));
+    const first = await drive(w, post(w, `twap/${halted.id}/fix`, { action: 'unwind' }));
     expect(first.statusCode, first.body).toBe(200);
     expect(closed(w)).toBe(fx('0.152'));
     const calls = w.venue.createCalls.length;
     w.store.updatePair(childId(w, 1), { mode: 'HALTED' });
-    w.jobs.write(halted);
+    w.twaps.write(halted);
     await w.app.close();
     const again = boot(w);
     await again.app.ready();
-    const second = await drive(again, post(again, `rebalance/${halted.id}/fix`, { action: 'unwind' }));
+    const second = await drive(again, post(again, `twap/${halted.id}/fix`, { action: 'unwind' }));
     expect(second.statusCode, second.body).toBe(200);
     expect(unwinds(again)).toHaveLength(1);
     expect(again.venue.createCalls).toHaveLength(calls);
     expect(closed(again)).toBe(fx('0.152'));
-    const third = await post(again, `rebalance/${halted.id}/fix`, { action: 'unwind' });
+    const third = await post(again, `twap/${halted.id}/fix`, { action: 'unwind' });
     expect(third.statusCode, third.body).toBe(409);
     expect(again.venue.createCalls).toHaveLength(calls);
     expect(again.venue.truth().aTrue).toBe(fx('0.304'));
@@ -828,7 +885,7 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     twapViewOf(job(w), await loadTwapChildren({ store: w.store, readFees: async () => ({}) }, job(w))).legs.map((leg) => leg.filledQty);
 
   async function stopTwap(w: World): Promise<void> {
-    const res = await post(w, `rebalance/${job(w).id}/abandon`);
+    const res = await post(w, `twap/${job(w).id}/stop`);
     expect(res.statusCode, res.body).toBe(200);
     expect(job(w).status).toBe('abandoned');
   }
@@ -940,7 +997,7 @@ describe('TWAP halts', { timeout: 30_000 }, () => {
     const before = hedgeTries(w);
     await w.app.close();
     w.store.close();
-    const again = boot({ ...w, store: new Store(file), jobs: new JobFile(dataDir) });
+    const again = boot({ ...w, store: new Store(file), jobs: new JobFile(dataDir), twaps: new TwapStore(dataDir) });
     await again.app.ready();
     await bootHaltTwap(twapDeps(again, async () => undefined), job(again));
     await tickFor(again, 120);
@@ -1018,12 +1075,13 @@ describe('TWAP lock', { timeout: 30_000 }, () => {
     expect(w.store.getPair(`${running.id}-x`)).toBeNull();
   });
 
-  it('paused lets transfers through', async () => {
+  it('paused holds transfers', async () => {
     const w = boot();
     w.gate.account = transferAccount;
     writeTwap(w, 'halted', { paused: true });
     const res = await post(w, 'transfer', HL_OUT);
-    expect(res.statusCode, res.body).toBe(202);
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toBe('A TWAP is paused. Transfers wait until you resume or stop it.');
   });
 
   it('paused refuses deals', async () => {
@@ -1041,7 +1099,7 @@ describe('TWAP lock', { timeout: 30_000 }, () => {
     const made = await post(w, 'deals', plainDeal(id));
     expect(made.statusCode, made.body).toBe(202);
     w.store.updatePair(id, { mode: 'HALTED', haltReason: 'order in doubt' });
-    w.jobs.write({ ...job(w), status: 'halted', haltKind: 'error', haltReason: 'Slice 1 stopped on an error. Check the orders, then resume or stop.' });
+    w.twaps.write({ ...job(w), status: 'halted', haltKind: 'error', haltReason: 'Slice 1 stopped on an error. Check the orders, then resume or stop.' });
     w.gate.account = transferAccount;
     const res = await post(w, 'transfer', HL_OUT);
     expect(res.statusCode, res.body).toBe(409);
@@ -1051,29 +1109,49 @@ describe('TWAP lock', { timeout: 30_000 }, () => {
 
 describe('TWAP money paths at size', { timeout: 60_000 }, () => {
   async function refusesStart(w: World, texts: string[]): Promise<void> {
-    const before = w.jobs.read()?.id ?? null;
-    const files = rebalanceFiles(w).length;
+    const before = w.twaps.list().map((row) => row.id);
+    const files = runFiles(w).length;
     const orders = w.venue.orders.size;
-    const res = await post(w, 'rebalance', startBody({ clientId: 'client-new' }));
+    const res = await post(w, 'twap', startBody({ clientId: 'client-new' }));
     expect(res.statusCode, res.body).toBe(409);
     expect(texts).toContain(res.json().error.message);
-    expect(rebalanceFiles(w)).toHaveLength(files);
-    expect(w.jobs.read()?.id ?? null).toBe(before);
+    expect(runFiles(w)).toHaveLength(files);
+    expect(w.twaps.list().map((row) => row.id)).toEqual(before);
     expect(w.venue.orders.size).toBe(orders);
     expect(w.store.listPairs().filter((pair) => pair.id.startsWith('deal-twap'))).toHaveLength(0);
   }
 
-  it('start refuses while another twap runs', async () => {
+  it('start refuses while another twap runs on its contracts', async () => {
     const w = boot();
-    const running = writeTwap(w, 'running');
-    await refusesStart(w, [RUNNING_TEXT, `rebalance ${running.id} is running`]);
+    writeTwap(w, 'running');
+    await refusesStart(w, [TWAP_CLASH_TEXT]);
   });
 
-  it('start refuses while a delever job runs', async () => {
+  it('start refuses while a delever job runs on its contracts', async () => {
     const w = boot();
     await w.app.ready();
-    const running = writeTwap(w, 'running', { kind: 'delever' });
-    await refusesStart(w, [`rebalance ${running.id} is running`]);
+    const delever = newJob(
+      {
+        route: 'mix',
+        steps: [],
+        amount: 0,
+        costUsd: 0,
+        target: [],
+        userId: null,
+        kind: 'delever',
+        delever: {
+          makerLeg: 0,
+          legs: [
+            { symbol: A_CONTRACT, exchange: 'HYPERLIQUID', base: 'ETH', side: 'LONG', before: 2, after: 1, closeQty: 1 },
+            { symbol: B_CONTRACT, exchange: 'OKX', base: 'ETH', side: 'SHORT', before: 2, after: 1, closeQty: 1 },
+          ],
+          boros: [],
+        },
+      },
+      w.clock.now(),
+    );
+    w.jobs.write(delever);
+    await refusesStart(w, ['A Delever is trading ETH_USDC on Hyperliquid. Wait for it to end, or abandon it.']);
   });
 
   it('start refuses while a transfer moves', async () => {
@@ -1081,18 +1159,18 @@ describe('TWAP money paths at size', { timeout: 60_000 }, () => {
     w.gate.account = transferAccount;
     const moving = await post(w, 'transfer', HL_OUT);
     expect(moving.statusCode, moving.body).toBe(202);
-    await refusesStart(w, ['Rebalance waits until the transfer ends.']);
-    expect(w.jobs.read()).toBeNull();
+    await refusesStart(w, ['The TWAP waits until the transfer ends.']);
+    expect(twapOrNull(w)).toBeNull();
   });
 
   it('two simultaneous starts make one job', async () => {
     const w = boot();
-    const [first, second] = await Promise.all([post(w, 'rebalance', startBody()), post(w, 'rebalance', startBody())]);
+    const [first, second] = await Promise.all([post(w, 'twap', startBody()), post(w, 'twap', startBody())]);
     expect(first.statusCode, first.body).toBe(202);
     expect(second.statusCode, second.body).toBe(202);
     expect(second.json().data.id).toBe(first.json().data.id);
     await settle(w);
-    expect(rebalanceFiles(w)).toHaveLength(1);
+    expect(runFiles(w)).toHaveLength(1);
     expect(job(w).id).toBe(first.json().data.id);
     expect(w.store.listPairs().filter((pair) => isChildOf(job(w).id, pair.id)).map((pair) => pair.id)).toEqual([childId(w, 1)]);
     await tickLive(w);
@@ -1126,10 +1204,10 @@ describe('TWAP money paths at size', { timeout: 60_000 }, () => {
   it('start with a slice over the venue max market size re-plans', async () => {
     const w = boot();
     w.gate.rules = [ruleRow(A_CONTRACT, { maxSize: '500' }), ruleRow(B_CONTRACT)];
-    const over = await post(w, 'rebalance', startBody({ durationSec: 86_400, slices: 2 }, { qty: '3468' }));
+    const over = await post(w, 'twap', startBody({ durationSec: 86_400, slices: 2 }, { qty: '3468' }));
     expect(over.statusCode, over.body).toBe(400);
     expect(over.json().error.message).toMatch(/^\S+ takes at most 500 ETH a slice\.$/);
-    expect(w.jobs.read()).toBeNull();
+    expect(twapOrNull(w)).toBeNull();
     expect(w.venue.createCalls).toHaveLength(0);
     await start(w, { durationSec: 86_400, slices: 100, clientId: 'client-2' }, { qty: '3468' });
     const twap = job(w).twap!;
@@ -1147,7 +1225,7 @@ describe('TWAP money paths at size', { timeout: 60_000 }, () => {
     const sent = w.store.listOrders(first).length;
     expect(sent).toBeGreaterThan(0);
     const calls = w.venue.createCalls.length;
-    w.jobs.write({ ...job(w), twap: { ...job(w).twap!, sliceIndex: 0, nextAt: null } });
+    w.twaps.write({ ...job(w), twap: { ...job(w).twap!, sliceIndex: 0, nextAt: null } });
     await bootHaltTwap(twapDeps(w, async () => undefined), job(w));
     await w.app.close();
     const again = boot(w);
@@ -1156,7 +1234,7 @@ describe('TWAP money paths at size', { timeout: 60_000 }, () => {
     expect(child(again, 1)!.mode).toBe('DONE');
     expect(job(again)).toMatchObject({ status: 'halted', haltKind: 'restart' });
     const resumedAt = again.clock.now();
-    const res = await post(again, `rebalance/${job(again).id}/resume`);
+    const res = await post(again, `twap/${job(again).id}/resume`);
     expect(res.statusCode, res.body).toBe(200);
     await settle(again);
     expect(again.store.listPairs().filter((pair) => pair.id.endsWith('-s1-1'))).toHaveLength(1);

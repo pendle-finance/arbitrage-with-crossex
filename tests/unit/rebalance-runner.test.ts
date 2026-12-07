@@ -14,7 +14,14 @@ import type { DealRequest } from '../../src/engine/create';
 import { Store } from '../../src/engine/db';
 import { project } from '../../src/engine/decide';
 import type { PairMode, PairRow } from '../../src/engine/types';
-import { markOpenGap, sleepHaltTwap, TAKER_FEE_BP, type TwapRunDeps } from '../../src/server/twapRun';
+import { sleepHaltSliced as sleepHaltTwap } from '../../src/server/rebalance/legSlices';
+import type { TwapRunDeps } from '../../src/server/rebalance/runCtx';
+import { TAKER_FEE_BP } from '../../src/server/slices/cost';
+import { SLEEP_TEXT } from '../../src/server/slices/halt';
+import { closeInParts, markOpenGap } from '../../src/server/slices/gap';
+import { CLOSE_NOT_REDUCE_ONLY, type FixDeps } from '../../src/server/slices/child';
+import { newTwapJob, type TwapJob, TwapStore } from '../../src/server/twap/twapJob';
+import { fixTwap } from '../../src/server/twap/twapRunner';
 import { closeBorosLegs, MAY_HAVE_FILLED, type BorosCloseDeps, type BorosCloseInput } from '../../src/server/borosClose';
 import { CoreError } from '../../src/core/errors';
 import {
@@ -79,6 +86,10 @@ import {
   STEP_TIMEOUT_MS,
   tagFor,
   type BorosRunnerDeps,
+  PLAN_NEXT_MS,
+  PLAN_NEXT_UNREAD,
+  type PlanNext,
+  type RunnerDeps,
 } from '../../src/server/rebalanceRunner';
 import type { BorosCloseCostInput } from '../../src/core/rebalance/delever';
 import { clientsWith } from '../helpers/fake-clients';
@@ -1732,7 +1743,7 @@ describe('runJob halts', () => {
 
     await h.run();
 
-    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: 'account read has no margin balance' });
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: 'Gate did not send the margin balance. Press Resume to try again.' });
     expect(h.count('createCrossexOrder')).toBe(0);
   });
 
@@ -5213,7 +5224,7 @@ describe('runJob To Gate keeps the cash it read before a send Gate may have take
       await h.run();
 
       const job = h.jobs.read()!;
-      expect(job).toMatchObject({ status: 'halted', haltReason: 'account read has no margin balance', stepIndex: 1, fundsAt: 'SPOT' });
+      expect(job).toMatchObject({ status: 'halted', haltReason: 'Gate did not send the margin balance. Press Resume to try again.', stepIndex: 1, fundsAt: 'SPOT' });
       expect(job.steps[1]).toMatchObject({ name: 'To Gate', text: null, venueId: null });
       expect(job.steps[1]).not.toHaveProperty('cashBefore');
       expect(job.steps[1]).not.toHaveProperty('sentAt');
@@ -6055,6 +6066,51 @@ describe('slices: a follow lot coarser than the lead lot', () => {
   });
 });
 
+describe('slices: lots that do not divide each other', () => {
+  it.each([
+    [0.03, 30],
+    [0.6, 300],
+    [600, 300_000],
+  ])('lots of 0.003 and 0.002 send both legs in steps of 0.006 (%d ETH a leg, $%d slices)', async (q, sliceUsd) => {
+    const venue = sliceVenue();
+    venue.handlers.listCrossexRuleSymbols = seq({
+      body: [
+        { symbol: HL_ETH, state: 'live', lotSize: '0.003', minSize: '0.003', tickSize: '0.1', businessType: 'FUTURE' },
+        { symbol: GATE_ETH, state: 'live', lotSize: '0.002', minSize: '0.002', tickSize: '0.1', businessType: 'FUTURE' },
+      ],
+    });
+    const h = sliceRun(venue, { delever: deleverAt(q), sliceUsd, exec: 'market' });
+    const engine = childEngine(h);
+    Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1' } });
+    await h.run();
+    const steps = engine.requests.map((req) => Math.round(Number(req.qty) * 1e6) / 6_000);
+    expect(engine.requests.length).toBeGreaterThan(0);
+    expect(steps.every((n) => Number.isInteger(Math.round(n * 1e6) / 1e6))).toBe(true);
+    expect(requested(engine, HL_ETH)).toBeCloseTo(q, 6);
+    expect(requested(engine, GATE_ETH)).toBeCloseTo(q, 6);
+    expect(h.jobs.read()).toMatchObject({ status: 'done', haltReason: null });
+  });
+});
+
+describe('slices: a close leg that is not reduce-only is never sent', () => {
+  it('a Delever step whose follow lost reduce-only halts before the send', async () => {
+    const h = sliceRun(sliceVenue(), {
+      delever: deleverAt(5),
+      sliceUsd: 7_500,
+      exec: 'market',
+      edit: (job) => {
+        const step = job.steps.find((row) => row.follow)!;
+        step.follow = { ...step.follow!, reduceOnly: false };
+      },
+    });
+    const engine = childEngine(h);
+    await h.run();
+    expect(engine.requests).toHaveLength(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltReason: CLOSE_NOT_REDUCE_ONLY(GATE_ETH), slice: { index: 1 } });
+    expect(h.jobs.read()?.steps.find((row) => row.follow)?.lead ?? null).toBeNull();
+  });
+});
+
 describe('slices: pause, boot and fix', () => {
   it('pause halts after the current slice, with no alert', async () => {
     const h = sliceRun(sliceVenue(), { exec: 'market' });
@@ -6260,6 +6316,151 @@ describe('slices: delever', () => {
     await h.run();
     expect(h.jobs.read()).toMatchObject({ status: 'halted', haltKind: 'hedge-margin' });
     expect(h.jobs.read()?.haltReason).toMatch(/refused the hedge in slice 1$/);
+  });
+});
+
+describe('Delever: a gap fix the app died in', () => {
+  // Slice 1 closes 2.5 ETH of the lead, the hedge venue refuses the hedge,
+  // and the fix closes the 2.5 ETH gap in three even parts of 0.8334 ETH under
+  // a $3,000 cap at $3,000.
+  const fixRun = (crashAt: 'after-save' | 'before-save') => {
+    const h = sliceRun(sliceVenue(), { delever: deleverAt(5), sliceUsd: 7_500 });
+    const engine = childEngine(h, (req, index) => (index === 0 ? hedgeRefused(req) : index === 2 ? { refuse: new Error('the app died') } : {}));
+    const write = h.jobs.write.bind(h.jobs);
+    let dead = false;
+    Object.assign(h.jobs, {
+      write: (job: Job) => {
+        if (dead) return;
+        if (crashAt === 'before-save' && engine.store.getPair(`${job.id}-g${job.tagCount - 1}`)) dead = true;
+        else write(job);
+      },
+    });
+    const capAt = (job: Job, symbol: string): Job => {
+      job.slice = { ...job.slice!, capsUsd: { [symbol]: 3_000 } };
+      write(job);
+      return job;
+    };
+    const booted = () => new JobFile(h.dir, h.clock.now).read()!;
+    return { h, engine, capAt, booted };
+  };
+
+  it('each part is saved as it ends: an unwind that dies after part 1 keeps 1.6666 ETH closed on the lead and 1.6666 ETH open', async () => {
+    const { h, capAt, booted } = fixRun('after-save');
+    await h.run();
+    const halted = h.jobs.read()!;
+    expect(halted).toMatchObject({ status: 'halted', haltKind: 'hedge-margin', notHedgedQty: 2.5 });
+    const lead = halted.steps[0].perp!.symbol;
+    await expect(applyFix(h.deps, capAt(halted, lead), 'unwind')).rejects.toThrow('the app died');
+    const job = booted();
+    expect(job.realize!.legs[0].filledQty).toBeCloseTo(1.6666, 9);
+    expect(job).toMatchObject({ status: 'halted', notHedgedQty: 1.6666, unwindTarget: { qty: 1.6666 } });
+  });
+
+  it('a boot books a part the app sent but never saved: the hedge part counts on the follow leg and the Boros share follows', async () => {
+    const { h, engine, capAt, booted } = fixRun('before-save');
+    await h.run();
+    const halted = h.jobs.read()!;
+    const follow = halted.steps[0].follow!.symbol;
+    await expect(applyFix(h.deps, capAt(halted, follow), 'limit')).rejects.toThrow('the app died');
+    const stale = booted();
+    expect(stale.steps[0].qty ?? 0).toBe(0);
+    const part = engine.store.getPair(`${stale.id}-g${stale.tagCount}`);
+    expect(part?.a.contract).toBe(follow);
+
+    const jobs = new JobFile(h.dir, h.clock.now);
+    const job = jobs.read()!;
+    await creditGapChild({ ...h.deps, jobs }, job);
+    const after = new JobFile(h.dir, h.clock.now).read()!;
+    expect(after.steps[0].qty).toBeCloseTo(0.8334, 9);
+    expect(after.realize!.legs[0].filledQty).toBeCloseTo(2.5, 9);
+    expect(after).toMatchObject({ status: 'halted', notHedgedQty: 1.6666, follow: { qty: 1.6666 }, tagCount: stale.tagCount + 1 });
+    // Boros closes the share of the smaller leg: 0.8334 of 5 ETH of 50 YU.
+    expect(after.borosGapYu).toBeCloseTo(8.334, 9);
+  });
+});
+
+describe('slices: a halt or a pause that lands while a slice reads sends nothing', () => {
+  const landsOnRead = (land: (job: Job) => void) => {
+    let h: ReturnType<typeof sliceRun> | null = null;
+    let reads = 0;
+    h = sliceRun(sliceVenue(), {
+      delever: deleverAt(5),
+      sliceUsd: 7_500,
+      book: () => {
+        reads += 1;
+        if (reads === 1) land(h!.jobs.read()!);
+        return BOOK;
+      },
+    });
+    return { h, engine: childEngine(h) };
+  };
+
+  it('a sleep halt during the mid read: no slice goes out and the slice is not counted', async () => {
+    const { h, engine } = landsOnRead((job) => {
+      job.status = 'halted';
+      job.haltKind = 'sleep';
+      job.haltReason = SLEEP_TEXT;
+    });
+    await h.run();
+    expect(engine.requests).toHaveLength(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', haltKind: 'sleep', haltReason: SLEEP_TEXT });
+    expect(h.jobs.read()!.steps[0].cut ?? null).toBeNull();
+  });
+
+  it('a gap close in parts sends no part after the run stops running', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market' });
+    const engine = childEngine(h);
+    const job = h.jobs.read()!;
+    let k = 0;
+    const { done } = await closeInParts(h.deps as unknown as FixDeps, { symbol: HL_ETH, side: 'BUY', reduceOnly: false }, 3, {
+      lot: '0.0001',
+      capLots: 10_000,
+      idOf: () => `${job.id}-g${k}`,
+      sent: () => {
+        k += 1;
+        job.status = 'halted';
+      },
+      mayStart: () => job.status === 'running',
+    });
+    expect(engine.requests.map((req) => req.qty)).toEqual(['1']);
+    expect(done).toBe(1);
+  });
+
+  it('a pause asked during the mid read: no slice goes out and the run pauses', async () => {
+    const { h, engine } = landsOnRead((job) => {
+      job.pauseRequested = true;
+    });
+    await h.run();
+    expect(engine.requests).toHaveLength(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', paused: true, pauseRequested: false, haltReason: null });
+  });
+});
+
+describe('Realize: a reopen part the app sent but never booked', () => {
+  it('is booked, and its fill matches the close, before the next slice starts', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market' });
+    const engine = childEngine(h, (_req, index) => (index === 0 ? { a: '1', priceA: '3000' } : {}));
+    const job = h.jobs.read()!;
+    const step = job.steps[0];
+    const follow = step.follow!;
+    // Slice 1 closed (bought back) 1 ETH of the short at $2,990 and its
+    // reopen part went out; the app died before it booked the part.
+    job.realize!.legs[0].filledQty = 1;
+    step.qty = 0;
+    step.cut = { qty: 1, from: 0, at: h.clock.now(), ioc: true, n: 1 };
+    job.slice = { index: 1, count: 10, sizeUsd: 15_000 };
+    job.openFills = { [step.perp!.symbol]: { side: step.perp!.side, qty: 1, usd: 2_990 } };
+    job.totalCostUsd = 0;
+    h.jobs.write(job);
+    await (h.deps as unknown as { twap: TwapRunDeps }).twap.createChild({ id: `${job.id}-g${job.tagCount}`, a: { symbol: follow.symbol, side: follow.side }, b: null, qty: '1', execution: 'taker' } as DealRequest);
+    expect(follow.symbol).toBe(step.perp!.symbol);
+    await h.run();
+    const done = h.jobs.read()!;
+    expect(engine.requests[0].id).toBe(`${job.id}-g0`);
+    expect(done.steps[0].qty).toBeGreaterThanOrEqual(1);
+    // Bought back at $2,990 and sold again at $3,000: $10 the other way.
+    expect(step.perp!.side).toBe('BUY');
+    expect(done.priceCostUsd).toBeCloseTo(-10, 6);
   });
 });
 
@@ -6646,6 +6847,27 @@ describe('job file defaults', () => {
       retryConverts: 0,
       imUsedStart: null,
     });
+  });
+
+  it('a saved transfer hand-on keeps its state and drops numbers that are not finite', () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const job = newJob({ route: 'loop', steps: [], amount: 0, costUsd: 0, target: [], userId: null, kind: 'realize', realize: realizeOf(realizeLeg()) }, 1_000_000);
+    const then = { goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'planning', since: 'soon', tries: null, costUsd: '2', amount: 1e400, reason: null };
+    fs.writeFileSync(path.join(dir, 'rebalance.json'), JSON.stringify({ ...job, status: 'halted', then }));
+    const read = new JobFile(dir).read()!;
+    expect(read.then).toEqual({ goal: 'repay', route: 'convert', shownCostUsd: 1.5, state: 'planning', reason: null });
+    const good = { ...then, since: 5, tries: 2, costUsd: 3.25, amount: 100 };
+    fs.writeFileSync(path.join(dir, 'rebalance.json'), JSON.stringify({ ...job, status: 'halted', then: good }));
+    expect(new JobFile(dir).read()!.then).toEqual(good);
+  });
+
+  it('a job file with the old missed-follow count loads, and the count is gone', () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const job = newJob({ route: 'loop', steps: [], amount: 0, costUsd: 0, target: [], userId: null, realize: realizeOf(realizeLeg()) }, 1_000_000);
+    fs.writeFileSync(path.join(dir, 'rebalance.json'), JSON.stringify({ ...job, status: 'running', followMisses: 3 }));
+    const read = new JobFile(dir).read();
+    expect(read).toMatchObject({ status: 'running', kind: 'realize' });
+    expect(read).not.toHaveProperty('followMisses');
   });
 });
 
@@ -7923,6 +8145,24 @@ describe('slices: realize TWAP', () => {
     expect(h.jobs.read()).toMatchObject({ status: 'done' });
   });
 
+  it('a cap under one lot sends nothing and halts, never past the cap', async () => {
+    const venue = sliceVenue();
+    venue.handlers.listCrossexPositions = async () => ({ body: [{ symbol: HL_ETH, positionQty: '-12.2', initialMargin: '2440', entryPrice: '3003.1', markPrice: '3000' }] });
+    const h = sliceRun(venue, {
+      exec: 'market',
+      sliceUsd: 0,
+      leg: { qty: 3 },
+      edit: (job) => {
+        job.slice = { ...job.slice!, capsUsd: { [HL_ETH]: 0.1 } };
+      },
+    });
+    const engine = childEngine(h);
+    await h.run();
+    expect(engine.requests).toHaveLength(0);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted' });
+    expect(h.jobs.read()!.haltReason).toMatch(/^The size cap is under one lot \(\S+ ETH\)\. Nothing was sent\.$/);
+  });
+
   it('a one order job with no stored cap sends the whole size at once', async () => {
     const venue = sliceVenue();
     venue.handlers.listCrossexPositions = async () => ({ body: [{ symbol: HL_ETH, positionQty: '-12.2', initialMargin: '2440', entryPrice: '3003.1', markPrice: '3000' }] });
@@ -8019,55 +8259,47 @@ const withHedge = (job: Job): void => {
 
 describe('TWAP Close filled that fills part', () => {
   const twapAt = (unwindFills: string[]) => {
-    const h = sliceRun(sliceVenue(), {
-      exec: 'market',
-      edit: (job) => {
-        const leg = { contract: HL_ETH, side: 'BUY' as const, lot: '0.0001', minSize: '0.0001', minNotional: '0', tick: '0.1' };
-        Object.assign(job, {
-          kind: 'twap',
-          steps: [],
-          stepIndex: 0,
-          realize: null,
-          status: 'halted',
-          haltKind: 'hedge-margin',
-          haltReason: 'Hyperliquid refused the hedge in slice 1',
-          twap: {
-            deal: { a: { symbol: HL_ETH, side: 'BUY' }, b: { symbol: GATE_ETH, side: 'SELL' }, execution: 'taker', totalQty: '2', coin: 'ETH', rules: [leg, { ...leg, contract: GATE_ETH }] },
-            durationSec: 600,
-            intervalSec: 300,
-            slices: 2,
-            sliceQty: '1',
-            sliceIndex: 1,
-            nextAt: null,
-            carryQty: '0',
-            behindQty: '0',
-            replan: false,
-            makerLeg: 'a',
-            repegBehindBp: null,
-            takerAfterSec: null,
-            clientId: 'c1',
-            startedAt: 0,
-          },
-        });
+    const h = sliceRun(sliceVenue(), { exec: 'market' });
+    const leg = { venue: 'HYPERLIQUID', coin: 'ETH', lot: '0.0001', minSize: '0.0001', minNotional: '0', maxMarketSize: null, maxLimitSize: null };
+    const twaps = new TwapStore(fs.mkdtempSync(path.join(tmpdir(), 'twap-fix-')), h.clock.now);
+    const made = newTwapJob(
+      {
+        userId: null,
+        deal: { a: { symbol: HL_ETH, side: 'BUY' }, b: { symbol: GATE_ETH, side: 'SELL' }, execution: 'taker', totalQty: '2', coin: 'ETH', rules: [leg, { ...leg, venue: 'GATE' }] },
+        plan: { slices: 2, sliceQty: '1', lastQty: '1', intervalSec: 300, durationSec: 600, takerAfterSec: 240 },
+        makerLeg: 'a',
+        repegBehindBp: null,
+        takerAfterSec: null,
+        clientId: 'c1',
       },
-    });
+      0,
+    );
+    const job: TwapJob = {
+      ...made,
+      status: 'halted',
+      haltKind: 'hedge-margin',
+      haltReason: 'Hyperliquid refused the hedge in slice 1',
+      twap: { ...made.twap, sliceIndex: 1, nextAt: null },
+    };
+    twaps.write(job);
     const engine = childEngine(h, (_req, index) => (index === 0 ? { a: '1', b: '0', mode: 'HALTED', haltKind: 'hedge-margin' } : { a: unwindFills[index - 1] }));
-    return { h, engine };
+    const fix = (at: TwapJob, action: 'market' | 'unwind') => fixTwap({ ...h.deps, jobs: twaps }, at, action);
+    return { h, engine, twaps, fix };
   };
-  const haltChild = async (h: ReturnType<typeof sliceRun>) => {
-    const job = h.jobs.read()!;
+  const haltChild = async (h: ReturnType<typeof sliceRun>, twaps: TwapStore) => {
+    const job = twaps.list()[0];
     const id = `${job.id}-s1-1`;
     await (h.deps as unknown as { twap: TwapRunDeps }).twap.createChild({ id, a: { symbol: HL_ETH, side: 'BUY' }, b: { symbol: GATE_ETH, side: 'SELL' }, qty: '1', execution: 'taker' } as DealRequest);
     return job;
   };
 
   it('stays halted on the rest when the unwind fills part, and a second hold closes the rest', async () => {
-    const { h, engine } = twapAt(['0.6', '0.4']);
-    const job = await haltChild(h);
-    const part = await applyFix(h.deps, job, 'unwind');
+    const { h, engine, twaps, fix } = twapAt(['0.6', '0.4']);
+    const job = await haltChild(h, twaps);
+    const part = await fix(job, 'unwind');
     expect(part).toMatchObject({ status: 'halted', paused: false, haltKind: 'hedge-margin', notHedgedQty: 0.4 });
     expect(part.unwindTarget).toMatchObject({ symbol: HL_ETH, side: 'SELL', qty: 0.4, reduceOnly: true });
-    const rest = await applyFix(h.deps, part, 'unwind');
+    const rest = await fix(part, 'unwind');
     expect(engine.requests.map((req) => [req.id, req.qty])).toEqual([
       [`${job.id}-s1-1`, '1'],
       [`${job.id}-f1`, '1'],
@@ -8077,9 +8309,9 @@ describe('TWAP Close filled that fills part', () => {
   });
 
   it('pauses when the unwind fills the whole gap', async () => {
-    const { h } = twapAt(['1']);
-    const job = await haltChild(h);
-    expect(await applyFix(h.deps, job, 'unwind')).toMatchObject({ status: 'halted', paused: true, haltKind: null, notHedgedQty: 0 });
+    const { h, twaps, fix } = twapAt(['1']);
+    const job = await haltChild(h, twaps);
+    expect(await fix(job, 'unwind')).toMatchObject({ status: 'halted', paused: true, haltKind: null, notHedgedQty: 0 });
   });
 });
 
@@ -8277,7 +8509,7 @@ describe('Realize: a halt holds the hedge, and Resume reads both legs', () => {
     const { h, child } = pairRun();
     await h.run();
     expect(h.jobs.read()).toMatchObject({ status: 'halted', haltKind: 'margin', haltReason: `${REOPEN_HALT.noBorrow('HYPERLIQUID')} The Hyperliquid short is 1 ETH smaller than the Gate long. Or close 1 ETH of the Gate long in Positions.`, notHedgedQty: 1 });
-    expect(REOPEN_HALT.noBorrow('HYPERLIQUID')).toBe('Not enough margin. USDT · CrossEx has no borrow for a Convert to repay. Add margin, then Resume.');
+    expect(REOPEN_HALT.noBorrow('HYPERLIQUID')).toBe('Not enough margin. USDT · CrossEx has no debt for a Convert to repay. Add margin, then Resume.');
     expect(child()).toMatchObject({ mode: 'HALTED', hedgeNotBefore: HELD });
   });
 
@@ -8683,6 +8915,45 @@ describe('realize margin Convert at slice 1', () => {
   const roomy = (usd: number): number => 9 + 0.05 * usd;
   const quotesBefore = (events: string[], stop: string): number[] =>
     events.slice(0, events.findIndex((event) => event.startsWith(stop))).filter((event) => event.startsWith('quote ')).map((event) => Number(event.slice(6)));
+
+  // Golden runs, recorded before the slices moved out of runJob: the run
+  // through the slice 1 gap must send, save and halt exactly as it did.
+  describe('golden: the slice 1 gap path', () => {
+    const goldenGap = async (o: GateRun) => {
+      const run = gateRun(o);
+      await run.h.run();
+      return { events: run.events, requests: run.engine.requests, halts: run.h.onHalt.mock.calls.length, job: run.h.jobs.read() };
+    };
+
+    it.each([50, 100_000, 6_000_000])('a gap close, Convert and reopen at $%d', async (usd) => {
+      expect(await goldenGap({ usd, first: 'gap', free: shortFree, cash: roomy(usd) })).toMatchSnapshot();
+    });
+
+    it.each([50, 6_000_000])('a refused reopen after the gap Convert at $%d', async (usd) => {
+      expect(await goldenGap({ usd, first: 'gap', free: shortFree, cash: roomy(usd), refuseReopen: true })).toMatchSnapshot();
+    });
+
+    it('an extra close past 2x the first slice halts, and Resume closes it', async () => {
+      const ref: { gate?: { cash: number } } = {};
+      const o: GateRun = { usd: 50, first: 'gap', free: shortFree, cash: roomy(50), closeOut: (_filled, index) => {
+        if (index === 0) ref.gate!.cash = 6;
+        return {};
+      } };
+      const run = gateRun(o);
+      ref.gate = run.gate;
+      await run.h.run();
+      await run.h.resume();
+      expect({ events: run.events, requests: run.engine.requests, job: run.h.jobs.read() }).toMatchSnapshot();
+    });
+
+    it.each([50, 6_000_000])('a planned Convert before slice 1 at $%d', async (usd) => {
+      expect(await goldenGap({ usd, first: 'before', free: (q1) => q1 * 100, cash: roomy(usd) })).toMatchSnapshot();
+    });
+
+    it('a maker TWAP slice 1 gap', async () => {
+      expect(await goldenGap({ usd: 100_000, first: 'gap', free: shortFree, cash: roomy(100_000), exec: 'maker', twap: 3 })).toMatchSnapshot();
+    });
+  });
 
   it('a slice 1 close that reopens after the Convert, while the mid moves, has no price cost when every fill is at one price', async () => {
     const runAt = async (move: number) => {
@@ -9234,7 +9505,7 @@ describe('realize margin Convert at slice 1', () => {
     await run.h.run();
     expect(run.events[0]).toBe(`close ${run.q1}`);
     expect(run.events.some((event) => event.startsWith('quote '))).toBe(false);
-    expect(run.h.jobs.read()?.haltReason).toContain('has no borrow for a Convert to repay');
+    expect(run.h.jobs.read()?.haltReason).toContain('has no debt for a Convert to repay');
     expect(run.h.jobs.read()?.haltReason).not.toContain('no cash left to convert');
   });
 
@@ -9322,7 +9593,7 @@ describe('realize margin Convert at slice 1', () => {
     await run.h.run();
     expect(run.events[0]).toBe(`close ${run.q1}`);
     expect(run.events.some((event) => /^quote \d/.test(event))).toBe(false);
-    expect(run.h.jobs.read()?.haltReason).toContain('has no borrow for a Convert to repay');
+    expect(run.h.jobs.read()?.haltReason).toContain('has no debt for a Convert to repay');
   });
 
   it.each([50, 6_000_000])('at $%d a slice 1 gap close Gate refuses as too small finishes the leg instead of halting with nothing filled', async (usd) => {
@@ -10114,5 +10385,324 @@ describe('realize margin Convert at slice 1', () => {
     expect(job.profitStops).toHaveLength(1);
     const after = job.steps.slice(2).filter((step) => step.name === 'Convert').reduce((total, step) => total + (step.planned ?? 0), 0);
     expect(after).toBeCloseTo(rest, 2);
+  });
+});
+
+// Golden runs, recorded before the slices moved out of runJob onto the shared
+// slice engine: every child request, Gate call count and the saved job must
+// stay the same.
+describe('golden: Realize and Delever slices', () => {
+  beforeEach(() => {
+    vi.mocked(closeBorosLegs).mockReset();
+    vi.mocked(closeBorosLegs).mockImplementation(async (_deps, input) => {
+      input.onSend?.(input.legs.map((leg) => ({ marketId: leg.marketId, midApr: null, walkApr: null })));
+      return { filled: input.legs, rest: input.legs.map((leg) => ({ marketId: leg.marketId, size: 0 })), held: [] };
+    });
+  });
+  const goldenOf = (h: ReturnType<typeof sliceRun>, engine: ReturnType<typeof childEngine>) => ({
+    requests: engine.requests,
+    modes: engine.modes,
+    pairs: engine.store.listPairs().map((pair) => ({ id: pair.id, mode: pair.mode, hedgeNotBefore: pair.hedgeNotBefore })),
+    calls: Object.fromEntries(Object.entries(h.calls).map(([name, list]) => [name, list.length])),
+    halts: h.onHalt.mock.calls.length,
+    job: h.jobs.read(),
+  });
+  const borosOn = (h: ReturnType<typeof sliceRun>) =>
+    Object.assign(h.deps, { boros: { deps: {} as BorosCloseDeps, address: '0x00000000000000000000000000000000000000a1', collateralUsd: async () => 3000 } });
+  const withProfit = (venue: ReturnType<typeof sliceVenue>, entry = '3100') => {
+    venue.handlers.listCrossexPositions = async () => ({ body: [{ symbol: HL_ETH, positionQty: '-12.2', initialMargin: '2440', entryPrice: entry, markPrice: '3000' }] });
+    return venue;
+  };
+
+  it.each(['market', 'maker'] as const)('a %s Realize in slices', async (exec) => {
+    const h = sliceRun(withProfit(sliceVenue()), { exec, sliceUsd: 10_000 });
+    const engine = childEngine(h);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Realize TWAP on two legs', async () => {
+    const venue = sliceVenue();
+    venue.handlers.listCrossexPositions = seq({ body: [{ symbol: HL_ETH, positionQty: '-12.2', initialMargin: '2440' }, { symbol: GATE_ETH, positionQty: '-10', initialMargin: '2000' }] });
+    const gate = sliceLeg({ symbol: GATE_ETH, exchange: 'GATE', pool: 'CROSSEX', qty: 3, positionQty: 10 });
+    const twap = { durationSec: 300, intervalSec: 60, slices: 5, legs: [{ symbol: HL_ETH, slices: 2 }, { symbol: GATE_ETH, slices: 3 }] };
+    const h = sliceRun(venue, {
+      exec: 'maker',
+      edit: (job) => {
+        Object.assign(job, newJob({ route: 'loop', steps: [], amount: 0, costUsd: 0, target: [], userId: null, kind: 'realize', exec: 'maker', sliceUsd: 3_000, realize: realizeOf(sliceLeg({ qty: 1 }), gate), twap }, job.createdAt));
+      },
+    });
+    const engine = childEngine(h);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Realize whose hedge Gate refuses runs retry Converts until the cap', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market', sliceUsd: 3_000 });
+    const engine = childEngine(h, hedgeRefused);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Realize hedge refused once, then filled after one retry Convert', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market', sliceUsd: 3_000 });
+    const engine = childEngine(h, (req, index) => (index === 0 ? hedgeRefused(req) : {}));
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Realize child that halts on an error', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market', sliceUsd: 3_000 });
+    const engine = childEngine(h, (_req, index) => (index === 1 ? { a: '1', b: '1', mode: 'HALTED', reason: undefined } : {}));
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Realize paused mid run, then resumed', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market' });
+    const live = liveJobOf(h);
+    const engine = childEngine(h, (_req, index) => {
+      if (index === 0) live().pauseRequested = true;
+      return {};
+    });
+    await h.run();
+    const paused = structuredClone(goldenOf(h, engine));
+    await h.resume();
+    expect({ paused, resumed: goldenOf(h, engine) }).toMatchSnapshot();
+  });
+
+  it('a Realize that stops for profit', async () => {
+    let entry = '3100';
+    const venue = sliceVenue();
+    venue.handlers.listCrossexPositions = async () => ({ body: [{ symbol: HL_ETH, positionQty: '-12.2', initialMargin: '2440', entryPrice: entry, markPrice: '3000' }] });
+    const h = sliceRun(venue, { exec: 'market', sliceUsd: 3_000, leg: { qty: 3 } });
+    const engine = childEngine(h, () => {
+      entry = '3002.9';
+      return {};
+    });
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Realize margin top-up after a refused send', async () => {
+    const h = sliceRun(sliceVenue(), { exec: 'market', sliceUsd: 3_000 });
+    const engine = childEngine(h, (_req, index) => (index === 0 ? { refuse: marginRefusal() } : {}));
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it.each(['market', 'maker'] as const)('a %s Delever with a Boros share', async (exec) => {
+    const h = sliceRun(sliceVenue(), { delever: deleverAt(5), sliceUsd: 7_500, exec });
+    const engine = childEngine(h);
+    borosOn(h);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Delever TWAP closes the Boros share after each slice', async () => {
+    const h = sliceRun(sliceVenue(), {
+      delever: deleverAt(5),
+      exec: 'market',
+      edit: (job) => {
+        Object.assign(job, newJob({ route: 'loop', steps: [], amount: 0, costUsd: 0, target: [], userId: null, kind: 'delever', exec: 'market', sliceUsd: 7_500, realize: null, delever: deleverAt(5), twap: { durationSec: 180, intervalSec: 60, slices: 3 } }, job.createdAt));
+      },
+    });
+    const engine = childEngine(h);
+    borosOn(h);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a Delever whose hedge Gate refuses halts on the hedge', async () => {
+    const h = sliceRun(sliceVenue(), { delever: deleverAt(5), sliceUsd: 7_500, exec: 'market' });
+    const engine = childEngine(h, (req, index) => (index === 1 ? hedgeRefused(req) : {}));
+    borosOn(h);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+
+  it('a 100% Delever closes the extra on one leg', async () => {
+    const venue = sliceVenue();
+    let engine: ReturnType<typeof childEngine> | null = null;
+    const done = (symbol: string): number => (engine ? filledOn(engine, symbol) : 0);
+    venue.handlers.listCrossexRuleSymbols = seq({
+      body: [
+        { symbol: HL_ETH, state: 'live', lotSize: '0.00001', minSize: '0.00001', minNotional: '10', tickSize: '0.1', businessType: 'FUTURE' },
+        { symbol: GATE_ETH, state: 'live', lotSize: '0.0001', minSize: '0.0001', minNotional: '0', tickSize: '0.1', businessType: 'FUTURE' },
+      ],
+    });
+    venue.handlers.listCrossexPositions = async () => ({
+      body: [
+        { symbol: HL_ETH, positionQty: String(0.01659 - done(HL_ETH)), initialMargin: '1' },
+        { symbol: GATE_ETH, positionQty: String(-(0.0166 - done(GATE_ETH))), initialMargin: '1' },
+      ],
+    });
+    const whole: DeleverJobInput = {
+      makerLeg: 0,
+      legs: [
+        { symbol: HL_ETH, exchange: 'HYPERLIQUID', base: 'ETH', side: 'LONG', before: 0.01659, after: 0, closeQty: 0.0165, closeAll: true },
+        { symbol: GATE_ETH, exchange: 'GATE', base: 'ETH', side: 'SHORT', before: 0.0166, after: 0, closeQty: 0.0165, closeAll: true },
+      ],
+      boros: [{ marketId: 7, before: 0.01659, after: 0, closeSize: 0.01659 }],
+    };
+    const h = sliceRun(venue, { delever: whole, sliceUsd: 1_000, exec: 'market', book: () => bookAt(94_999.9, 95_000.1) });
+    engine = childEngine(h);
+    borosOn(h);
+    await h.run();
+    expect(goldenOf(h, engine)).toMatchSnapshot();
+  });
+});
+
+describe('Realize, then the transfer it hands on to', () => {
+  const THEN: NonNullable<Job['then']> = { goal: 'repay', route: 'convert', shownCostUsd: 0.3, state: 'pending' };
+  const routeSteps: PlannedStep[] = [{ ...convert(100), from: 'HYPERLIQUID', to: 'CROSSEX' }];
+  const planned: PlanNext = { kind: 'steps', steps: routeSteps, costUsd: 0.2, amount: 100, target: [], routeImpactUsd: 0, idleSaleUsd: 0 };
+  const thenRun = (planNext?: RunnerDeps['planNext'], venue = sliceVenue()) => {
+    const h = sliceRun(venue, {
+      exec: 'market',
+      edit: (job) => {
+        job.then = { ...THEN };
+      },
+    });
+    const engine = childEngine(h);
+    if (planNext) Object.assign(h.deps, { planNext });
+    return { h, engine };
+  };
+  const shape = (job: Job) => job.steps.map((step) => [step.name, step.phase, step.status]);
+
+  it('adds the route steps once the Realize is done and runs them in the same job, booking their cost apart', async () => {
+    const planNext = vi.fn(async (): Promise<PlanNext> => planned);
+    const { h, engine } = thenRun(planNext);
+    await h.run();
+    const job = h.jobs.read()!;
+    expect(planNext).toHaveBeenCalledTimes(1);
+    expect(engine.requests).toHaveLength(2);
+    expect(shape(job)).toEqual([
+      ['Slices', 'realize', 'done'],
+      ['Convert', 'route', 'done'],
+    ]);
+    expect(job).toMatchObject({ status: 'done', then: { state: 'started', route: 'convert', costUsd: 0.2, amount: 100 } });
+    expect(job.routeCostUsd).toBeCloseTo(100 - 100 * 0.998, 6);
+    expect(h.count('createCrossexConvertOrder')).toBe(1);
+    const plain = thenRun();
+    await plain.h.run();
+    expect(job.totalCostUsd).toBe(plain.h.jobs.read()!.totalCostUsd);
+  });
+
+  it('a route that is gone or now costs too much ends the job done with the reason, and sends nothing', async () => {
+    const { h } = thenRun(async () => ({ kind: 'refused', reason: 'The plan changed. Check the new route before you rebalance.' }));
+    await h.run();
+    const job = h.jobs.read()!;
+    expect(job).toMatchObject({ status: 'done', then: { state: 'refused', reason: 'The plan changed. Check the new route before you rebalance.' } });
+    expect(shape(job)).toEqual([['Slices', 'realize', 'done']]);
+    expect(h.count('createCrossexConvertQuote')).toBe(0);
+  });
+
+  it('a debt already cleared ends the job done with nothing to move', async () => {
+    const { h } = thenRun(async () => ({ kind: 'nothing' }));
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'nothing' } });
+  });
+
+  it('a failed read is tried again with a growing wait, then the plan goes on', async () => {
+    let fails = 2;
+    const planNext = vi.fn(async (): Promise<PlanNext> => {
+      if (fails-- > 0) throw new Error('connect ETIMEDOUT');
+      return planned;
+    });
+    const { h } = thenRun(planNext);
+    await h.run();
+    expect(planNext).toHaveBeenCalledTimes(3);
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+  });
+
+  it('reads that keep failing refuse the transfer after about a minute', async () => {
+    const planNext = vi.fn(async (): Promise<PlanNext> => Promise.reject(new Error('connect ETIMEDOUT')));
+    const { h } = thenRun(planNext);
+    const start = h.clock.now();
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'refused', reason: PLAN_NEXT_UNREAD } });
+    expect(h.clock.now() - start).toBeGreaterThanOrEqual(PLAN_NEXT_MS);
+    expect(planNext.mock.calls.length).toBeGreaterThan(2);
+    expect(planNext.mock.calls.length).toBeLessThan(15);
+  });
+
+  it('a halt in the transfer says the Realize is done, and Resume goes on with the transfer', async () => {
+    const venue = sliceVenue();
+    const quotes = venue.handlers.createCrossexConvertQuote;
+    let refuseOnce = true;
+    venue.handlers.createCrossexConvertQuote = (async (arg: never) => {
+      if (!refuseOnce) return quotes(arg);
+      refuseOnce = false;
+      return gateError(400, 'CONVERT_TRADE_QUOTE_ERROR', 'quote refused')();
+    }) as Handler;
+    const { h } = thenRun(async () => planned, venue);
+    await h.run();
+    const halted = h.jobs.read()!;
+    expect(halted).toMatchObject({ status: 'halted', stepIndex: 1, then: { state: 'started' } });
+    expect(bannerFor(halted)).toMatch(/^Realized [\d,.]+ USDC\. The transfer stopped at Convert\.$/);
+    await h.resume();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+    expect(shape(h.jobs.read()!)).toEqual([
+      ['Slices', 'realize', 'done'],
+      ['Convert', 'route', 'done'],
+    ]);
+  });
+
+  it('a pause asked for during the transfer stops before its next step sends, and Resume goes on', async () => {
+    const { h } = thenRun(async () => {
+      h.jobs.read()!.pauseRequested = true;
+      return planned;
+    });
+    await h.run();
+    const paused = h.jobs.read()!;
+    expect(paused).toMatchObject({ status: 'halted', paused: true, pauseRequested: false, haltReason: null, stepIndex: 1, then: { state: 'started' } });
+    expect(paused.steps[1]).toMatchObject({ name: 'Convert', phase: 'route', venueId: null, quoteId: null });
+    expect(h.count('createCrossexConvertQuote')).toBe(0);
+    await h.resume();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+    expect(h.count('createCrossexConvertOrder')).toBe(1);
+  });
+
+  it('a Resume while the transfer is planning tries the reads for a fresh minute', async () => {
+    let calls = 0;
+    const { h } = thenRun(async () => {
+      calls += 1;
+      // The app stops here (a restart halts the run) while a read fails.
+      if (calls === 1) h.jobs.read()!.status = 'halted';
+      if (calls <= 2) throw new Error('connect ETIMEDOUT');
+      return planned;
+    });
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', then: { state: 'planning', tries: 1 } });
+    expect(bannerFor(h.jobs.read()!)).toMatch(/^Realized [\d,.]+ USDC\. The transfer stopped before it started\.$/);
+    await h.clock.sleep(PLAN_NEXT_MS * 2);
+    await h.resume();
+    expect(calls).toBe(3);
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+  });
+
+  it('a pause asked while the transfer is planning ends the run paused, and Resume plans it', async () => {
+    let calls = 0;
+    const { h } = thenRun(async () => {
+      calls += 1;
+      if (calls === 1) {
+        h.jobs.read()!.pauseRequested = true;
+        throw new Error('connect ETIMEDOUT');
+      }
+      return planned;
+    });
+    await h.run();
+    expect(calls).toBe(1);
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', paused: true, pauseRequested: false, haltReason: null, haltKind: null, then: { state: 'planning' } });
+    await h.resume();
+    expect(calls).toBe(2);
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
+  });
+
+  it('with no planner the Realize ends done as before and keeps the route for Next', async () => {
+    const { h } = thenRun();
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'pending' } });
   });
 });

@@ -15,7 +15,8 @@ import { tickPair, type LoopDeps } from '../../src/engine/loop';
 import { Store } from '../../src/engine/db';
 import { TUNING } from '../../src/engine/types';
 import { TTL, TtlCache } from '../../src/server/cache';
-import { JobFile, newJob, newTransferJob, newTwapJob, TransferFile } from '../../src/server/rebalanceJob';
+import { JobFile, newJob, newTransferJob, TransferFile } from '../../src/server/rebalanceJob';
+import { newTwapJob, TwapStore } from '../../src/server/twap/twapJob';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
 
@@ -311,41 +312,29 @@ describe('POST /api/deals', () => {
     expect(w.store.getPair('deal-000001')!.limitPrice).toBe('2499.6');
   });
 
-  it('refuses a coin outside the supported set before it ever reads a venue rule', async () => {
+  it('lets a perp pair in any coin CrossEx lists past the coin check, not only the Boros coins', async () => {
+    // The perp tickets search every CrossEx coin; the old ETH/HYPE/BTC gate
+    // refused a SOL pair here with "This coin is not supported". This fake
+    // venue prices only ETH, so the deal reaches the position-size check and
+    // stops there — after the coin, which is what this pins.
     const w = mkApp();
     app = w.app;
+    const SOL_A = 'GATE_FUTURE_SOL_USDT';
+    const SOL_B = 'OKX_FUTURE_SOL_USDT';
+    const rules = simRules() as Array<Record<string, unknown>>;
+    mockGateGet('/rule/symbols', { body: [...rules, { ...rules[0], symbol: SOL_A }, { ...rules[0], symbol: SOL_B }] });
+    mockGateGet('/accounts', { fixture: 'account.json' });
+    const cap = (symbol: string) => ({ symbol, tiers: [{ max_risk_limit_value: '1000000000', leverage_max: '50' }] });
+    gate().get('/api/v4/crossex/rule/risk_limits').query(true).times(20).reply(200, [cap(SOL_A), cap(SOL_B)]);
     capReads();
     const res = await app.inject({
       method: 'POST',
       url: '/api/deals',
       headers: HOST,
-      payload: makerPayload({ a: { symbol: 'GATE_FUTURE_SOL_USDT', side: 'BUY' }, b: null }),
+      payload: makerPayload({ a: { symbol: SOL_A, side: 'BUY' }, b: { symbol: SOL_B, side: 'SELL' }, price: '150' }),
     });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({
-      ok: false,
-      error: {
-        category: 'symbol-invalid',
-        message: 'This coin is not supported. Pick ETH, HYPE or BTC.',
-        retryable: false,
-      },
-    });
-    expect(w.store.listPairs()).toHaveLength(0);
-  });
-
-  it('refuses when only the hedge leg is on an unsupported coin', async () => {
-    const w = mkApp();
-    app = w.app;
-    capReads();
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/deals',
-      headers: HOST,
-      payload: makerPayload({ b: { symbol: 'GATE_FUTURE_SOL_USDT', side: 'SELL' } }),
-    });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error.category).toBe('symbol-invalid');
-    expect(w.store.listPairs()).toHaveLength(0);
+    expect(res.body).not.toMatch(/not supported/);
+    expect(res.json().error).toMatchObject({ category: 'leverage', message: expect.stringContaining(SOL_A) });
   });
 
   it('rejects a same-contract pair, a bad qty, and a maker without a price (400, nothing created)', async () => {
@@ -1416,14 +1405,16 @@ describe('TWAP children, Taker after, maker leg and re-peg', () => {
     );
 
   async function mkTwapApp(intervalSec: number) {
-    const jobs = new JobFile(mkdtempSync(path.join(tmpdir(), 'rebalance-')));
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const jobs = new JobFile(dataDir);
+    const twaps = new TwapStore(dataDir);
     const store = new Store(':memory:');
     const venue = new FakeVenue();
     const clock = new VirtualClock();
-    app = makeTestApp({ engine: { store, venue, clock }, rebalance: { jobs } });
+    app = makeTestApp({ engine: { store, venue, clock }, rebalance: { jobs }, twaps: { jobs: twaps } });
     await app.ready();
     const job = twapJob(intervalSec);
-    jobs.write(job);
+    twaps.write(job);
     mockGateGet('/rule/symbols', { body: simRules() });
     mockGateGet('/accounts', { fixture: 'account.json' });
     capReads();
@@ -1581,11 +1572,12 @@ describe('money paths at every size', () => {
   }
 
   async function twapApp() {
-    const jobs = new JobFile(mkdtempSync(path.join(tmpdir(), 'rebalance-')));
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'rebalance-'));
+    const jobs = new TwapStore(dataDir);
     const w = mkApp();
     await w.app.close();
     const sleep = () => new Promise<void>((resolve) => setTimeout(resolve, 1));
-    app = makeTestApp({ engine: { store: w.store, venue: w.venue, clock: w.clock }, rebalance: { jobs, sleep } });
+    app = makeTestApp({ engine: { store: w.store, venue: w.venue, clock: w.clock }, rebalance: { jobs: new JobFile(dataDir), sleep }, twaps: { jobs, sleep } });
     await app.ready();
     const job = newTwapJob(
       {
@@ -1722,7 +1714,7 @@ describe('money paths at every size', () => {
     const reversalId = `${t.job.id}-f1`;
     let fixed = false;
     const fix = app
-      .inject({ method: 'POST', url: `/api/rebalance/${t.job.id}/fix`, headers: HOST, payload: { action: 'unwind' } })
+      .inject({ method: 'POST', url: `/api/twap/${t.job.id}/fix`, headers: HOST, payload: { action: 'unwind' } })
       .finally(() => {
         fixed = true;
       });

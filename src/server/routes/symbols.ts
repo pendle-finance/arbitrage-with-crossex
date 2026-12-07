@@ -1,6 +1,5 @@
 import type { Symbol as RuleSymbol } from 'gate-api';
 import type { FastifyInstance } from 'fastify';
-import { isSupportedCoin } from '../../core/coins';
 import { CoreError } from '../../core/errors';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
 import type { AppDeps } from '../app';
@@ -51,7 +50,9 @@ function toInfo(rule: RuleSymbol): SymbolInfo {
 }
 
 /** Cached full rule list mapped to SymbolInfo, filtered to live FUTURE perps
- * (minus the excluded USDC twins). */
+ * (minus the excluded USDC twins). Every coin CrossEx lists: the perp tickets
+ * trade any of them. Boros markets, alerts and Opportunities keep their own
+ * SUPPORTED_COINS gate (src/core/coins.ts). */
 export async function livePerps(
   deps: AppDeps,
   fresh: boolean,
@@ -65,8 +66,7 @@ export async function livePerps(
   const list = value
     .filter((r) => r.businessType === 'FUTURE' && r.state === 'live' && Number(r.delistTime ?? '0') === 0)
     .map(toInfo)
-    .filter((s) => !isQuoteTwin(s.exchange, s.quote))
-    .filter((s) => isSupportedCoin(s.base));
+    .filter((s) => !isQuoteTwin(s.exchange, s.quote));
   return { list, stale };
 }
 

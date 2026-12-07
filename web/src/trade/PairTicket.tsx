@@ -1,10 +1,12 @@
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAccount, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
 import type { ActionInput, DealRequest, PreviewResponse, RestEstimate } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
 import { SegmentedToggle } from '../components/SegmentedToggle';
+import { Chip } from '../components/Chip';
+import { TokenIcon, VenueIcon } from '../components/AssetIcon';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
 import { formatRestPrice } from '../lib/ticks';
@@ -15,14 +17,14 @@ import type { DealOpts } from './deal';
 import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
-import { estimateMargin, pairModeFees } from './previewBits';
-import { AffixedInput, PairEstimate, PairVenues, PerpCanFundCard, perpFundVerdict, perpMarginChange, type ExecMode, storedExecMode } from './PairTicketBits';
-import { WALLET_LABEL } from '../panels/rebalanceCopy';
+import { estimateMargin, makerTwapImpact, pairModeFees, pairModeParts } from './previewBits';
+import { AffixedInput, EstimateRow, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
 import { usePreviewDebounced } from './usePreview';
 import { useTakerAfter, useTwapTakerAfter } from './useTwapTakerAfter';
+import { RunPanel, type RunRef } from './RunPanel';
 import { TRACKED_PRICE_TOLERANCE, withinTrackedDrift } from './trackedPriceDrift';
 
 type RepegBp = DealRequest['repegBehindBp'] & number;
@@ -42,12 +44,63 @@ function restOffsetPrice(rest: RestEstimate, isBuy: boolean): number {
 
 /** `onExecuted` fires once the pair is ACCEPTED (the 202 that opens the deal
  * view) — execution itself is asynchronous and tracked by the DealModal. */
-export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () => void; allowTwap?: boolean } = {}) {
+/** How often the pair's quote refreshes: under ExecuteControl's 10 s stale
+ * gate with room for a slow quote. */
+const QUOTE_POLL_MS = 5_000;
+
+/**
+ * A hedge another step already decided — the wizard's step 2. The ticket then
+ * shows the coin, the two venues and the size read-only, straight from this
+ * object (never from the prefill channel or the ticket's own state), so what
+ * it sends is exactly what step 1 did. The trader changes them by going back.
+ */
+export interface PairTicketFixed {
+  base: string;
+  longVenue: string | null;
+  shortVenue: string | null;
+  /** 'base' sends `qty` in the coin; 'usd' sends a USD `notional`. */
+  sizeUnit: 'base' | 'usd';
+  /** Per leg, in `sizeUnit`. */
+  size: number;
+  /** A line under the figures: where the size came from. */
+  note?: ReactNode;
+}
+
+export function PairTicket({
+  onExecuted,
+  onRunEnded,
+  onExit,
+  onRunning,
+  allowTwap = true,
+  twoColumn = false,
+  fixed,
+}: {
+  onExecuted?: () => void;
+  /** The sent order's run ended (done or stopped). */
+  onRunEnded?: () => void;
+  /** Closes the host from the run's confirmation. Without it, Done brings
+   * the form back. */
+  onExit?: () => void;
+  /** Whether the ticket is showing its order's run. */
+  onRunning?: (running: boolean) => void;
+  allowTwap?: boolean;
+  /** The wizard's dialog: the form left, the estimate and Execute in a
+   * 460px column beside it. */
+  twoColumn?: boolean;
+  /** Coin, venues and size set by an earlier step, shown read-only. */
+  fixed?: PairTicketFixed;
+} = {}) {
   const { t } = useTranslation();
-  const [base, setBase] = useState<string | null>(null);
-  const [longSym, setLongSym] = useState<string | null>(null);
-  const [shortSym, setShortSym] = useState<string | null>(null);
-  const [notionalStr, setNotionalStr] = useState('');
+  /** Once sent, the ticket shows the order's run in its place. */
+  const [run, setRun] = useState<RunRef | null>(null);
+  useEffect(() => {
+    onRunning?.(run !== null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run]);
+  const [baseState, setBase] = useState<string | null>(null);
+  const [longSymState, setLongSym] = useState<string | null>(null);
+  const [shortSymState, setShortSym] = useState<string | null>(null);
+  const [notionalStrState, setNotionalStr] = useState('');
   /**
    * The unit the size box is in.
    *
@@ -63,13 +116,20 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
    * where 'base' was imposing exactly that needless conversion — the Boros
    * side is in dollars, so the perp box should be too. See sizeUnitForBase.
    */
-  const [sizeUnit, setSizeUnit] = useState<'base' | 'usd'>('usd');
+  const [sizeUnitState, setSizeUnit] = useState<'base' | 'usd'>('usd');
   /** True once the user picks the unit by hand — stop following the coin. */
   const [unitPinned, setUnitPinned] = useState(false);
   const [nonce, setNonce] = useState(0);
   const flow = useTradeFlowOptional();
-  const [mode, setMode] = useState<ExecMode>(storedExecMode);
+  // A fixed hedge owns these four; the ticket's own state is never read then.
+  const base = fixed ? fixed.base : baseState;
+  const sizeUnit = fixed ? fixed.sizeUnit : sizeUnitState;
+  const notionalStr = fixed ? (fixed.size > 0 ? fieldValue(fixed.size) : '') : notionalStrState;
+  // Always opens on Maker + taker (his call): the cheaper way for most sizes.
+  const [mode, setMode] = useState<ExecMode>('maker');
   const [makerPriceStr, setMakerPriceStr] = useState('');
+  /** The leg the tracked maker price was last set for. */
+  const trackedLeg = useRef('');
   /** True once the user typed a price — stop auto-tracking the touch. */
   const [pricePinned, setPricePinned] = useState(false);
   const [makerLeg, setMakerLeg] = useState<'auto' | 'a' | 'b'>('auto');
@@ -94,6 +154,13 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   }, [base, unitPinned]);
 
   const venues = useSymbolsByBase(base);
+  // Only the picked coin's venues: while a new coin loads, keepPreviousData
+  // still serves the last coin's rows, and those must never be pickable.
+  const baseVenues = venues.isPlaceholderData ? [] : (venues.data ?? []).filter((r) => r.base === base);
+  const venuesKnown = !!venues.data && !venues.isPlaceholderData;
+  const fixedSym = (venue: string | null) => (venue ? (baseVenues.find((r) => r.exchange === venue)?.symbol ?? null) : null);
+  const longSym = fixed ? fixedSym(fixed.longVenue) : longSymState;
+  const shortSym = fixed ? fixedSym(fixed.shortVenue) : shortSymState;
   const positions = usePositions();
   const account = useAccount();
   const longDetail = useSymbolDetail(longSym);
@@ -103,7 +170,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   // Two phases keyed on the prefill nonce: set base+notional+mode immediately, then
   // resolve venue → symbol once the base's symbol rules arrive. A venue with no
   // CrossEx symbol stays unselected (the normal picker takes over).
-  const prefill = flow?.pairPrefill ?? null;
+  const prefill = fixed ? null : (flow?.pairPrefill ?? null);
   const [prefillDone, setPrefillDone] = useState(0);
   // The nonce whose base phase 2 has OBSERVED applied — phase 1's setBase
   // lands one commit later, so the very first phase-2 run still sees the old
@@ -211,7 +278,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
         { kind: 'open-market', symbol: shortSym, side: 'SELL', ...sizeArg, pairGroupId, ...levS },
       ];
     }
-    // Limit + hedge: the maker leg rests POC at makerPriceStr (auto-tracked to the
+    // Maker + taker: the maker leg rests POC at makerPriceStr (auto-tracked to the
     // touch until pinned); the other leg is the engine-fired market hedge.
     // NOTE: pegToTouch is NOT set here (it would leak into the preview payload);
     // it is injected at CONFIRM in `decorate` below when the price is tracking.
@@ -246,7 +313,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   // says "previewing…" beside an armed Execute while the maker price tracks.
   const preview = usePreviewDebounced('ticket-pair', actions, {
     debounceMs: 400,
-    refetchInterval: 3_000,
+    refetchInterval: QUOTE_POLL_MS,
     tolerate:
       mode === 'maker' && !pinned
         ? (shown, current) => withinTrackedDrift(shown, current, TRACKED_PRICE_TOLERANCE)
@@ -284,6 +351,15 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
     if (mode !== 'maker' || pinned) return;
     if (!Number.isFinite(touchPx) || (touchPx as number) <= 0) return;
     const px = touchPx as number;
+    // Within the tracked tolerance the order is the same (it goes out pegged to
+    // the live touch), so the price box keeps its figure. Following every tick
+    // changed the actions after each quote and keyed the next one at once — the
+    // ticket re-quoted near-continuously instead of on its interval.
+    // A new leg, side, tick or re-peg is a new price, however close.
+    const leg = `${makerSym}|${makerTick}|${makerIsLong}|${repegBp}`;
+    const shown = Number(makerPriceStr);
+    if (trackedLeg.current === leg && shown > 0 && Math.abs(px - shown) <= shown * TRACKED_PRICE_TOLERANCE) return;
+    trackedLeg.current = leg;
     setMakerPriceStr(makerSym && makerTick ? formatRestPrice(px, makerIsLong ? 'BUY' : 'SELL', makerSym, makerTick) : String(px));
   }, [mode, pinned, touchPx, makerSym, makerTick, makerIsLong]);
 
@@ -293,11 +369,13 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
   const dealOpts: DealOpts | undefined =
     mode === 'maker' ? { makerLeg, repegBehindBp: repegBp, timeoutSec: takerSec } : undefined;
   const twapControl = twapControlOf(twapOn, twapPlan, twapOn && twap.blockedBy(twapPreview));
-  const modeCost = pairModeFees(
+  const costArgs = [
     [legLong, legShort],
     makerLeg !== 'auto' ? (makerLeg === 'a' ? 0 : 1) : autoPick ? (autoPick.auto === 'a' ? 0 : 1) : null,
     twapOn ? (previewData?.priceImpact?.slicedLegs ?? null) : null,
-  );
+  ] as const;
+  const modeCost = pairModeFees(...costArgs);
+  const modeParts = pairModeParts(...costArgs);
   const makerSaving = (() => {
     const fl = legLong?.fees;
     const fs = legShort?.fees;
@@ -331,8 +409,12 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
     ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode)
     : null;
   const availableMargin = Number(account.data?.availableMargin ?? NaN);
-  const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
-  const canFundOk = perpFundVerdict(margin, availableMargin, quoteSettled);
+  // The figures stay on the last quote while the next one loads (a tracked
+  // maker price re-quotes every few seconds), dimmed when the input changed;
+  // blanking them between quotes made them blink. The send gate does not read
+  // these — ExecuteControl checks the current quote itself.
+  const quoted = !!preview.previews && !preview.isError;
+  const canFundOk = perpFundVerdict(margin, availableMargin, quoted);
 
   // The coin's live price beside the "Coin" caption: the preview's reference
   // once a size is typed, else the long (or short) venue's own mid.
@@ -349,10 +431,94 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
     setMakerLeg('auto');
   };
 
+  // TWAP and the order settings under the fill cards — or, in two columns,
+  // atop the result they change, so the columns stay even.
+  const fillSettings = (
+    <>
+      {mode === 'maker' && allowTwap && (
+        <TwapArea
+          on={twap.on}
+          onToggle={(on) => {
+            twap.setOn(on);
+            setPricePinned(false);
+          }}
+          input={twap.input}
+          onInput={twap.setInput}
+          preview={twapPreview}
+          impact={makerTwapImpact(costArgs[0], costArgs[1], previewData?.priceImpact?.slicedLegs)}
+          waiting={twapWait}
+          coin={base ?? ''}
+        />
+      )}
+      {mode === 'maker' && (
+        <MakerSettings
+          legs={legs}
+          symbols={longSym && shortSym ? [longSym, shortSym] : undefined}
+          makerLeg={makerLeg}
+          autoPick={autoPick ?? null}
+          saving={makerSaving}
+          onMakerLeg={setMakerLeg}
+          takerAfter={taker.takerAfter}
+          onTakerAfter={taker.pick}
+          takerCapSec={twapOn ? (twapPreview?.plan?.takerAfterSec ?? null) : null}
+          repegBehindBp={repegBp}
+          repegLocked={pinned}
+          onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
+          pinnedPrice={pinned && !twapOn && makerPriceStr !== '' ? sigGrouped(Number(makerPriceStr)) : null}
+          price={
+            !twapOn && makerSym ? (
+              <div className="flex flex-col gap-1.5">
+                <LimitPriceBox
+                  bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
+                  value={pinned ? makerPriceStr : null}
+                  onChange={(price) => {
+                    if (price === null) {
+                      setPricePinned(false);
+                      return;
+                    }
+                    setMakerPriceStr(price);
+                    setPricePinned(true);
+                  }}
+                  tick={makerTick ?? ''}
+                  unit={(makerSym && parseSymbol(makerSym).quote) || 'USDT'}
+                />
+                {!pinned && touchPx !== undefined && !rest && (
+                  <span className="text-[11px] text-amber-400/90" title={t('pairTicket.bits.bookUnavailableHint')}>
+                    {t('pairTicket.bits.bookUnavailable')}
+                  </span>
+                )}
+              </div>
+            ) : null
+          }
+        />
+      )}
+    </>
+  );
+
+  if (run) return <RunPanel run={run} onExit={onExit ?? (() => setRun(null))} onEnded={onRunEnded} />;
+
   return (
-    <div className="flex flex-col gap-4">
+    <div
+      className={
+        twoColumn
+          ? 'grid grid-cols-1 items-start gap-x-10 gap-y-4 lg:grid-cols-[minmax(0,1fr)_460px] [&>*]:min-w-0'
+          : 'flex flex-col gap-4'
+      }
+    >
+      <div className={twoColumn ? 'flex flex-col gap-4' : 'contents'}>
+      {fixed ? (
+        <FixedHedge
+          fixed={fixed}
+          longSym={longSym}
+          shortSym={shortSym}
+          venuesKnown={venuesKnown}
+          price={coinPx}
+        />
+      ) : (
+      <>
       <CoinCombobox
         value={base}
+        search={{ minVenues: 2 }}
         aside={
           base && coinPx !== null ? (
             <span className="num text-[11px] text-ink-400">
@@ -386,11 +552,12 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
         <PairVenues
           longSym={longSym}
           shortSym={shortSym}
-          venues={venues.data}
-          loading={venues.isPending}
+          venues={baseVenues}
+          loading={venues.isPending || venues.isPlaceholderData}
           onLong={(s) => setLongSym(s || null)}
           onShort={(s) => setShortSym(s || null)}
           onSwap={swapVenues}
+          joined={twoColumn}
         />
       )}
 
@@ -448,6 +615,8 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           </p>
         )}
       </div>
+      </>
+      )}
 
       <OrdersGroup
         value={mode}
@@ -459,64 +628,12 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
         seconds={{ maker: twapOn ? (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : null) : takerSec, market: MARKET_ORDER_SEC }}
         whole={{ maker: !twapOn, market: true }}
       >
-        {mode === 'maker' && allowTwap && (
-          <TwapArea
-            on={twap.on}
-            onToggle={(on) => {
-              twap.setOn(on);
-              setPricePinned(false);
-            }}
-            input={twap.input}
-            onInput={twap.setInput}
-            preview={twapPreview}
-            impact={previewData?.priceImpact ?? null}            waiting={twapWait}
-            coin={base ?? ''}
-          />
-        )}
-        {mode === 'maker' && (
-          <MakerSettings
-            legs={legs}
-            symbols={longSym && shortSym ? [longSym, shortSym] : undefined}
-            makerLeg={makerLeg}
-            autoPick={autoPick ?? null}
-            saving={makerSaving}
-            onMakerLeg={setMakerLeg}
-            takerAfter={taker.takerAfter}
-            onTakerAfter={taker.pick}
-            takerCapSec={twapOn ? (twapPreview?.plan?.takerAfterSec ?? null) : null}
-            repegBehindBp={repegBp}
-            repegLocked={pinned}
-            onRepeg={(v) => setRepegBp(v === 2 || v === 5 || v === 10 ? v : null)}
-            pinnedPrice={pinned && !twapOn && makerPriceStr !== '' ? sigGrouped(Number(makerPriceStr)) : null}
-            price={
-              !twapOn && makerSym ? (
-                <div className="flex flex-col gap-1.5">
-                  <LimitPriceBox
-                    bookPrice={makerTick !== null && touchPx !== undefined ? String(touchPx) : null}
-                    value={pinned ? makerPriceStr : null}
-                    onChange={(price) => {
-                      if (price === null) {
-                        setPricePinned(false);
-                        return;
-                      }
-                      setMakerPriceStr(price);
-                      setPricePinned(true);
-                    }}
-                    tick={makerTick ?? ''}
-                    unit={(makerSym && parseSymbol(makerSym).quote) || 'USDT'}
-                  />
-                  {!pinned && touchPx !== undefined && !rest && (
-                    <span className="text-[11px] text-amber-400/90" title={t('pairTicket.bits.bookUnavailableHint')}>
-                      {t('pairTicket.bits.bookUnavailable')}
-                    </span>
-                  )}
-                </div>
-              ) : null
-            }
-          />
-        )}
+        {!twoColumn && fillSettings}
       </OrdersGroup>
+      </div>
 
+      <div className={twoColumn ? 'flex flex-col gap-3' : 'contents'}>
+      {twoColumn && mode === 'maker' && <div className="order-stack">{fillSettings}</div>}
       {actions && (
         <PairEstimate
           previews={preview.previews}
@@ -530,27 +647,24 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
             long: levLong !== undefined ? `${levLong}x` : null,
             short: levShort !== undefined ? `${levShort}x` : null,
           }}
-          canFund={
-            <PerpCanFundCard
-              ok={canFundOk}
-              available={Number.isFinite(availableMargin) ? availableMargin : null}
-              required={margin && margin.confident && quoteSettled ? margin.required : null}
-              gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
-              requiredLabel={t('pairTicket.bits.marginRequired')}
-              requiredTitle={t('pairTicket.bits.marginRequiredHint')}
-              account={WALLET_LABEL['USDT/CROSSEX']}
-            />
-          }
-          margin={canFundOk === true && margin ? perpMarginChange(availableMargin, margin.gateRequired) : null}
+          fund={{
+            ok: canFundOk,
+            available: Number.isFinite(availableMargin) ? availableMargin : null,
+            required: margin && margin.confident && quoted ? margin.required : null,
+            gateRequired: margin && margin.confident && quoted ? margin.gateRequired : null,
+            legs: margin && margin.confident && quoted ? margin.legs : null,
+          }}
           twapOn={twapOn}
           typedQty={sizeUnit === 'base' ? notionalStr : null}
-          tradeCost={modeCost[mode]}
+          parts={modeParts[mode]}
         />
       )}
 
       <ExecuteControl
         scope="ticket-pair"
         actions={actions}
+        // The same quote as the estimate above: one timer, not two.
+        previewOpts={{ refetchInterval: QUOTE_POLL_MS }}
         // A maker price that tracks the book moves every preview; within 5 bps
         // it is the same order (it goes out pegged to the live touch), so
         // Execute stays armed. A typed price re-previews as before.
@@ -610,6 +724,7 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
         dealOpts={dealOpts}
         twap={twapControl}
         onExecuted={stageDone}
+        onRun={setRun}
         detail={
           <div className="flex flex-col gap-0.5">
             {levLong !== undefined && levShort !== undefined && (
@@ -621,6 +736,81 @@ export function PairTicket({ onExecuted, allowTwap = true }: { onExecuted?: () =
           </div>
         }
       />
+      </div>
     </div>
+  );
+}
+
+/**
+ * The hedge a fixed ticket sends, read-only: coin, each leg's venue, the size
+ * per leg, and where that size came from. No control here can change it.
+ */
+function FixedHedge({
+  fixed,
+  longSym,
+  shortSym,
+  venuesKnown,
+  price,
+}: {
+  fixed: PairTicketFixed;
+  longSym: string | null;
+  shortSym: string | null;
+  venuesKnown: boolean;
+  price: number | null;
+}) {
+  const { t } = useTranslation();
+  const unit = fixed.sizeUnit === 'base' ? fixed.base : 'USDT';
+  const leg = (dir: 'long' | 'short', venue: string | null, sym: string | null) => (
+    <span className="flex min-w-0 items-center gap-2">
+      <Chip sm tone={dir === 'long' ? 'green' : 'red'} className="font-semibold">
+        {t(dir === 'long' ? 'common.longUpper' : 'common.shortUpper')}
+      </Chip>
+      {venue ? (
+        <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-50">
+          <VenueIcon venue={venue} size={16} />
+          {prettyVenue(venue)}
+          {sym && parseSymbol(sym).quote !== 'USDT' && <span className="text-[11px] text-ink-400">· {parseSymbol(sym).quote}</span>}
+        </span>
+      ) : (
+        <span className="text-[12px] text-ink-400">—</span>
+      )}
+    </span>
+  );
+  const missing = venuesKnown
+    ? ([
+        [fixed.longVenue, longSym],
+        [fixed.shortVenue, shortSym],
+      ] as const).filter(([venue, sym]) => !venue || !sym)
+    : [];
+  return (
+    <section aria-label={t('pairTicket.fixed.title')} className="flex flex-col gap-2.5 rounded-[5px] border border-ink-700 bg-wash/[0.04] px-3 py-2.5">
+      <span className="text-[11.5px] text-ink-300">{t('pairTicket.fixed.title')}</span>
+      <EstimateRow
+        label={t('common.coin')}
+        value={
+          <span className="inline-flex items-center gap-1.5">
+            <TokenIcon symbol={fixed.base} size={14} />
+            {fixed.base}
+            {price !== null && <span className="font-normal text-ink-400">{fmtUsd(price)}</span>}
+          </span>
+        }
+      />
+      <div className="grid grid-cols-2 gap-3">
+        {leg('long', fixed.longVenue, longSym)}
+        {leg('short', fixed.shortVenue, shortSym)}
+      </div>
+      <EstimateRow
+        label={t('pairTicket.pair.sizePerLeg')}
+        value={fixed.size > 0 ? `${sigGrouped(fixed.size)} ${unit}` : '—'}
+        strong
+      />
+      {fixed.note && <p className="text-[11.5px] leading-relaxed text-ink-300">{fixed.note}</p>}
+      {missing.map(([venue]) => (
+        <p key={venue ?? 'none'} role="alert" className="text-[11.5px] text-rose-300">
+          {venue ? t('pairTicket.fixed.noVenue', { venue: prettyVenue(venue), coin: fixed.base }) : t('pairTicket.fixed.noLeg')}
+        </p>
+      ))}
+      <span className="text-[11px] text-ink-400">{t('pairTicket.fixed.changeHint')}</span>
+    </section>
   );
 }

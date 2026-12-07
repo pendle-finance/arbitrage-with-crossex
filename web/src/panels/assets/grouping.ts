@@ -1,7 +1,7 @@
 import type { VenueLeg } from '../../lib/spread';
 import { maximize } from './lp';
 
-export const DUST_USD = 50;
+export const DUST_USD = 20;
 
 const EPS = 1e-9;
 const HEDGED_WEIGHT = 10;

@@ -34,7 +34,7 @@ function Harness({ bookPrice = '1730' }: { bookPrice?: string | null }) {
 }
 
 const priceInput = () => screen.getByLabelText('Limit price') as HTMLInputElement;
-const foldRow = () => screen.getByRole('button', { name: /Maker settings/ });
+const foldRow = () => screen.getByRole('button', { name: /Order settings/ });
 
 describe('LimitPriceBox', () => {
   it('follows the book', () => {
@@ -155,11 +155,14 @@ describe('MakerSettings', () => {
     expect(onMakerLeg).toHaveBeenCalledWith('auto');
   });
 
-  it('market slippage renders inside the fold', async () => {
+  it('max slippage renders first inside the fold and shows in the summary', async () => {
     render(<Settings takerCapSec={null} start={{ kind: '5m', sec: 300 }} />);
+    expect(foldRow()).toHaveTextContent('slippage 0.5%');
     await userEvent.click(foldRow());
-    const group = screen.getByRole('radiogroup', { name: 'Market slippage' });
+    const group = screen.getByRole('radiogroup', { name: 'Max slippage' });
     expect(within(group).getByRole('radio', { name: '0.5%' })).toHaveAttribute('aria-checked', 'true');
+    const makerLeg = screen.getByRole('radiogroup', { name: 'Maker leg' });
+    expect(group.compareDocumentPosition(makerLeg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('takerAfterSec maps each choice', () => {

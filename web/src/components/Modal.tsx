@@ -11,6 +11,14 @@ interface Props {
   onClose: () => void;
   widthClass?: string;
   tabbed?: boolean;
+  /** Beside the title, before the ✕ (the wizard's step tracker). */
+  aside?: ReactNode;
+  /** The Boros P2P dialog's proportions: 32px padding, 10px corners, a
+   * semibold title. Scopes `.wiz` for the ticket skin inside. */
+  roomy?: boolean;
+  /** The `.wiz` ticket skin and proportions without `roomy`'s header, for a
+   * tabbed modal (the Order ticket) whose tabs are its title. */
+  skinned?: boolean;
   children: ReactNode;
 }
 
@@ -18,7 +26,7 @@ interface Props {
  * ancestor with backdrop-filter/transform (the sticky blurred header, where
  * the update pill lives) would otherwise become the containing block for the
  * fixed overlay and trap it — half-hidden behind the page content. */
-export function Modal({ title, locked = false, onClose, widthClass = 'w-[700px]', tabbed = false, children }: Props) {
+export function Modal({ title, locked = false, onClose, widthClass = 'w-[700px]', tabbed = false, aside, roomy = false, skinned = false, children }: Props) {
   const { t } = useTranslation();
   const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -67,16 +75,26 @@ export function Modal({ title, locked = false, onClose, widthClass = 'w-[700px]'
         className="absolute inset-0 bg-black/80"
         onClick={locked ? undefined : onClose}
       />
-      <div ref={panel} className={`relative mt-12 max-w-[95vw] rounded-xl border border-ink-700 bg-ink-950 ${widthClass}`}>
+      <div ref={panel} className={`relative mt-12 max-w-[95vw] border border-ink-700 bg-ink-950 ${roomy || skinned ? 'wiz rounded-[10px]' : 'rounded-xl'} ${widthClass}`}>
         {bare && close && <div className="flex justify-end px-3 pt-3">{close}</div>}
-        {!bare && (
+        {!bare && roomy && (
+          <div className="flex items-start justify-between gap-6 px-8 pb-6 pt-8 max-lg:flex-wrap max-lg:gap-y-3 max-lg:px-4 max-lg:pt-5">
+            <h2 ref={heading} className="text-[20px] font-semibold leading-[24.2px] text-ink-50">{title}</h2>
+            <span className="flex items-center gap-4">
+              {aside}
+              {close}
+            </span>
+          </div>
+        )}
+        {!bare && !roomy && (
           <div className={`flex items-center justify-between gap-3 ${tabbed ? 'border-b border-ink-800' : `border-b px-5 pb-4 pt-5 ${scrolled ? 'border-ink-800' : 'border-transparent'}`}`}>
             <h2 ref={heading} className={`text-[20px] font-bold leading-[24.2px] text-ink-50 ${tabbed ? 'min-w-0 flex-1 self-stretch' : ''}`}>{title}</h2>
+            {aside}
             {close}
           </div>
         )}
         <div
-          className={`max-h-[78vh] overflow-y-auto ${tabbed ? 'px-5 pb-5 pt-4' : !bare ? 'px-5 pb-5 pt-1' : close ? 'px-5 pb-5' : 'p-5'}`}
+          className={`max-h-[78vh] overflow-y-auto ${roomy ? 'px-8 pb-8 max-lg:px-4 max-lg:pb-6' : skinned ? 'px-8 pb-8 pt-6 max-lg:px-4 max-lg:pb-6' : tabbed ? 'px-5 pb-5 pt-4' : !bare ? 'px-5 pb-5 pt-1' : close ? 'px-5 pb-5' : 'p-5'}`}
           onScroll={tabbed ? undefined : (e) => setScrolled(e.currentTarget.scrollTop > 0)}
         >
           {children}

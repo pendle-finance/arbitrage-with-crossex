@@ -435,6 +435,18 @@ export interface Verdict {
   tone: VerdictTone;
   /** The supporting figure, e.g. "The fee equals 22 days of the interest it saves." */
   sub?: string;
+  /** Set on the fee-versus-interest advice itself, so a box can colour the
+   * advice (adviceTone) without reading its tone as a severity. */
+  advice?: 'worth' | 'notWorth';
+}
+
+/** The box a verdict takes. Advice reads on the house scheme: worth doing
+ * now = amber (a to-do), not worth it yet = blue (nothing to do); red stays
+ * for what is urgent. Everything else keeps its own tone. */
+export function adviceTone(v: Verdict): VerdictTone | 'recommend' {
+  if (v.advice === 'worth') return 'recommend';
+  if (v.advice === 'notWorth') return 'info';
+  return v.tone;
 }
 
 /** Whether the fee is worth the interest the route stops. Null when the app
@@ -448,7 +460,7 @@ export interface Verdict {
  */
 export function worthLine(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBucket[]): Verdict | null {
   if (borrowingBuckets(buckets).length === 0) return { text: verdictNoBorrow(), tone: 'info' };
-  if (plan.noLegs) return { text: verdictRepayWorthIt(), tone: 'act', sub: verdictRepayNoLegsSub() };
+  if (plan.noLegs) return { text: verdictRepayWorthIt(), tone: 'act', sub: verdictRepayNoLegsSub(), advice: 'worth' };
   // Before any fee-vs-interest test: with no interest there is nothing to weigh,
   // and weighing against zero is what made this print "not worth it" beside a
   // "$0.00 an hour" reading.
@@ -456,10 +468,15 @@ export function worthLine(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBu
   // A rate we could not read is an ERROR, not a quiet "nothing to do": the
   // dialog still prices a fee, so a silent card contradicted it.
   if (hasUnknownRate(buckets)) return { text: verdictRateUnknown(), tone: 'warn' };
-  if (isNotWorthIt(plan, route, buckets)) return { text: verdictNotWorthIt(), tone: 'warn' };
+  if (isNotWorthIt(plan, route, buckets)) return { text: verdictNotWorthIt(), tone: 'warn', advice: 'notWorth' };
   const days = paybackDays(plan, route, buckets);
   if (cents(totalCostUsd(plan, route)) <= 0 || days === null) return null;
-  return { text: plan.goal.kind === 'repay' ? verdictRepayWorthIt() : verdictWorthIt(), tone: 'act', sub: PAYS_BACK(daysText(days)) };
+  return {
+    text: plan.goal.kind === 'repay' ? verdictRepayWorthIt() : verdictWorthIt(),
+    tone: 'act',
+    sub: PAYS_BACK(daysText(days)),
+    advice: 'worth',
+  };
 }
 
 export function worthChip(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBucket[]): 'worth' | 'notYet' | null {

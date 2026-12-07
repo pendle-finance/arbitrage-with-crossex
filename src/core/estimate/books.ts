@@ -353,6 +353,7 @@ export async function fetchDeepBook(exchange: string, base: string, quote: strin
 export async function fetchVenueBook(exchange: string, base: string, quote: string): Promise<NormalizedBook | null> {
   const src = BOOK_SOURCES[exchange.toUpperCase()];
   if (!src) return null;
+  const startedAt = Date.now();
   try {
     let sizeMult = 1;
     if (src.meta) {
@@ -385,8 +386,15 @@ export async function fetchVenueBook(exchange: string, base: string, quote: stri
       src.method === 'POST'
         ? await axios.post(url, src.body?.(base, quote), { timeout: TIMEOUT_MS })
         : await axios.get(url, { timeout: TIMEOUT_MS });
-    return src.parse(data, sizeMult);
-  } catch {
+    const book = src.parse(data, sizeMult);
+    if (!book) console.warn(`[books] ${exchange.toUpperCase()} ${base}/${quote} book came back empty or unreadable`);
+    return book;
+  } catch (err) {
+    const e = err as { code?: string; response?: { status?: number }; message?: string };
+    console.warn(
+      `[books] ${exchange.toUpperCase()} ${base}/${quote} book read failed after ${Date.now() - startedAt} ms: ` +
+        `${e.response?.status ?? e.code ?? ''} ${e.message ?? String(err)}`,
+    );
     return null;
   }
 }

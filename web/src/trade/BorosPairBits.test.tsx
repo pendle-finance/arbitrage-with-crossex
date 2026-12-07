@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { BorosPairBlocker, BorosPairSimulation, BorosSimulatedLeg } from '../api/types';
-import { AvailableMarginLines, BlockerList, borosFundShort, blockerButtonReason, LiquidationLines, liqWarnOf, PairCosts, SuggestedTopUpLines, TotalCostRow } from './BorosPairBits';
+import { AvailableMarginLines, BlockerList, borosFundShort, blockerButtonReason, LiquidationLines, liqWarnOf, PairCosts, SuggestedTopUpLines } from './BorosPairBits';
 
 const leg = (venue: string, liquidationApr: number | null, resultingSize: number): BorosSimulatedLeg =>
   ({
@@ -85,15 +85,6 @@ describe('PairCosts', () => {
     await userEvent.hover(screen.getByRole('button', { name: 'Margin usage' }));
     expect((await screen.findByRole('tooltip')).textContent).toMatch(/\nGate 1 ETH\nHyperliquid 0\.5 ETH$/);
     expect(screen.getByText('Trade fee · 2 markets').closest('.justify-between')!.textContent).toMatch(/0\.25 ETH/);
-  });
-});
-
-describe('TotalCostRow', () => {
-  it('adds the trade fee and the estimated slippage', () => {
-    const sim = { collateral: 'ETH', collateralPriceUsd: 2000, costToCrossSize: 0.25 } as unknown as BorosPairSimulation;
-    render(<TotalCostRow sim={sim} slippage={0.05} />);
-    expect(screen.getByText('Total cost').closest('.justify-between')!.textContent).toMatch(/0\.3 ETH \(\$600(\.00)?\)$/);
-    expect(screen.queryByRole('button', { name: 'Total cost' })).not.toBeInTheDocument();
   });
 });
 

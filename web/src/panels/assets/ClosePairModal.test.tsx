@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +27,7 @@ function useMount() {
 }
 
 vi.mock('../PerpOnlyBox', () => ({
-  ClosePairForm: ({ legs, allowTwap, bookedBefore, closed, onSent }: { legs: { symbol: string; qty: number; partial?: boolean }[]; allowTwap?: boolean; bookedBefore?: { sinceSec: number; shared: boolean; bySymbol: Record<string, number> } | null; closed?: boolean; onSent?: () => void }) => {
+  ClosePairForm: ({ legs, allowTwap, bookedBefore, closed, onSent, onRun }: { legs: { symbol: string; qty: number; partial?: boolean }[]; allowTwap?: boolean; bookedBefore?: { sinceSec: number; shared: boolean; bySymbol: Record<string, number> } | null; closed?: boolean; onSent?: () => void; onRun?: (run: { kind: 'deal'; ids: string[] }) => void }) => {
     const id = useMount();
     const max = String(Math.min(...legs.map((l) => l.qty)));
     const [size, setSize] = useState(max);
@@ -50,6 +50,9 @@ vi.mock('../PerpOnlyBox', () => ({
           }}
         >
           Close both
+        </button>
+        <button type="button" onClick={() => onRun?.({ kind: 'deal', ids: ['deal-a', 'deal-b'] })}>
+          Run lands
         </button>
       </div>
     );
@@ -78,6 +81,17 @@ vi.mock('../../trade/CloseBorosForm', () => ({
       </div>
     );
   },
+}));
+
+vi.mock('../../trade/RunPanel', () => ({
+  RunPanel: ({ run, onExit }: { run: { kind: 'deal'; ids: string[] }; onExit: () => void }) => (
+    <div data-testid="run-panel">
+      <span>{`run ${run.ids.join(' ')}`}</span>
+      <button type="button" onClick={onExit}>
+        Exit run
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock('./AssetCard', () => ({
@@ -174,41 +188,26 @@ function Refetchable({ next, children }: { next: () => PairEntry[]; children: ()
   );
 }
 
-function closeModal(kind: 'perps' | 'boros', next: () => PairEntry[] = () => openState.entries, eth: AssetGroup = ETH) {
+function closeModal(kind: 'perps' | 'boros', next: () => PairEntry[] = () => openState.entries, eth: AssetGroup = ETH, onClose: () => void = () => {}) {
   return renderWithClient(
     <Refetchable next={next}>
-      {() => <ClosePairModal kind={kind} pair={ethEntry.pair} group={eth} livePositions={new Map()} onClose={() => {}} />}
+      {() => <ClosePairModal kind={kind} pair={ethEntry.pair} group={eth} livePositions={new Map()} onClose={onClose} />}
     </Refetchable>,
   );
 }
-
-async function pick(user: ReturnType<typeof userEvent.setup>, text: RegExp) {
-  await user.click(screen.getByRole('button', { name: 'Pair' }));
-  const option = within(screen.getByRole('listbox')).getAllByRole('option').find((o) => text.test(o.textContent ?? ''));
-  await user.click(option!);
-}
-
-const optionTexts = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(screen.getByRole('button', { name: 'Pair' }));
-  const texts = within(screen.getByRole('listbox'))
-    .getAllByRole('option')
-    .map((o) => o.textContent ?? '');
-  await user.click(screen.getByRole('button', { name: 'Pair' }));
-  return texts;
-};
 
 beforeEach(() => {
   openState.entries = entriesOf(ETH, BTC, HYPE);
 });
 
 describe('ClosePairModal', () => {
-  it('opens on the clicked pair', () => {
+  it('opens on the clicked pair, fixed to it: no dropdown to switch pairs', () => {
     closeModal('perps');
     expect(screen.getByRole('heading', { name: 'Close perps' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(/ETH/);
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+    expect(screen.queryByRole('button', { name: 'Pair' })).toBeNull();
     expect(screen.getByTestId('perp-form')).toHaveTextContent('GATE_FUTURE_ETH_USDT HYPERLIQUID_FUTURE_ETH_USDT');
   });
-
   it('Close perps allows TWAP, Close Boros trims its box under the picker', () => {
     const perps = closeModal('perps');
     expect(screen.getByTestId('perp-form')).toHaveTextContent('twap allowed');
@@ -217,52 +216,31 @@ describe('ClosePairModal', () => {
     expect(screen.getByTestId('boros-form')).toHaveTextContent('under picker');
   });
 
-  it('Close perps: picking another pair resets a typed size and targets the new pair\'s symbols', async () => {
-    const user = userEvent.setup();
-    closeModal('perps');
-    const first = screen.getByTestId('perp-form').dataset.mount;
-    await user.clear(screen.getByRole('textbox', { name: 'Close size' }));
-    await user.type(screen.getByRole('textbox', { name: 'Close size' }), '0.5');
-    await pick(user, /BTC/);
-    const form = screen.getByTestId('perp-form');
-    expect(form.dataset.mount).not.toBe(first);
-    expect(form).toHaveTextContent('GATE_FUTURE_BTC_USDT HYPERLIQUID_FUTURE_BTC_USDT');
-    expect(within(form).getByRole('textbox', { name: 'Close size' })).toHaveValue('2');
-  });
-
-  it('Close Boros: picking another coin\'s pair closes that pair\'s Boros markets', async () => {
-    const user = userEvent.setup();
+  it('Close Boros opens fixed on the clicked pair\'s Boros markets, with no dropdown to switch pairs', () => {
     closeModal('boros');
     expect(screen.getByTestId('boros-form')).toHaveTextContent('market 1 market 2');
-    await pick(user, /BTC/);
-    expect(screen.getByTestId('boros-form')).toHaveTextContent('market 11 market 12');
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+    expect(screen.queryByRole('button', { name: 'Pair' })).toBeNull();
   });
 
-  it('Close perps lists only coin-margined pairs; Close Boros lists every pair with a Boros leg', async () => {
-    const user = userEvent.setup();
-    const perps = closeModal('perps');
-    const perpRows = await optionTexts(user);
-    expect(perpRows).toHaveLength(2);
-    expect(perpRows.some((r) => r.includes('HYPE'))).toBe(false);
-    perps.unmount();
+  it('the Close Boros tile names the pair\'s maturity', () => {
     closeModal('boros');
-    const borosRows = await optionTexts(user);
-    expect(borosRows).toHaveLength(3);
-    expect(borosRows.some((r) => r.includes('HYPE'))).toBe(true);
+    // Boros legs mature, so the Close Boros tile still names its maturity.
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/Matures/);
   });
-
-  it('a picked pair that leaves the asset view keeps the form on that pair', async () => {
+  it('a pair that leaves the asset view after a send keeps the form on that pair', async () => {
     const user = userEvent.setup();
-    closeModal('boros', () => entriesOf(ETH, HYPE));
-    await pick(user, /BTC/);
+    closeModal('boros', () => entriesOf(BTC, HYPE));
     const mounted = screen.getByTestId('boros-form').dataset.mount;
     await user.click(screen.getByRole('button', { name: 'Close position' }));
     await user.click(screen.getByRole('button', { name: 'Refetch' }));
     const form = screen.getByTestId('boros-form');
     expect(form.dataset.mount).toBe(mounted);
-    expect(form).toHaveTextContent('market 11 market 12');
+    expect(form).toHaveTextContent('market 1 market 2');
     expect(form).toHaveTextContent('Closed');
-    expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(/BTC/);
+    // The form reports the outcome itself: no second Closed box from the modal.
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
   });
 
   describe('two pairs share one perp: a part close of one, then 100% sends the new size', () => {
@@ -278,7 +256,7 @@ describe('ClosePairModal', () => {
     });
     const before = shared(10, 5, 5);
     const after = shared(7.5, 5, 2.5);
-    const [near, far] = entriesOf(before);
+    const [, far] = entriesOf(before);
     const legsAt = (qty: number) => [`GATE_FUTURE_ETH_USDT:${qty}:partial`, `HYPERLIQUID_FUTURE_ETH_USDT:${qty}:partial`];
 
     beforeEach(() => {
@@ -298,34 +276,42 @@ describe('ClosePairModal', () => {
       await user.click(screen.getByRole('button', { name: 'Close both' }));
       expect(sends).toEqual([legsAt(5), legsAt(2.5)]);
     });
-
-    it('a pair picked in the picker', async () => {
-      const user = userEvent.setup();
-      renderWithClient(
-        <Refetchable next={() => entriesOf(after)}>
-          {() => <ClosePairModal kind="perps" pair={near.pair} group={before} livePositions={new Map()} onClose={() => {}} />}
-        </Refetchable>,
-      );
-      await user.click(screen.getByRole('button', { name: 'Pair' }));
-      await user.click(within(screen.getByRole('listbox')).getAllByRole('option')[1]);
-      expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(new RegExp(fmtDateLocal(far.open.maturitySec)));
-      await user.click(screen.getByRole('button', { name: 'Close both' }));
-      await user.click(screen.getByRole('button', { name: 'Refetch' }));
-      await user.click(screen.getByRole('button', { name: 'Close both' }));
-      expect(sends).toEqual([legsAt(5), legsAt(2.5)]);
-    });
   });
 
-  it('a pair that closes fully shows Closed and turns the hold off, so a second press cannot close another pair\'s share', async () => {
+  it('a pair that closes fully turns the hold off, so a second press cannot close another pair\'s share', async () => {
     const user = userEvent.setup();
     closeModal('perps', () => entriesOf(BTC, HYPE));
     await user.click(screen.getByRole('button', { name: 'Close both' }));
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     const mounted = screen.getByTestId('perp-form').dataset.mount;
     await user.click(screen.getByRole('button', { name: 'Refetch' }));
+    // Sent but no run showed (here the send never became one), so the
+    // modal still says the pair is gone.
     expect(screen.getByRole('status')).toHaveTextContent('Closed');
     expect(screen.getByRole('button', { name: 'Close both' })).toBeDisabled();
     expect(screen.getByTestId('perp-form').dataset.mount).toBe(mounted);
+  });
+
+  it('a pair that closes fully before anything is sent here shows Closed', async () => {
+    const user = userEvent.setup();
+    closeModal('perps', () => entriesOf(BTC, HYPE));
+    await user.click(screen.getByRole('button', { name: 'Refetch' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Closed');
+    expect(screen.getByRole('button', { name: 'Close both' })).toBeDisabled();
+  });
+
+  it('Close perps shows the sent run in place of the picker and form, and its exit closes the window', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    closeModal('perps', undefined, ETH, onClose);
+    await user.click(screen.getByRole('button', { name: 'Close both' }));
+    await user.click(screen.getByRole('button', { name: 'Run lands' }));
+    expect(screen.getByTestId('run-panel')).toHaveTextContent('run deal-a deal-b');
+    expect(screen.queryByTestId('perp-form')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Pair' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Close perps' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Exit run' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('Close Boros: a pair that closes fully turns the hold off too', async () => {
@@ -393,25 +379,15 @@ describe('ClosePairModal', () => {
       openState.perpOnly = perpOnlyOf(ETH_PERPS, BTC_PERPS);
     });
 
-    it('the title is only Close perps and the pair sits in the picker', async () => {
-      const user = userEvent.setup();
+    it('the title is only Close perps and the pair sits in a fixed tile', () => {
       open();
       expect(screen.getByText('Close perps').textContent).toBe('Close perps');
       expect(screen.queryByText(/no Boros positions/)).toBeNull();
-      expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(/ETH/);
-      expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent('No Boros positions');
-      const texts = await optionTexts(user);
-      expect(texts).toHaveLength(2);
-      expect(texts.some((t) => /BTC/.test(t))).toBe(true);
+      expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+      // Perps do not mature: the tile carries no maturity line at all.
+      expect(screen.getByRole('group', { name: 'Pair' })).not.toHaveTextContent(/No Boros positions|Matures/);
+      expect(screen.queryByRole('button', { name: 'Pair' })).toBeNull();
     });
-
-    it('picking another pair closes that pair', async () => {
-      const user = userEvent.setup();
-      open();
-      await pick(user, /BTC/);
-      expect(screen.getByTestId('perp-form')).toHaveTextContent('GATE_FUTURE_BTC_USDT HYPERLIQUID_FUTURE_BTC_USDT');
-    });
-
     it('counts the earlier closes in each perp\'s held window', () => {
       const realized: AssetGroup = {
         ...ETH_PERPS,
@@ -422,8 +398,7 @@ describe('ClosePairModal', () => {
       expect(screen.getByTestId('perp-form')).toHaveTextContent(`booked ${-52_240.98 + 29_447.48} since ${NOW - 40 * DAY}`);
     });
 
-    it('a pair with one held Boros leg shows its maturity and dates from its Boros open', async () => {
-      const user = userEvent.setup();
+    it('a pair with one held Boros leg dates from its Boros open; the perp tile shows no maturity', () => {
       const maturity = NOW + 8 * DAY;
       const history = { marketId: 1, venue: 'GATE', spreadVenues: null, maturity, settleUsd: 0, settleFeeUsd: 0, tradePnlUsd: 0, tradeFeeUsd: 0, firstEventSec: NOW - 50 * DAY } as AssetBorosHistory;
       const threeLeg: AssetGroup = {
@@ -437,26 +412,20 @@ describe('ClosePairModal', () => {
       if (!entry) throw new Error('no perp-only part with the Boros leg');
       openState.perpOnly = entries;
       renderWithClient(<ClosePerpOnlyModal pair={entry.pair} group={threeLeg} livePositions={new Map()} onClose={() => {}} />);
-      expect(screen.getByRole('button', { name: 'Pair' })).toHaveTextContent(fmtDateLocal(maturity));
-      expect(screen.getByRole('button', { name: 'Pair' })).not.toHaveTextContent('No Boros positions');
+      expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+      expect(screen.getByRole('group', { name: 'Pair' })).not.toHaveTextContent(fmtDateLocal(maturity));
+      expect(screen.getByRole('group', { name: 'Pair' })).not.toHaveTextContent(/No Boros positions|Matures/);
       expect(screen.getByTestId('perp-form')).toHaveTextContent(`since ${NOW - 50 * DAY}`);
-      expect((await optionTexts(user)).filter((t) => /No Boros positions/.test(t))).toHaveLength(entries.length - 1);
-    });
-
-    it('the picker locks once an order is sent', async () => {
-      const user = userEvent.setup();
-      open();
-      await user.click(screen.getByRole('button', { name: 'Close both' }));
-      expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
     });
   });
 
-  it('the picker locks once an order is sent', async () => {
+  it('the Close Boros pair stays the same fixed tile once an order is sent', async () => {
     const user = userEvent.setup();
-    closeModal('perps');
-    expect(screen.getByRole('button', { name: 'Pair' })).toBeEnabled();
-    await user.click(screen.getByRole('button', { name: 'Close both' }));
-    expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
+    closeModal('boros');
+    await user.click(screen.getByRole('button', { name: 'Close position' }));
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+    expect(screen.queryByRole('button', { name: 'Pair' })).toBeNull();
+    expect(screen.getByTestId('boros-form')).toHaveTextContent('market 1 market 2');
   });
 });
 
@@ -466,27 +435,23 @@ describe('RollPairModal', () => {
       <Refetchable next={next}>{() => <RollPairModal pair={ethEntry.pair} group={ETH} nowSec={NOW} onClose={() => {}} />}</Refetchable>,
     );
 
-  it('lists only pairs that have not matured', async () => {
-    const user = userEvent.setup();
+  it('opens fixed on the clicked pair, with no dropdown to switch to another pair', () => {
     openState.entries = entriesOf(ETH, BTC_MATURED, BTC);
     roll();
-    const rows = await optionTexts(user);
-    expect(rows).toHaveLength(2);
-    expect(rows.some((r) => r.includes('3 BTC'))).toBe(false);
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+    expect(screen.queryByRole('button', { name: 'Pair' })).toBeNull();
   });
 
-  it('a roll of a picked pair keeps its result after the pair moves to the new maturity', async () => {
+  it('a roll keeps its result after the pair moves to the new maturity', async () => {
     const user = userEvent.setup();
-    roll(() => entriesOf(ETH, group('BTC', 2, 90_000, 60, [41, 42])));
-    await pick(user, /BTC/);
+    roll(() => entriesOf(group('ETH', 100, 2500, 60, [41, 42]), BTC));
     const mounted = screen.getByTestId('roll').dataset.mount;
-    expect(screen.getByTestId('roll')).toHaveTextContent('roll BTC 2');
+    expect(screen.getByTestId('roll')).toHaveTextContent('roll ETH 100');
     await user.click(screen.getByRole('button', { name: 'Roll over' }));
     await user.click(screen.getByRole('button', { name: 'Refetch' }));
     const modal = screen.getByTestId('roll');
     expect(modal.dataset.mount).toBe(mounted);
-    expect(modal).toHaveTextContent('Rolled 2 BTC');
-    expect(modal).not.toHaveTextContent('roll ETH');
+    expect(modal).toHaveTextContent('Rolled 100 ETH');
   });
 
   it('starts on the clicked pair', () => {
@@ -507,6 +472,7 @@ describe('RollPairModal', () => {
     await user.click(screen.getByRole('button', { name: 'Refetch' }));
     expect(screen.getByTestId('roll')).toHaveTextContent('roll ETH 80');
     expect(screen.getByTestId('roll').dataset.mount).toBe(mounted);
-    expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
+    expect(screen.getByRole('group', { name: 'Pair' })).toHaveTextContent(/ETH/);
+    expect(screen.queryByRole('button', { name: 'Pair' })).toBeNull();
   });
 });

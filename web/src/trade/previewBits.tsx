@@ -76,25 +76,66 @@ export function legNotional(p: PreviewResult): number | null {
   return mid && Number.isFinite(q) ? q * mid : (p.estNotional ?? null);
 }
 
-export function pairModeFees(
+/** One leg's share of a way's cost. */
+export type CostLeg = { symbol: string; fee: number; slip: number };
+
+export type CostParts = { fee: number; slip: number; legs: CostLeg[] };
+
+/**
+ * Each way's cost split into fees and slippage (book impact), in total and
+ * per leg: the maker way rests one leg at the maker fee and hedges the other
+ * at the taker fee plus its impact (sliced when TWAP is on); the market way
+ * takes both.
+ */
+export function pairModeParts(
   previews: readonly (PreviewResult | undefined)[] | undefined,
   makerIdx: number | null,
   slicedLegs: readonly number[] | null = null,
-): { maker: number | null; market: number | null } {
+): { maker: CostParts | null; market: CostParts | null } {
   const legs = (previews ?? []).map((p) => {
     const n = p?.fees ? legNotional(p) : null;
     const impact = p?.fillEstimate ? (Math.max(0, p.fillEstimate.slippagePct) / 100) * (n ?? 0) : 0;
-    return p?.fees && n !== null ? { n, fees: p.fees, impact } : null;
+    return p?.fees && n !== null ? { symbol: p.symbol, n, fees: p.fees, impact } : null;
   });
   const [a, b] = legs;
   if (legs.length !== 2 || !a || !b) return { maker: null, market: null };
   const asMaker = (l: typeof a) => l.fees.est.maker ?? l.n * l.fees.makerRate;
   const takerFee = (l: typeof a) => l.fees.est.taker ?? l.n * l.fees.takerRate;
-  const asTaker = (l: typeof a) => takerFee(l) + l.impact;
   const sliced = slicedLegs?.length === 2 ? slicedLegs : null;
-  const rest = (m: typeof a, h: typeof a, hi: number) => asMaker(m) + takerFee(h) + (sliced ? sliced[hi] : h.impact);
-  const maker = makerIdx === 0 ? rest(a, b, 1) : makerIdx === 1 ? rest(b, a, 0) : Math.min(rest(a, b, 1), rest(b, a, 0));
-  return { maker, market: asTaker(a) + asTaker(b) };
+  const of = (ab: [CostLeg, CostLeg]): CostParts => ({ fee: ab[0].fee + ab[1].fee, slip: ab[0].slip + ab[1].slip, legs: ab });
+  const taking = (l: typeof a, slip: number): CostLeg => ({ symbol: l.symbol, fee: takerFee(l), slip });
+  const resting = (l: typeof a): CostLeg => ({ symbol: l.symbol, fee: asMaker(l), slip: 0 });
+  const restOn = (mi: number): CostParts =>
+    of(mi === 0 ? [resting(a), taking(b, sliced ? sliced[1]! : b.impact)] : [taking(a, sliced ? sliced[0]! : a.impact), resting(b)]);
+  const total = (c: CostParts) => c.fee + c.slip;
+  const maker = makerIdx === 0 || makerIdx === 1 ? restOn(makerIdx) : [restOn(0), restOn(1)].reduce((x, y) => (total(y) < total(x) ? y : x));
+  return { maker, market: of([taking(a, a.impact), taking(b, b.impact)]) };
+}
+
+/**
+ * What TWAP changes on the maker way: only the hedge leg crosses the book,
+ * so its impact at once against summed over the slices. (The book's own
+ * figure counts both legs, which a resting leg never pays.)
+ */
+export function makerTwapImpact(
+  previews: readonly (PreviewResult | undefined)[] | undefined,
+  makerIdx: number | null,
+  slicedLegs: readonly number[] | null | undefined,
+): { whole: number; sliced: number } | null {
+  if (!slicedLegs) return null;
+  const whole = pairModeParts(previews, makerIdx).maker;
+  const sliced = pairModeParts(previews, makerIdx, slicedLegs).maker;
+  return whole && sliced ? { whole: whole.slip, sliced: sliced.slip } : null;
+}
+
+export function pairModeFees(
+  previews: readonly (PreviewResult | undefined)[] | undefined,
+  makerIdx: number | null,
+  slicedLegs: readonly number[] | null = null,
+): { maker: number | null; market: number | null } {
+  const parts = pairModeParts(previews, makerIdx, slicedLegs);
+  const sum = (c: CostParts | null) => (c === null ? null : c.fee + c.slip);
+  return { maker: sum(parts.maker), market: sum(parts.market) };
 }
 
 /** Violations (red, blocking) + warnings (dim) as a compact list. */
@@ -167,14 +208,16 @@ export function estimateMargin(
   previews: PreviewResult[],
   positions: CrossexPosition[] | undefined,
   positionMode?: string,
-): { required: number; gateRequired: number; confident: boolean } {
+): { required: number; gateRequired: number; confident: boolean; legs: Record<string, number> } {
   const canNet = isOneWayMode(positionMode);
   let required = 0;
+  const legs: Record<string, number> = {};
   let notionalSum = 0;
   // Positions unknown while netting is live: an unwind is indistinguishable from an open
   // and would false-block. `[]` is an answer, `undefined` is not. Not-confident fails open.
   let confident = !(canNet && positions === undefined);
   for (const p of previews) {
+    legs[p.symbol] = 0;
     if (p.reduceOnly) continue; // a close consumes no margin
     // Case-normalized like every other position lookup here (core/actions.ts, create.ts).
     const pos = positions?.find((x) => (x.symbol ?? '').toUpperCase() === p.symbol.toUpperCase());
@@ -183,12 +226,13 @@ export function estimateMargin(
     const posLev = Number(pos?.leverage);
     const known = p.leverage?.requested || (Number.isFinite(posLev) && posLev > 0 ? posLev : 0);
     if (!known) confident = false; // fell back to 1x worst case
-    required += notional / (known || 1);
+    legs[p.symbol] = notional / (known || 1);
+    required += legs[p.symbol]!;
     notionalSum += notional;
   }
   // `required` is the honest IM figure the ticket prints; `gateRequired` is
   // what the server preflight will actually demand (buffer + fee reserve).
-  return { required, gateRequired: required * PREFLIGHT_MARGIN_BUFFER + notionalSum * TAKER_FEE_RESERVE, confident };
+  return { required, gateRequired: required * PREFLIGHT_MARGIN_BUFFER + notionalSum * TAKER_FEE_RESERVE, confident, legs };
 }
 
 /** One-way (netting) mode? In hedge mode a BUY against a short opens a SEPARATE long at

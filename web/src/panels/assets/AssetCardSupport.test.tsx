@@ -58,7 +58,7 @@ function renderSol() {
   );
 }
 
-describe('AssetCard for a held coin the terminal does not support', () => {
+describe('AssetCard for a coin with perps only (no Boros markets, no alerts)', () => {
   beforeEach(() =>
     server.use(
       http.get('/api/positions', () =>
@@ -73,18 +73,20 @@ describe('AssetCard for a held coin the terminal does not support', () => {
     ),
   );
 
-  it('shows the amber not supported line, not supported line', () => {
+  it('shows the amber perps-only line', () => {
     renderSol();
-    const line = screen.getByRole('button', { name: /not supported/ }).closest('div')!;
-    expect(line).toHaveTextContent(/SOL is not supported/);
+    const line = screen.getByRole('button', { name: /perps only, no alerts/ }).closest('div')!;
+    expect(line).toHaveTextContent(/SOL: perps only, no alerts/);
     expect(line).not.toHaveTextContent(/No Telegram alerts/);
     expect(line).toHaveClass('border-amber-500/40', 'bg-amber-500/10', 'text-amber-400');
   });
 
-  it('names the supported coins on hover, hover names the set', async () => {
+  it('names the Boros and alert coins on hover, and says the perps trade without alerts', async () => {
     renderSol();
-    await userEvent.hover(screen.getByRole('button', { name: /not supported/ }));
-    expect(await screen.findByText('The terminal supports ETH, HYPE and BTC.')).toBeInTheDocument();
+    await userEvent.hover(screen.getByRole('button', { name: /perps only, no alerts/ }));
+    expect(
+      await screen.findByText('Boros markets and Telegram alerts cover ETH, HYPE and BTC. SOL perps trade here, but get no liquidation alerts.'),
+    ).toBeInTheDocument();
   });
 
   it('keeps Close position on the SOL leg row, close leg stays', async () => {

@@ -68,7 +68,7 @@
   /* PpTag. The mock's tag is small, semibold and tinted: a hairline of the
      tone at full strength over a 20% fill of the same tone, 2px radius. */
   .chip {
-    @apply inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-ink-700 bg-wash/[0.06] px-1.5 py-[3px] text-[10px] font-semibold leading-none text-ink-200;
+    @apply inline-flex items-center justify-center gap-1 whitespace-nowrap rounded border border-transparent bg-wash/[0.08] px-1.5 py-[3px] text-[10px] font-semibold leading-none text-ink-300;
   }
 
   .chip-sm {
@@ -159,7 +159,7 @@
      darker. A surface that must NOT let the page through (a popover, a menu)
      states its own opaque ground at the call site. */
   .card {
-    @apply rounded border border-ink-700 bg-wash/[0.05];
+    @apply rounded-2xl border border-wash/[0.08] bg-wash/[0.03];
   }
 
 
@@ -238,7 +238,7 @@
      uppercase, no tracking, no semibold. The column name is meant to be read,
      not to act as a rule. */
   .th {
-    @apply sticky top-0 z-10 whitespace-nowrap border-b border-ink-700 bg-ink-950 px-2.5 py-2.5 text-[12px] font-normal text-ink-300;
+    @apply sticky top-0 z-10 whitespace-nowrap border-b border-wash/[0.08] bg-ink-950 px-2.5 py-2.5 text-[12px] font-normal text-ink-300;
   }
 
   /* Info-active segmented control — the opportunity assumptions knobs. The
@@ -315,6 +315,59 @@
     @apply pointer-events-none absolute rounded border border-grass;
     inset: -6px;
     animation: flashPulse 1.8s ease-out both;
+  }
+
+  /* Open this strategy (the wizard): the Boros P2P offer dialog's parts,
+     scoped to its dialog so the drawer's tickets keep their own. The summary
+     column is a raised panel with no outline; fields are 50px wells; buttons
+     and segments 35px; the notices an amber outline with no fill. */
+  .wiz .card {
+    @apply rounded-lg border-0 bg-ink-850 p-4;
+  }
+  .wiz .card .card {
+    @apply bg-wash/[0.05] p-3;
+  }
+  .wiz .input {
+    @apply h-[50px] rounded-[5px] border-ink-700 bg-wash/10 text-[14px] font-semibold text-ink-50 placeholder:font-normal placeholder:text-ink-500 focus:border-ink-700 focus:ring-ink-300;
+  }
+  .wiz .list-picker {
+    @apply h-[50px] rounded-[5px] bg-wash/10 px-3 text-[14px] font-semibold;
+  }
+  /* The joined venue field draws the one box; its two pickers sit bare in it. */
+  .wiz .joined-venues .list-picker {
+    @apply rounded-none border-0 bg-transparent px-3;
+  }
+  .wiz .seg-btn {
+    @apply h-[35px] border-ink-700 py-0 text-ink-300;
+  }
+  .wiz .seg-xs .seg-btn {
+    @apply h-[22px] px-2 text-[10px];
+  }
+  .wiz .seg-btn[data-active='true'] {
+    @apply text-ink-50;
+  }
+  .wiz .btn,
+  .wiz .btn-primary,
+  .wiz .hold-btn {
+    @apply h-[35px] rounded py-0 text-[12px] font-semibold;
+  }
+  /* The hold ring read as a loader on every resting button: here it shows
+     only while the button is held, as the hold's progress, at its left edge
+     so the label never moves. */
+  .wiz .hold-btn {
+    @apply relative;
+  }
+  .wiz .hold-ring {
+    @apply pointer-events-none absolute left-3 top-1/2 m-0 size-3.5 -translate-y-1/2 opacity-0 transition-opacity;
+  }
+  .wiz .hold-btn:not(:disabled):active > .hold-ring {
+    @apply opacity-100;
+  }
+  .wiz .market-tile {
+    @apply rounded-[5px] border border-ink-700 px-3 py-2.5;
+  }
+  .wiz-alert {
+    @apply rounded-[5px] border border-gold/60 p-2.5 text-[12px] leading-4 text-ink-100;
   }
 }
 

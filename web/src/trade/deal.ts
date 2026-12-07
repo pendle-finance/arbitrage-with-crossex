@@ -53,7 +53,7 @@ export function twapStartFrom(
 ): TwapStartBody {
   const { id, ...body } = deal;
   const { durationSec, slices, intervalSec, sliceQty } = plan;
-  return { kind: 'twap', clientId, deal: body, durationSec, slices, intervalSec, sliceQty };
+  return { clientId, deal: body, durationSec, slices, intervalSec, sliceQty };
 }
 
 export function dealFromActions(

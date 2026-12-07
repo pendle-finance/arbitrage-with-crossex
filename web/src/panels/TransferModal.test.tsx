@@ -211,7 +211,7 @@ describe('TransferModal', () => {
 
   it('a TWAP lock shows its long line', async () => {
     await open({ ...transferViews.lockRebalance, lock: 'twapRunning' });
-    expect(screen.getByText('A TWAP is running. Orders and transfers wait until it ends.')).toBeInTheDocument();
+    expect(screen.getByText('A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.')).toBeInTheDocument();
   });
 
   it('a moving transfer does not change the wallet', async () => {

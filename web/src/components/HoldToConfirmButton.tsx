@@ -103,9 +103,9 @@ export function HoldToConfirmButton({ onConfirm, disabled, holdMs = 800, tone = 
         if (e.key === 'Enter' || e.key === ' ') e.preventDefault();
       }}
       onClick={(e) => e.preventDefault()}
-      className={`inline-flex select-none items-center justify-center border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${compact ? 'h-9 gap-1.5 rounded px-4 text-[12px] font-medium' : 'gap-2 rounded-lg px-4 py-2 text-sm font-semibold'} ${TONES[tone]} ${className ?? ''}`}
+      className={`hold-btn inline-flex select-none items-center justify-center border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${compact ? 'h-9 gap-1.5 rounded px-4 text-[12px] font-medium' : 'gap-2 rounded-lg px-4 py-2 text-sm font-semibold'} ${TONES[tone]} ${className ?? ''}`}
     >
-      <svg width={compact ? 14 : 18} height={compact ? 14 : 18} viewBox="0 0 18 18" aria-hidden className="-ml-1 shrink-0">
+      <svg width={compact ? 14 : 18} height={compact ? 14 : 18} viewBox="0 0 18 18" aria-hidden className="hold-ring -ml-1 shrink-0">
         <circle cx="9" cy="9" r={R} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
         <circle
           cx="9"

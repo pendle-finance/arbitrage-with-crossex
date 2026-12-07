@@ -82,6 +82,16 @@ function inputOf(setup: Setup = {}): DeleverInput {
 }
 
 describe('planDelever', () => {
+  it('sizes on the step both perps can trade, the one the run slices on: lots 0.003 and 0.002 give 0.006', () => {
+    const input = inputOf({ held: 10, perps: [{ symbol: HL, qty: 2.0095 }, { symbol: GATE, qty: 2.0095 }] });
+    const rules = { ...input.rules, [HL]: { ...input.rules[HL], lotSize: '0.003', minSize: '0.003' }, [GATE]: { ...input.rules[GATE], lotSize: '0.002', minSize: '0.002' } };
+    const plan = planDelever({ ...input, rules });
+    const lots = (qty: number): number => qty / 0.006;
+    expect(plan.legs[0].closeQty).toBeCloseTo(2.004, 9);
+    expect(lots(plan.legs[0].closeQty)).toBeCloseTo(Math.round(lots(plan.legs[0].closeQty)), 9);
+    for (const option of plan.sliceOptions) expect(lots(option.notHedgedMaxQty)).toBeCloseTo(Math.round(lots(option.notHedgedMaxQty)), 9);
+  });
+
   it('same coin size on both perps', () => {
     const plan = planDelever(inputOf());
     expect(plan.legs.map(({ symbol, side, before, after, closeQty }) => ({ symbol, side, before, after, closeQty }))).toEqual([

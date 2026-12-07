@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -137,9 +137,10 @@ const withJob = (job: RebalanceJob | null) => {
   return served;
 };
 
-const pillAfterLoad = async (served: { done: boolean }) => {
+/** The pill once the pair is open. It reads no rebalance job (a job never
+ * changes or blocks it), so there is nothing else to wait for. */
+const pillAfterLoad = async () => {
   const panel = await openPair();
-  await waitFor(() => expect(served.done).toBe(true));
   await act(async () => {});
   return within(panel).getByRole('button', { name: /^(Delever|Slice|Pausing|Paused|Stopped|Running)/ });
 };
@@ -213,9 +214,11 @@ describe('AssetCard — Delever on the pair row', () => {
       deleverJob({ kind: 'move', delever: null }),
     ];
     for (const job of cases) {
-      const served = withJob(job);
+      withJob(job);
       const view = renderCard(derivedOf());
-      expect(await pillAfterLoad(served)).toHaveTextContent(/^Delever$/);
+      const pill = await pillAfterLoad();
+      expect(pill).toHaveTextContent(/^Delever$/);
+      expect(pill).toBeEnabled();
       view.unmount();
     }
   });

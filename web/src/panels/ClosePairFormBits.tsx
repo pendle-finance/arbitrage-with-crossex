@@ -1,15 +1,13 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PreviewResult } from '../api/types';
-import { HoverCard } from '../components/HoverCard';
 import { SignedNumber } from '../components/SignedNumber';
 import { AmountPresets } from '../components/AmountPresets';
 import { fieldValue, fmtDateLocal, fmtUsd, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, stripZeros } from '../lib/ticks';
-import { EstimateRow, LegTable, PnlRow } from '../trade/PairTicketBits';
-import { PreviewFallback } from '../trade/previewBits';
+import { costRows, DetailsFold, LegTable, ResultGrid, tileUsd, usdCell } from '../trade/PairTicketBits';
+import { type CostParts, PreviewFallback } from '../trade/previewBits';
 import { FieldLabel } from '../trade/SymbolCombobox';
-import { fmtTradeCost } from '../trade/TicketEstimateBits';
 
 const UNKNOWN_LOT_DECIMALS = 8;
 
@@ -110,8 +108,18 @@ export type CloseCostRow = {
   p: PreviewResult | undefined;
   rests: boolean;
   size: { before: number; after: number } | null;
+  leverage: number | null;
+  /** The initial margin this leg's close frees. */
+  marginFreed: number | null;
 };
 
+export type ClosePairLegPnl = { symbol: string; venue: string; side: 'LONG' | 'SHORT'; pnl: number | null; earlier: number | null };
+
+/**
+ * The close's result as a table, a column per leg and their total — what it
+ * nets, what it costs (fee and slippage), the margin it frees, the legs'
+ * leverage — with the legs' prices and sizes after folded under it.
+ */
 export function ClosePairCost({
   previews,
   isError,
@@ -119,9 +127,9 @@ export function ClosePairCost({
   twapOn,
   rows,
   coin,
-  tradeCost,
-  slippage,
-  pnl,
+  parts,
+  legPnl,
+  booked,
 }: {
   previews: PreviewResult[] | undefined;
   isError: boolean;
@@ -129,86 +137,89 @@ export function ClosePairCost({
   twapOn: boolean;
   rows: CloseCostRow[];
   coin: string;
-  tradeCost: number | null;
-  slippage: ReactNode;
-  pnl: ReactNode;
+  parts: CostParts | null;
+  legPnl: ClosePairLegPnl[];
+  booked: { sinceSec: number; shared: boolean } | null;
 }) {
   const { t } = useTranslation();
+  const beforeAfter = (size: { before: number; after: number }) => `${qtyGrouped(size.before)} → ${qtyGrouped(size.after)} ${coin}`;
+  const symbols = rows.map((r) => r.symbol);
+  const costOf = (symbol: string) => {
+    const l = parts?.legs.find((x) => x.symbol.toUpperCase() === symbol.toUpperCase());
+    return l ? l.fee + l.slip : null;
+  };
+  const priceOf = (symbol: string) => {
+    const l = legPnl.find((x) => x.symbol === symbol);
+    return l && l.pnl !== null ? l.pnl + (l.earlier ?? 0) : null;
+  };
+  const netOf = (symbol: string) => {
+    const price = priceOf(symbol);
+    const cost = costOf(symbol);
+    return price !== null && cost !== null ? price - cost : null;
+  };
+  const priced = legPnl.filter((l) => l.pnl !== null);
+  const price = priced.length > 0 ? priced.reduce((s, l) => s + (l.pnl ?? 0) + (l.earlier ?? 0), 0) : null;
+  const net = price !== null && parts !== null ? price - parts.fee - parts.slip : null;
+  const signed = (n: number | null) => (n === null ? '—' : <SignedNumber value={n} format={tileUsd} plus />);
+  const freed = rows.every((r) => r.marginFreed !== null) ? rows.reduce((s, r) => s + (r.marginFreed ?? 0), 0) : null;
   return (
-    <section aria-label={t('accounts.moveCash.cost')} className="card flex flex-col gap-2 px-3.5 py-3">
-      {twapOn && <span className="num text-[11px] text-ink-400">{t('trade.twap.area.wholeRun')}</span>}
-      <LegTable
-        rows={rows.map((r) => ({
-          side: r.side,
-          p: r.p,
-          rests: r.rests,
-          venue: r.venue,
-          after: r.size ? `${qtyGrouped(r.size.before)} → ${qtyGrouped(r.size.after)} ${coin}` : '—',
-        }))}
+    <section aria-label={t('pairTicket.bits.summary')} className="flex flex-col gap-3">
+      <ResultGrid
+        legs={rows.map((r) => ({ venue: r.venue, side: r.side }))}
+        rows={[
+          {
+            label: t('pairTicket.result.estPnl'),
+            hover: <PnlBreakdown legPnl={legPnl} booked={booked} />,
+            legs: symbols.map((s) => signed(netOf(s))),
+            total: signed(net),
+            strong: true,
+          },
+          ...costRows(t, parts, symbols),
+          { label: t('pairTicket.result.marginFreed'), legs: rows.map((r) => usdCell(r.marginFreed)), total: usdCell(freed) },
+          { label: t('pairTicket.result.leverage'), legs: rows.map((r) => (r.leverage === null ? '—' : `${r.leverage}x`)), total: '' },
+        ]}
       />
+      {twapOn && <span className="text-[11px] text-ink-400">{t('pairTicket.result.wholeRun')}</span>}
       {!(previews && previews.length > 0) && (
         <div className="text-[11px]">
           <PreviewFallback isError={isError} error={error} />
         </div>
       )}
-      {slippage}
-      <div className="mt-0.5 flex flex-col gap-1.5 border-t border-ink-800 pt-1.5">
-        {pnl}
-        <EstimateRow label={t('pairTicket.bits.tradeCost')} value={fmtTradeCost(tradeCost)} strong />
-      </div>
+      <DetailsFold>
+        <LegTable
+          lean
+          rows={rows.map((r) => ({ side: r.side, p: r.p, rests: r.rests, venue: r.venue, after: r.size ? beforeAfter(r.size) : '—' }))}
+        />
+      </DetailsFold>
     </section>
   );
 }
 
-export type ClosePairLegPnl = { venue: string; side: 'LONG' | 'SHORT'; pnl: number | null; earlier: number | null };
-
-export function ClosePairPnl({
-  twapOn,
-  legPnl,
-  booked,
-}: {
-  twapOn: boolean;
-  legPnl: ClosePairLegPnl[];
-  booked: { sinceSec: number; shared: boolean } | null;
-}) {
+/** Each leg's price PnL, and what was booked on it earlier, behind the PnL tile. */
+function PnlBreakdown({ legPnl, booked }: { legPnl: ClosePairLegPnl[]; booked: { sinceSec: number; shared: boolean } | null }) {
   const { t } = useTranslation();
-  const priced = legPnl.filter((l) => l.pnl !== null);
-  const total = priced.length > 0 ? priced.reduce((s, l) => s + (l.pnl ?? 0) + (l.earlier ?? 0), 0) : null;
   const earlierLabel = t(booked?.shared ? 'accounts.closePair.bookedBeforePerp' : 'accounts.closePair.bookedBefore');
   return (
-    <PnlRow
-      label={
-        <HoverCard label={t('accounts.closePair.priceBooked')} widthPx={300}>
-          <span className="flex flex-col gap-1">
-            <span>
-              {booked !== null
-                ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(booked.sinceSec) })
-                : t('accounts.closePair.priceBookedHover')}
-            </span>
-            {legPnl.map((l) => (
-              <span key={`${l.venue}-${l.side}`} className="flex flex-col gap-1">
-                <span className="flex justify-between gap-4">
-                  <span>{`${prettyVenue(l.venue)} ${t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}`}</span>
-                  <span className="num">
-                    {l.pnl !== null ? <SignedNumber value={l.pnl} format={(n) => fmtUsd(n)} /> : '—'}
-                  </span>
-                </span>
-                {l.earlier !== null && Math.abs(l.earlier) >= 0.005 && (
-                  <span className="flex justify-between gap-4 pl-3 text-ink-400">
-                    <span>{earlierLabel}</span>
-                    <span className="num">
-                      <SignedNumber value={l.earlier} format={(n) => fmtUsd(n)} />
-                    </span>
-                  </span>
-                )}
-              </span>
-            ))}
+    <span className="flex flex-col gap-1">
+      <span>
+        {booked !== null ? t('accounts.closePair.priceBookedSince', { date: fmtDateLocal(booked.sinceSec) }) : t('pairTicket.result.estPnlHover')}
+      </span>
+      {legPnl.map((l) => (
+        <span key={`${l.venue}-${l.side}`} className="flex flex-col gap-1">
+          <span className="flex justify-between gap-4">
+            <span>{`${prettyVenue(l.venue)} ${t(l.side === 'LONG' ? 'common.longUpper' : 'common.shortUpper')}`}</span>
+            <span className="num">{l.pnl !== null ? <SignedNumber value={l.pnl} format={(n) => fmtUsd(n)} /> : '—'}</span>
           </span>
-        </HoverCard>
-      }
-      sub={twapOn ? t('accounts.closePair.twap.headlineSub') : undefined}
-      value={total}
-      format={(n) => fmtUsd(n)}
-    />
+          {l.earlier !== null && Math.abs(l.earlier) >= 0.005 && (
+            <span className="flex justify-between gap-4 pl-3 text-ink-400">
+              <span>{earlierLabel}</span>
+              <span className="num">
+                <SignedNumber value={l.earlier} format={(n) => fmtUsd(n)} />
+              </span>
+            </span>
+          )}
+        </span>
+      ))}
+    </span>
   );
 }

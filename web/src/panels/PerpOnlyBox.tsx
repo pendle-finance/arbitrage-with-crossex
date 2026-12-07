@@ -14,15 +14,16 @@ import { uuid } from '../lib/uuid';
 import type { DealOpts } from '../trade/deal';
 import { ExecuteControl } from '../trade/ExecuteControl';
 import { MakerSettings, REPEG_DEFAULT_BP } from '../trade/MakerSettings';
-import { type ExecMode, fillSlippageUsd, SlippageLine, storedExecMode } from '../trade/PairTicketBits';
-import { legNotional, pairModeFees, ViolationList } from '../trade/previewBits';
-import { type CloseCostRow, ClosePairCost, ClosePairPnl, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
+import type { ExecMode } from '../trade/PairTicketBits';
+import { makerTwapImpact, pairModeFees, pairModeParts, ViolationList } from '../trade/previewBits';
+import { type CloseCostRow, ClosePairCost, CloseSizePresets, matchedCloseOf } from './ClosePairFormBits';
 import {
   buildCloseActions,
   closeCosts,
   decorateClose,
   shownLegOf,
 } from './ClosePairParts';
+import type { RunRef } from '../trade/RunPanel';
 import { TwapArea, useTwapDefault, useTwapInput } from '../trade/TwapArea';
 import { usePreviewDebounced } from '../trade/usePreview';
 import { useTakerAfter, useTwapTakerAfter } from '../trade/useTwapTakerAfter';
@@ -30,10 +31,7 @@ import { useTradeFlowOptional } from '../trade/TradeFlow';
 import type { PerpBookedBefore } from './assets/assetModel';
 
 /**
- * ⚠ The pair note (`accounts.closePair.pairNote`) is accurate for a PAIR,
- * which is not what the single-leg note says.
- *
- * Only the first leg carries the mid ± slippage band; the hedge leg is sent
+ * A pair close: only the first leg carries the mid ± slippage band; the hedge leg is sent
  * as a plain MARKET IOC on purpose, because a book-mid limit band cannot
  * reliably stay inside the venue's OWN price-limit band and gets rejected —
  * which would leave the first leg closed and the second still open (see
@@ -42,19 +40,6 @@ import type { PerpBookedBefore } from './assets/assetModel';
  */
 
 type RepegBp = DealOpts['repegBehindBp'];
-
-function pairSlippagePct(previews: readonly PreviewResult[] | undefined): number | null {
-  if (!previews || previews.length === 0) return null;
-  let cost = 0;
-  let notional = 0;
-  for (const p of previews) {
-    const own = legNotional(p);
-    if (!p.fillEstimate || own === null) return null;
-    cost += Math.max(0, p.fillEstimate.slippagePct) * own;
-    notional += own;
-  }
-  return notional > 0 ? cost / notional / 100 : null;
-}
 
 /**
  * The pair close as a FORM: what is being closed, at what price, for what fee.
@@ -72,6 +57,7 @@ export function ClosePairForm({
   bookedBefore = null,
   closed = false,
   onSent,
+  onRun,
 }: {
   base: string;
   /** `partial`: close exactly `qty` rather than the whole venue position —
@@ -83,6 +69,8 @@ export function ClosePairForm({
   bookedBefore?: PerpBookedBefore | null;
   closed?: boolean;
   onSent?: () => void;
+  /** The host shows the close's run in place of this form. */
+  onRun?: (run: RunRef) => void;
 }) {
   const { t } = useTranslation();
   const flow = useTradeFlowOptional();
@@ -97,9 +85,9 @@ export function ClosePairForm({
    * expressed. Validated on the same (0,10] band the server enforces.
    */
   const [slipStr, setSlipStr] = useState('0.5');
-  const [slipOpen, setSlipOpen] = useState(false);
   /** Same default as the open ticket: the perp entry picked on Opportunities. */
-  const [mode, setMode] = useState<ExecMode>(() => storedExecMode());
+  // Always opens on Maker + taker, as the order ticket does.
+  const [mode, setMode] = useState<ExecMode>('maker');
   const [makerLeg, setMakerLeg] = useState<'auto' | 'a' | 'b'>('auto');
   const taker = useTakerAfter();
   const [repeg, setRepeg] = useState<RepegBp>(REPEG_DEFAULT_BP);
@@ -170,7 +158,7 @@ export function ClosePairForm({
   };
   const previews = preview.previews;
   const realized = previews?.map(realizedFor) ?? [];
-  // Which leg is the hedge (market IOC) vs the band-carrying first leg: see accounts.closePair.pairNote.
+  // Which leg is the hedge (market IOC) vs the band-carrying first leg: see the note at the top of this file.
   const sideOf = (symbol: string): 'LONG' | 'SHORT' => {
     const live = livePositions?.get(symbol);
     const q = Number(live?.positionQty ?? NaN);
@@ -178,6 +166,11 @@ export function ClosePairForm({
     const p = previews?.find((x) => x.symbol === symbol);
     // A close SELLs a long and BUYs a short.
     return p?.side === 'SELL' ? 'LONG' : 'SHORT';
+  };
+
+  const leverageOf = (symbol: string): number | null => {
+    const lev = Number(livePositions?.get(symbol)?.leverage);
+    return Number.isFinite(lev) && lev > 0 ? lev : null;
   };
 
   const autoPick = preview.data?.makerLeg ?? null;
@@ -190,8 +183,18 @@ export function ClosePairForm({
     : undefined;
 
   const { makerSaving } = closeCosts(previews, maker, makerIdx, twapOn);
-  const modeCost = pairModeFees(previews, makerIdx, twapOn ? (preview.data?.priceImpact?.slicedLegs ?? null) : null);
-  const tradeCost = modeCost[mode];
+  const slicedLegs = twapOn ? (preview.data?.priceImpact?.slicedLegs ?? null) : null;
+  const modeCost = pairModeFees(previews, makerIdx, slicedLegs);
+  const costParts = pairModeParts(previews, makerIdx, slicedLegs)[mode];
+  /** The initial margin a leg's close frees: its share of what the position holds. */
+  const marginFreedOf = (symbol: string, p: PreviewResult | undefined, qty: number): number | null => {
+    const live = livePositions?.get(symbol);
+    const held = Math.abs(Number(live?.positionQty));
+    const im = Number(live?.initialMargin);
+    const closing = p && Number(p.qty) > 0 ? Number(p.qty) : qtyInvalid ? NaN : closeQtyOf(qty);
+    if (!live || !(held > 0) || !Number.isFinite(im) || !Number.isFinite(closing)) return null;
+    return im * Math.min(1, closing / held);
+  };
   const costRows: CloseCostRow[] = legs.map((l, i) => {
     const p = previews?.find((x) => x.symbol === l.symbol) ?? previews?.[i];
     const rests = maker && i === makerIdx;
@@ -204,9 +207,12 @@ export function ClosePairForm({
       p: p ? shownLegOf(p, rests) : undefined,
       rests,
       size: closing === null ? null : { before: l.qty, after: l.qty - closing > eps ? l.qty - closing : 0 },
+      leverage: leverageOf(l.symbol),
+      marginFreed: marginFreedOf(l.symbol, p, l.qty),
     };
   });
   const legPnl = (previews ?? []).map((p, i) => ({
+    symbol: p.symbol,
     venue: legs.find((l) => l.symbol === p.symbol)?.venue ?? legs[i]?.venue ?? '',
     side: sideOf(p.symbol),
     pnl: realized[i]?.pnl ?? null,
@@ -251,28 +257,28 @@ export function ClosePairForm({
             input={twap.input}
             onInput={twap.setInput}
             preview={actions ? (preview.data?.twap ?? null) : null}
-            impact={preview.data?.priceImpact ?? null}            waiting={twapWait}
+            impact={makerTwapImpact(previews, makerIdx, preview.data?.priceImpact?.slicedLegs)}
+            waiting={twapWait}
             coin={base}
           />
         )}
-        {maker && (
-          <MakerSettings
-            legs={legs.map((l) => ({ name: prettyVenue(l.venue), side: sideOf(l.symbol) }))}
-            symbols={legs.map((l) => l.symbol)}
-            makerLeg={makerLeg}
-            autoPick={autoPick}
-            saving={maker ? makerSaving : null}
-            savingHint={t('accounts.closePair.savingHint')}
-            onMakerLeg={setMakerLeg}
-            takerAfter={taker.takerAfter}
-            onTakerAfter={taker.pick}
-            takerCapSec={twapOn ? (plan?.takerAfterSec ?? null) : null}
-            repegBehindBp={repeg}
-            repegLocked={false}
-            onRepeg={(v) => setRepeg(v as RepegBp)}
-            marketSlippage={{ value: slip, onChange: (v) => setSlipStr(String(v)) }}
-          />
-        )}
+        <MakerSettings
+          market={!maker}
+          legs={legs.map((l) => ({ name: prettyVenue(l.venue), side: sideOf(l.symbol) }))}
+          symbols={legs.map((l) => l.symbol)}
+          makerLeg={makerLeg}
+          autoPick={autoPick}
+          saving={maker ? makerSaving : null}
+          savingHint={t('accounts.closePair.savingHint')}
+          onMakerLeg={setMakerLeg}
+          takerAfter={taker.takerAfter}
+          onTakerAfter={taker.pick}
+          takerCapSec={twapOn ? (plan?.takerAfterSec ?? null) : null}
+          repegBehindBp={repeg}
+          repegLocked={false}
+          onRepeg={(v) => setRepeg(v as RepegBp)}
+          marketSlippage={{ value: slip, onChange: (v) => setSlipStr(String(v)) }}
+        />
       </OrdersGroup>
       <ClosePairCost
         previews={previews}
@@ -281,26 +287,9 @@ export function ClosePairForm({
         twapOn={twapOn}
         rows={costRows}
         coin={base}
-        tradeCost={tradeCost}
-        pnl={<ClosePairPnl twapOn={twapOn} legPnl={legPnl} booked={bookedBefore} />}
-        slippage={
-          maker ? null : (
-            <SlippageLine
-              est={pairSlippagePct(previews)}
-              cost={fillSlippageUsd(previews)}
-              max={slipStr.trim() === '' ? null : Number(slipStr) / 100}
-              open={slipOpen || slipInvalid}
-              onToggle={() => setSlipOpen((v) => !v)}
-              value={slipStr}
-              onChange={setSlipStr}
-              invalid={slipInvalid}
-              invalidText={t('accounts.closePair.slipInvalid')}
-              inputAriaLabel={t('accounts.closePair.twap.marketSlippage')}
-              hint={t('accounts.closePair.slipTitle')}
-              quick={['0.2', '0.5', '1', '2']}
-            />
-          )
-        }
+        parts={costParts}
+        legPnl={legPnl}
+        booked={bookedBefore}
       />
 
       <div className="sticky bottom-0 z-10 flex flex-col gap-1.5 bg-ink-950 pb-1 pt-2">
@@ -354,6 +343,7 @@ export function ClosePairForm({
             setSentLegs(legs);
             onSent?.();
           }}
+          onRun={onRun}
           onExecuted={() => setSentLegs(null)}
         />
         {lotsMissing && <p className="text-[11px] text-amber-200">{t('accounts.closePair.lotMissing')}</p>}

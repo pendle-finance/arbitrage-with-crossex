@@ -9,6 +9,7 @@
  *    so it is the number the decision is made on, and it turns rose when it
  *    is negative.
  */
+import { CircleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { t } from '../i18n';
@@ -30,7 +31,8 @@ import { fmtDateShort, fmtDateUtc, fmtPct, fmtUsd, sigGrouped } from '../lib/fmt
 import { spreadName, type SpreadVenues } from '../lib/spread';
 import { SpreadName } from '../components/SpreadName';
 import { localizeServerText } from '../i18n/serverMessages';
-import { BeforeAfter, EstimateRow, type FundShort, type MarginChange, VenueRows } from './PairTicketBits';
+import { daysLeftText } from '../panels/assets/pairs';
+import { BeforeAfter, EstimateRow, type FundShort, SummaryHero, VenueRows } from './PairTicketBits';
 
 /** Was this leg actually sent to the venue? A not-submitted sentinel is
  * all-zero with no failure (orders.ts `notSubmitted`); a REJECTED leg has
@@ -70,7 +72,8 @@ export const size = (n: number | null | undefined): string => {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
   const abs = Math.abs(n);
   if (abs > 0 && abs < 1e-6) return '<0.000001';
-  const dp = abs >= 1000 ? 0 : abs >= 1 ? 2 : 6;
+  // Two places from 1 up, thousands too: 1,399.8 must not read as 1,400 beside a 1,400 leg.
+  const dp = abs >= 1 ? 2 : 6;
   return n.toLocaleString('en-US', { maximumFractionDigits: dp });
 };
 
@@ -155,6 +158,114 @@ export function MarketCard({
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * The wizard's market tile, as the Boros quick start draws a market: the
+ * venue (or the spread's two) and the name as Boros writes it, the side tag
+ * beside it, then days left and the date. The collateral is the Position's
+ * unit, so it is not repeated. A pair's two tiles put the Position on the
+ * right; a spread's long name takes the width, so its Position is a row
+ * under it (`stack`).
+ *
+ * `children` is the market's picker, kept mounted but hidden: it carries
+ * the control's accessible name.
+ */
+export function GuidedMarket({
+  row,
+  side,
+  sim,
+  nowSec,
+  stack = false,
+  badge,
+  children,
+}: {
+  row: BorosPairMarketRow | null;
+  side: BorosLegDirection;
+  sim: BorosPairSimulation | null;
+  nowSec: number;
+  stack?: boolean;
+  /** Close-only / paused, under the name. */
+  badge?: ReactNode;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const position = <LegPosition row={stack} sim={sim} marketId={row?.marketId ?? null} />;
+  const name = row
+    ? row.name.replace(/\s+\d{1,2} [A-Za-z]{3,4} \d{4}$/, '').replace(new RegExp(`^${row.venue}\\s+`, 'i'), '')
+    : '—';
+  return (
+    <div className="market-tile flex min-w-0 flex-col">
+      <div className="flex min-w-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="flex min-w-0 items-center gap-2 text-[14px] font-semibold leading-[18px] text-ink-50" title={row?.name}>
+            {row?.spreadVenues ? <SpreadIcon venues={row.spreadVenues} size={20} /> : row ? <VenueIcon venue={row.venue} size={20} /> : null}
+            {row?.spreadVenues ? (
+              <SpreadName base={row.base} venues={row.spreadVenues} />
+            ) : (
+              <span className="truncate">{name}</span>
+            )}
+            <Chip
+              sm
+              tone={side === 'long' ? 'green' : 'red'}
+              className="shrink-0 font-semibold"
+              title={t(side === 'long' ? 'pairTicket.borosBits.longRateHint' : 'pairTicket.borosBits.shortRateHint')}
+            >
+              {t(side === 'long' ? 'common.longUpper' : 'common.shortUpper')}
+            </Chip>
+          </span>
+          {row && (
+            <span className="num text-[12px] leading-4 text-ink-300">
+              {daysLeftText(row.maturity, nowSec)} ({fmtDateShort(row.maturity, { year: 'numeric', timeZone: 'UTC' })})
+            </span>
+          )}
+          {badge}
+        </div>
+        {!stack && position}
+      </div>
+      {stack && position}
+      <div hidden>{children}</div>
+    </div>
+  );
+}
+
+/** One market's position, `current → resulting`, as a tile's right side:
+ * "Position" over the figure. Magnitudes only; the colour carries the side.
+ * `—` until the quote lands. */
+export function LegPosition({
+  sim,
+  marketId,
+  row = false,
+}: {
+  sim: BorosPairSimulation | null;
+  marketId: number | null;
+  /** One line, label left and figure right: under a spread market, whose
+   * long name needs the tile's whole width. */
+  row?: boolean;
+}) {
+  const { t } = useTranslation();
+  const leg = sim?.legs.find((l) => l.marketId === marketId) ?? null;
+  const after = leg?.sizing.resultingSize ?? 0;
+  return (
+    <span
+      className={`flex text-[12px] leading-[18px] ${row ? 'mt-3 items-center justify-between gap-3' : 'shrink-0 flex-col items-end'}`}
+      title={t('pairTicket.borosBits.positionAfterHint')}
+    >
+      <span className="text-ink-300">{t('pairTicket.borosBits.position')}</span>
+      {leg ? (
+        <span className="num whitespace-nowrap text-ink-400">
+          {sigGrouped(Math.abs(leg.sizing.currentSize))}
+          <span className="mx-1 text-ink-600">→</span>
+          <span className={`font-semibold ${after === 0 ? 'text-ink-100' : after > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+            {sigGrouped(Math.abs(after))}
+          </span>{' '}
+          {sim?.collateral}
+        </span>
+      ) : (
+        <span className="text-ink-500">—</span>
+      )}
+    </span>
   );
 }
 
@@ -304,17 +415,6 @@ export const amountText = (sim: BorosPairSimulation, n: number | null): string |
   n === null ? null : sim.collateralPriceUsd === null ? `${size(n)} ${sim.collateral}` : usdAt(n * sim.collateralPriceUsd);
 
 
-export function TotalCostRow({ sim, slippage }: { sim: BorosPairSimulation; slippage: number | null }) {
-  const { t } = useTranslation();
-  return (
-    <Row
-      label={t('pairTicket.borosBits.totalCost')}
-      value={<CollateralAmount n={slippage === null ? null : sim.costToCrossSize + slippage} sim={sim} />}
-      weight="strong"
-    />
-  );
-}
-
 /**
  * §3's headline: the spread this pair locks.
  *
@@ -334,8 +434,12 @@ const loneOf = (sim: BorosPairSimulation, solo: SoloLeg | undefined): BorosSimul
 export function SpreadReadout({
   sim,
   singleLeg,
+  hero,
 }: {
   sim: BorosPairSimulation;
+  /** The summary's headline: the label (and `hero` beside it, the quote's
+   * age) over the figure at 24px. */
+  hero?: ReactNode;
   /** The one leg that trades, when only one does — the readout is then that
    * leg's rate, whichever slot it sits in. */
   singleLeg?: SoloLeg;
@@ -349,9 +453,7 @@ export function SpreadReadout({
     // The venue alone names a leg: both share the coin and maturity, and
     // the side chip beside it says which way it faces.
     : sim.legs.map((leg) => [leg.venue, leg]);
-  return (
-    <EstimateRow
-      label={
+  const label =
         legs.length > 0 ? (
           <HoverCard label={t('pairTicket.borosBits.estimatedSpread')} widthPx={260}>
             <span className="whitespace-pre-line">
@@ -364,8 +466,17 @@ export function SpreadReadout({
           t('pairTicket.borosBits.estimatedRate')
         ) : (
           t('pairTicket.borosBits.estimatedSpread')
-        )
-      }
+        );
+  if (hero !== undefined) {
+    return (
+      <SummaryHero label={label} aside={hero}>
+        <span className={negative ? 'text-guava' : 'text-grass'}>{pct(headline)}</span>
+      </SummaryHero>
+    );
+  }
+  return (
+    <EstimateRow
+      label={label}
       value={<span className={negative ? 'text-rose-300' : 'text-emerald-400'}>{pct(headline)}</span>}
       strong
     />
@@ -559,9 +670,7 @@ export function PairCosts({
    * part of the margin. */
   afterMargin?: ReactNode;
 }) {
-  const oneLeg = loneOf(sim, singleLeg) !== null;
   const { t } = useTranslation();
-  const fee = `${size(sim.costToCrossSize)} ${sim.collateral}`;
   if (freeing) {
     return (
       <div className="flex flex-col gap-1.5">
@@ -570,10 +679,8 @@ export function PairCosts({
           title={t('pairTicket.borosBits.marginFreedHint')}
           value={<CollateralAmount n={sim.marginReleasedTotal ?? null} sim={sim} />}
         />
-        <Row
-          label={oneLeg ? t('pairTicket.borosBits.tradeFee') : t('pairTicket.borosBits.tradeFeeLegs', { n: sim.legs.length })}
-          value={fee}
-        />
+        {/* With its dollars, as the opening batch shows it. */}
+        <TradeFeeRow sim={sim} singleLeg={singleLeg} />
       </div>
     );
   }
@@ -666,37 +773,28 @@ export function AvailableMarginLines({
     <>
       {lines.map((l) => (
         <div key={l.key} className="flex items-baseline justify-between gap-3">
-          <span className="text-[11.5px] text-ink-200">
+          <span className="text-[12px] text-ink-200">
             <HoverCard label={l.label} widthPx={260}>
               {t('pairTicket.borosBits.availableMarginHint')}
             </HoverCard>
           </span>
-          <span className="num text-[12px] text-ink-400">
+          <span className="num text-[12.5px] text-ink-400">
             {l.after !== null && l.after >= 0 ? (
               <BeforeAfter before={size(l.before)} after={size(l.after)} tone="font-semibold text-ink-50" />
             ) : (
               size(l.before)
             )}{' '}
             {unit}
+            {/* The dollar figure of what is left, as the coin-margined rows
+                elsewhere give it. */}
+            {l.after !== null && l.after >= 0 && sim?.collateralPriceUsd != null && (
+              <> ≈ {fmtUsd(l.after * sim.collateralPriceUsd, Math.abs(l.after * sim.collateralPriceUsd) < 100 ? 2 : 0)}</>
+            )}
           </span>
         </div>
       ))}
     </>
   );
-}
-
-export function borosMarginChanges(
-  sim: BorosPairSimulation,
-  funding: readonly BorosPairFunding[],
-  nameOf: (marketId: number | null) => string,
-): MarginChange[] {
-  return funding.map((f) => ({
-    account: nameOf(f.marketId),
-    before: f.availableBefore,
-    after: f.availableAfter,
-    coin: sim.collateral,
-    usdPerCoin: sim.collateralPriceUsd,
-  }));
 }
 
 export function borosFundShort(
@@ -812,8 +910,12 @@ export function BlockerList({
   blockers,
   onUseSize,
   unit = '',
+  plain = false,
 }: {
   blockers: BorosPairBlocker[];
+  /** One line each behind an icon, no box: for inside the wizard's "Before
+   * you confirm" list, which is the box. */
+  plain?: boolean;
   /** Sizes the ticket to a blocker's `maxSize`. Orders are fill-or-kill, so a
    * size that cannot fill whole is refused. With it, every such blocker folds
    * into ONE line naming the largest size that fills — the button already
@@ -823,6 +925,10 @@ export function BlockerList({
   unit?: string;
 }) {
   const { t } = useTranslation();
+  const item = plain
+    ? 'flex items-start gap-2 text-[12px] leading-4 text-ink-200'
+    : 'rounded border border-guava/30 bg-guava/10 px-2.5 py-2 text-[11px] leading-relaxed text-rose-200';
+  const icon = plain && <CircleAlert size={14} aria-hidden className="mt-px shrink-0 text-guava" />;
   const fold = (b: BorosPairBlocker) => onUseSize !== undefined && b.maxSize !== undefined && !isMarginBlocker(b);
   const fillable = blockers.filter(fold);
   const rest = blockers.filter((b) => !fold(b));
@@ -860,9 +966,11 @@ export function BlockerList({
         ? t('pairTicket.borosBits.slippageLimit')
         : null;
   return (
-    <ul className="flex flex-col gap-1.5">
+    <ul className={`flex flex-col ${plain ? 'gap-2.5' : 'gap-1.5'}`}>
       {max !== null && onUseSize && (
-        <li className="rounded border border-guava/30 bg-guava/10 px-2.5 py-2 text-[11px] leading-relaxed text-rose-200">
+        <li className={item}>
+          {icon}
+          <span>
           {why !== null && <>{why} </>}
           {max > 0 ? (
             <>
@@ -871,14 +979,17 @@ export function BlockerList({
           ) : (
             t(band ? 'pairTicket.borosBits.nothingFillsBand' : 'pairTicket.borosBits.nothingFills')
           )}
+          </span>
         </li>
       )}
       {rest.map((b, i) => (
         <li
           key={`${b.code}-${b.leg ?? ''}-${i}`}
           // pre-line: a roll's refusal carries one line per rejected leg.
-          className="whitespace-pre-line rounded border border-guava/30 bg-guava/10 px-2.5 py-2 text-[11px] leading-relaxed text-rose-200"
+          className={`whitespace-pre-line ${item}`}
         >
+          {icon}
+          <span>
           {localizeServerText(b.message)}
           {onUseSize && isMarginBlocker(b) && floorSig(b.maxSize ?? 0) > 0 && (
             <>
@@ -908,6 +1019,7 @@ export function BlockerList({
               />
             </>
           )}
+          </span>
         </li>
       ))}
     </ul>
@@ -987,15 +1099,9 @@ export function PairResultReport({
           {nothing ? t('pairTicket.borosBits.nothingFilled') : shortfall ? t('pairTicket.borosBits.partiallyFilled') : t('pairTicket.borosBits.filled')}
         </Chip>
         {oneLeg && only ? (
-          // Direction and size, which is the whole of what was asked for.
-          <span className="text-[12px] text-ink-200">
-            {onlyName ? `${onlyName} · ${directionLabel(only.direction).toLowerCase()}` : directionLabel(only.direction)}{' '}
-            <span className="num">{size(only.filledSize)}</span>{' '}
-            {collateral}
-            {only.execApr !== null && (
-              <span className="num text-ink-100"> {t('pairTicket.borosBits.atRate', { rate: pct(only.execApr) })}</span>
-            )}
-          </span>
+          // The market alone on the head line; its side, size and rate go in
+          // rows under it, as the fee does — one long line ran off the box.
+          <span className="text-[12px] text-ink-200">{onlyName ?? directionLabel(only.direction)}</span>
         ) : (
           <>
             <span className="text-[12px] text-ink-200">
@@ -1017,6 +1123,26 @@ export function PairResultReport({
           {result.legs.map((fill, i) => (
             <LegFillLine key={i} label={legName?.(fill.marketId) ?? t('pairTicket.borosBits.legLetter', { letter: legLetter(i) })} fill={fill} collateral={collateral} />
           ))}
+        </div>
+      )}
+      {oneLeg && only && (
+        <div className="mt-1.5 flex flex-col gap-0.5 text-[11px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-ink-400">{t('common.side')}</span>
+            <span className="text-ink-200">{directionLabel(only.direction)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-ink-400">{t('common.size')}</span>
+            <span className="num text-ink-200">
+              {size(only.filledSize)} {collateral}
+            </span>
+          </div>
+          {only.execApr !== null && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-ink-400">{t('pairTicket.borosBits.rate')}</span>
+              <span className="num text-ink-200">{pct(only.execApr)}</span>
+            </div>
+          )}
         </div>
       )}
       {fee !== undefined && fee !== null && !result.partial && (
@@ -1199,15 +1325,24 @@ export function OpposingAcknowledgement({
   checked,
   onChange,
   nameOf,
+  plain = false,
 }: {
   sim: BorosPairSimulation;
   checked: boolean;
   onChange: (checked: boolean) => void;
   /** The market's display name, when the caller has a better one. */
   nameOf?: (marketId: number) => string | null;
+  /** No box: a line inside the wizard's "Before you confirm" list. */
+  plain?: boolean;
 }) {
   return (
-    <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.05] px-2.5 py-2 text-[11px] leading-relaxed text-amber-100">
+    <label
+      className={`flex cursor-pointer items-start gap-2 ${
+        plain
+          ? 'text-[12px] leading-4 text-ink-200'
+          : 'rounded-lg border border-amber-500/30 bg-amber-500/[0.05] px-2.5 py-2 text-[11px] leading-relaxed text-amber-100'
+      }`}
+    >
       <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>
         {sim.legs

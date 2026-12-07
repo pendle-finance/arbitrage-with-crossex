@@ -129,7 +129,7 @@ describe('RunView, TWAP running', () => {
     renderRun(job({}, { takerAfterSec: 120 }));
     expect(screen.getByText('TWAP · ETH pair open')).toBeTruthy();
     expect(screen.getByText(/12 slices over 1h/)).toBeTruthy();
-    expect(screen.getByText('Slippage so far')).toBeTruthy();
+    expect(screen.getByText('Slippage')).toBeTruthy();
     expect(within(rowOf('Slice 3 of 12')).getByText('Est. about 44 min left')).toBeTruthy();
     expect(within(rowOf('Next slice in')).getByText('2m 10s')).toBeTruthy();
   });
@@ -225,34 +225,60 @@ describe('RunView, TWAP running', () => {
 
   it('the slippage label carries a hover with its unit', async () => {
     renderRun(job());
-    fireEvent.mouseEnter(screen.getByText('Slippage so far'));
-    expect(await screen.findByText('Gap between the two average prices, in USDT per coin. Above zero is in your favor.')).toBeTruthy();
+    fireEvent.mouseEnter(screen.getByText('Slippage'));
+    expect(await screen.findByText('What the gap between the two average prices cost or saved, both legs together. Green is in your favor.')).toBeTruthy();
   });
 
-  it('favorable is green', () => {
+  it('favorable is green: both legs in dollars, gap 0.37 × 146.12 matched', () => {
     renderRun(job());
-    const value = screen.getByText(/Favorable/);
-    expect(value.textContent).toBe('+0.37 USDT per coin (+0.021%) Favorable');
+    const value = within(rowOf('Slippage')).getByText(/^\+\$/);
+    expect(value.textContent).toBe('+$54.0644 (+0.021%)');
+    expect(value.textContent).not.toMatch(/Favorable|USDT per coin/);
     expect(value.className).toContain('text-emerald-400');
   });
 
   it('adverse is red', () => {
     renderRun(job({ legs: [leg('Gate', 'LONG', '146.12', '1730.21'), leg('Hyperliquid', 'SHORT', '146.12', '1729.84')] }));
-    const value = screen.getByText(/Adverse/);
-    expect(value.textContent).toBe('−0.37 USDT per coin (−0.021%) Adverse');
+    const value = within(rowOf('Slippage')).getByText(/^−\$/);
+    expect(value.textContent).toBe('−$54.0644 (−0.021%)');
+    expect(value.textContent).not.toMatch(/Adverse|USDT per coin/);
     expect(value.className).toContain('text-rose-400');
   });
 
-  it('graph while a slice rests', async () => {
+  it('graph while a slice rests, in a closed Order book fold', async () => {
     renderRun(job());
+    const fold = screen.getByRole('button', { name: /^Order book/ });
+    expect(fold.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('book-graph')).toBeNull();
+    fireEvent.click(fold);
     const graph = await screen.findByTestId('book-graph');
     expect(graph.dataset.maker).toBe('GATE_FUTURE_ETH_USDT');
     expect(graph.dataset.hedge).toBe('BINANCE_FUTURE_ETH_USDT');
   });
 
+  it('a running TWAP between slices keeps the Order book fold, with no graph', () => {
+    renderRun(job({ child: null }));
+    const fold = screen.getByRole('button', { name: /^Order book/ });
+    expect(fold.textContent).toContain('Shown while a limit order rests');
+    fireEvent.click(fold);
+    expect(screen.queryByTestId('book-graph')).toBeNull();
+    expect(screen.getByText('Shown while a limit order rests')).toBeTruthy();
+  });
+
+  it('a Taker + taker run between slices has no Order book fold: no limit order ever rests', () => {
+    renderRun(job({ child: null }, { takerAfterSec: 0 }));
+    expect(screen.queryByRole('button', { name: /^Order book/ })).toBeNull();
+  });
+
+  it('a done TWAP says what it left under one lot', () => {
+    renderRun(job({ status: 'done', child: null, endNote: '0.001 ETH left: below one lot of both markets' } as Partial<RebalanceJob>));
+    expect(screen.getByRole('status')).toHaveTextContent('0.001 ETH left: below one lot of both markets');
+  });
+
   it('no graph when nothing rests', () => {
     for (const j of [paused(), job({ status: 'done', child: null }), job({ status: 'abandoned', child: null })]) {
       const { unmount } = renderRun(j);
+      expect(screen.queryByRole('button', { name: /^Order book/ })).toBeNull();
       expect(screen.queryByTestId('book-graph')).toBeNull();
       expect(screen.queryByText('To best')).toBeNull();
       unmount();
@@ -343,8 +369,10 @@ describe('RunView, TWAP running', () => {
 
   it('delever twap shows graph and price box', async () => {
     renderRun(job({ kind: 'delever', legs: [], orders: [] }));
-    expect(await screen.findByTestId('book-graph')).toBeTruthy();
+    // The price box sits outside the fold; the graph inside it.
     expect(await screen.findByText('Slice 3 limit · Gate')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Order book/ }));
+    expect(await screen.findByTestId('book-graph')).toBeTruthy();
     expect(screen.getByText('To best')).toBeTruthy();
   });
 });
@@ -396,8 +424,22 @@ describe('RunView, TWAP paused and ended', () => {
   it('sleep line', () => {
     renderRun(paused({ paused: false, haltKind: 'sleep', sleptFrom: at(14, 11), sleptTo: at(14, 51), updatedAt: at(14, 51) }));
     expect(
-      screen.getByText('This Mac slept from 14:11 to 14:51. Slice 3 stopped: its rest is cancelled and what filled is hedged.'),
+      screen.getByText('This computer slept from 14:11 to 14:51. Slice 3 stopped: its rest is cancelled and what filled is hedged.'),
     ).toBeTruthy();
+  });
+
+  it('a restart between slices, with nothing live, does not say a slice stopped', () => {
+    const whole = ORDERS.map((o) => (o.slice === 3 ? { ...o, filledQty: '57.803', state: 'CLOSED' as const } : o));
+    renderRun(paused({ paused: false, haltKind: 'restart', updatedAt: at(14, 13), orders: whole }));
+    expect(screen.getByText('Restarted between slices. Nothing was live.')).toBeTruthy();
+    expect(screen.queryByText(/Slice 3 stopped/)).toBeNull();
+  });
+
+  it('a sleep between slices, with nothing live, does not say a slice stopped', () => {
+    const whole = ORDERS.map((o) => (o.slice === 3 ? { ...o, filledQty: '57.803', state: 'CLOSED' as const } : o));
+    renderRun(paused({ paused: false, haltKind: 'sleep', sleptFrom: at(14, 11), sleptTo: at(14, 51), updatedAt: at(14, 51), orders: whole }));
+    expect(screen.getByText('Slept between slices. Nothing was live.')).toBeTruthy();
+    expect(screen.queryByText(/Slice 3 stopped/)).toBeNull();
   });
 
   it('refused slice line', () => {
@@ -443,6 +485,35 @@ describe('RunView, TWAP paused and ended', () => {
     expect(screen.getByText('Hold to open Hyperliquid Short 4.20 ETH at market')).toBeTruthy();
     expect(screen.getByText('Hold to close Gate Long 4.20 ETH at market')).toBeTruthy();
     expect(screen.queryByText('Resume')).toBeNull();
+  });
+
+  it('a hedge-margin halt with nothing open and no live slice offers Resume, not holds that do nothing', () => {
+    renderRun(paused({ paused: false, haltKind: 'hedge-margin', haltReason: 'Hyperliquid refused the hedge in slice 4', notHedgedQty: 0, child: null }));
+    expect(screen.getByText('Resume')).toBeTruthy();
+    expect(screen.queryByText(/^Hold to open/)).toBeNull();
+    expect(screen.queryByText(/^Hold to close/)).toBeNull();
+  });
+
+  it('a hedge-margin halt with a gap still open keeps the holds', () => {
+    renderRun({ ...hedgeRefused(), notHedgedQty: 4.2 } as RebalanceJob);
+    expect(screen.getByText('Hold to open Hyperliquid Short 4.20 ETH at market')).toBeTruthy();
+    expect(screen.queryByText('Resume')).toBeNull();
+  });
+
+  it('a stopped pair with its legs apart shows the not-hedged row', () => {
+    const legs = [leg('Gate', 'LONG', '289.02', '1729.96'), leg('Hyperliquid', 'SHORT', '285', '1730.3')];
+    renderRun(job({ status: 'abandoned', child: null, legs }, { slice: 5, nextAt: null }));
+    expect(within(rowOf('Not hedged now')).getByText(/^4\.02 ETH/)).toBeTruthy();
+  });
+
+  it('a done pair with its legs apart shows the not-hedged row; an even one does not', () => {
+    const apart = [leg('Gate', 'LONG', '693.64', '1730.02'), leg('Hyperliquid', 'SHORT', '690', '1730.35')];
+    const { unmount } = renderRun(job({ status: 'done', child: null, legs: apart }, { slice: 12, nextAt: null }));
+    expect(within(rowOf('Not hedged now')).getByText(/^3\.64 ETH/)).toBeTruthy();
+    unmount();
+    const even = [leg('Gate', 'LONG', '693.64', '1730.02'), leg('Hyperliquid', 'SHORT', '693.64', '1730.35')];
+    renderRun(job({ status: 'done', child: null, legs: even }, { slice: 12, nextAt: null }));
+    expect(screen.queryByText('Not hedged now')).toBeNull();
   });
 
   it('stopped rows', () => {
@@ -657,7 +728,7 @@ describe('RunView, fix round', () => {
 
   it('a sleep over days names the dates', () => {
     renderRun(paused({ paused: false, haltKind: 'sleep', sleptFrom: at(14, 11) - 2 * 86_400_000, sleptTo: at(14, 51), updatedAt: at(14, 51) }));
-    expect(screen.getByText(/^This Mac slept from 23 Nov 14:11 to 25 Nov 14:51\./)).toBeTruthy();
+    expect(screen.getByText(/^This computer slept from 23 Nov 14:11 to 25 Nov 14:51\./)).toBeTruthy();
   });
 });
 

@@ -6,6 +6,7 @@ import { makeClients } from '../../core/clients';
 import { classifyGateError, CoreError } from '../../core/errors';
 import type { AppDeps } from '../app';
 import { LOCK_TEXT } from '../rebalanceJob';
+import { anyRunRunning, haltedRunUsers } from '../runLocks';
 import { restrictToOwner } from '../secretFile';
 
 const PAY_DOWN_RUNNING = {
@@ -67,7 +68,7 @@ export function credentialsRoutes(deps: AppDeps) {
           },
         });
       }
-      if (deps.rebalance?.jobs.read()?.status === 'running') return reply.code(409).send(PAY_DOWN_RUNNING);
+      if (anyRunRunning(deps)) return reply.code(409).send(PAY_DOWN_RUNNING);
 
       // Validate with a candidate client; nothing is persisted on failure.
       const candidate = makeClients({ key, secret });
@@ -101,8 +102,7 @@ export function credentialsRoutes(deps: AppDeps) {
         });
       }
       const isOtherAccount = (userId: string | null): boolean => userId === null || userId !== candidateUserId;
-      const job = deps.rebalance?.jobs.read() ?? null;
-      if (job?.status === 'running') return reply.code(409).send(PAY_DOWN_RUNNING);
+      if (anyRunRunning(deps)) return reply.code(409).send(PAY_DOWN_RUNNING);
       const transfer = deps.transfer?.jobs.read() ?? null;
       if (transfer?.status === 'moving' && isOtherAccount(transfer.userId)) {
         return reply.code(409).send(TRANSFER_MOVING);
@@ -111,7 +111,7 @@ export function credentialsRoutes(deps: AppDeps) {
       // Resume would run them on the new one. A rotated key on the same
       // account is fine; a job file from before the field is treated as
       // another account's.
-      if (job?.status === 'halted' && isOtherAccount(job.userId)) {
+      if (haltedRunUsers(deps).some(isOtherAccount)) {
         return reply.code(409).send(REBALANCE_HALTED);
       }
 

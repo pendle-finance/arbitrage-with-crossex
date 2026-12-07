@@ -1152,6 +1152,28 @@ describe('sliced jobs through the routes', () => {
     expect(sent).toEqual([]);
   });
 
+  it('boot books the gap part a Delever unwind sent before the app died, and reads the gap again', async () => {
+    const sent = sliceVenue();
+    const { job, id } = halted({ notHedgedQty: 4, unwindTarget: { symbol: HL, exchange: 'HYPERLIQUID', side: 'SELL', qty: 4, reduceOnly: false } });
+    // The unwind fix booked the halted child (4 closed, none hedged), ended
+    // it, and sent its first part; the app died before it booked the part.
+    job.realize!.legs[0].filledQty = 4;
+    job.steps[0].lead!.credited = 4;
+    job.steps[0].hedge!.credited = 0;
+    const store = new Store(':memory:');
+    seedChild(store, id, { mode: 'DONE', a: '4', b: '0', qty: '10' });
+    seedChild(store, `${job.id}-g${job.tagCount}`, { mode: 'DONE', a: '1.5', qty: '2', aSide: 'SELL', reduceOnly: false });
+    gate().persist().get(`${API}/crossex/history_trades`).query(true).reply(200, []);
+    const h = boot({ job, store, extra: borosDeps() });
+    await h.alerts();
+
+    await waitFor(() => h.file().tagCount === job.tagCount + 1, 'the boot booking');
+
+    expect(h.file().realize!.legs[0].filledQty).toBe(2.5);
+    expect(h.file()).toMatchObject({ status: 'halted', haltKind: 'hedge-margin', notHedgedQty: 2.5, unwindTarget: { qty: 2.5 } });
+    expect(sent).toEqual([]);
+  });
+
   it('a whole-leg Delever with unequal legs ends with a one-leg reduce-only taker child for the excess', async () => {
     const sent = sliceVenue(heldPerps(33, 30));
     const job = newJob(

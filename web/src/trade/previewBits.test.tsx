@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../i18n';
 import type { PreviewResult } from '../api/types';
-import { feeAmount, feeText, pairModeFees } from './previewBits';
+import { feeAmount, feeText, makerTwapImpact, pairModeFees, pairModeParts } from './previewBits';
 
 const fees = (est: { taker?: number; maker?: number }) => ({ makerRate: 0.0002, takerRate: 0.0005, specialOverride: false, quote: 'USDT', est });
 
@@ -87,5 +87,49 @@ describe('pair fee for each order choice', () => {
   it('a missing leg or fee gives no figure', () => {
     expect(pairModeFees([hl, undefined], null)).toEqual({ maker: null, market: null });
     expect(pairModeFees(undefined, null)).toEqual({ maker: null, market: null });
+  });
+});
+
+describe('fee and slippage apart, and what TWAP saves on the maker way', () => {
+  const crossing = (usd: number, impactPct: number) =>
+    ({
+      qty: '1',
+      estNotional: usd,
+      fees: { makerRate: 0.0002, takerRate: 0.0005, specialOverride: false, quote: 'USDT', est: { taker: usd * 0.0005 } },
+      fillEstimate: { qty: '1', avgPrice: usd, worstPrice: usd, midPrice: usd, slippagePct: impactPct, source: 'venue-orderbook', confidence: 'high', venue: 'GATE' },
+    }) as unknown as PreviewResult;
+
+  it.each([50, 500_000, 6_000_000])('a $%i pair splits each way into fees and the impact of the legs that cross', (usd) => {
+    const parts = pairModeParts([crossing(usd, 0.3), crossing(usd, 0.1)], 0);
+    expect(parts.market!.fee).toBeCloseTo(usd * 0.001, 6);
+    expect(parts.market!.slip).toBeCloseTo(usd * 0.004, 6);
+    expect(parts.maker!.fee).toBeCloseTo(usd * 0.0007, 6);
+    expect(parts.maker!.slip).toBeCloseTo(usd * 0.001, 6);
+  });
+
+  it.each([50, 500_000, 6_000_000])('a $%i pair gives each leg its own fee and slippage, summing to the way', (usd) => {
+    const gate = { ...crossing(usd, 0.3), symbol: 'GATE_ETH_USDT' } as PreviewResult;
+    const hl = { ...crossing(usd, 0.1), symbol: 'HYPERLIQUID_ETH_USDC' } as PreviewResult;
+    const parts = pairModeParts([gate, hl], 0);
+    // Gate rests at the maker fee and pays no slippage; HL takes and pays its impact.
+    expect(parts.maker!.legs).toEqual([
+      { symbol: 'GATE_ETH_USDT', fee: expect.closeTo(usd * 0.0002, 6), slip: 0 },
+      { symbol: 'HYPERLIQUID_ETH_USDC', fee: expect.closeTo(usd * 0.0005, 6), slip: expect.closeTo(usd * 0.001, 6) },
+    ]);
+    expect(parts.market!.legs).toEqual([
+      { symbol: 'GATE_ETH_USDT', fee: expect.closeTo(usd * 0.0005, 6), slip: expect.closeTo(usd * 0.003, 6) },
+      { symbol: 'HYPERLIQUID_ETH_USDC', fee: expect.closeTo(usd * 0.0005, 6), slip: expect.closeTo(usd * 0.001, 6) },
+    ]);
+    for (const way of [parts.maker!, parts.market!]) {
+      expect(way.legs.reduce((s, l) => s + l.fee, 0)).toBeCloseTo(way.fee, 6);
+      expect(way.legs.reduce((s, l) => s + l.slip, 0)).toBeCloseTo(way.slip, 6);
+    }
+  });
+
+  it.each([50, 500_000, 6_000_000])('a $%i pair counts only the hedge leg, never the resting one', (usd) => {
+    const legs = [crossing(usd, 0.3), crossing(usd, 0.1)];
+    // Gate (leg 0) rests, so only leg 1 crosses: at once 0.1%, sliced its own figure.
+    expect(makerTwapImpact(legs, 0, [usd * 0.0009, usd * 0.0002])).toEqual({ whole: expect.closeTo(usd * 0.001, 6), sliced: expect.closeTo(usd * 0.0002, 6) });
+    expect(makerTwapImpact(legs, 0, null)).toBeNull();
   });
 });

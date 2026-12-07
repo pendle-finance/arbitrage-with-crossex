@@ -6,7 +6,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect, useRef } from 'react';
 import { describe, expect, it } from 'vitest';
-import { ETH_GATE, symbolHandlers } from '../test/fixtures';
+import type { ActionInput } from '../api/types';
+import { echoPreviewHandler, ETH_GATE, symbolHandlers } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { StrategyWizard } from './StrategyWizard';
@@ -22,7 +23,6 @@ const INTENT: StrategyWizardIntent = {
   crossexLongVenue: 'OKX',
   crossexShortVenue: 'GATE',
   notionalUsd: 10_000,
-  perpMode: 'maker',
 };
 
 /** No agent, no tracked address: the Boros ticket renders its connect prompt
@@ -68,6 +68,20 @@ function Launch({ intent }: { intent: StrategyWizardIntent }) {
   return null;
 }
 
+/** Step 2's hedge: coin, venues and size as step 1 set them, read-only. */
+const hedgeCard = () => screen.findByRole('region', { name: 'The perp hedge, set by step 1' }, { timeout: 4000 });
+const OKX_ETH = { ...ETH_GATE, symbol: 'OKX_FUTURE_ETH_USDT', exchange: 'OKX' };
+
+/** Step 2 offers no control that could change the coin, venues or size. */
+const expectNoHedgeInputs = () => {
+  expect(screen.queryByLabelText(/Size per leg/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('group', { name: 'Coin' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Long venue' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Short venue' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Swap venues/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('radiogroup', { name: 'Size unit' })).not.toBeInTheDocument();
+};
+
 const renderWizard = (intent: StrategyWizardIntent) => {
   prefillsSeen.length = 0;
   return renderWithClient(
@@ -98,22 +112,19 @@ describe('StrategyWizard → prefills', () => {
     expect(screen.queryByLabelText(/Size per market/)).not.toBeInTheDocument();
   });
 
-  it('a resume (initialStep 2) arms the perp ticket and never mounts the Boros one', async () => {
+  it('a resume (initialStep 2) shows the hedge of the held position, read-only, and never mounts the Boros ticket', async () => {
     server.use(...agentHandlers(), ...symbolHandlers([ETH_GATE]));
     renderWizard({ ...INTENT, initialStep: 2 });
 
-    await waitFor(() => expect(prefillsSeen).toHaveLength(1));
-    expect(prefillsSeen[0].kind).toBe('pair');
-    expect(prefillsSeen[0].payload).toMatchObject({
-      base: 'ETH',
-      longVenue: 'OKX',
-      shortVenue: 'GATE',
-      notionalUsd: 10_000,
-      mode: 'maker',
-    });
-    // The perp ticket is live at step 2; the Boros ticket is absent entirely —
-    // those rate legs already exist as a position.
-    expect(screen.getByLabelText(/Size per leg/)).toBeInTheDocument();
+    const card = within(await hedgeCard());
+    expect(card.getByText('10,000 USDT')).toBeInTheDocument();
+    expect(card.getByText('Sized to the Boros position you hold.')).toBeInTheDocument();
+    // OKX lists no ETH perp in this fixture: said, not silently left blank.
+    expect(await card.findByText('OKX lists no ETH perp on CrossEx, so this leg cannot be sent.')).toBeInTheDocument();
+    expectNoHedgeInputs();
+    // No prefill channel: the hedge comes from the wizard itself.
+    expect(prefillsSeen.filter((x) => x.kind === 'pair')).toHaveLength(0);
+    // The Boros ticket is absent entirely — those rate legs already exist.
     expect(screen.queryByRole('radiogroup', { name: 'Boros ticket mode' })).not.toBeInTheDocument();
   });
 });
@@ -268,19 +279,21 @@ describe('StrategyWizard — the Boros step names its hedge', () => {
 });
 
 describe('StrategyWizard — the hedge is sized off the EXECUTED collateral', () => {
-  it('an ETH-collateral fill with no sizeBase arms the perps in DOLLARS, not the coin count', async () => {
+  it('an ETH-collateral fill with no sizeBase hedges the 2 ETH filled, in ETH — never as dollars', async () => {
     /**
      * The old branch asked "did the caller supply a base quantity?" — which is
      * a question about what the OPPORTUNITY card knew, not about the market
      * that traded. An ETH cohort whose collateral price is unavailable arrives
      * with no `sizeBase`, so a 2-ETH fill fell into the "USD-margined" branch
-     * and armed the perp pair at $2 against a ~$9,000 rate leg.
+     * and armed the perp pair at $2 against a ~$9,000 rate leg; the fix after
+     * that armed the intent's $9,000 instead, which matches no fill at all.
      *
-     * With no conversion available the honest move is to keep the intent's USD
-     * figure, never to pass a coin count as dollars.
+     * A coin collateral's fill IS a coin quantity: the perps send it as `qty`,
+     * with no price needed, so the hedge is exactly the 2 ETH that filled.
      */
     const ethFill = {
       ...CLEAN_FILL,
+      legs: [{ ...CLEAN_FILL.legs[0], filledSize: 2 }, { ...CLEAN_FILL.legs[1], filledSize: 2 }],
       hedgedSize: 2, // 2 ETH
     };
     server.use(...tradableHandlers(ethFill, 'ETH'), ...symbolHandlers([ETH_GATE]));
@@ -306,13 +319,10 @@ describe('StrategyWizard — the hedge is sized off the EXECUTED collateral', ()
     await screen.findByRole('button', { name: /Rate locked/ }, { timeout: 4000 });
     fireEvent.click(screen.getByRole('button', { name: /Rate locked/ }));
 
-    // The perp prefill carries the USD intent (9000), NOT the 2-coin fill.
-    await waitFor(() => {
-      const pair = prefillsSeen.find((x) => x.kind === 'pair');
-      expect(pair?.payload.notionalUsd).toBe(9000);
-    });
-    const pair = prefillsSeen.find((x) => x.kind === 'pair');
-    expect(pair?.payload.sizeBase).toBeUndefined();
+    const card = within(await hedgeCard());
+    expect(card.getByText('2 ETH')).toBeInTheDocument();
+    expect(card.getByText('Boros filled 2 ETH; the perps hedge 2 ETH.')).toBeInTheDocument();
+    expectNoHedgeInputs();
   });
 });
 
@@ -505,10 +515,10 @@ describe('StrategyWizard — the book decides, not the last result', () => {
     // ONE receipt, reading the AGGREGATE — not the 400 top-up, not the stale 600.
     await screen.findByText(/1,000 USDT hedged/, undefined, { timeout: 4000 });
     fireEvent.click(screen.getByRole('button', { name: /Rate locked/ }));
-    await waitFor(() => {
-      const pair = prefillsSeen.find((x) => x.kind === 'pair');
-      expect(pair?.payload.notionalUsd).toBe(1000);
-    });
+    // The completion filled the rest: the whole 1,000 asked, so no "of".
+    const card = within(await hedgeCard());
+    expect(card.getByText('1,000 USDT')).toBeInTheDocument();
+    expect(card.getByText('Boros filled 1,000 USDT; the perps hedge 1,000 USDT.')).toBeInTheDocument();
   }, 20_000);
 
   it('a FAILED completion leaves the residual standing', async () => {
@@ -559,10 +569,8 @@ describe('StrategyWizard — the book decides, not the last result', () => {
     expect(screen.queryByRole('button', { name: /Rate locked/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Continue anyway/ }));
-    await waitFor(() => {
-      const pair = prefillsSeen.find((x) => x.kind === 'pair');
-      expect(pair?.payload.notionalUsd).toBe(800);
-    });
+    const card = within(await hedgeCard());
+    expect(card.getByText('800 USDT')).toBeInTheDocument();
   }, 20_000);
 
   it('a single-leg lock is one-sided exposure — never "Rate locked ✓"', async () => {
@@ -611,23 +619,74 @@ describe('StrategyWizard — the book decides, not the last result', () => {
   }, 20_000);
 });
 
-describe('StrategyWizard — continue arms once per book state', () => {
-  it('Back → Continue with nothing new executed does NOT re-arm the perp ticket', async () => {
-    // Every Continue used to fire a fresh prefill, so re-reading the receipt
-    // and coming forward wiped the user's step-2 edits back to the fill size.
-    server.use(...tradableHandlers(CLEAN_FILL), ...symbolHandlers([ETH_GATE]));
+describe('StrategyWizard — step 2 confirms what step 1 did', () => {
+  it('Back → Continue keeps step 1 as it was and step 2 on the same hedge', async () => {
+    server.use(...tradableHandlers(CLEAN_FILL), ...symbolHandlers([ETH_GATE, OKX_ETH]));
     renderWizard(WIZ);
     await confirmPair();
 
     fireEvent.click(await screen.findByRole('button', { name: /Rate locked/ }, { timeout: 4000 }));
-    await waitFor(() => expect(prefillsSeen.filter((x) => x.kind === 'pair')).toHaveLength(1));
+    expect(within(await hedgeCard()).getByText('1,000 USDT')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Back to Boros/ }));
-    fireEvent.click(await screen.findByRole('button', { name: /Rate locked/ }));
-    await screen.findByLabelText(/Size per leg/);
-    // Same book ⇒ same arm: still exactly one pair prefill.
-    expect(prefillsSeen.filter((x) => x.kind === 'pair')).toHaveLength(1);
+    // Step 1 is still the receipt of what traded.
+    expect(await screen.findByText(/1,000 USDT hedged/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Rate locked/ }));
+    expect(within(await hedgeCard()).getByText('1,000 USDT')).toBeInTheDocument();
+    expectNoHedgeInputs();
   }, 15_000);
+
+  it('sends exactly the coin, venues and filled size step 1 set — a part fill hedges the part', async () => {
+    // Boros fills 3.2 of the 5 ETH asked. The perps must hedge 3.2 ETH, and
+    // step 2 must say so and offer nothing that changes it.
+    const PART = {
+      ...CLEAN_FILL,
+      legs: [
+        { ...CLEAN_FILL.legs[0], filledSize: 3.2, shortfallSize: 1.8 },
+        { ...CLEAN_FILL.legs[1], filledSize: 3.2, shortfallSize: 1.8 },
+      ],
+      hedgedSize: 3.2,
+      partial: true,
+    };
+    const calls: ActionInput[][] = [];
+    server.use(...tradableHandlers(PART, 'ETH'), ...symbolHandlers([ETH_GATE, OKX_ETH]), echoPreviewHandler({ calls }));
+    renderWizard({ ...WIZ, notionalUsd: 12_500, sizeBase: 5 });
+    await confirmPair();
+
+    // A clean pair fill of a part is a clean book: Continue is offered.
+    fireEvent.click(await screen.findByRole('button', { name: /Rate locked/ }, { timeout: 4000 }));
+    const card = within(await hedgeCard());
+    expect(card.getByText('3.2 ETH')).toBeInTheDocument();
+    expect(card.getByText('Boros filled 3.2 ETH of 5 ETH; the perps hedge 3.2 ETH.')).toBeInTheDocument();
+    expect(card.getByText(/OKX/)).toBeInTheDocument();
+    expect(card.getByText(/Gate/)).toBeInTheDocument();
+    expectNoHedgeInputs();
+
+    // What it quotes (and so sends) is that hedge: OKX long, Gate short, 3.2 ETH each.
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0), { timeout: 4000 });
+    const legs = calls.at(-1)!.map((a) => ({ symbol: a.symbol, side: 'side' in a ? a.side : null, qty: 'qty' in a ? a.qty : null, notional: 'notional' in a ? a.notional : undefined }));
+    expect(legs).toEqual(
+      expect.arrayContaining([
+        { symbol: 'OKX_FUTURE_ETH_USDT', side: 'BUY', qty: '3.2', notional: undefined },
+        { symbol: 'GATE_FUTURE_ETH_USDT', side: 'SELL', qty: '3.2', notional: undefined },
+      ]),
+    );
+  }, 20_000);
+
+  it('Continue waits while a Boros order is in flight', async () => {
+    server.use(...tradableHandlers([UNEVEN_PARTIAL]), ...symbolHandlers([ETH_GATE]));
+    renderWizard({ ...WIZ, notionalUsd: 1000 });
+    await confirmPair();
+    const cont = await screen.findByRole('button', { name: /Continue anyway/ }, { timeout: 4000 });
+    expect(cont).toBeEnabled();
+    // A retry in flight would move the book under step 2.
+    server.use(http.post('/api/boros/pair/execute', () => new Promise<never>(() => {})));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const retry = await screen.findByRole('button', { name: /Confirm · 2 Boros market orders/ }, { timeout: 4000 });
+    await waitFor(() => expect(retry).toBeEnabled(), { timeout: 4000 });
+    fireEvent.pointerDown(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Continue anyway/ })).toBeDisabled(), { timeout: 4000 });
+  }, 20_000);
 });
 
 describe('StrategyWizard — leaving and closing are deliberate', () => {
@@ -637,7 +696,7 @@ describe('StrategyWizard — leaving and closing are deliberate', () => {
     // perceived gesture. Only the banner's explicit Leave closes now.
     server.use(...agentHandlers(), ...symbolHandlers([ETH_GATE]));
     renderWizard({ ...INTENT, initialStep: 2 });
-    await screen.findByLabelText(/Size per leg/);
+    await hedgeCard();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(
@@ -691,12 +750,8 @@ describe('StrategyWizard — token-collateral aggregate sizing', () => {
     // The receipt reads the book in the executed collateral.
     await screen.findByText(/2 ETH hedged/, undefined, { timeout: 4000 });
     fireEvent.click(screen.getByRole('button', { name: /Rate locked/ }));
-    await waitFor(() => {
-      const pair = prefillsSeen.find((x) => x.kind === 'pair');
-      // 2 of the intended 3 ETH filled ⇒ 2/3 of the $9,000 intent.
-      expect(pair?.payload.notionalUsd).toBeCloseTo(6000);
-      expect(pair?.payload.sizeBase).toBe(2);
-    });
+    // The 2 ETH that filled, in ETH — not the 3 the card intended.
+    expect(within(await hedgeCard()).getByText('2 ETH')).toBeInTheDocument();
   }, 15_000);
 });
 
@@ -777,11 +832,9 @@ describe('StrategyWizard — a spread open that fills 60%', () => {
     await screen.findByRole('button', { name: /Rate locked/ }, { timeout: 4000 });
     expect(within(screen.getByRole('status')).queryByText('Fee')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Rate locked/ }));
-    await waitFor(() => {
-      const pair = prefillsSeen.find((x) => x.kind === 'pair');
-      expect(pair?.payload.notionalUsd).toBeCloseTo(5_832_500 * 0.6, 0);
-      expect(pair?.payload.sizeBase).toBeCloseTo(FILLED, 6);
-    });
+    const card = within(await hedgeCard());
+    expect(card.getByText('1,399.8 ETH')).toBeInTheDocument();
+    expect(card.getByText('Boros filled 1,399.8 ETH of 2,333 ETH; the perps hedge 1,399.8 ETH.')).toBeInTheDocument();
   }, 20_000);
 });
 

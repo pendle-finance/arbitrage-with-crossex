@@ -4,6 +4,7 @@ import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { refuse } from '../errorReply';
 import { LOCK_TEXT } from '../rebalanceJob';
+import { anyRunRunning } from '../runLocks';
 import { isUpdating, startUpdate, updateProgress } from '../updater';
 import { compareVersions, fetchLatestVersion, type RemoteVersion } from '../version';
 import { borosExecutionsPending } from './borosPair';
@@ -107,7 +108,7 @@ export function versionRoutes(deps: AppDeps) {
           retryable: true,
         });
       }
-      if (deps.rebalance?.jobs.read()?.status === 'running') {
+      if (anyRunRunning(deps)) {
         return refuse(reply, {
           code: 409,
           category: 'validation',

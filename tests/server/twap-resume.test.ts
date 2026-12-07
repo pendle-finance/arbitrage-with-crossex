@@ -12,8 +12,10 @@ import { fx, fxStr } from '../../src/engine/fx';
 import { tickPair, type LoopDeps } from '../../src/engine/loop';
 import type { PairRow } from '../../src/engine/types';
 import { TtlCache } from '../../src/server/cache';
-import { childIdFor, type Job, JobFile, newTwapJob, TransferFile, type TwapDealTemplate } from '../../src/server/rebalanceJob';
-import { loadTwapChildren, runTwap, type TwapRunDeps, twapViewOf } from '../../src/server/twapRun';
+import { childIdFor, JobFile, TransferFile, type TwapDealTemplate } from '../../src/server/rebalanceJob';
+import { loadTwapChildren, twapViewOf } from '../../src/server/slices/view';
+import { newTwapJob, type TwapJob, TwapStore } from '../../src/server/twap/twapJob';
+import { runTwap, SleepWatch, type TwapEngineDeps } from '../../src/server/twap/twapRunner';
 import { dealSlippage } from '../../web/src/trade/dealSlippage';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, VirtualClock } from '../unit/engine-sim';
 import { fixture, gate, HOST, makeTestApp } from './helpers/gate-nock';
@@ -53,17 +55,17 @@ const btcDeal = (totalQty: string): TwapDealTemplate => ({
 interface World {
   t: number;
   store: Store;
-  jobs: JobFile;
+  jobs: TwapStore;
   requests: DealRequest[];
   onCreate: ((req: DealRequest) => void) | null;
-  deps: TwapRunDeps;
+  deps: TwapEngineDeps;
 }
 
 let w: World;
 
 function makeWorld(): World {
   const world = { t: T0, store: new Store(':memory:'), requests: [] as DealRequest[], onCreate: null } as World;
-  world.jobs = new JobFile(fs.mkdtempSync(path.join(tmpdir(), 'twap-resume-')), () => world.t);
+  world.jobs = new TwapStore(fs.mkdtempSync(path.join(tmpdir(), 'twap-resume-')), () => world.t);
   const spec = (leg: { symbol: string; side: 'BUY' | 'SELL'; reduceOnly?: boolean }) => ({
     contract: leg.symbol,
     side: leg.side,
@@ -78,6 +80,7 @@ function makeWorld(): World {
     engineWake: () => undefined,
     now: () => world.t,
     jobs: world.jobs,
+    watch: new SleepWatch(),
     readFees: async () => ({}),
     createChild: async (req) => {
       world.requests.push(req);
@@ -110,7 +113,7 @@ function makeWorld(): World {
   return world;
 }
 
-function startJob(deal: TwapDealTemplate, input: TwapInput, mark: number, takerAfterSec?: number | null): Job {
+function startJob(deal: TwapDealTemplate, input: TwapInput, mark: number, takerAfterSec?: number | null): TwapJob {
   const result = planSlices(deal.totalQty, input, deal.rules, mark);
   if (!result.plan) throw new Error('no plan');
   const job = newTwapJob(
@@ -129,9 +132,9 @@ function startJob(deal: TwapDealTemplate, input: TwapInput, mark: number, takerA
   return job;
 }
 
-const read = (): Job => w.jobs.read() as Job;
+const read = (): TwapJob => w.jobs.list()[0];
 
-const advance = async (job: Job, to: number): Promise<Job> => {
+const advance = async (job: TwapJob, to: number): Promise<TwapJob> => {
   while (w.t + 30_000 < to) {
     w.t += 30_000;
     await runTwap(w.deps, job);
@@ -153,7 +156,7 @@ function fill(id: string, filledA: string, price: string, opts: { filledB?: stri
   w.store.updatePair(id, { mode: 'DONE' });
 }
 
-async function resume(): Promise<Job> {
+async function resume(): Promise<TwapJob> {
   const job = read();
   job.status = 'running';
   job.paused = false;
@@ -163,7 +166,7 @@ async function resume(): Promise<Job> {
   return job;
 }
 
-const onResume = (job: Job): number => {
+const onResume = (job: TwapJob): number => {
   const view = twapViewOf(job, []).twap!;
   return view.of - view.slice;
 };
@@ -301,8 +304,8 @@ describe('twap rest wholly under a venue minimum', () => {
       });
       expect(w.requests).toHaveLength(2);
       const a = bootApp([]);
-      a.jobs.write(halted);
-      const res = await a.app.inject({ method: 'POST', url: `/api/rebalance/${halted.id}/resume`, headers: HOST });
+      a.twaps.write(halted);
+      const res = await a.app.inject({ method: 'POST', url: `/api/twap/${halted.id}/resume`, headers: HOST });
       expect(res.statusCode).toBe(409);
       expect(res.json().error.message).toBe(STUCK);
       expect(appJob(a)).toMatchObject({ status: 'halted', haltReason: STUCK });
@@ -334,12 +337,12 @@ describe('twap resume with a gap left after a part Close filled', () => {
     const job = startJob(btcDeal(total), { durationSec: 3600, slices: 2 }, 90_000);
     await advance(job, T0);
     fill(childIdFor(job.id, 1, 1), sliceQty, '90000');
-    const read = w.jobs.read() as Job;
-    const halted: Job = { ...read, userId: null, status: 'halted', haltReason: 'not hedged', notHedgedQty: gap };
+    const read = w.jobs.list()[0];
+    const halted: TwapJob = { ...read, userId: null, status: 'halted', haltReason: 'not hedged', notHedgedQty: gap };
     const a = bootApp([]);
-    a.jobs.write(halted);
+    a.twaps.write(halted);
     a.store.createPair({ ...w.store.getPair(childIdFor(job.id, 1, 1))!, mode: 'DONE' });
-    const res = await a.app.inject({ method: 'POST', url: `/api/rebalance/${halted.id}/resume`, headers: HOST });
+    const res = await a.app.inject({ method: 'POST', url: `/api/twap/${halted.id}/resume`, headers: HOST });
     expect(res.statusCode).toBe(409);
     expect(res.json().error.message).toBe(GAP_FIRST);
     expect(appJob(a)).toMatchObject({ status: 'halted', notHedgedQty: gap });
@@ -479,6 +482,7 @@ interface AppWorld {
   venue: FakeVenue;
   clock: VirtualClock;
   jobs: JobFile;
+  twaps: TwapStore;
   loop: LoopDeps;
   app: FastifyInstance;
   waiters: Array<() => void>;
@@ -490,12 +494,14 @@ function bootApp(positions: unknown[]): AppWorld {
   const venue = new FakeVenue();
   const clock = new VirtualClock();
   const jobs = new JobFile(dataDir);
+  const twaps = new TwapStore(dataDir);
   const waiters: Array<() => void> = [];
   const app = makeTestApp({
     cache: new TtlCache(),
     dataDir,
     engine: { store, venue, clock },
     rebalance: { jobs, sleep: () => new Promise<void>((resolve) => waiters.push(resolve)) },
+    twaps: { jobs: twaps, sleep: () => new Promise<void>((resolve) => waiters.push(resolve)) },
     transfer: { jobs: new TransferFile(dataDir), sleep: () => new Promise<void>(() => undefined) },
   });
   apps.push(app);
@@ -507,14 +513,14 @@ function bootApp(positions: unknown[]): AppWorld {
   gate().persist().get(`${API}/crossex/positions`).query(true).reply(200, positions);
   gate().persist().get(`${API}/crossex/open_orders`).query(true).reply(200, []);
   for (const method of ['GET', 'POST', 'PUT', 'DELETE']) nock(BOT_HOST).persist().intercept(/.*/, method).reply(200, {});
-  return { store, venue, clock, jobs, loop: { store, venue, clock }, app, waiters };
+  return { store, venue, clock, jobs, twaps, loop: { store, venue, clock }, app, waiters };
 }
 
-const appJob = (a: AppWorld): Job => a.jobs.read()!;
+const appJob = (a: AppWorld): TwapJob => a.twaps.list()[0];
 const appChild = (a: AppWorld, slice: number) => a.store.getPair(childIdFor(appJob(a).id, slice, 1));
 
 async function settle(a: AppWorld): Promise<void> {
-  await waitFor(() => a.waiters.length > 0 || a.jobs.read()?.status !== 'running', 'a runner pass', 10_000);
+  await waitFor(() => a.waiters.length > 0 || a.twaps.list()[0]?.status !== 'running', 'a runner pass', 10_000);
 }
 
 async function step(a: AppWorld): Promise<void> {
@@ -532,10 +538,9 @@ describe('twap close slice at the Market slippage cap', () => {
     const a = bootApp([position(A_CONTRACT, '1.824', 'LONG'), position(B_CONTRACT, '1.824', 'SHORT')]);
     const res = await a.app.inject({
       method: 'POST',
-      url: '/api/rebalance',
+      url: '/api/twap',
       headers: HOST,
       payload: {
-        kind: 'twap',
         clientId: 'client-close',
         durationSec: 3600,
         slices: 12,

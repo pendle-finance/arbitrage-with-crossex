@@ -47,51 +47,36 @@
     "qty": "Size",
     "notionalPlaceholder": "Notional (USDT)",
     "qtyBasePlaceholder": "Size ({{base}})",
-    "limitPrice": "Limit price",
     "mark": "Mark",
-    "markDown": "Mark −0.1%",
-    "markUp": "Mark +0.1%",
-    "price": "Price",
-    "adjusted": "Rounded to the venue's price step",
     "postOnlyNote": "Limit orders are post-only (maker fee). A price that crosses the book is rejected. To fill now, use Market.",
     "reduceOnly": "Reduce-only",
-    "tentativeFill": "Est. avg fill",
-    "fillMeta": "{{source}} · {{confidence}} confidence",
-    "source": {
-      "venue-orderbook": "Venue order book",
-      "gate-orderbook": "Gate order book",
-      "reference+spread": "Reference price ± assumed spread",
-      "mark": "Mark"
-    },
-    "confidence": {
-      "high": "high",
-      "medium": "medium",
-      "low": "low"
-    },
-    "restsAt": "Rests at",
-    "restsAtSub": "Post-only · fills only as a maker",
-    "partialDepth": "<b>Thin book</b> — the book does not cover this size; past it, the estimate is a guess.",
-    "qtyLabel": "Size",
     "realNotional": "Rounds down to {{amount}} (lot size)",
     "estFee": "Est. fee",
     "leverage": "Leverage",
-    "marginRequired": "Margin required",
     "marginTitle": "Initial margin this leg posts — its notional over the venue max leverage",
     "executeNow": "Execute now",
     "levDetail": "Leverage {{lev}}x (venue max)",
-    "notHedged": "This leg is not hedged."
+    "notHedged": "This leg is not hedged.",
+    "orderValue": "Order value",
+    "estPrice": "Est. price"
   },
   "ticketEstimate": {
     "taker": "Taker",
     "atMarket": "{{side}} {{venue}} · at market"
   },
   "symbol": {
-    "venueChips": "Venue chips",
     "loadingVenues": "Loading venues…",
-    "noPerpsFor": "No live perps for {{base}}",
     "pickCoin": "Pick a coin to see its venues",
-    "searchSymbol": "Search coin (BTC…) or paste a full symbol",
-    "symbolSearch": "Symbol search"
+    "other": "Other",
+    "otherPicked": "Other coin: {{coin}}",
+    "otherTitle": "Search every coin with perps on CrossEx",
+    "searchAria": "Search coins",
+    "searchPlaceholder": "Search coin (SOL, DOGE…)",
+    "loadingCoins": "Loading coins…",
+    "coinsFailed": "Could not load the CrossEx coin list. Close and try again.",
+    "noCoins": "No CrossEx perps listed.",
+    "noMatch": "No CrossEx perps for “{{q}}”",
+    "tooFewVenues": "Only on {{venues}} · a pair needs two venues"
   },
   "impact": {
     "bps": "{{value}} bps",
@@ -118,7 +103,6 @@
   },
   "close": {
     "titleLeg": "Close {{venue}} {{side}} perp",
-    "notionalMark": "{{notional}} · mark {{mark}}",
     "sharedNote": "This position holds {{held}} of the {{whole}} on the venue; the rest belongs to another position.",
     "hedgesLong": "This leg hedges the {{venue}} Long. Closing it leaves that Long unhedged, open to price moves.",
     "hedgesShort": "This leg hedges the {{venue}} Short. Closing it leaves that Short unhedged, open to price moves.",
@@ -146,7 +130,8 @@
     "bandTitle": "Max slippage: mid ± this much. What the book cannot fill inside it stays open.",
     "bandHint": "Max slippage from mid. Widen it for a large size or a thin book.",
     "closeNow": "Close now",
-    "reduceOnlyNote": "<b>Reduce-only.</b>"
+    "reduceOnlyNote": "<b>Reduce-only.</b>",
+    "heldLabel": "Position"
   },
   "execute": {
     "notSent": "not sent",
@@ -186,15 +171,14 @@
     "lopsided": "The Boros positions differ by {{size}}. Continue hedges only the matched size. The rest carries price risk until you complete or close it.",
     "continueAnyway": "Continue anyway — hedge the perps",
     "oneSided": "Only one Boros position is open, so nothing is locked and there is no shared size to hedge. Open the other one or close this one.",
-    "rateChanged": "The Boros positions changed. Go back and continue again to re-size the hedge.",
     "back": "‹ Back to Boros",
-    "submitted": "Strategy submitted.",
-    "done": "Perp legs are being placed. Track the position on the Positions tab.",
-    "viewPosition": "View my position",
-    "close": "Close",
     "lockRate": "Lock the rate",
     "hedgePerps": "Hedge the perps",
-    "onVenue": "on {{venue}}"
+    "onVenue": "on {{venue}}",
+    "hedgeFull": "Boros filled {{filled}}; the perps hedge {{filled}}.",
+    "hedgePartial": "Boros filled {{filled}} of {{asked}}; the perps hedge {{filled}}.",
+    "hedgeResume": "Sized to the Boros position you hold.",
+    "noHedgeSize": "The Boros fill is in {{collateral}}, not {{coin}}, so the wizard cannot size the perps. Open them from the trade drawer."
   },
   "deal": {
     "modeConverting": "Executing at market…",
@@ -207,16 +191,16 @@
     "long": "Long",
     "short": "Short",
     "title": "Deal <n>{{id}}</n>",
-    "titlePairOpen": "{{coin}} pair open · limit + hedge",
-    "titlePairClose": "{{coin}} pair close · limit + hedge",
+    "titlePairOpen": "{{coin}} pair open · maker + taker",
+    "titlePairClose": "{{coin}} pair close · maker + taker",
     "titleSingleOpen": "{{coin}} {{side}} open · limit",
     "titleSingleClose": "{{coin}} {{side}} close · limit",
-    "titlePairOpenMarket": "{{coin}} pair open · market",
-    "titlePairCloseMarket": "{{coin}} pair close · market",
+    "titlePairOpenMarket": "{{coin}} pair open · taker + taker",
+    "titlePairCloseMarket": "{{coin}} pair close · taker + taker",
     "titleSingleOpenMarket": "{{coin}} {{side}} open · market",
     "titleSingleCloseMarket": "{{coin}} {{side}} close · market",
     "refreshFailed": "Could not refresh this deal. The numbers may be old.",
-    "slippageHint": "Gap between the two average prices, in USDT per coin. Above zero is in your favor.",
+    "slippageHint": "What the gap between the two average prices cost or saved, both legs together. Green is in your favor.",
     "loadFailed": "Could not load the deal — it may have been created by another session; check Limit orders / Positions",
     "untilConvert": "Market order in {{time}}",
     "now": "now",
@@ -232,22 +216,18 @@
     "crossed": "<b>The deal stopped — the limit price was already through the market.</b> Try again from the order form with a fresh limit price.",
     "noteMarket": "Market order",
     "noteHedge": "Market hedge",
-    "slippage": "Slippage",
-    "favorable": "Favorable",
-    "adverse": "Adverse"
+    "slippage": "Slippage"
   },
-  "closeBoros": {
-    "markCol": "Mark"
-  },
+  "closeBoros": {},
   "runStrip": {
     "running": "{{what}}",
     "pausing": "Pausing · {{what}}",
     "paused": "Paused · {{what}}",
     "restart": "Paused: app restarted · {{what}}",
-    "sleep": "Paused: Mac slept · {{what}}",
+    "sleep": "Paused: computer slept · {{what}}",
     "refused": "Paused: {{venue}} refused the order · {{what}}",
     "hedge": "Paused: {{venue}} refused the hedge · {{what}}",
-    "error": "Paused: error · {{what}}",
+    "error": "Stopped on an error · {{what}}",
     "capped": "Paused: rest not closed · {{what}}",
     "boros": "Paused: Boros close refused · {{what}}",
     "notHedged": "Paused: not hedged · {{what}}",
@@ -266,8 +246,10 @@
       "priceImpactTitle": "Impact of the whole size at once, then the sum over all slices",
       "tooThin": "Book too thin to price",
       "readingBook": "Reading the order book… Turn TWAP on or off to go on.",
-      "wholeRun": "total",
       "duration": "Duration",
+      "durationUnit": "Duration unit",
+      "minutes": "Minutes",
+      "hours": "Hours",
       "slices": "Slices {{n}} · Last slice {{qty}} {{coin}}",
       "start": "Start TWAP",
       "useInterval": "Use {{value}} interval",
@@ -282,7 +264,11 @@
       "useSlices": "Use {{n}} slices",
       "slicesMin": "At least 2 slices.",
       "slicesMax": "At most {{n}} slices: interval at least 1m.",
-      "slicesTooMany": "{{count}} slices. Max {{max}}."
+      "slicesTooMany": "{{count}} slices. Max {{max}}.",
+      "saves": "Saves {{usd}}",
+      "littleGain": "Little gain",
+      "tradeOff": "slower, price can move",
+      "splits": "Splits the taker order"
     },
     "server": {
       "sliceMin": "{{venue}} takes at least {{min}} {{coin}} ({{usd}}) a slice.",
@@ -305,27 +291,33 @@
       "intervalMax": "Interval at most {{span}}.",
       "sliceMax": "{{venue}} takes at most {{qty}} {{coin}} a slice.",
       "takerOver": "Taker after must be 80% of the interval or less ({{cap}}s).",
-      "sliceOverMax": "Slice {{n}} is over {{venue}}'s {{max}} {{coin}} maximum",
-      "slept": "This Mac slept during the TWAP. Nothing was sent while it slept. Press Resume."
+      "sliceOverMax": "Slice {{n}} is over {{venue}}'s {{max}} {{coin}} maximum"
     },
     "lock": {
-      "running": "A TWAP is running. Orders and transfers wait until it ends.",
-      "paused": "A TWAP is paused. Orders wait until it ends.",
+      "running": "A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.",
+      "paused": "A TWAP is paused. Orders wait until you resume or stop it.",
       "error": "A TWAP stopped on an error. Orders and transfers wait until you resume or stop it.",
       "errorOrders": "A TWAP stopped on an error. Orders wait until you resume or stop it.",
-      "unknown": "Could not check for a running TWAP. If one is running, the order is refused."
+      "unknown": "Could not check for a running TWAP. If one is running, the order is refused.",
+      "clash": "A TWAP is trading {{pair}} on {{venue}}. Wait for it to end, or stop it.",
+      "clashRealize": "A Realize is trading {{pair}} on {{venue}}. Wait for it to end, or abandon it.",
+      "clashDelever": "A Delever is trading {{pair}} on {{venue}}. Wait for it to end, or abandon it.",
+      "clashMove": "A rebalance is trading {{pair}} on {{venue}}. Wait for it to end, or abandon it.",
+      "clearDebt": "Clear debt is running. Start the TWAP once it ends, or abandon it.",
+      "clearDebtHalted": "Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.",
+      "tooMany": "Up to {{max}} TWAPs can run at once. Wait for one to end, or stop one."
     },
     "strip": {
       "running": "TWAP · {{what}} · slice {{i}}/{{n}}",
       "pausing": "TWAP pausing · {{what}} · slice {{i}}/{{n}}",
       "paused": "TWAP paused · {{what}} · slice {{i}}/{{n}}",
       "restart": "TWAP paused: app restarted · {{what}} · slice {{i}}/{{n}}",
-      "sleep": "TWAP paused: Mac slept · {{what}} · slice {{i}}/{{n}}",
+      "sleep": "TWAP paused: computer slept · {{what}} · slice {{i}}/{{n}}",
       "refused": "TWAP paused: {{venue}} refused slice {{i}} · {{what}}",
       "underMin": "TWAP paused: slice {{i}} under {{venue}}'s {{limit}} minimum · {{what}}",
       "overMax": "TWAP paused: slice {{i}} over {{venue}}'s {{limit}} maximum · {{what}}",
       "hedge": "TWAP paused: {{venue}} refused the hedge · {{what}} · slice {{i}}/{{n}}",
-      "error": "TWAP paused: error · {{what}} · slice {{i}}/{{n}}",
+      "error": "TWAP stopped on an error · {{what}} · slice {{i}}/{{n}}",
       "capped": "TWAP paused: rest not closed · {{what}}",
       "cappedOpen": "TWAP paused: rest not opened · {{what}}",
       "boros": "TWAP paused: Boros close refused · {{what}}",
@@ -370,7 +362,7 @@
       "feeTotal": "{{total}} ({{read}} from Gate, {{est}} estimated)",
       "feeEstOnly": "{{total}} estimated",
       "dealReadFailed": "Can't read this slice's orders.",
-      "slippageValue": "{{amount}} USDT per coin ({{pct}})",
+      "slippageValue": "{{amount}} ({{pct}})",
       "behind": "Behind · each leg",
       "rest": "Rest",
       "restResting": "{{qty}} {{coin}} resting until filled",
@@ -421,7 +413,9 @@
       "holdStop": "Hold to stop",
       "resume": "Resume",
       "restarted": "The app restarted at {{time}}. Slice {{i}} stopped: its rest is cancelled and what filled is hedged.",
-      "slept": "This Mac slept from {{from}} to {{to}}. Slice {{i}} stopped: its rest is cancelled and what filled is hedged.",
+      "restartedIdle": "Restarted between slices. Nothing was live.",
+      "slept": "This computer slept from {{from}} to {{to}}. Slice {{i}} stopped: its rest is cancelled and what filled is hedged.",
+      "sleptIdle": "Slept between slices. Nothing was live.",
       "repegRefused": "Re-peg refused by {{venue}} · no order resting · price moves again in 1 min",
       "holdOpenHedge": "Hold to open {{venue}} {{side}} {{qty}} {{coin}} at market",
       "holdCloseFilled": "Hold to close {{venue}} {{side}} {{qty}} {{coin}} at market",
@@ -430,10 +424,20 @@
       "titleSingleOpen": "TWAP · {{coin}} {{side}} open · {{venue}}",
       "titleSingleClose": "TWAP · {{coin}} {{side}} close · {{venue}}",
       "plan": "{{n}} slices over {{duration}}",
-      "slippageSoFar": "Slippage so far"
+      "slippageSoFar": "Slippage"
     },
     "footer": {
       "awake": "Keeps this Mac awake until it ends. Closing the lid still sleeps it."
     }
+  },
+  "run": {
+    "doneHead": "Done",
+    "partHead": "Partly filled",
+    "stoppedHead": "Stopped",
+    "done": "Done",
+    "viewPosition": "View position",
+    "sending": "Sending…",
+    "book": "Order book",
+    "bookIdle": "Shown while a limit order rests"
   }
 }

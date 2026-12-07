@@ -90,6 +90,7 @@ export function WaterfallPlot({
   legend,
   mtmUsd = 0,
   mtmChip = false,
+  roomy = false,
 }: {
   steps: WaterfallStep[];
   y: (v: number) => number;
@@ -106,11 +107,14 @@ export function WaterfallPlot({
   mtmUsd?: number;
   /** Only the strategy card's now plot draws the labeled "now" reference line. */
   mtmChip?: boolean;
+  /** A taller plot with readable labels, for a pane that has the width (the
+   * opportunity card's). */
+  roomy?: boolean;
 }) {
   const mtmTop = y(mtmUsd);
   return (
     <div className="min-w-0" style={{ flexGrow: steps.length, flexBasis: 0 }}>
-      <div className="relative h-36 border-b border-ink-700">
+      <div className={`relative border-b border-ink-700 ${roomy ? 'h-40' : 'h-36'}`}>
         {domainMin < 0 && (
           <div
             aria-hidden
@@ -151,15 +155,15 @@ export function WaterfallPlot({
             />
             {s.valueText && (
               <div
-                className={`num pointer-events-none absolute inset-x-0 text-center text-[9px] leading-none ${
-                  s.kind === 'total' ? 'font-medium text-ink-200' : 'text-ink-300'
+                className={`num pointer-events-none absolute inset-x-0 text-center leading-none ${roomy ? 'text-[11px]' : 'text-[9px]'} ${
+                  s.kind === 'total' ? (roomy ? 'font-semibold text-ink-50' : 'font-medium text-ink-200') : 'text-ink-300'
                 }`}
                 style={
                   s.kind === 'total' && s.from === 0 && s.to < 0
                     ? // Clamped inside the plot: at/near the domain minimum the
                       // below-the-bar slot would spill onto the axis captions.
                       { top: `min(calc(${y(s.to)}% + 5px), calc(100% - 10px))` }
-                    : { top: `calc(${y(Math.max(s.from, s.to))}% - 11px)` }
+                    : { top: `calc(${y(Math.max(s.from, s.to))}% - ${roomy ? 14 : 11}px)` }
                 }
               >
                 {s.valueText}
@@ -197,7 +201,7 @@ export function WaterfallPlot({
           <div
             key={s.key}
             title={s.title}
-            className="min-w-0 flex-1 break-words px-0.5 pt-0.5 text-center text-[9px] leading-tight text-ink-400"
+            className={`min-w-0 flex-1 break-words px-0.5 text-center leading-tight ${roomy ? 'pt-1.5 text-[10px] text-ink-500' : 'pt-0.5 text-[9px] text-ink-400'}`}
           >
             {s.axisLabel}
           </div>

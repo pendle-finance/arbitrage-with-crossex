@@ -1,7 +1,7 @@
 import type { VenueFeeRow } from '../core/estimate/fees';
 import type { AppDeps } from './app';
 import { TTL } from './cache';
-import type { TradePage } from './routes/rebalance';
+import type { TradePage } from './childDeals';
 
 export const accountFeeRowsOf = (deps: AppDeps): Promise<VenueFeeRow[]> =>
   deps.cache

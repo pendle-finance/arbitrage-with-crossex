@@ -125,6 +125,33 @@ function CustomTakerBox({
   );
 }
 
+/** The worst a taker order may fill against the mid — the same cap on either way. */
+function SlippageSetting({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <SettingLabel label={t('accounts.closePair.twap.marketSlippage')}>
+        <span>{t('accounts.closePair.twap.marketSlippageHint')}</span>
+      </SettingLabel>
+      <SegmentedToggle<string>
+        ariaLabel={t('accounts.closePair.twap.marketSlippage')}
+        fill
+        value={String(value)}
+        onChange={(v) => onChange(Number(v))}
+        options={(MARKET_SLIPPAGE_PCT as readonly number[])
+          .concat(MARKET_SLIPPAGE_PCT.includes(value as never) ? [] : [value])
+          .sort((a, b) => a - b)
+          .map((p) => ({ value: String(p), label: pct(p) }))}
+      />
+    </div>
+  );
+}
+
+/**
+ * The order settings under the fill choice, one fold for either way: the
+ * slippage cap (when the form has one), then — on the maker way — which leg
+ * rests, when it turns taker, and how far it re-pegs.
+ */
 export function MakerSettings({
   legs,
   makerLeg,
@@ -139,10 +166,13 @@ export function MakerSettings({
   repegLocked,
   onRepeg,
   marketSlippage,
+  market = false,
   symbols = [],
   price,
   pinnedPrice = null,
 }: {
+  /** The taker + taker way: only the slippage cap applies. */
+  market?: boolean;
   price?: ReactNode;
   pinnedPrice?: string | null;
   legs: { name: string; side: Side }[] | null;
@@ -181,12 +211,20 @@ export function MakerSettings({
         repeg: repegText,
       })
     : t('pairTicket.makerSettings.foldValueSingle', { taker: takerText, repeg: repegText });
+  const slipPct = marketSlippage ? pct(marketSlippage.value) : null;
+  const shown =
+    market && slipPct !== null
+      ? t('pairTicket.makerSettings.slipOnly', { pct: slipPct })
+      : slipPct !== null
+        ? `${summary} · ${t('pairTicket.makerSettings.slipValue', { pct: slipPct })}`
+        : summary;
   const overText = capSec !== null ? t('pairTicket.makerSettings.takerOver', { max: spanText(capSec) }) : undefined;
   const presetOff = (sec: number) => capSec !== null && sec > capSec;
 
   return (
-    <FoldRow label={t('pairTicket.makerSettings.title')} summary={summary} open={open} onToggle={() => setOpen((v) => !v)}>
-      {legs && (
+    <FoldRow label={t('pairTicket.makerSettings.title')} summary={shown} open={open} onToggle={() => setOpen((v) => !v)}>
+      {marketSlippage && <SlippageSetting value={marketSlippage.value} onChange={marketSlippage.onChange} />}
+      {!market && legs && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <SettingLabel label={t('pairTicket.makerSettings.makerLeg')}>
@@ -249,76 +287,62 @@ export function MakerSettings({
         </div>
       )}
 
-      {price}
+      {!market && price}
 
-      <div className="flex flex-col gap-1.5">
-        <SettingLabel label={t('pairTicket.makerSettings.takerAfter')}>
-          <span>
-            <FeeLine kind="taker" symbols={takerSymbols} />
-          </span>
-          <span className="text-ink-400">{t('pairTicket.makerSettings.takerNeverHover')}</span>
-        </SettingLabel>
-        <SegmentedToggle<TakerAfter['kind']>
-          ariaLabel={t('pairTicket.makerSettings.takerAfter')}
-          fill
-          value={takerAfter.kind}
-          onChange={(kind) =>
-            onTakerAfter(
-              kind === 'custom'
-                ? { kind, sec: takerAfter.kind === 'custom' ? takerAfter.sec : null }
-                : { kind, sec: kind === 'never' ? null : PRESET_SEC[kind] },
-            )
-          }
-          options={[
-            { value: '5m', label: t('pairTicket.makerSettings.takerChoice.m5'), disabled: presetOff(PRESET_SEC['5m']), title: presetOff(PRESET_SEC['5m']) ? overText : undefined },
-            { value: '10m', label: t('pairTicket.makerSettings.takerChoice.m10'), disabled: presetOff(PRESET_SEC['10m']), title: presetOff(PRESET_SEC['10m']) ? overText : undefined },
-            { value: 'never', label: t('pairTicket.makerSettings.takerChoice.never') },
-            { value: 'custom', label: t('pairTicket.makerSettings.takerChoice.custom') },
-          ]}
-        />
-        {takerAfter.kind === 'custom' && (
-          <CustomTakerBox sec={takerAfter.sec} capSec={capSec} onSec={(sec) => onTakerAfter({ kind: 'custom', sec })} />
-        )}
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <SettingLabel label={t('pairTicket.makerSettings.repeg')}>
-          <span>{t('pairTicket.makerSettings.repegHover')}</span>
-          {repegLocked && <span className="text-ink-400">{t('pairTicket.limitPrice.typedHint')}</span>}
-        </SettingLabel>
-        <SegmentedToggle<string>
-          ariaLabel={t('pairTicket.makerSettings.repeg')}
-          fill
-          value={repegOnBp !== null ? String(repegOnBp) : 'off'}
-          onChange={(v) => {
-            if (!repegLocked) onRepeg(v === 'off' ? null : Number(v));
-          }}
-          options={[
-            ...REPEG_BP.map((bp) => ({
-              value: String(bp),
-              label: pct(bp / 100),
-              disabled: repegLocked,
-              title: repegLocked ? t('pairTicket.limitPrice.typedHint') : undefined,
-            })),
-            { value: 'off', label: t('pairTicket.makerSettings.repegChoiceOff') },
-          ]}
-        />
-      </div>
-
-      {marketSlippage && (
+      {!market && (
         <div className="flex flex-col gap-1.5">
-          <SettingLabel label={t('accounts.closePair.twap.marketSlippage')}>
-            <span>{t('accounts.closePair.twap.marketSlippageHint')}</span>
+          <SettingLabel label={t('pairTicket.makerSettings.takerAfter')}>
+            <span>
+              <FeeLine kind="taker" symbols={takerSymbols} />
+            </span>
+            <span className="text-ink-400">{t('pairTicket.makerSettings.takerNeverHover')}</span>
+          </SettingLabel>
+          <SegmentedToggle<TakerAfter['kind']>
+            ariaLabel={t('pairTicket.makerSettings.takerAfter')}
+            fill
+            value={takerAfter.kind}
+            onChange={(kind) =>
+              onTakerAfter(
+                kind === 'custom'
+                  ? { kind, sec: takerAfter.kind === 'custom' ? takerAfter.sec : null }
+                  : { kind, sec: kind === 'never' ? null : PRESET_SEC[kind] },
+              )
+            }
+            options={[
+              { value: '5m', label: t('pairTicket.makerSettings.takerChoice.m5'), disabled: presetOff(PRESET_SEC['5m']), title: presetOff(PRESET_SEC['5m']) ? overText : undefined },
+              { value: '10m', label: t('pairTicket.makerSettings.takerChoice.m10'), disabled: presetOff(PRESET_SEC['10m']), title: presetOff(PRESET_SEC['10m']) ? overText : undefined },
+              { value: 'never', label: t('pairTicket.makerSettings.takerChoice.never') },
+              { value: 'custom', label: t('pairTicket.makerSettings.takerChoice.custom') },
+            ]}
+          />
+          {takerAfter.kind === 'custom' && (
+            <CustomTakerBox sec={takerAfter.sec} capSec={capSec} onSec={(sec) => onTakerAfter({ kind: 'custom', sec })} />
+          )}
+        </div>
+      )}
+
+      {!market && (
+        <div className="flex flex-col gap-1.5">
+          <SettingLabel label={t('pairTicket.makerSettings.repeg')}>
+            <span>{t('pairTicket.makerSettings.repegHover')}</span>
+            {repegLocked && <span className="text-ink-400">{t('pairTicket.limitPrice.typedHint')}</span>}
           </SettingLabel>
           <SegmentedToggle<string>
-            ariaLabel={t('accounts.closePair.twap.marketSlippage')}
+            ariaLabel={t('pairTicket.makerSettings.repeg')}
             fill
-            value={String(marketSlippage.value)}
-            onChange={(v) => marketSlippage.onChange(Number(v))}
-            options={(MARKET_SLIPPAGE_PCT as readonly number[])
-              .concat(MARKET_SLIPPAGE_PCT.includes(marketSlippage.value as never) ? [] : [marketSlippage.value])
-              .sort((a, b) => a - b)
-              .map((p) => ({ value: String(p), label: pct(p) }))}
+            value={repegOnBp !== null ? String(repegOnBp) : 'off'}
+            onChange={(v) => {
+              if (!repegLocked) onRepeg(v === 'off' ? null : Number(v));
+            }}
+            options={[
+              ...REPEG_BP.map((bp) => ({
+                value: String(bp),
+                label: pct(bp / 100),
+                disabled: repegLocked,
+                title: repegLocked ? t('pairTicket.limitPrice.typedHint') : undefined,
+              })),
+              { value: 'off', label: t('pairTicket.makerSettings.repegChoiceOff') },
+            ]}
           />
         </div>
       )}

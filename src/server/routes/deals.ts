@@ -7,12 +7,10 @@
  */
 import type { FastifyInstance } from 'fastify';
 import type { VenueFeeRow } from '../../core/estimate/fees';
-import { COIN_NOT_SUPPORTED_TEXT, isSupportedCoin } from '../../core/coins';
 import { CoreError, type ErrorCategory } from '../../core/errors';
 import { formatRestPrice, parseSymbol } from '../../core/numbers';
 import { setLeverage } from '../../core/orders';
 import { LIMIT_NOTE } from '../../core/positionLimit';
-import { takerAfterCapSec } from '../../core/twap';
 import { resolveDeal, type DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
 import { project } from '../../engine/decide';
@@ -23,11 +21,11 @@ import { TTL } from '../cache';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { refuse } from '../errorReply';
 import { perpLimitBreach } from '../perpLimit';
-import { dealLockFor, isChildOf, isGapChildOf, type Job } from '../rebalanceJob';
+import { childDeadlineCap, childRepegBp, plainDealLock } from '../runLocks';
 import { cachedTradesOf, feeReadWithin, feeRowsWithin } from '../dealFees';
-import { feesOf, repegRefusalOf } from '../twapRun';
+import { feesOf, repegRefusalOf } from '../slices/view';
 import { positionLimitFor } from './leverage';
-import { autoMakerLeg, readChildFees } from './rebalance';
+import { autoMakerLeg, readChildFees } from '../childDeals';
 
 const TRANSFER_SETTLE_MS = 5_000;
 const TRANSFER_SETTLING_TEXT = 'Deals wait until Gate takes the transfer. Try again in a few seconds.';
@@ -52,23 +50,9 @@ const busyRefusal = (message: string): { refusal: DealRefusal } => ({
   refusal: { code: 409, category: 'validation', message, retryable: true },
 });
 
-const currentJob = (deps: AppDeps): Job | null => deps.rebalance?.jobs.read() ?? null;
-
-function rebalanceLockFor(deps: AppDeps, dealId: string, what: string): string | null {
-  const job = currentJob(deps);
-  if (job?.kind === 'twap') {
-    const childLive = deps.engine!.store.listPairs({ activeOnly: true }).some((pair) => isChildOf(job.id, pair.id));
-    return dealLockFor({ rebalance: job, dealId, childLive });
-  }
-  if (!job || isChildOf(job.id, dealId) || isGapChildOf(job.id, dealId)) return null;
-  const blocks = job.status === 'running' || (job.status === 'halted' && job.paused);
-  return blocks ? `A rebalance is still running. Wait for it to finish, then ${what}.` : null;
-}
-
 function childCapped(deps: AppDeps, body: DealBody): DealBody {
-  const job = currentJob(deps);
-  if (job?.kind !== 'twap' || !job.twap || !isChildOf(job.id, body.id)) return body;
-  const cap = takerAfterCapSec(job.twap.intervalSec);
+  const cap = childDeadlineCap(deps, body.id);
+  if (cap === null) return body;
   const asked = body.deadlineCapSec === undefined ? cap : Number(body.deadlineCapSec);
   return { ...body, deadlineCapSec: Number.isFinite(asked) ? Math.min(asked, cap) : cap };
 }
@@ -81,9 +65,8 @@ async function withMakerLeg(deps: AppDeps, body: DealBody): Promise<DealRequest>
 }
 
 function repegOnAgain(deps: AppDeps, pair: PairRow): number | null {
-  const job = currentJob(deps);
-  if (job?.kind === 'twap' && job.twap && isChildOf(job.id, pair.id)) return job.twap.repegBehindBp;
-  return pair.repegAutoBp;
+  const own = childRepegBp(deps, pair.id);
+  return own === undefined ? pair.repegAutoBp : own;
 }
 
 const transferMoving = (deps: AppDeps): boolean => deps.transfer?.jobs.read()?.status === 'moving';
@@ -106,11 +89,7 @@ function liveCloseOn(deps: AppDeps, row: PairRow): string | null {
 export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
   if (!raw?.id) throw new CoreError('deal id is required');
   if (deps.engine!.store.getPair(raw.id)) return { id: raw.id, duplicate: true };
-  const legSymbols = [raw.a?.symbol, raw.b?.symbol].filter((s): s is string => Boolean(s));
-  if (legSymbols.some((s) => !isSupportedCoin(parseSymbol(s).base))) {
-    return { refusal: { code: 400, category: 'symbol-invalid', message: COIN_NOT_SUPPORTED_TEXT, retryable: false } };
-  }
-  const locked = rebalanceLockFor(deps, raw.id, 'start the deal');
+  const locked = plainDealLock(deps, raw.id, 'start the deal');
   if (locked) return busyRefusal(locked);
   if (transferSettling(deps)) return busyRefusal(TRANSFER_SETTLING_TEXT);
   const body = await withMakerLeg(deps, childCapped(deps, raw));
@@ -195,7 +174,7 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
     throw new CoreError(`Couldn't set leverage, so nothing was sent: ${(err as Error).message}`);
   }
 
-  const lockedNow = rebalanceLockFor(deps, raw.id, 'start the deal');
+  const lockedNow = plainDealLock(deps, raw.id, 'start the deal');
   if (lockedNow) {
     await restoreLeverage();
     return busyRefusal(lockedNow);
@@ -339,7 +318,7 @@ export function dealsRoutes(deps: AppDeps) {
     app.post('/deals/:id/resume', async (req, reply) => {
       const pair = requireDeal((req.params as { id: string }).id);
       if (pair.mode !== 'HALTED') throw new CoreError(`deal ${pair.id} is not halted (mode: ${pair.mode})`);
-      const locked = rebalanceLockFor(deps, pair.id, 'resume the deal');
+      const locked = plainDealLock(deps, pair.id, 'resume the deal');
       if (locked) return refuse(reply, busyRefusal(locked).refusal);
       commands.resumeAfterHalt(deps.engine!.store, pair.id);
       deps.engine!.wake?.();

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useDealCommand, useDealView, useRebalanceCommand, useRebalanceFix } from '../api/queries';
-import type { RebalanceJob, RunOrderView, TwapChildView } from '../api/types';
+import { useDealCommand, useDealView, useRebalanceCommand, useRebalanceFix, useTwapCommand, useTwapFix } from '../api/queries';
+import type { RunOrderView, SliceRunJob, TwapChildView } from '../api/types';
 import { Chip } from '../components/Chip';
 import { DataTable } from '../components/DataTable';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
@@ -96,7 +96,7 @@ export function SlipLabel({ label }: { label: string }) {
 
 export type RunShape = 'pairOpen' | 'pairClose' | 'singleOpen' | 'singleClose';
 
-export function runShapeOf(job: RebalanceJob) {
+export function runShapeOf(job: SliceRunJob) {
   const legs = job.legs ?? [];
   const makerIdx = job.twap?.makerLeg === 'b' ? 1 : 0;
   const maker = legs[makerIdx];
@@ -191,22 +191,39 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
 
 export function TwapActs({
   jobId,
+  store = 'rebalance',
   state,
   holds,
   borosHold,
   noResume = false,
 }: {
   jobId: string;
+  /** Which run store the job is in: a TWAP's commands go to /api/twap. */
+  store?: 'twap' | 'rebalance';
   state: 'running' | 'pausing' | 'halted';
   holds: { open: string; close: string } | null;
   borosHold: string | null;
   noResume?: boolean;
 }) {
   const { t: tr } = useTranslation();
-  const pause = useRebalanceCommand('pause');
-  const resume = useRebalanceCommand('resume');
-  const abandon = useRebalanceCommand('abandon');
-  const fix = useRebalanceFix();
+  const twapPause = useTwapCommand('pause');
+  const twapResume = useTwapCommand('resume');
+  const twapStop = useTwapCommand('stop');
+  const twapFix = useTwapFix();
+  const runPause = useRebalanceCommand('pause');
+  const runResume = useRebalanceCommand('resume');
+  const runAbandon = useRebalanceCommand('abandon');
+  const runFix = useRebalanceFix();
+  const twap = store === 'twap';
+  const pause = twap ? twapPause : runPause;
+  const resume = twap ? twapResume : runResume;
+  const abandon = twap ? twapStop : runAbandon;
+  const fix = {
+    isPending: twap ? twapFix.isPending : runFix.isPending,
+    error: twap ? twapFix.error : runFix.error,
+    mutate: ({ id, action }: { id: string; action: 'market' | 'unwind' | 'boros-retry' }) =>
+      twap && action !== 'boros-retry' ? twapFix.mutate({ id, action }) : runFix.mutate({ id, action }),
+  };
   const pending = pause.isPending || resume.isPending || abandon.isPending || fix.isPending;
   const error = (pause.error ?? resume.error ?? abandon.error ?? fix.error) as { message: string } | null;
   return (

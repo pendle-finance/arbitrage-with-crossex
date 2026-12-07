@@ -5,7 +5,7 @@ import type { EvenPlan, GoalKind, RebalanceBucket, RoutePlan } from '../api/type
 import { VerdictAlert } from './RebalanceBits';
 import { legacyCostOf, TotalCost, type CostRow } from './RebalancePlanBits';
 import { HOLD_LABEL, modalRefreshRoute } from './rebalanceCopy';
-import type { worthLine } from './RebalanceHovers';
+import { adviceTone, type worthLine } from './RebalanceHovers';
 
 interface FooterBase {
   optional: boolean;
@@ -45,7 +45,7 @@ function contentOf(props: PlanFooter | RowsFooter) {
   const cost = chosen === null ? { rows: [], chip: null, daysLine: null } : legacyCostOf(plan, route, buckets);
   const verdict =
     worth !== null && worthAlert ? (
-      <VerdictAlert tone={worth.tone === 'act' ? 'recommend' : worth.tone} text={worth.text} sub={worth.sub} />
+      <VerdictAlert tone={adviceTone(worth)} text={worth.text} sub={worth.sub} />
     ) : null;
   return { verdict, ...cost, holdLabel: HOLD_LABEL[goal] };
 }

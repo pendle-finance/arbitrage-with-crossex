@@ -549,6 +549,10 @@ export interface AssetViewParams {
   requestedSinceSec: number | null;
   legSince: Map<number, number>;
   fresh: boolean;
+  /** Re-read only the live Gate position reads (after a trade ends). The
+   * Boros history reads share a 30-a-minute pacer; forcing them fresh on
+   * every post-trade refresh queued the view for minutes. */
+  freshLive?: boolean;
 }
 
 /**
@@ -712,6 +716,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
   return async function buildAssetView(params: AssetViewParams): Promise<AssetViewOut> {
     const { address, requestedSinceSec, legSince, fresh } = params;
+    const liveFresh = fresh || params.freshLive === true;
     const nowSec = Math.floor(Date.now() / 1000);
 
     const warnings: string[] = [];
@@ -723,7 +728,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         'positions',
         TTL.live,
         async () => (await deps.getClients().crossEx.listCrossexPositions()).body,
-        { fresh },
+        { fresh: liveFresh },
       );
       perpPositions = rememberMarks(value as PerpPositionLike[]).rows;
     } catch (err) {
@@ -745,7 +750,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
           'crossex:closed-positions',
           TTL.boros,
           () => fetchClosedPositions(deps),
-          { fresh },
+          { fresh: liveFresh },
         );
         closedRows = value.rows;
         perpClosedFromSec = value.coversFromSec;
@@ -789,8 +794,10 @@ export function createAssetViewBuilder(deps: AppDeps) {
       marketsP,
       marketsP.then((ms) =>
         deps.cache
+          // The account's Boros positions: one unpaced read, so a post-trade
+          // refresh (fresh=live) re-reads it too.
           .get(`boros:collaterals:${address}`, TTL.boros, () => fetchBorosCollaterals(fetchImpl, address, ms), {
-            fresh,
+            fresh: liveFresh,
           })
           .then((r) => r.value),
       ),
@@ -1495,6 +1502,7 @@ export function assetViewBuilderFor(deps: AppDeps): ReturnType<typeof createAsse
 
 export function assetViewRoutes(deps: AppDeps) {
   const buildAssetView = assetViewBuilderFor(deps);
+  const building = new Map<string, Promise<AssetViewOut>>();
   const fetchImpl: FetchLike = resolveBorosFetch(deps.borosFetch);
   return async function plugin(app: FastifyInstance): Promise<void> {
     /**
@@ -1556,13 +1564,21 @@ export function assetViewRoutes(deps: AppDeps) {
         requestedSinceSec = n;
       }
 
-      const out = await buildAssetView({
-        address: raw.toLowerCase(),
-        requestedSinceSec,
-        legSince,
-        fresh: query.fresh === '1',
-      });
-      return reply.ok(out);
+      // Same view asked again while it builds (polls, several tabs, a
+      // post-trade refresh): share the build instead of stacking another.
+      const key = [raw.toLowerCase(), requestedSinceSec ?? '', query.legSince ?? '', query.fresh ?? ''].join('|');
+      let build = building.get(key);
+      if (!build) {
+        build = buildAssetView({
+          address: raw.toLowerCase(),
+          requestedSinceSec,
+          legSince,
+          fresh: query.fresh === '1',
+          freshLive: query.fresh === 'live',
+        }).finally(() => building.delete(key));
+        building.set(key, build);
+      }
+      return reply.ok(await build);
     });
   };
 }

@@ -60,7 +60,9 @@ describe('FinishSetupPill', () => {
 
     const pill = await screen.findByRole('button', { name: 'Finish setup 2/3' });
     expect(pill.closest('header')).not.toBeNull();
-    expect(pill).toHaveClass('text-amber-400');
+    expect(pill).toHaveClass('text-warning');
+    // One account control: it rides in the wallet tile, beside the settings button.
+    expect(pill.parentElement).toContainElement(screen.getByRole('button', { name: /^Settings\. Boros wallet/ }));
   });
 
   it('pasted address counts', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { RebalanceJob } from '../api/types';
+import type { SliceRunJob } from '../api/types';
 import { isTwapChildId, liveTwapJob } from './twapJob';
 
 describe('isTwapChildId', () => {
@@ -24,7 +24,7 @@ describe('isTwapChildId', () => {
 });
 
 describe('liveTwapJob', () => {
-  const job = (over: Partial<RebalanceJob>) => ({ id: 'j', status: 'running', twap: { slice: 1, of: 2 }, ...over }) as unknown as RebalanceJob;
+  const job = (over: Partial<Record<keyof SliceRunJob, unknown>>) => ({ id: 'j', status: 'running', twap: { slice: 1, of: 2 }, ...over }) as unknown as SliceRunJob;
 
   it('takes a TWAP and a Delever TWAP while running or halted', () => {
     expect(liveTwapJob(job({ kind: 'twap' }))).not.toBeNull();

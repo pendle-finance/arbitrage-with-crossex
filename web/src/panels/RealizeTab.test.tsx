@@ -3,7 +3,7 @@ import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@t
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import type { RealizeLeg, RealizeMargin, RealizePlan, RealizeTwap, RebalanceView, TwapPlanView } from '../api/types';
+import type { RealizeLeg, RealizeMargin, RealizePlan, RealizeTwap, RebalanceView, RouteName, TwapPlanView } from '../api/types';
 import { ToastProvider } from '../components/Toast';
 import { fmtUsd, num, sigGrouped } from '../lib/fmt';
 import { CONVERT_TO, poolKey, sizeText, WALLET_LABEL } from './rebalanceCopy';
@@ -14,8 +14,10 @@ import { renderWithClient } from '../test/utils';
 import { RealizeTab } from './RealizeTab';
 import { twapQueryOf } from './realizeTabCost';
 import { TrackedAddressProvider } from './trackedAddress';
+import { shownTwapDuration } from '../test/twapDuration';
+import { twapImpactFigures, twapSplits } from '../test/twapImpact';
 
-type Body = { kind?: string; costUsd?: number; maker?: unknown; twap?: Record<string, unknown>; realizeShown?: unknown };
+type Body = { kind?: string; costUsd?: number; route?: string; thenCostUsd?: number; maker?: unknown; twap?: Record<string, unknown>; realizeShown?: unknown };
 
 const planOf = (slices: number, sliceQty: string, lastQty: string): TwapPlanView => ({
   slices,
@@ -37,7 +39,7 @@ function twapOf(legs: RealizeLeg[], counts: number[], totalUsd: number): Realize
   };
 }
 
-function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeTwap) {
+function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeTwap, route?: RouteName) {
   const asked: URLSearchParams[] = [];
   const sent: Body[] = [];
   server.use(
@@ -55,7 +57,7 @@ function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeT
       return HttpResponse.json(env({ id: 'real0001' }));
     }),
   );
-  renderWithClient(<RealizeTab view={view} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
+  renderWithClient(<RealizeTab view={view} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} route={route} />);
   return { asked, sent };
 }
 
@@ -65,8 +67,18 @@ const stepList = (): HTMLElement => {
   return screen.getByRole('button', { name: 'Hide steps' }).closest('div')!.parentElement!.querySelector('ol')!;
 };
 
-const twapImpactRow = (): Element | null =>
-  screen.queryAllByText(/^Price impact$/).map((el) => el.closest('div.ml-auto')).find((row) => row !== null) ?? null;
+/** The TWAP header: the switch, the verdict on the right, the impact line under it. */
+const twapHeader = (): HTMLElement => screen.getByRole('switch', { name: 'TWAP' }).closest('div.flex-col') as HTMLElement;
+
+/** The "Splits the taker order" line under the TWAP switch; its hover holds the price impact. */
+const twapImpactRow = (): Element | null => {
+  const splits = twapSplits();
+  return splits && twapHeader().contains(splits) ? splits : null;
+};
+
+/** The verdict on the right of the TWAP switch: what slicing saves. */
+const twapVerdict = (): Element | null =>
+  within(twapHeader()).queryByText(/^(Saves \$|Little gain$|Book too thin to price$)/);
 
 const withLegs = (view: RebalanceView, legs: RealizeLeg[]): RebalanceView => ({
   ...view,
@@ -109,7 +121,7 @@ describe('RealizeTab TWAP', () => {
     const owner = rebalanceViews.ownerAccount;
     const { asked } = render(owner, () => twapOf([owner.realize!.clearDebt!.legs[0]!], [12], 41.5));
     await waitFor(() => expect(asked.some((q) => q.get('realizeExec') === 'maker' && !q.has('realizeTakerAfterSec'))).toBe(true));
-    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio')[1]!);
     await waitFor(() => expect(asked.some((q) => q.get('realizeExec') === 'market' && !q.has('realizeTakerAfterSec'))).toBe(true));
   });
 
@@ -125,8 +137,8 @@ describe('RealizeTab TWAP', () => {
     const lead = owner.realize!.clearDebt!.legs[0]!;
     const { sent } = render(owner, () => twapOf([lead], [12], 41.5));
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
-    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('12m'));
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio')[1]!);
+    await waitFor(() => expect(shownTwapDuration()).toBe('12m'));
     const hold = await screen.findByRole('button', { name: 'Hold to realize · TWAP 1h' });
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);
@@ -146,15 +158,14 @@ describe('RealizeTab TWAP', () => {
       return { ...view, realize: { ...view.realize!, slices: { ...view.realize!.slices, clearDebt: whole, all: whole }, clearDebt: { ...view.realize!.clearDebt!, estimates }, all: { ...view.realize!.all!, estimates } } };
     };
 
-    it('shows the one-order and the sliced figure for Limit + hedge and for Market', async () => {
+    it('shows the one-order and the sliced figure for Maker + taker and for Taker + taker', async () => {
       const view = impactView(false);
       render(view, () => twapOf(view.realize!.clearDebt!.legs, [12], 40));
       await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
-      await waitFor(() => expect(impactRow()).toHaveTextContent('$25'));
-      expect(impactRow()).toHaveTextContent('$8');
-      await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
-      await waitFor(() => expect(impactRow()).toHaveTextContent('$40'));
-      expect(impactRow()).toHaveTextContent('$20');
+      await waitFor(() => expect(impactRow()).not.toBeNull());
+      expect(await twapImpactFigures()).toBe('$25.00$8.00');
+      await userEvent.click(within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio')[1]!);
+      await waitFor(async () => expect(await twapImpactFigures()).toBe('$40.00$20.00'));
     });
 
     it('says the book is too thin when one order runs past it', async () => {
@@ -185,15 +196,15 @@ describe('RealizeTab TWAP', () => {
     it('Custom shows the one-order figure from its own orders and the sliced figure', async () => {
       renderOwn(false);
       await typeCustom('100');
-      await waitFor(() => expect(impactRow()).toHaveTextContent('$66'), { timeout: 3000 });
-      expect(impactRow()).toHaveTextContent('$8');
+      await waitFor(() => expect(impactRow()).not.toBeNull(), { timeout: 3000 });
+      await waitFor(async () => expect(await twapImpactFigures()).toBe('$66.00$8.00'), { timeout: 3000 });
     });
 
     it('All shows the one-order figure from its own orders while Debt has legs', async () => {
       renderOwn(false);
       await userEvent.click(await screen.findByRole('radio', { name: /^All/ }));
-      await waitFor(() => expect(impactRow()).toHaveTextContent('$77'), { timeout: 3000 });
-      expect(impactRow()).toHaveTextContent('$8');
+      await waitFor(() => expect(impactRow()).not.toBeNull(), { timeout: 3000 });
+      await waitFor(async () => expect(await twapImpactFigures()).toBe('$77.00$8.00'), { timeout: 3000 });
     });
 
     it('Custom says the book is too thin when one order runs past it', async () => {
@@ -216,17 +227,19 @@ describe('RealizeTab TWAP', () => {
     expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('12');
   });
 
-  it('the impact label is "Price impact" with no percent, for both legs and in Market', async () => {
+  it('the price impact shows no percent, for both legs and in Taker + taker', async () => {
     const owner = rebalanceViews.ownerAccount;
     const eth = owner.realize!.clearDebt!.legs[0]!;
     const btc: RealizeLeg = { ...eth, symbol: 'GATE_FUTURE_BTC_USDT', exchange: 'GATE', base: 'BTC', qty: 0.4, positionQty: 1.2 };
     render(withLegs(owner, [eth, btc]), () => twapOf([eth, btc], [8, 4], 50));
     await userEvent.click(screen.getByRole('switch', { name: 'TWAP' }));
     await waitFor(() => expect(twapImpactRow()).not.toBeNull());
-    expect(twapImpactRow()).not.toHaveTextContent(/%/);
-    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio')[1]!);
+    expect(twapHeader()).not.toHaveTextContent(/%/);
+    expect(await twapImpactFigures()).not.toMatch(/%/);
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio')[1]!);
     await waitFor(() => expect(twapImpactRow()).not.toBeNull());
-    expect(twapImpactRow()).not.toHaveTextContent(/%/);
+    expect(twapHeader()).not.toHaveTextContent(/%/);
+    expect(await twapImpactFigures()).not.toMatch(/%/);
   });
 
   it('with TWAP off, shows the price impact TWAP would give from the plain plan read', async () => {
@@ -239,7 +252,9 @@ describe('RealizeTab TWAP', () => {
       http.get('/api/rebalance', () => HttpResponse.json(env({ ...owner, realizeTwap: null, realizeImpact: { clearDebt: impact, all: impact, custom: null } }))),
     );
     renderWithClient(<RealizeTab view={owner} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
-    await waitFor(() => expect(twapImpactRow()).toHaveClass('opacity-60'), { timeout: 3000 });
+    await waitFor(() => expect(twapImpactRow()).not.toBeNull(), { timeout: 3000 });
+    expect(await twapImpactFigures()).toMatch(/\$/);
+    expect(twapVerdict()).toHaveClass('opacity-80');
     expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'false');
   });
 
@@ -247,7 +262,8 @@ describe('RealizeTab TWAP', () => {
     const owner = rebalanceViews.ownerAccount;
     render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5));
     await screen.findByRole('button', { name: 'Hold to realize' });
-    expect(screen.queryAllByText(/^Price impact/).filter((el) => el.closest('.opacity-60'))).toHaveLength(0);
+    expect(twapImpactRow()).toBeNull();
+    expect(twapVerdict()).toBeNull();
   });
 
   it('shows the size of the TWAP plan, not the plan without TWAP', async () => {
@@ -337,7 +353,7 @@ async function typeCustom(text: string) {
 describe('RealizeTab amounts', () => {
   it('the steps fold sits right after Orders and before Cost, and a funded realize shows no Can it fund?', async () => {
     renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd));
-    const orders = screen.getByRole('radiogroup', { name: 'Orders' });
+    const orders = screen.getByRole('radiogroup', { name: 'How to fill' });
     const steps = await screen.findByRole('button', { name: 'Show steps' });
     expect(orders.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(steps.compareDocumentPosition(await screen.findByText('Total cost')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -599,7 +615,7 @@ describe('RealizeTab steps', () => {
   it('with taker-after Never, the warning and the slice 1 close row say it is unhedged until it reopens and the close has no time limit, and the plan is asked with never', async () => {
     const first = lead.qty / 3;
     const { asked } = render(withMargin({ at: 'gap', amount: lead.convert!.amount, firstQty: first, impactUsd: 5, impactBp: 1 }), () => twapOf([lead], [12], 41.5));
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Never' }));
     await waitFor(() => expect(asked.some((q) => q.get('realizeExec') === 'maker' && q.get('realizeTakerAfterSec') === 'never')).toBe(true));
     expect(await screen.findByText(`${lead.base} slice 1 closes alone. It is unhedged from its first close fill until it reopens. With Taker after "Never", the close has no time limit.`)).toBeInTheDocument();
@@ -651,5 +667,35 @@ describe('twapQueryOf', () => {
 
   it('needs a lead size for a slice size', () => {
     expect(twapQueryOf({ durationSec: 3_600, sliceQty: '0.1' }, 0)).toBeNull();
+  });
+});
+
+describe('RealizeTab, realizing first to clear debt', () => {
+  const owner = rebalanceViews.ownerAccount;
+  const full = owner.fullPlan!;
+
+  it('names the transfer on the hold, prices it in the total, and sends the route with its cost', async () => {
+    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'convert');
+    const hold = await screen.findByRole('button', { name: 'Hold to realize, then Convert' });
+    const thenUsd = full.routes!.convert!.costUsd - full.realizeCostUsd;
+    expect(screen.getByText('Transfer after (Convert)')).toBeInTheDocument();
+    expect(screen.getByText('Total cost, realize + transfer')).toBeInTheDocument();
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.route).toBe('convert');
+    expect(sent[0]!.thenCostUsd).toBeCloseTo(thenUsd, 6);
+  });
+
+  it('with no price for the route, it is a plain Realize: no route on the hold or in the body', async () => {
+    expect(full.routes!.loop).toBeUndefined();
+    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'loop');
+    const hold = await screen.findByRole('button', { name: 'Hold to realize' });
+    expect(screen.queryByText(/^Transfer after/)).toBeNull();
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).not.toHaveProperty('route');
+    expect(sent[0]).not.toHaveProperty('thenCostUsd');
   });
 });

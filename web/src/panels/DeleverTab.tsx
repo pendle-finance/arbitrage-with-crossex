@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { useDeleverPlan, useStartRebalance } from '../api/queries';
+import { useAccount, useDeleverPlan, usePositions, useStartRebalance, useSymbolDetail } from '../api/queries';
 import type { DeleverPlan, DeleverRequest, RealizeExec } from '../api/types';
 import { EmptyState } from '../components/EmptyState';
 import { OrdersGroup, perMode } from '../components/OrdersGroup';
@@ -10,7 +10,7 @@ import { microLabelClass } from '../components/Th';
 import { useToast } from '../components/Toast';
 import { t } from '../i18n';
 import { amountError } from '../lib/amount';
-import { prettyVenue, sig, sigGrouped, WALLET_SHORT } from '../lib/fmt';
+import { fmtUsd, prettyVenue, sig, sigGrouped, WALLET_SHORT } from '../lib/fmt';
 import { apiErrorText } from '../lib/apiErrorText';
 import { useNow } from '../lib/useNow';
 import { BorosLogInButton } from '../trade/BorosAgentSetup';
@@ -26,6 +26,8 @@ import { SLICE_HOVER } from './RebalanceHovers';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
 import { PlanSteps, realizeText, TotalCost, type CostRow, type PlanStep } from './RebalancePlanBits';
 import { useActiveWallet } from './trackedAddress';
+import { closeTextOf, imPerCoinOf, imUsedAfter, leverageOf, sizeToTarget } from './leverageTarget';
+import { readJson, writeJson } from '../lib/storage';
 
 type Share = '10' | '20' | '30';
 const SHARES: Share[] = ['10', '20', '30'];
@@ -123,18 +125,68 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: string | null; holdMs?: number; lock: string | null; onStarted: () => void }) {
+const TARGET_KEY = 'crossex.resizeTarget.v1';
+
+/** A typed target, % of max leverage: 1 to 99. */
+const targetOf = (text: string): number | null => {
+  const pct = Number(text.trim());
+  return text.trim() !== '' && Number.isFinite(pct) && pct >= 1 && pct <= 99 ? pct / 100 : null;
+};
+
+/** The stored target: null follows the guide. */
+const storedTarget = (): string | null => {
+  const text = readJson<string>(TARGET_KEY, '', (v) => (typeof v === 'string' ? v : ''));
+  return text.trim() === '' ? null : text;
+};
+
+/**
+ * Delever one pair on one page: the pair, how much, then the orders and the
+ * hold.
+ * The size is prefilled to bring CrossEx IM used (leverage as a share of
+ * max) down to the target: the user guide's buffer by default, or the
+ * user's own.
+ */
+export function DeleverTab({
+  pairKey,
+  holdMs,
+  lock,
+  onStarted,
+}: {
+  pairKey: string | null;
+  holdMs?: number;
+  lock: string | null;
+  onStarted: () => void;
+}) {
   const now = useNow(60_000);
   const toast = useToast();
   const start = useStartRebalance();
   const wallet = useActiveWallet();
   const { pairs: open, loading, failed, retry } = useOpenPairs();
+  const positionsData = usePositions().data;
+  const lev = leverageOf(useAccount().data, positionsData);
+  // The target box holds the guide's figure until the trader types their own;
+  // a typed target that does not parse sizes nothing, never the guide's. A
+  // box left blank follows the guide.
+  const [targetText, setTargetText] = useState<string | null>(storedTarget);
+  const guide = lev?.guideTarget ?? null;
+  const ownTarget = targetText !== null && targetText.trim() !== '' ? targetText : null;
+  const targetBad = ownTarget !== null && targetOf(ownTarget) === null;
+  const target = ownTarget !== null ? targetOf(ownTarget) : guide;
   const [picked, setPicked] = useState<string | null>(pairKey);
   const [typed, setTyped] = useState<string | null>(null);
   const [exec, setExec] = useState<RealizeExec>('maker');
   const pairs = open.filter((p) => p.unit === 'base');
   const pair = pairs.find((p) => p.key === picked) ?? largestIm(pairs);
-  const amountText = typed ?? (pair ? shareText(pair, '20') : '');
+  const perCoin = pair ? imPerCoinOf(pair, positionsData) : 0;
+  const toTarget = lev && target !== null && pair ? sizeToTarget(lev, target, perCoin, pair) : null;
+  const targetQty = toTarget !== null && toTarget.qty > 0 ? toTarget.qty : null;
+  // IM used already at or under the target: nothing to close for it, so the
+  // size falls back to a fifth of the pair.
+  const underTarget = lev !== null && target !== null && toTarget === null && lev.imUsd <= target * lev.marginUsd;
+  const lotA = useSymbolDetail(pair?.perps[0]?.symbol ?? null).data?.lotSize;
+  const lotB = useSymbolDetail(pair?.perps[1]?.symbol ?? null).data?.lotSize;
+  const prefill = !pair || targetBad ? '' : targetQty !== null ? closeTextOf(targetQty, pair.size, [lotA, lotB]) : shareText(pair, '20');
+  const amountText = typed ?? prefill;
   const { close, error: amountProblem } = pair ? closeOf(pair, amountText) : { close: null, error: null };
   const twap = useTwapInput();
   const maker = useCloseMaker();
@@ -162,7 +214,8 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
   if (pair === null) return <EmptyState title={t('accounts.deleverTab.noPairs')} />;
 
   const plan = request !== null ? (query.data ?? null) : null;
-  const pct = close === null ? 0 : (close / pair.size) * 100;
+  const qty = close;
+  const pct = qty === null ? 0 : (qty / pair.size) * 100;
   const option = plan ? (withMakerWait(plan.sliceOptions, maker.taker.sec).find((o) => o.whole) ?? null) : null;
   const estimate = plan?.estimates[exec] ?? null;
   const borosSizes = plan ? plan.boros.map((b) => b.closeSize).filter((s) => s > 0) : [];
@@ -214,7 +267,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
         { label: t('accounts.deleverTab.tradingFeePerps'), usd: estimate.feePerpsUsd, hover: SLICE_HOVER.tradingFeePerps },
         ...(plan && plan.boros.length > 0 ? [{ label: t('accounts.deleverTab.tradingFeeBoros'), usd: estimate.feeBorosUsd }] : []),
         ...gasRow,
-        { label: t('accounts.deleverTab.priceImpact'), usd: estimate.impactUsd, hover: SLICE_HOVER.priceImpact },
+        { label: t('accounts.deleverTab.priceImpact'), usd: estimate.impactUsd, hover: t('accounts.deleverTab.priceImpactHover') },
         { label: t('accounts.deleverTab.totalCost'), usd: estimate.totalUsd + gasUsd, strong: true },
       ]
     : [];
@@ -338,8 +391,59 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
     );
   };
 
+  // The whole pair cannot reach the target: say where closing all of it
+  // lands, in the plan's own figure once the plan is for the whole pair.
+  const crossexAfter = plan && !query.isPlaceholderData && qty === pair.size ? (plan.imUsed.find((row) => row.account === 'CROSSEX')?.after ?? null) : null;
+  const cappedAt = toTarget?.capped && lev ? (crossexAfter ?? imUsedAfter(lev, perCoin, pair.size)) : null;
+  const editTarget = (text: string | null) => {
+    setTargetText(text);
+    writeJson(TARGET_KEY, text ?? '');
+    setTyped(null);
+  };
+
   return (
     <div className="flex flex-col gap-4">
+      {lev && (
+        <Field label={t('accounts.resize.leverage')}>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[5px] border border-ink-700 px-3 py-2.5">
+            <span className="num text-[13px] text-ink-50">
+              {t('accounts.resize.imUsed', { pct: pctText(lev.imUsed * 100), usd: fmtUsd(lev.availableUsd, 0) })}
+            </span>
+            <label className="flex items-center gap-2 text-[12px] text-ink-300">
+              {t('accounts.resize.target')}
+              <span
+                className={`flex h-8 w-20 items-center gap-1 rounded-[5px] border border-ink-600 px-2 focus-within:border-info ${targetBad ? '!border-rose-500/60' : ''}`}
+              >
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={t('accounts.resize.targetAria')}
+                  value={targetText ?? (guide !== null ? pctText(guide * 100) : '')}
+                  onChange={(e) => editTarget(e.target.value)}
+                  aria-invalid={targetBad || undefined}
+                  className="num w-full min-w-0 bg-transparent text-xs font-semibold text-ink-50 outline-none"
+                />
+                <span className="shrink-0 text-xs text-ink-400">%</span>
+              </span>
+              {t('accounts.resize.ofMax')}
+            </label>
+          </div>
+          {underTarget && typed === null && target !== null && (
+            <p className="num text-[11.5px] text-ink-400">{t('accounts.resize.underTarget', { pct: pctText(target * 100) })}</p>
+          )}
+          {(targetBad || guide !== null) && (
+            <p className="num flex flex-wrap items-center gap-x-2 text-[11.5px] text-ink-400">
+              {targetBad && <span className="text-guava">{t('accounts.resize.targetBad')}</span>}
+              {ownTarget === null && guide !== null && t('accounts.resize.guideNote', { pct: pctText(guide * 100) })}
+              {ownTarget !== null && guide !== null && (
+                <button type="button" className="btn-link" onClick={() => editTarget(null)}>
+                  {t('accounts.resize.useGuide', { pct: pctText(guide * 100) })}
+                </button>
+              )}
+            </p>
+          )}
+        </Field>
+      )}
       <Field label={t('accounts.deleverTab.pair')}>
         <PairPicker
           rows={pairs.map((p) => pairPickerRowOf(p, now / 1000))}
@@ -348,7 +452,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
             const next = pairs.find((p) => p.key === key);
             const lit = litShare(pair, amountText);
             setPicked(key);
-            setTyped(next && lit ? shareText(next, lit) : '');
+            setTyped(next && lit ? shareText(next, lit) : null);
           }}
           label={t('accounts.deleverTab.pair')}
           searchLabel={t('accounts.deleverTab.search')}
@@ -361,7 +465,7 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
           value={amountText}
           onChange={setTyped}
           inputLabel={t('accounts.deleverTab.amountAria')}
-          suffix={close !== null ? t('accounts.deleverTab.sizeSuffix', { coin: pair.base, pct: pctText(pct) }) : pair.base}
+          suffix={qty !== null ? t('accounts.deleverTab.sizeSuffix', { coin: pair.base, pct: pctText(pct) }) : pair.base}
           bad={amountProblem !== null && amountText.trim() !== ''}
           boxClassName="w-60"
           presetsLabel={t('accounts.deleverTab.reduceBy')}
@@ -380,6 +484,8 @@ export function DeleverTab({ pairKey, holdMs, lock, onStarted }: { pairKey: stri
           }}
         />
         {amountProblem !== null && amountText.trim() !== '' && <p className="num text-xs text-guava">{amountProblem}</p>}
+        {/* IM used after is the plan's row below, said once. */}
+        {cappedAt !== null && <p className="num text-[11.5px] text-gold">{t('accounts.resize.capped', { to: pctText(cappedAt * 100) })}</p>}
       </Field>
       {planBody()}
     </div>

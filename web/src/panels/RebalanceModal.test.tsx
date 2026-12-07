@@ -7,13 +7,16 @@ import { useAccount, usePositions, useRebalance, useTransfer } from '../api/quer
 import type { CrossexAccount, PositionsResponse, RebalanceStep, RebalanceView, TransferView } from '../api/types';
 import type { Pool, RebalanceBucket, RebalanceJob, RouteName, SliceOption } from '../api/types';
 import { plansOf, accountBodies, accountHandler, positionsBodies, REBALANCE_NOW, rebalanceViews, rebased, whaleRebalanceViews } from '../test/fixtures';
-import { extraRebalanceViews, transferHandler, transferViews, twapFixtures } from '../test/fixtures';
+import { extraRebalanceViews, transferHandler, transferViews, twapFixtures, twapHandler } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
-import { num, sigGrouped } from '../lib/fmt';
+import { fmtUsd, num, sigGrouped } from '../lib/fmt';
 import { rebalanceHandler } from '../test/fixtures';
 import { RebalanceModal, RebalanceModalHost } from './RebalanceModal';
+import { DebtOptions } from './RebalanceMethods';
 import { RebalanceOpenerProvider, useRebalanceOpener, type RebalanceTab } from './rebalanceOpener';
+import { shownTwapDuration } from '../test/twapDuration';
+import { readFillCard } from '../test/fillCards';
 
 const NO_POSITIONS: PositionsResponse = { positions: [], exposure: [] };
 
@@ -228,7 +231,7 @@ describe('RebalanceModal plan state', () => {
   it('opens with every route listed, the recommended one selected with its time and fee in the row', async () => {
     show(rebalanceViews.twoBorrows);
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
     expect(within(pickedRow()).getByText('Recommended')).toBeInTheDocument();
     expect(pickedRow()).toHaveTextContent('about 2 min');
     expect(pickedRow()).toHaveTextContent('Fee $0.46');
@@ -254,7 +257,7 @@ describe('RebalanceModal plan state', () => {
     show(rebalanceViews.twoBorrows);
     await user.click(pickedRow());
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
   });
 
   it('opens every route inline in the same modal', async () => {
@@ -262,7 +265,7 @@ describe('RebalanceModal plan state', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(within(dialog()).getByRole('radiogroup', { name: 'Route' })).toBeInTheDocument();
     expect(within(routeGroup()).getAllByRole('radio').map((radio) => radio.getAttribute('value') ?? radio.id)).toHaveLength(2);
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeInTheDocument();
   });
 
@@ -281,9 +284,9 @@ describe('RebalanceModal plan state', () => {
     await user.click(screen.getByRole('radio', { name: 'Convert' }));
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).not.toBeChecked();
     expect(screen.queryByRole('button', { name: 'Show all routes' })).toBeNull();
-    await user.click(screen.getByRole('radio', { name: 'Spot loop, then Convert' }));
+    await user.click(screen.getByRole('radio', { name: 'Spot loop + Convert' }));
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
     expect(pickedRow()).toHaveTextContent('Fee $0.46');
   });
@@ -308,10 +311,11 @@ describe('RebalanceModal plan state', () => {
     expect(screen.getAllByRole('button', { name: HOLD })).toHaveLength(1);
   });
 
-  it('carries only what the decision needs, never Borrowing or Interest paid', async () => {
+  it('carries only what the decision needs, never the Debt or Interest paid facts', async () => {
     show(rebalanceViews.twoBorrows, { account: accountBodies.ethTwoVenues, positions: positionsBodies.ethTwoVenues });
-    await screen.findByText('Total cost');
-    expect(screen.queryByText('Borrowing')).toBeNull();
+    await screen.findByText('Pays back in');
+    // "Debt" may label a row in the After box; the card's facts strip (a dl) never shows here.
+    expect([...document.querySelectorAll('dt')].map((dt) => dt.textContent)).not.toContain('Debt');
     expect(screen.queryByText('Interest paid')).toBeNull();
     expect(screen.queryByText('Interest now')).toBeNull();
   });
@@ -320,7 +324,7 @@ describe('RebalanceModal plan state', () => {
     const user = userEvent.setup();
     show(rebalanceViews.twoBorrows);
     expect((await hoverCard(user, /^A round is one trip/)).text).toBe(
-      'A round is one trip through Gate spot, capped by your free margin. Gate locks $48.80 of initial margin for your borrow. Each round repays some borrow, so the next round is bigger.',
+      'A round is one trip through Gate spot, capped by your free margin. Gate locks $48.80 of initial margin for your debt. Each round repays some of it, so the next round is bigger.',
     );
   });
 
@@ -442,8 +446,8 @@ describe('RebalanceModal run states', () => {
     expect(
       within(dialog()).getByText('Started 4m 58s ago. You can close this. The move keeps going.'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'close' })).toBeNull();
-    expect(within(tabRadio('Move cash')).getByText('Running')).toBeInTheDocument();
+    // The run's state sits on the title line.
+    expect(within(dialog()).getByText('Running')).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
     await userEvent.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -495,6 +499,9 @@ describe('RebalanceModal run states', () => {
     expect(screen.queryByRole('group', { name: 'Now' })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    // A Move cash run moves no position: its confirmation has Done only.
+    expect(within(dialog()).getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
   });
 
   const doneWith = (edit: (b: RebalanceBucket) => RebalanceBucket, leftUsd: number) => {
@@ -1023,20 +1030,20 @@ describe('RebalanceModal route and step content', () => {
 
   it('D lists its route rows, recommended first', async () => {
     show(rebalanceViews.exampleD);
-    expect(routeNames()).toEqual(['Spot loop, then Convert', 'Convert']);
+    expect(routeNames()).toEqual(['Spot loop + Convert', 'Convert']);
   });
 
   it('D recommended is picked', async () => {
     show(rebalanceViews.exampleD);
-    expect(within(dialog()).getByText('Spot loop, then Convert')).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    expect(within(dialog()).getByText('Spot loop + Convert')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
   });
 
   it('D tag on mix only', async () => {
     show(rebalanceViews.exampleD);
     const tags = within(dialog()).getAllByText('Recommended');
     expect(tags).toHaveLength(1);
-    expect(rowOf('Spot loop, then Convert')).toContainElement(tags[0]);
+    expect(rowOf('Spot loop + Convert')).toContainElement(tags[0]);
   });
 
   it('A two route rows', async () => {
@@ -1053,15 +1060,15 @@ describe('RebalanceModal route and step content', () => {
 
   it('D mix row text', async () => {
     show(rebalanceViews.exampleD);
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('about 13 min');
-    expect(rowOf('Spot loop, then Convert').textContent).not.toMatch(/\d+ rounds?/);
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('$15.68');
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('about 13 min');
+    expect(rowOf('Spot loop + Convert').textContent).not.toMatch(/\d+ rounds?/);
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('$15.68');
   });
 
   it('E mix row text', async () => {
     show(rebalanceViews.exampleE);
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('about 6.5 min');
-    expect(rowOf('Spot loop, then Convert')).toHaveTextContent('$2.04');
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('about 6.5 min');
+    expect(rowOf('Spot loop + Convert')).toHaveTextContent('$2.04');
   });
 
   it('clicking anywhere in a route row picks it and keeps every route open', async () => {
@@ -1070,12 +1077,12 @@ describe('RebalanceModal route and step content', () => {
     await user.click(within(rowOf('Convert')).getByText('Convert'));
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
-    await user.click(within(rowOf('Spot loop, then Convert')).getByText('Recommended'));
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    await user.click(within(rowOf('Spot loop + Convert')).getByText('Recommended'));
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
     await user.click(within(rowOf('Convert')).getByText('Instant'));
     expect(screen.getByRole('radio', { name: 'Convert' })).toBeChecked();
-    await user.click(within(rowOf('Spot loop, then Convert')).getByText('about 13 min'));
-    expect(screen.getByRole('radio', { name: 'Spot loop, then Convert' })).toBeChecked();
+    await user.click(within(rowOf('Spot loop + Convert')).getByText('about 13 min'));
+    expect(screen.getByRole('radio', { name: 'Spot loop + Convert' })).toBeChecked();
     expect(within(routeGroup()).getAllByRole('radio')).toHaveLength(2);
   });
 
@@ -1100,7 +1107,7 @@ describe('RebalanceModal route and step content', () => {
     const user = userEvent.setup();
     show(rebalanceViews.accountA);
     await openSteps(user);
-    expect(within(dialog()).queryByText(/arrives|borrow left|borrow paid/)).toBeNull();
+    expect(within(dialog()).queryByText(/arrives|debt left|borrow paid/)).toBeNull();
   });
 
   it('a done job row carries no arrives line', async () => {
@@ -1146,7 +1153,7 @@ describe('RebalanceModal route and step content', () => {
     cleanup();
 
     show(rebalanceViews.exampleDRunningConvert);
-    expect(facts().Route).toBe('Spot loop, then Convert');
+    expect(facts().Route).toBe('Spot loop + Convert');
     expect(facts()).not.toHaveProperty('Round');
     rows = await openSteps(user);
     expect(rows[6]).toHaveAttribute('aria-current', 'step');
@@ -1215,7 +1222,7 @@ describe('RebalanceModal hovers and facts', () => {
   it('the step control names the margin the borrow holds', async () => {
     const user = userEvent.setup();
     show(rebalanceViews.exampleD);
-    expect((await hoverCard(user, /^A round is one trip/)).text).toContain('Gate locks $1,922.48 of initial margin for your borrow.');
+    expect((await hoverCard(user, /^A round is one trip/)).text).toContain('Gate locks $1,922.48 of initial margin for your debt.');
   });
 
   it('recommended hover', async () => {
@@ -1255,7 +1262,7 @@ describe('RebalanceModal hovers and facts', () => {
 
     show(rebalanceViews.exampleD);
     await check([
-      ['Spot loop, then Convert', 'Spot loop for up to 6 rounds, then Convert the rest.'],
+      ['Spot loop + Convert', 'Spot loop for up to 6 rounds, then Convert the rest.'],
     ]);
   }, 60_000);
 
@@ -1500,8 +1507,6 @@ describe('RebalanceModal presets and custom amount', () => {
   });
 });
 
-const totalCard = () => screen.getByText('Total cost').closest('.card') as HTMLElement;
-
 function customPlans(plans: Record<number, RebalanceView['plans']['custom']>) {
   const view = rebalanceViews.ownerBook;
   server.use(
@@ -1571,7 +1576,9 @@ function showOn(view: RebalanceView, tab?: RebalanceTab) {
   renderWithClient(<RebalanceModal view={view} tab={tab} onClose={vi.fn()} />);
 }
 
-const tabRadio = (name: string) => within(screen.getByRole('radiogroup', { name: 'Reduce borrow' })).getByRole('radio', { name: new RegExp(`^${name}`) });
+/** A clearing method in the form's Method list, by the start of its name. */
+const methodRadio = (name: string) => within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { name: new RegExp(`^${name}`) });
+const heading = () => within(dialog()).getByRole('heading');
 const boxOf = (label: string) => screen.getByText(label, { selector: 'span' }).closest('.card') as HTMLElement;
 const owner = rebalanceViews.ownerAccount;
 const amountPresets = () => within(screen.getByRole('radiogroup', { name: 'Amount presets' })).getAllByRole('radio');
@@ -1582,56 +1589,173 @@ function Opener({ tab }: { tab?: RebalanceTab }) {
   return <button type="button" onClick={() => open(tab ? { tab } : undefined)}>open</button>;
 }
 
-describe('RebalanceModal tabs', () => {
-  it('three tabs in the header, in order, with no Rebalance title', () => {
+describe('RebalanceModal flow', () => {
+  it('no tabs: the goal, then every way to clear the debt, titled by the goal; no Delever among them', () => {
     showOn(owner);
-    const radios = within(screen.getByRole('radiogroup', { name: 'Reduce borrow' })).getAllByRole('radio');
-    expect(radios.map((radio) => radio.textContent)).toEqual(['Move cash', 'Realize uPnL', 'Delever']);
-    expect(within(dialog()).queryByText('Rebalance')).toBeNull();
+    expect(heading()).toHaveTextContent('Clear debt');
+    const methods = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
+    expect(methods.map((m) => m.textContent?.match(/^(Convert|Realize uPnL, then Convert)/)?.[0])).toEqual(['Convert', 'Realize uPnL, then Convert']);
+    expect(within(dialog()).queryByRole('radio', { name: /^Delever/ })).toBeNull();
+    // The route is picked here: no second Route list.
+    expect(screen.queryByRole('radiogroup', { name: 'Route' })).toBeNull();
   });
 
-  it('an abandoned delever with a boros gap still opens on its run view with the close hold', async () => {
+  it('each way says whether it clears the debt and what it costs', () => {
+    showOn(owner);
+    const realize = methodRadio('Realize uPnL, then Convert');
+    expect(realize).toHaveTextContent(owner.fullPlan!.clearsBorrow ? 'Clears debt' : /Clears part|Blocked/);
+    // The cost, then the same cost read as days of the debt's interest.
+    expect(realize).toHaveTextContent(new RegExp(`${fmtUsd(owner.fullPlan!.routes!.convert!.costUsd).replace(/[$.]/g, '\\$&')}(\\d+ days?|less than a day) of interest$`));
+    expect(methodRadio('Convert')).toHaveTextContent(/(Clears debt|Clears \d+%)\$[\d,.]+(\d+ days?|less than a day) of interest$/);
+  });
+
+  it('the plan run reads the same days of interest as the card', () => {
+    showOn(owner);
+    const days = owner.fullPlan!.days!;
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent(new RegExp(`${days} days of interest$`));
+  });
+
+  it('a refused realize says why in the row, under its name', () => {
+    showOn(extraRebalanceViews.refusedNoFeeRate);
+    const realize = methodRadio('Realize uPnL, then Convert');
+    expect(realize).toBeDisabled();
+    expect(realize).toHaveTextContent('fee rate not loaded');
+    expect(realize).not.toHaveAttribute('title');
+  });
+
+  it('arrow keys move the pick between the ways that can run, with one tab stop', async () => {
+    const user = userEvent.setup();
+    showOn(owner);
+    const radios = within(screen.getByRole('radiogroup', { name: 'Method' })).getAllByRole('radio');
+    const live = radios.filter((r) => !(r as HTMLButtonElement).disabled);
+    expect(live.length).toBeGreaterThan(1);
+    const checked = live.find((r) => r.getAttribute('aria-checked') === 'true')!;
+    expect(radios.filter((r) => r.tabIndex === 0)).toEqual([checked]);
+    checked.focus();
+    await user.keyboard('{ArrowDown}');
+    const next = live[(live.indexOf(checked) + 1) % live.length];
+    expect(next).toHaveAttribute('aria-checked', 'true');
+    expect(next).toHaveFocus();
+    expect(radios.filter((r) => r.tabIndex === 0)).toEqual([next]);
+    await user.keyboard('{ArrowUp}');
+    expect(checked).toHaveAttribute('aria-checked', 'true');
+    expect(checked).toHaveFocus();
+  });
+
+  it('realizing first, when the cash alone clears it, shows greyed out as unnecessary', () => {
+    showOn(rebalanceViews.recommendedCashOnly);
+    const realize = methodRadio('Realize uPnL, then Convert');
+    expect(realize).toBeDisabled();
+    // Why it is off is said in the row, not in a hover.
+    expect(realize).toHaveTextContent('Not needed: cash clears it');
+    expect(realize).not.toHaveAttribute('title');
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('an abandoned delever with a boros gap opens on its run, as the Delever dialog, with the close hold', async () => {
     showOn(extraRebalanceViews.deleverAbandonedGap);
-    expect(tabRadio('Delever')).toHaveAttribute('aria-checked', 'true');
+    expect(heading()).toHaveTextContent('Delever');
+    expect(within(dialog()).queryByRole('radiogroup', { name: 'Method' })).toBeNull();
     expect(await screen.findByText(/^Boros [\d.,]+ YU has no perp behind it$/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Hold to close [\d.,]+ YU on Boros/ })).toBeInTheDocument();
   });
 
-  it('an abandoned delever with a boros gap locks Move cash and Realize until the gap closes', async () => {
-    showOn(extraRebalanceViews.deleverAbandonedGap);
-    await userEvent.click(tabRadio('Move cash'));
-    expect(await screen.findByText('New deals and transfers wait until it ends.')).toBeInTheDocument();
-    await userEvent.click(tabRadio('Realize uPnL'));
-    expect(await screen.findByText('New deals and transfers wait until it ends.')).toBeInTheDocument();
-  });
-
-  it('an abandoned delever with the boros gap closed locks nothing', async () => {
+  it('an abandoned delever with the boros gap closed opens on the form and locks nothing', async () => {
     const view = extraRebalanceViews.deleverAbandonedGap;
     showOn({ ...view, job: { ...view.job!, borosGapYu: 0 } });
-    expect(tabRadio('Delever')).toHaveAttribute('aria-checked', 'false');
-    await userEvent.click(tabRadio('Move cash'));
-    expect(screen.queryByText('New deals and transfers wait until it ends.')).toBeNull();
-    await userEvent.click(tabRadio('Realize uPnL'));
+    expect(heading()).not.toHaveTextContent('Delever');
     expect(screen.queryByText('New deals and transfers wait until it ends.')).toBeNull();
   });
 
-  it('a TWAP delever run shows its chip on the Delever tab', () => {
-    showOn(twapFixtures.normal.deleverRunning.rebalance);
-    expect(within(tabRadio('Delever')).getByText('Running')).toBeInTheDocument();
-  });
-
-  it('opens on the tab that clears it', () => {
-    showOn(rebalanceViews.recommendedCashOnly);
-    expect(tabRadio('Move cash')).toHaveAttribute('aria-checked', 'true');
+  it('a running job titles the dialog by what it does, not by the form', () => {
+    showOn(rebalanceViews.ownerRealizeRunning);
+    expect(heading()).toHaveTextContent('Clear debt');
     cleanup();
+    showOn(rebalanceViews.accountARunning);
+    expect(rebalanceViews.accountARunning.job!.goal).toBe('even');
+    expect(heading()).toHaveTextContent('Move cash');
+    cleanup();
+    showOn({ ...rebalanceViews.accountARunning, job: { ...rebalanceViews.accountARunning.job!, goal: 'repay' } });
+    expect(heading()).toHaveTextContent('Clear debt');
+  });
+
+  it('a Realize done in full is headed Done; one a profit stop or a refused transfer cut short, Partly filled', async () => {
+    const running = rebalanceViews.ownerRealizeRunning;
+    const done = rebalanceViews.ownerRealizeDone;
+    const headOf = async (job: RebalanceJob) => {
+      const { next } = showPolled([running, { ...done, job }]);
+      await next();
+      const head = await within(dialog()).findByText(/^(Done|Partly filled)$/, { selector: 'span.font-semibold' });
+      const text = head.textContent;
+      cleanup();
+      return text;
+    };
+    expect(await headOf(done.job!)).toBe('Done');
+    const lead = done.job!.realize!.legs[0]!;
+    const stop = { symbol: lead.symbol, exchange: lead.exchange, base: lead.base, side: lead.side, entry: 1, mark: 1, closedQty: 0.1, plannedQty: 0.2, at: 1 };
+    expect(await headOf({ ...done.job!, profitStops: [stop] })).toBe('Partly filled');
+    expect(await headOf({ ...done.job!, then: { goal: 'repay', route: 'convert', shownCostUsd: 0.5, state: 'refused', reason: 'The route changed.' } })).toBe('Partly filled');
+  });
+
+  it('Next after a Realize with no transfer of its own opens Move cash on the recommended route, not the Realize job\'s', async () => {
+    // A second way to clear it, so the recommended one is not the only pick.
+    const base = rebalanceViews.ownerRealizeDone;
+    const repay = { ...base.plans.repay, routes: { ...base.plans.repay.routes, loop: base.plans.repay.routes.convert } };
+    const done = { ...base, plans: { ...base.plans, repay } };
+    const label = { mix: 'Mix', loop: 'Spot loop', convert: 'Convert' } as const;
+    expect(repay.recommended).toBe('convert');
+    const other: RouteName = 'loop';
+    const next = async (job: RebalanceJob) => {
+      const { next: poll } = showPolled([{ ...rebalanceViews.ownerRealizeRunning, plans: done.plans }, { ...done, job }]);
+      await poll();
+      fireEvent.click(await within(dialog()).findByRole('button', { name: 'Next: Move cash' }));
+      const picked = within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { checked: true });
+      const text = picked.getAttribute('aria-label') ?? picked.textContent ?? '';
+      cleanup();
+      return text;
+    };
+    expect(await next({ ...done.job!, route: other, then: null })).toMatch(new RegExp(`^${label[repay.recommended as RouteName]}`));
+    expect(await next({ ...done.job!, route: repay.recommended as RouteName, then: { goal: 'repay', route: other, shownCostUsd: 1, state: 'refused', reason: 'The route changed.' } })).toMatch(
+      new RegExp(`^${label[other]}`),
+    );
+  });
+
+  it('a TWAP delever run shows its chip on the title line', () => {
+    showOn(twapFixtures.normal.deleverRunning.rebalance);
+    expect(heading()).toHaveTextContent('Delever');
+    expect(within(dialog()).getAllByText('Running').length).toBeGreaterThan(0);
+  });
+
+  it('a poll that finds no Realize needed falls back to the transfer, and no off row reads checked', async () => {
+    const unneeded = { ...owner, fullPlan: { ...owner.fullPlan!, needsRealize: false } };
+    const { next } = showPolled([owner, unneeded]);
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    await next();
+    await waitFor(() => expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true'));
+    const group = screen.getByRole('radiogroup', { name: 'Method' });
+    for (const radio of within(group).getAllByRole('radio')) {
+      if (radio.hasAttribute('disabled')) expect(radio).toHaveAttribute('aria-checked', 'false');
+    }
+    expect(within(group).getAllByRole('radio', { checked: true })).toHaveLength(1);
+  });
+
+  it('a row that cannot run never reads checked, even when the value names it', () => {
+    const unneeded = { ...owner, fullPlan: { ...owner.fullPlan!, needsRealize: false } };
+    renderWithClient(<DebtOptions view={unneeded} plan={unneeded.plans.repay} value={{ realize: true, route: 'convert' }} onChange={vi.fn()} />);
+    const realizeRow = within(screen.getByRole('radiogroup', { name: 'Method' })).getByRole('radio', { name: /^Realize uPnL/ });
+    expect(realizeRow).toBeDisabled();
+    expect(realizeRow).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('opens on the way that clears it', () => {
     showOn(owner);
-    expect(tabRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+    expect(methodRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
     cleanup();
     showOn(owner, 'move');
-    expect(tabRadio('Move cash')).toHaveAttribute('aria-checked', 'true');
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
   });
 
-  it('opens on the tab that clears it from the opener, or on the tab the opener names', async () => {
+  it('opens on the method that clears it from the opener, or on the one the opener names', async () => {
     serve({});
     server.use(rebalanceHandler(owner));
     renderWithClient(
@@ -1641,7 +1765,7 @@ describe('RebalanceModal tabs', () => {
       </RebalanceOpenerProvider>,
     );
     await userEvent.click(screen.getByRole('button', { name: 'open' }));
-    expect(await screen.findByRole('radio', { name: 'Realize uPnL' })).toHaveAttribute('aria-checked', 'true');
+    expect(await screen.findByRole('radio', { name: /^Realize uPnL, then Convert/ })).toHaveAttribute('aria-checked', 'true');
     cleanup();
     serve({});
     server.use(rebalanceHandler(owner));
@@ -1652,22 +1776,16 @@ describe('RebalanceModal tabs', () => {
       </RebalanceOpenerProvider>,
     );
     await userEvent.click(screen.getByRole('button', { name: 'open' }));
-    expect(await screen.findByRole('radio', { name: 'Move cash' })).toHaveAttribute('aria-checked', 'true');
+    expect(await screen.findByRole('radio', { name: /^Convert/ })).toHaveAttribute('aria-checked', 'true');
   });
 
-  it('other tabs wait while a job runs', async () => {
+  it('a running job opens on its run, in place of the form', () => {
     showOn(rebalanceViews.ownerRealizeRunning, 'move');
-    expect(tabRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
-    cleanup();
-    showOn({ ...owner, job: rebalanceViews.moveRunning.job });
-    expect(tabRadio('Move cash')).toHaveAttribute('aria-checked', 'true');
-    await userEvent.click(tabRadio('Realize uPnL'));
-    expect(screen.getByText('New deals and transfers wait until it ends.')).toBeInTheDocument();
+    expect(within(dialog()).queryByRole('radiogroup', { name: 'Method' })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
     cleanup();
-    showOn(rebalanceViews.ownerRealizeRunning, 'move');
-    await userEvent.click(tabRadio('Move cash'));
-    expect(screen.getByText('New deals and transfers wait until it ends.')).toBeInTheDocument();
+    showOn({ ...owner, job: rebalanceViews.moveRunning.job });
+    expect(within(dialog()).queryByRole('radiogroup', { name: 'Method' })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Hold to/ })).toBeNull();
   });
 });
@@ -1685,7 +1803,7 @@ describe('RebalanceModal Move cash tab', () => {
     showOn(owner, 'move');
     const to = boxOf('To');
     expect(to.textContent).toContain('USDT · CrossEx');
-    expect(to.textContent).toContain('repays the borrow');
+    expect(to.textContent).toContain('repays the debt');
     const route = owner.plans.repay.routes.convert;
     const usdtAfter = route.after.find((row) => row.venue === 'CROSSEX')!.equity;
     const usdtBefore = owner.buckets.find((bucket) => bucket.venue === 'CROSSEX')!.equity;
@@ -1694,12 +1812,12 @@ describe('RebalanceModal Move cash tab', () => {
     expect(boxOf('After').textContent).toContain(num(usdtAfter));
   });
 
-  it('cost rows per fee', () => {
+  it('no separate Cost box: the picked route row carries the total, fee and price impact', async () => {
     showOn(owner, 'move');
-    const text = totalCard().textContent ?? '';
-    const at = ['Convert fee', 'Price impact', 'Total cost'].map((label) => text.indexOf(label));
-    expect(at.every((index) => index >= 0)).toBe(true);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(screen.queryByText('Total cost')).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /^Balance positions/ }));
+    const routes = screen.getByRole('radiogroup', { name: 'Route' });
+    expect(routes.textContent).toMatch(/\$[\d,.]+.*Fee \$[\d,.]+.*Price impact \$[\d,.]+/);
   });
 
   it('interest a month in move cash', () => {
@@ -1711,14 +1829,17 @@ describe('RebalanceModal Move cash tab', () => {
   it('cash short line', async () => {
     showOn(rebalanceViews.cashShort, 'move');
     await userEvent.click(screen.getByRole('radio', { name: /^Clear debt/ }));
-    expect(screen.getByText(/^[\d,.]+ USDT of borrow left\. No more cash in USDC · Hyperliquid\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^[\d,.]+ USDT of debt left\. No more cash in USDC · Hyperliquid\.$/)).toBeInTheDocument();
   });
 
-  it('cash short link switches tab', async () => {
-    showOn(rebalanceViews.cashShort, 'move');
-    await userEvent.click(screen.getByRole('radio', { name: /^Clear debt/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Realize uPnL' }));
-    expect(tabRadio('Realize uPnL')).toHaveAttribute('aria-checked', 'true');
+  it('picking a realize-first way swaps in the realize form, and back', async () => {
+    showOn(owner, 'move');
+    await userEvent.click(methodRadio('Realize uPnL, then Convert'));
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radiogroup', { name: 'Amount presets' })).toBeInTheDocument();
+    await userEvent.click(methodRadio('Convert'));
+    expect(methodRadio('Convert')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('radiogroup', { name: 'Amount presets' })).toBeNull();
   });
 
   it('move blocked by IM links delever', async () => {
@@ -1731,12 +1852,12 @@ describe('RebalanceModal Move cash tab', () => {
     expect(screen.getByText('IM used 91.4%')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Delever a pair' }));
-    expect(tabRadio('Delever')).toHaveAttribute('aria-checked', 'true');
+    expect(heading()).toHaveTextContent('Delever');
   });
 });
 
 describe('RebalanceModal Realize uPnL tab', () => {
-  const orders = () => within(screen.getByRole('radiogroup', { name: 'Orders' })).getAllByRole('radio');
+  const orders = () => within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio');
   it('Realize shows no Max not hedged, as a row, a column or a yellow warning', () => {
     showOn(owner);
     expect(screen.queryByText('Max not hedged')).toBeNull();
@@ -1744,42 +1865,48 @@ describe('RebalanceModal Realize uPnL tab', () => {
     expect(document.querySelector('.text-gold')).toBeNull();
   });
 
-  it('Limit + hedge has the maker settings, and the start sends them; Market has none', async () => {
+  it('Maker + taker has the order settings, and the start sends them; Taker + taker has none', async () => {
     serve({});
     const sent = starts();
     renderWithClient(<RebalanceModal view={owner} onClose={vi.fn()} holdMs={50} />);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Never' }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Off' }));
-    const hold = screen.getByRole('button', { name: 'Hold to realize' });
+    const hold = screen.getByRole('button', { name: 'Hold to realize, then Convert' });
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);
     await waitFor(() => expect(sent).toHaveLength(1));
     expect((sent[0] as { maker?: unknown }).maker).toEqual({ takerAfterSec: null, repegBehindBp: null });
     await userEvent.click(orders()[1]!);
-    expect(screen.queryByRole('button', { name: /Maker settings/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Order settings/ })).toBeNull();
   });
 
   it('a 10 min wait before taker shows as about 10 min for the one order', async () => {
     showOn(owner);
-    fireEvent.click(screen.getByRole('button', { name: /Maker settings/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Order settings/ }));
     fireEvent.click(await screen.findByRole('radio', { name: '10m' }));
-    expect(orders()[0]).toHaveTextContent(/· 10 min$/);
+    expect(readFillCard(orders()[0]!).time).toBe('about 10 min');
   });
 
-  it('limit + hedge first and default, as one order with no slices', () => {
+  it('maker + taker first and default, as one order with no slices', () => {
     showOn(owner);
-    expect(orders()[0]!.textContent).toMatch(/^Limit \+ hedge about \$[\d,]+ · /);
-    expect(orders()[0]!.textContent).not.toContain('per slice');
+    const maker = readFillCard(orders()[0]!);
+    expect(maker.title).toBe('Maker + taker');
+    expect(maker.cost).toMatch(/^\$[\d,.]+$/);
+    expect(maker.time).toMatch(/^about \d/);
+    expect(maker.time).not.toContain('a slice');
     expect(orders()[0]).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: 'Split the close' })).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'Slice size' })).toBeNull();
   });
 
-  it('market second, as one order', () => {
+  it('taker + taker second, as one order', () => {
     showOn(owner);
-    expect(orders()[1]!.textContent).toMatch(/^Market about \$[\d,]+ · /);
-    expect(orders()[1]!.textContent).not.toContain('per slice');
+    const market = readFillCard(orders()[1]!);
+    expect(market.title).toBe('Taker + taker');
+    expect(market.cost).toMatch(/^\$[\d,.]+$/);
+    expect(market.time).toMatch(/^about \d/);
+    expect(market.time).not.toContain('a slice');
   });
 
   it('TWAP starts off when the server says one order is fine', () => {
@@ -1800,11 +1927,11 @@ describe('RebalanceModal Realize uPnL tab', () => {
     renderWithClient(<RebalanceModal view={marked} tab="realize" onClose={vi.fn()} />);
     expect(marked.realize.clearDebt!.legs[0]!.realizedUsd).toBeGreaterThan(5_900_000);
     await waitFor(() => expect(screen.getByRole('switch', { name: 'TWAP' })).toHaveAttribute('aria-checked', 'true'));
-    expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('10h');
+    expect(shownTwapDuration()).toBe('10h');
     expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('120');
     await waitFor(() => expect(asked.some((q) => q.get('twapDurationSec') === '36000' && q.get('twapSlices') === '120')).toBe(true));
     await userEvent.click(orders()[1]!);
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Duration' })).toHaveValue('2h'));
+    await waitFor(() => expect(shownTwapDuration()).toBe('2h'));
     expect(screen.getByRole('textbox', { name: 'Slices' })).toHaveValue('120');
   });
 
@@ -1908,7 +2035,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const borrow = owner.buckets.find((b) => b.coin === 'USDT' && b.venue === 'CROSSEX')!.borrow;
     expect(landed).toBeGreaterThan(0);
     const usdt = await screen.findByRole('rowgroup', { name: 'USDT · CrossEx' });
-    const row = within(usdt).getAllByRole('row').find((r) => within(r).queryByRole('rowheader')?.textContent === 'Borrow')!;
+    const row = within(usdt).getAllByRole('row').find((r) => within(r).queryByRole('rowheader')?.textContent === 'Debt')!;
     const [before, after] = within(row).getAllByRole('cell');
     expect(before!.textContent).toBe(sigGrouped(borrow));
     expect(after!.textContent).toBe(num(Math.max(0, borrow - landed)));
@@ -1916,7 +2043,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
 
   it('realize hold label', async () => {
     showOn(owner);
-    expect(await screen.findByRole('button', { name: 'Hold to realize' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' })).toBeInTheDocument();
   });
 
   it('while a new custom amount prices, the hold reads Refreshing and nothing above or below it moves', async () => {
@@ -1927,7 +2054,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const box = screen.getByRole('textbox', { name: 'Amount to realize' });
     await userEvent.clear(box);
     await userEvent.type(box, '5000');
-    expect(screen.queryByRole('button', { name: 'Hold to realize' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
     expect(screen.getAllByText('Refreshing…')).toHaveLength(1);
     expect(screen.getByRole('button', { name: /Refreshing…/ })).toBeDisabled();
   });
@@ -1936,7 +2063,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const slices = owner.realize!.slices;
     const marked = { ...owner, realize: { ...owner.realize!, slices: { ...slices, clearDebt: pastBookOf(slices.clearDebt), all: pastBookOf(slices.all) } } };
     showOn(marked);
-    expect(await screen.findByRole('button', { name: 'Hold to realize' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' })).toBeInTheDocument();
     expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
   });
 
@@ -1950,7 +2077,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const box = screen.getByRole('textbox', { name: 'Amount to realize' });
     await userEvent.clear(box);
     await userEvent.type(box, '500');
-    expect(await screen.findByRole('button', { name: 'Hold to realize' }, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Hold to realize, then Convert' }, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.queryByText('Turn on TWAP to close it in parts.')).toBeNull();
   });
 
@@ -1978,7 +2105,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
     expect(screen.getAllByText('Order book too thin to price.').length).toBeGreaterThan(0);
     expect(screen.getByText('Turn on TWAP to close it in parts.')).toBeInTheDocument();
-    expect(screen.getByRole('radiogroup', { name: 'Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('radiogroup', { name: 'How to fill' })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'TWAP' })).toBeInTheDocument();
   });
 
@@ -1987,7 +2114,7 @@ describe('RebalanceModal Realize uPnL tab', () => {
     const slices = view.realize!.slices;
     showOn({ ...view, realize: { ...view.realize!, slices: { clearDebt: pastBookOf(slices.clearDebt), all: pastBookOf(slices.all), custom: pastBookOf(slices.custom) } } });
     expect(screen.queryByText('Order book too thin to price.')).toBeNull();
-    expect(screen.queryByRole('radiogroup', { name: 'Orders' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'How to fill' })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Hold to realize/ })).toBeNull();
   });
 
@@ -1996,36 +2123,59 @@ describe('RebalanceModal Realize uPnL tab', () => {
 describe('RebalanceModal TWAP run', () => {
   const closeText = () => within(dialog()).queryByText('Close', { selector: 'button' });
 
-  it('shows a stopped TWAP on the first open after a reload, with no Close, then the form', () => {
-    show(twapFixtures.normal.stopped.rebalance);
-    expect(screen.getByText(/^Stopped at slice \d+ of \d+$/)).toBeTruthy();
-    expect(closeText()).toBeNull();
-    cleanup();
+  // A TWAP order is an order run, not a rebalance: it shows in the form that
+  // sent it (or its own run window), never in this modal.
+  it('a stopped TWAP order shows no run here, only the form, and locks nothing', () => {
     show(twapFixtures.normal.stopped.rebalance);
     expect(screen.queryByText(/^Stopped at slice/)).toBeNull();
-  });
-
-  it('shows a done TWAP on the first open after a reload', () => {
-    show(twapFixtures.normal.done.rebalance);
-    expect(screen.getByText('Took')).toBeTruthy();
     expect(closeText()).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+    expect(within(dialog()).queryByText('New deals and transfers wait until it ends.')).toBeNull();
   });
 
-  it('a done ticket TWAP shows its result on top of the tab content, and the tabs stay', async () => {
+  it('a done TWAP order shows no result here, only the form', () => {
     show(twapFixtures.normal.done.rebalance);
-    const took = screen.getByText('Took');
-    const tabs = screen.getByRole('radiogroup', { name: 'Reduce borrow' });
-    expect(within(tabs).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Move cash', 'Realize uPnL', 'Delever']);
-    expect(within(tabs).queryByText('Done')).toBeNull();
-    await userEvent.click(tabRadio('Delever'));
-    expect(tabRadio('Delever')).toHaveAttribute('aria-checked', 'true');
-    expect(took).toBeInTheDocument();
+    expect(screen.queryByText('Took')).toBeNull();
+    expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
   });
 
-  it('a TWAP run has no tab row and one state chip', () => {
+  // A TWAP runs in its own store: Clear debt, Realize and Delever do not wait
+  // for it. The server refuses only a run on one of its contracts.
+  it('a running TWAP order shows no run view and leaves the forms open', async () => {
+    show(twapFixtures.normal.running.rebalance);
+    server.use(...twapHandler([twapFixtures.normal.running.twap!]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(dialog()).queryByText(/^Slice \d+ of \d+$/)).toBeNull();
+    expect(within(dialog()).queryByText(/^(Paused|Stopped|Running|Not hedged)$/)).toBeNull();
+    expect(within(dialog()).queryByText('New deals and transfers wait until it ends.')).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+  });
+
+  it('a halted TWAP order leaves the forms open too, with no state chip', async () => {
     show(twapFixtures.normal.refused.rebalance);
-    expect(within(dialog()).queryByText('Move cash')).toBeNull();
-    expect(within(dialog()).getAllByText(/^(Paused|Stopped|Running|Not hedged)$/)).toHaveLength(1);
+    server.use(...twapHandler([twapFixtures.normal.refused.twap!]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(dialog()).queryByText(/^(Paused|Stopped|Running|Not hedged)$/)).toBeNull();
+    expect(within(dialog()).queryByText('New deals and transfers wait until it ends.')).toBeNull();
+    expect(within(dialog()).getByRole('radiogroup', { name: 'Preset' })).toBeInTheDocument();
+  });
+
+  it('a delever that finishes while open ends on the confirmation, with View position as its one way out', async () => {
+    const { onClose, next } = showPolled([rebalanceViews.deleverRunning, rebalanceViews.deleverDone]);
+    expect(within(dialog()).queryByRole('button', { name: 'View position' })).toBeNull();
+    await next();
+    expect(within(dialog()).getAllByText('Done').length).toBeGreaterThan(0);
+    expect(within(dialog()).queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'View position' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const opened: unknown[] = [];
+    const listen = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener('crossex:open-tab', listen);
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'View position' }));
+    window.removeEventListener('crossex:open-tab', listen);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual(['positions']);
   });
 
   it('a refused pause on a slice run says why', async () => {

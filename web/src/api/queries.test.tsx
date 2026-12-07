@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env, server } from '../test/server';
-import { qk, refreshTelegramFresh, useBorosPairContext, useSymbolDetail } from './queries';
+import { qk, refreshAfterTrade, refreshTelegramFresh, useActiveDeals, useBorosPairContext, usePositions, useSymbolDetail } from './queries';
 import { telegramInfo } from '../test/fixtures';
 
 const ADDRESS = '0x' + 'ab'.repeat(20);
@@ -118,5 +118,47 @@ describe('refreshTelegramFresh', () => {
     release();
     await done;
     expect(qc.getQueryData(qk.telegram)).toEqual(saved);
+  });
+});
+
+describe('refreshAfterTrade', () => {
+  it('re-reads the position feeds now and over the next 10s, past the server cache', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const urls: string[] = [];
+    server.use(
+      http.get('/api/positions', ({ request }) => {
+        urls.push(new URL(request.url).search);
+        return HttpResponse.json({ ok: true, data: { positions: [], exposure: [] } });
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    renderHook(() => usePositions(), { wrapper });
+    await waitFor(() => expect(urls).toEqual(['']));
+    act(() => refreshAfterTrade(client));
+    await waitFor(() => expect(urls.length).toBe(2));
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() => expect(urls.slice(1).filter((q) => q === '?fresh=1').length).toBeGreaterThanOrEqual(3));
+    // Past the window, reads use the cache again.
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    const last = urls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(urls.slice(last).every((q) => q === '')).toBe(true);
+  });
+
+  it('a deal that leaves the working list refreshes the position feeds', async () => {
+    let active: unknown[] = [{ pair: { id: 'deal-1' } }];
+    server.use(http.get('/api/deals', () => HttpResponse.json({ ok: true, data: active })));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const spy = vi.spyOn(client, 'invalidateQueries');
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    renderHook(() => useActiveDeals(), { wrapper });
+    await waitFor(() => expect(client.getQueryData(qk.activeDeals)).toHaveLength(1));
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: ['assetView'] });
+    active = [];
+    await act(async () => client.refetchQueries({ queryKey: qk.activeDeals }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ['assetView'] }));
   });
 });

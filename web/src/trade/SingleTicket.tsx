@@ -10,15 +10,16 @@ import {
 } from '../api/queries';
 import type { ActionInput, Side } from '../api/types';
 import { SegmentedToggle } from '../components/SegmentedToggle';
-import { fieldValue, fmtUsd, parseSymbol, prettyVenue, qtyGrouped } from '../lib/fmt';
+import { fieldValue, fmtPct, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { HoverCard } from '../components/HoverCard';
 import { amountError } from '../lib/amount';
 import { sizeUnitForBase } from '../lib/boros';
 import { formatRestPrice } from '../lib/ticks';
 import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
-import { AffixedInput, AvailableMarginRows, EstimateAge, EstimateRow, LegTable, LeverageValue, PerpCanFundCard, perpFundVerdict, perpMarginChange, SummaryCard, VenueSelect } from './PairTicketBits';
-import { WALLET_LABEL } from '../panels/rebalanceCopy';
+import { AffixedInput, EstimateCard, EstimateRow, LeverageValue, NoticeLine, perpFundVerdict, VenueSelect } from './PairTicketBits';
+import { EstimateHeadline } from './EstimateHeadline';
 import {
   estimateMargin,
   PREFLIGHT_MARGIN_BUFFER,
@@ -30,6 +31,7 @@ import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { fmtTradeCost } from './TicketEstimateBits';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TRACKED_PRICE_TOLERANCE } from './trackedPriceDrift';
+import { RunPanel, type RunRef } from './RunPanel';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
 import { usePreviewDebounced } from './usePreview';
 import { useTakerAfter, useTwapTakerAfter } from './useTwapTakerAfter';
@@ -37,8 +39,14 @@ import { useTakerAfter, useTwapTakerAfter } from './useTwapTakerAfter';
 type SizeMode = 'usdt' | 'base';
 type Repeg = 2 | 5 | 10 | null;
 
-export function SingleTicket() {
+export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRunning?: (running: boolean) => void } = {}) {
   const { t } = useTranslation();
+  /** Once sent, the ticket shows the order's run in its place. */
+  const [run, setRun] = useState<RunRef | null>(null);
+  useEffect(() => {
+    onRunning?.(run !== null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run]);
   const [base, setBase] = useState<string | null>(null);
   const [symbol, setSymbol] = useState<string | null>(null);
   const [side, setSide] = useState<Side>('BUY');
@@ -185,13 +193,11 @@ export function SingleTicket() {
   const margin = preview.previews
     ? estimateMargin(preview.previews, positions.data?.positions, account.data?.positionMode)
     : null;
-  const quoteSettled = !estimating && !preview.isPlaceholderData && !preview.isError;
-  const canFundOk = perpFundVerdict(margin, available, quoteSettled);
+  // Held on the last quote while the next loads, as PairTicket does: blanking
+  // between quotes made the margin blink. The send gate checks the quote itself.
+  const quoted = !!preview.previews && !preview.isError;
+  const canFundOk = perpFundVerdict(margin, available, quoted);
   const canFundShown = !(type === 'LIMIT' && reduceOnly) && !p?.reduceOnly;
-  const marginChange =
-    canFundShown && canFundOk === true && margin
-      ? perpMarginChange(available, margin.gateRequired)
-      : null;
 
   const resetCoin = () => {
     setUnitPinned(false);
@@ -200,14 +206,19 @@ export function SingleTicket() {
   };
 
   const isLong = side === 'BUY';
-  const venueRules = (venues.data ?? []).filter((r) => r.base === base);
+  // keepPreviousData serves the last coin's rows while a new coin loads; none
+  // of those may be picked for this one.
+  const venueRules = venues.isPlaceholderData ? [] : (venues.data ?? []).filter((r) => r.base === base);
   const decorate = (acts: ActionInput[]): ActionInput[] =>
     twapOn ? acts.map((a) => (a.kind === 'open-limit' ? { ...a, pegToTouch: true } : a)) : acts;
+
+  if (run) return <RunPanel run={run} onExit={onExit ?? (() => setRun(null))} />;
 
   return (
     <div className="flex flex-col gap-4">
       <CoinCombobox
         value={base}
+        search={{ minVenues: 1 }}
         aside={
           base && ref ? (
             <span className="num text-[11px] text-ink-400">
@@ -230,7 +241,7 @@ export function SingleTicket() {
         otherValue={null}
         onPick={(next) => setSymbol(next || null)}
         venues={venueRules}
-        loading={base !== null && venues.isPending}
+        loading={base !== null && (venues.isPending || venues.isPlaceholderData)}
       />
 
       <SegmentedToggle<'MARKET' | 'LIMIT'>
@@ -353,58 +364,79 @@ export function SingleTicket() {
 
       {action && (
         <>
-          <SummaryCard
-            title={t('accounts.moveCash.cost')}
-            sub={twapOn ? t('trade.twap.area.wholeRun') : undefined}
-            aside={<EstimateAge dataUpdatedAt={preview.dataUpdatedAt} estimating={estimating} isError={preview.isError} />}
-          >
-            {p ? (
-              <>
-                <LegTable rows={[{ side: isLong ? 'LONG' : 'SHORT', p, rests: type === 'LIMIT' }]} />
-                {sizeMode === 'usdt' && p.estNotional > 0 && p.estNotional < sizeNum - 1e-9 && (
-                  <span className="text-[11px] text-amber-400">
-                    {t('trade.single.realNotional', { amount: fmtUsd(p.estNotional) })}
-                  </span>
-                )}
-                <div className="mt-0.5 border-t border-ink-800 pt-1.5">
-                  <EstimateRow
-                    label={t('pairTicket.bits.tradeCost')}
-                    sub={type === 'LIMIT' ? t('pairTicket.bits.maker') : t('trade.ticketEstimate.taker')}
-                    value={fmtTradeCost(
-                      type === 'LIMIT' ? (p.fees?.est.maker ?? p.fees?.est.taker ?? null) : (p.fees?.est.taker ?? p.fees?.est.maker ?? null),
-                      p.fees?.quote,
+          {/* The order summary every perp venue shows under its form: one
+              list, a line a figure, nothing to unfold. */}
+          {/* The close-single card's look: a headline figure — the margin this
+              order needs, against what is free — then the order, then its fee
+              and leverage, ruled apart. */}
+          <section aria-label={t('pairTicket.bits.summary')} className={`transition-opacity ${estimating ? 'opacity-60' : ''}`}>
+            <EstimateCard dataUpdatedAt={preview.dataUpdatedAt} estimating={estimating} isError={preview.isError}>
+              {p ? (
+                <>
+                  {canFundShown ? (
+                    <EstimateHeadline
+                      label={<HoverCard label={t('pairTicket.result.marginRequired')} widthPx={260}>{t('trade.single.marginTitle')}</HoverCard>}
+                      sub={Number.isFinite(available) ? t('pairTicket.result.availableOf', { usd: fmtUsd(available) }) : undefined}
+                      value={margin && margin.confident && quoted ? fmtUsd(margin.required) : '—'}
+                      tone={canFundOk === false ? 'text-guava' : 'text-ink-50'}
+                    />
+                  ) : (
+                    <EstimateHeadline label={t('trade.single.orderValue')} value={p.estNotional > 0 ? fmtUsd(p.estNotional) : '—'} />
+                  )}
+                  <div className="flex flex-col gap-1.5 border-t border-ink-800/80 pt-2">
+                    {canFundShown && <EstimateRow label={t('trade.single.orderValue')} value={p.estNotional > 0 ? fmtUsd(p.estNotional) : '—'} />}
+                    {/* Sized in dollars, the coin amount is news; sized in the coin, it repeats the box. */}
+                    {sizeMode === 'usdt' && (
+                      <EstimateRow label={t('common.size')} value={p.qty ? `${qtyGrouped(p.qty)} ${parseSymbol(p.symbol).base}` : '—'} />
                     )}
-                    strong
-                  />
+                    {type === 'MARKET' && p.fillEstimate ? (
+                      <EstimateRow
+                        label={t('trade.single.estPrice')}
+                        value={
+                          <>
+                            {padTwo(sigGrouped(p.fillEstimate.avgPrice))} <span className="text-ink-400">({fmtPct(Math.max(0, p.fillEstimate.slippagePct) / 100, 3)})</span>
+                          </>
+                        }
+                      />
+                    ) : null}
+                    {/* The walk ran past the book: the tail of the size was priced at
+                        the last level, so the price above is partly a guess. Said
+                        inline — a tooltip is not a warning. */}
+                    {type === 'MARKET' && p.fillEstimate?.partialDepth && (
+                      <span className="text-[11px] text-amber-400">
+                        {t('pairTicket.bits.partialDepth', { venue: prettyVenue(parseSymbol(p.symbol).exchange) })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-1.5 border-t border-ink-800/80 pt-2">
+                    <EstimateRow
+                      label={t('trade.single.estFee')}
+                      sub={type === 'LIMIT' ? t('pairTicket.bits.maker') : t('trade.ticketEstimate.taker')}
+                      value={fmtTradeCost(
+                        type === 'LIMIT' ? (p.fees?.est.maker ?? p.fees?.est.taker ?? null) : (p.fees?.est.taker ?? p.fees?.est.maker ?? null),
+                        p.fees?.quote,
+                      )}
+                    />
+                    <EstimateRow
+                      label={t('trade.single.leverage')}
+                      value={<LeverageValue text={levMax > 0 ? `${levMax}x` : symbol ? t('common.loading') : null} />}
+                    />
+                  </div>
+                  {twapOn && <span className="text-[11px] text-ink-400">{t('pairTicket.result.wholeRun')}</span>}
+                  {sizeMode === 'usdt' && p.estNotional > 0 && p.estNotional < sizeNum - 1e-9 && (
+                    <span className="text-[11px] text-amber-400">{t('trade.single.realNotional', { amount: fmtUsd(p.estNotional) })}</span>
+                  )}
+                  {canFundShown && canFundOk === false && margin && (
+                    <NoticeLine tone="block">{t('pairTicket.result.shortMargin', { usd: fmtUsd(margin.gateRequired) })}</NoticeLine>
+                  )}
+                </>
+              ) : (
+                <div className="text-[11px]">
+                  <PreviewFallback isError={preview.isError} error={preview.error} />
                 </div>
-              </>
-            ) : (
-              <div className="text-[11px]">
-                <PreviewFallback isError={preview.isError} error={preview.error} />
-              </div>
-            )}
-          </SummaryCard>
-          {p && (
-            <SummaryCard title={t('accounts.moveCash.after')}>
-              <EstimateRow label={t('common.size')} value={p.qty ? `${qtyGrouped(p.qty)} ${parseSymbol(p.symbol).base}` : '—'} />
-              <EstimateRow
-                label={t('trade.single.leverage')}
-                value={<LeverageValue text={levMax > 0 ? `${levMax}x` : symbol ? t('common.loading') : null} />}
-              />
-              {marginChange && <AvailableMarginRows rows={[marginChange]} />}
-            </SummaryCard>
-          )}
-          {p && canFundShown && (
-            <PerpCanFundCard
-              ok={canFundOk}
-              available={Number.isFinite(available) ? available : null}
-              required={margin && margin.confident && quoteSettled ? margin.required : null}
-              gateRequired={margin && margin.confident && quoteSettled ? margin.gateRequired : null}
-              requiredLabel={t('common.margin')}
-              requiredTitle={t('trade.single.marginTitle')}
-              account={WALLET_LABEL['USDT/CROSSEX']}
-            />
-          )}
+              )}
+            </EstimateCard>
+          </section>
           {sliceMin && <p className="text-[11px] text-rose-400">{sliceMin}</p>}
           {p && (
             <ViolationList violations={sliceMin ? p.violations.filter((v) => !/rounds down to zero/.test(v.message)) : p.violations} warnings={p.warnings} />
@@ -441,6 +473,7 @@ export function SingleTicket() {
             reduceOnly,
             twapOn ? [twap.input, taker.takerAfter, repeg] : null,
           ])}
+          onRun={setRun}
           onExecuted={() => {
             setSizeStr('');
             setTypedPrice(null);

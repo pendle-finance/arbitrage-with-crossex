@@ -138,24 +138,24 @@ describe('what keeps the Mac awake', () => {
   const job = (kind: Job['kind'], status: Job['status']): Job => ({ kind, status, deleverTwap: null }) as unknown as Job;
 
   it('a resting single limit with no deadline does not keep it awake', () => {
-    expect(needsAwake([deal({})], null)).toBe(false);
+    expect(needsAwake([deal({})], [])).toBe(false);
   });
 
   it('a halted deal does not keep it awake', () => {
-    expect(needsAwake([deal({ mode: 'HALTED', b: leg('HYPERLIQUID_FUTURE_ETH_USDC', 'SELL') })], null)).toBe(false);
+    expect(needsAwake([deal({ mode: 'HALTED', b: leg('HYPERLIQUID_FUTURE_ETH_USDC', 'SELL') })], [])).toBe(false);
   });
 
   it('a deal with a hedge leg, a deadline or at market keeps it awake', () => {
-    expect(needsAwake([deal({ b: leg('HYPERLIQUID_FUTURE_ETH_USDC', 'SELL') })], null)).toBe(true);
-    expect(needsAwake([deal({ deadlineAt: 60_000 })], null)).toBe(true);
-    expect(needsAwake([deal({ mode: 'CONVERTING' })], null)).toBe(true);
+    expect(needsAwake([deal({ b: leg('HYPERLIQUID_FUTURE_ETH_USDC', 'SELL') })], [])).toBe(true);
+    expect(needsAwake([deal({ deadlineAt: 60_000 })], [])).toBe(true);
+    expect(needsAwake([deal({ mode: 'CONVERTING' })], [])).toBe(true);
   });
 
   it('a running job keeps it awake, a halted or finished one does not', () => {
-    expect(needsAwake([], job('twap', 'running'))).toBe(true);
-    expect(needsAwake([], job('move', 'running'))).toBe(true);
-    expect(needsAwake([], job('realize', 'running'))).toBe(true);
-    expect(needsAwake([], job('twap', 'halted'))).toBe(false);
-    expect(needsAwake([], job('realize', 'done'))).toBe(false);
+    expect(needsAwake([], [job('twap', 'running')])).toBe(true);
+    expect(needsAwake([], [job('move', 'running')])).toBe(true);
+    expect(needsAwake([], [job('realize', 'running')])).toBe(true);
+    expect(needsAwake([], [job('twap', 'halted')])).toBe(false);
+    expect(needsAwake([], [job('realize', 'done')])).toBe(false);
   });
 });

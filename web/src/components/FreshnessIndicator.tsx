@@ -1,6 +1,5 @@
-import { RotateCw } from 'lucide-react';
+import { RotateCw, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useQueryClient } from '@tanstack/react-query';
 import { useAccount, useOpenOrders, usePositions } from '../api/queries';
 import { fmtAge } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
@@ -56,30 +55,25 @@ export function FreshnessButton({
   );
 }
 
-/** "⟳ 3s ago" ticking freshness for the monitoring queries; turns amber
- * ("stale Ns — retrying") when any of them errors while stale data is still
- * displayed. Click = refetch everything. */
-export function FreshnessIndicator() {
+/** The monitoring feeds' one warning, for the header: says nothing while
+ * they are fresh (they refresh themselves), and "Stale Ns · retrying" when
+ * one errors while its old data is still on screen — the age of the STALEST
+ * feed, since that is how old the oldest number in view is. */
+export function StaleNotice() {
   const account = useAccount();
   const positions = usePositions();
   const orders = useOpenOrders();
-  const qc = useQueryClient();
   const { t } = useTranslation();
+  const now = useNow(1000);
 
   const queries = [account, positions, orders];
-  // The STALEST of the three: a freshness clock that reports the newest
-  // query says "0s ago" while another panel is minutes behind.
+  if (!queries.some((q) => q.isError && q.data !== undefined)) return null;
   const stamps = queries.map((q) => q.dataUpdatedAt || 0).filter((t) => t > 0);
-  const newest = stamps.length ? Math.min(...stamps) : 0;
-  const staleError = queries.some((q) => q.isError && q.data !== undefined);
-
+  const stalest = stamps.length ? Math.min(...stamps) : now;
   return (
-    <FreshnessButton
-      dataUpdatedAt={newest}
-      staleError={staleError}
-      title={t('app.freshness.refetchAll')}
-      className="hdr-ctl font-normal"
-      onRefetch={() => void qc.invalidateQueries()}
-    />
+    <span role="status" className="num inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] text-warning">
+      <TriangleAlert size={12} aria-hidden />
+      {t('app.freshness.stale', { age: fmtAge(now - stalest) })}
+    </span>
   );
 }

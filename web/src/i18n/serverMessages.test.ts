@@ -207,7 +207,7 @@ const ENGLISH = [
   "Gate is limiting requests from this account. Try again in a few seconds.",
   "Already even.",
   "No open positions. Nothing to rebalance.",
-  "No borrow to repay.",
+  "No debt to clear.",
   "Nothing to move.",
   "A deal is still running. Wait for it to finish.",
   "transfer store not configured",
@@ -262,7 +262,7 @@ const ENGLISH = [
     "The Gate long is 12.2 ETH on Gate, not the 66 ETH it was when this rebalance started. The Hyperliquid short was not reopened. Abandon it and check Positions.",
     "Rebalance stopped. Hyperliquid short is 23.8 ETH smaller than the Gate long.",
     "Not enough margin, and no cash left to convert. Move USDC into USDC · Hyperliquid, then Resume.",
-    "Not enough margin. USDT · CrossEx has no borrow for a Convert to repay. Add margin, then Resume.",
+    "Not enough margin. USDT · CrossEx has no debt for a Convert to repay. Add margin, then Resume.",
     "Convert quote was more than 0.3% under the Gate spot price. The Hyperliquid short is 1 ETH smaller than the Gate long. Resume to try again, or close 1 ETH of the Gate long in Positions.",
     "Rebalance stopped. Hyperliquid short is 0.2 BTC smaller than before.",
     "Gate's 100 Convert quotes for today are used up. The Hyperliquid short is 0.2 ETH smaller than before. Resume after Gate's count clears, within 24 hours.",
@@ -472,7 +472,14 @@ const ENGLISH = [
   "No venue rule for GATE_FUTURE_ETH_USDT, so the slice was not sent.",
   "No best price for GATE_FUTURE_ETH_USDT, so the slice was not sent.",
   "Use at least 2 slices, one for each perp.",
-  "A TWAP slice cannot start while the server boots.",
+  "A slice cannot start while the server boots.",
+  "This computer slept during the run. Nothing was sent while it slept. Press Resume.",
+  "Realized 1,234.56 USDC. The transfer stopped at Convert.",
+  "Realized 12.00 USDT. The transfer stopped in round 2.",
+  "The route changed.",
+  "0.0004 ETH left: below one lot of both markets",
+  "0.0004 ETH left: below one lot of the market",
+  "The size cap is under one lot (0.006 ETH). Nothing was sent.",
   "Slice 3 stopped on an error. Check the orders, then resume or stop.",
   "The order engine is not running. Restart the app, then resume.",
   "The app has no Boros wallet to close the Boros share with.",
@@ -495,6 +502,15 @@ const ENGLISH = [
   "Use 12 slices",
   "The app restarted in the middle of a slice. The two perps are not the same size yet. Press Resume to finish the slice.",
   "Gate still wants more margin after 3 Converts in this run. Add margin, then Resume.",
+  "Realized 1,234.56 USDC. The transfer stopped before it started.",
+  "The TWAP waits until the transfer ends.",
+  "Gate did not send the margin balance. Press Resume to try again.",
+  "A TWAP is paused. Transfers wait until you resume or stop it.",
+  "A TWAP is paused. Orders wait until you resume or stop it.",
+  "A TWAP is running. Clear debt and transfers wait until it ends.",
+  "A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.",
+  "Clear debt is running. Start the TWAP once it ends, or abandon it.",
+  "Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.",
 ];
 
 const CHINESE: ReadonlyArray<readonly [string, string]> = [
@@ -649,9 +665,9 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["1 slice. Min 2: slice size at most 0.5 ETH.", "1 片。至少 2 片：单片最多 0.5 ETH。"],
   ["Interval at most 1h 30m.", "间隔最多 1h 30m。"],
   ["Binance takes at most 1,000 ETH a slice.", "Binance 每片最多 1,000 ETH。"],
-  ["Taker after must be 80% of the interval or less (240s).", "转市价时限不得超过间隔的 80%（240 秒）。"],
+  ["Taker after must be 80% of the interval or less (240s).", "转吃单时限不得超过间隔的 80%（240 秒）。"],
   ["Slice 4 is over Gate's 2,000 ETH maximum", "第 4 片超过 Gate 的最大额 2,000 ETH"],
-  ["This Mac slept during the TWAP. Nothing was sent while it slept. Press Resume.", "这台 Mac 在 TWAP 期间休眠。休眠时没有发送任何订单。请点击恢复。"],
+  ["This computer slept during the run. Nothing was sent while it slept. Press Resume.", "运行期间这台电脑休眠了。休眠期间没有发送任何订单。请点击恢复。"],
   ["Slice 7 is under Binance's 0.001 BTC minimum", "第 7 片低于 Binance 的最小额 0.001 BTC"],
   ["Slice 7 is under Gate's $5 minimum", "第 7 片低于 Gate 的最小额 $5"],
   ["The TWAP plan changed. Check the new slices before you start.", "TWAP 方案已变化。请检查新的分片后再开始。"],
@@ -682,7 +698,14 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["No venue rule for GATE_FUTURE_ETH_USDT, so the slice was not sent.", "没有 GATE_FUTURE_ETH_USDT 的交易所下单规则，因此该片未发送。"],
   ["No best price for GATE_FUTURE_ETH_USDT, so the slice was not sent.", "没有 GATE_FUTURE_ETH_USDT 的最优价，因此该片未发送。"],
   ["Use at least 2 slices, one for each perp.", "至少使用 2 片，每条永续合约一片。"],
-  ["A TWAP slice cannot start while the server boots.", "服务器启动期间不能开始 TWAP 分片。"],
+  ["A slice cannot start while the server boots.", "服务器启动期间不能开始分片。"],
+  ["A TWAP slice cannot start while the server boots.", "服务器启动期间不能开始分片。"],
+  ["Realized 1,234.56 USDC. The transfer stopped at Convert.", "已兑现 1,234.56 USDC。划转停在 Convert。"],
+  ["Realized 12.00 USDT. The transfer stopped in round 2.", "已兑现 12.00 USDT。划转停在第 2 轮。"],
+  ["The route changed.", "路线已变化。"],
+  ["0.0004 ETH left: below one lot of both markets", "剩余 0.0004 ETH：不足两个市场共同的一个下单单位"],
+  ["0.0004 ETH left: below one lot of the market", "剩余 0.0004 ETH：不足该市场的一个下单单位"],
+  ["The size cap is under one lot (0.006 ETH). Nothing was sent.", "规模上限低于一个下单单位（0.006 ETH）。未发送任何订单。"],
   ["Slice 3 stopped on an error. Check the orders, then resume or stop.", "第 3 片因错误停止。请检查订单，然后恢复或停止。"],
   ["The order engine is not running. Restart the app, then resume.", "下单引擎没有运行。请重启应用，然后点击恢复。"],
   ["The app has no Boros wallet to close the Boros share with.", "应用没有可用于平掉 Boros 份额的 Boros 钱包。"],
@@ -704,6 +727,29 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["Re-peg if behind must be 0.02%, 0.05%, 0.1% or Off.", "落后时改价只能是 0.02%、0.05%、0.1% 或关闭。"],
   ["Use 12 slices", "改用 12 片"],  ["The app restarted in the middle of a slice. The two perps are not the same size yet. Press Resume to finish the slice.", "应用在一片执行中途重启。两条永续合约的规模还不一致。请点击恢复以完成这一片。"],
   ["Gate still wants more margin after 3 Converts in this run. Add margin, then Resume.", "本次运行已 Convert 3 次，Gate 仍要求更多保证金。请补充保证金，然后点击恢复。"],
+  ["A TWAP is trading ETH_USDC on Hyperliquid. Wait for it to end, or stop it.", "有一个 TWAP 正在 Hyperliquid 交易 ETH_USDC。请等它结束，或停止它。"],
+  ["A Realize is trading BTC_USDT on Gate. Wait for it to end, or abandon it.", "有一个兑现未实现盈亏任务正在 Gate 交易 BTC_USDT。请等它结束，或放弃它。"],
+  ["A Delever is trading BTC_USDT on Binance. Wait for it to end, or abandon it.", "有一个降规模任务正在 Binance 交易 BTC_USDT。请等它结束，或放弃它。"],
+  ["A rebalance is trading SOL_USDT on OKX. Wait for it to end, or abandon it.", "有一个再平衡任务正在 OKX 交易 SOL_USDT。请等它结束，或放弃它。"],
+  ["Up to 10 TWAPs can run at once. Wait for one to end, or stop one.", "最多可同时运行 10 个 TWAP。请等其中一个结束，或停止一个。"],
+  ["A TWAP is running. Clear debt and transfers wait until it ends.", "TWAP 正在运行。还清借款和划转须等它结束。"],
+  ["A TWAP is paused or stopped. Clear debt and transfers wait until it ends. Resume it or stop it.", "TWAP 已暂停或停止。还清借款和划转须等它结束。请恢复或停止它。"],
+  ["Clear debt is running. Start the TWAP once it ends, or abandon it.", "还清借款正在运行。请等它结束后再开始 TWAP，或放弃它。"],
+  ["Clear debt is paused or stopped. Start the TWAP once it ends, or abandon it.", "还清借款已暂停或停止。请等它结束后再开始 TWAP，或放弃它。"],
+  ["Rest 1234.5 ETH is under Gate's 1,500 ETH minimum. Resume cannot send it. Stop ends the run.", "剩余 1234.5 ETH 低于 Gate 的最小额 1,500 ETH。恢复无法发送它。停止将结束本次运行。"],
+  ["Rest 0.0004 BTC is under Binance's $5 minimum. Resume cannot send it. Stop ends the run.", "剩余 0.0004 BTC 低于 Binance 的最小额 $5。恢复无法发送它。停止将结束本次运行。"],
+  ["Hyperliquid refused slice 12: not enough margin", "Hyperliquid 拒绝了第 12 片：保证金不足"],
+  ["The GATE_FUTURE_ETH_USDT close was not reduce-only, so nothing was sent. Stop the run and check Positions.", "GATE_FUTURE_ETH_USDT 的平仓单不是只减仓，所以没有发送。请停止运行并检查持仓。"],
+  ["Gate did not answer while the app planned the transfer.", "规划划转时 Gate 没有响应。"],
+  ["The transfer now costs 1,234.50 USD, more than the 1,000.00 USD shown.", "这笔划转现在要 1,234.50 USD，高于显示的 1,000.00 USD。"],
+  ["Slice 12 is over Hyperliquid's 12,500 ETH maximum", "第 12 片超过 Hyperliquid 的最大额 12,500 ETH"],
+  ["Realized 1,234.56 USDC. The transfer stopped before it started.", "已兑现 1,234.56 USDC。划转在开始前已停止。"],
+  ["The TWAP waits until the transfer ends.", "TWAP 须等转账结束。"],
+  ["Gate did not send the margin balance. Press Resume to try again.", "Gate 未返回保证金余额。请点击恢复重试。"],
+  ["A TWAP is paused. Transfers wait until you resume or stop it.", "TWAP 已暂停。划转须等你恢复或停止它。"],
+  ["A TWAP is paused. Orders wait until you resume or stop it.", "TWAP 已暂停。下单须等你恢复或停止它。"],
+  ["This TWAP is no longer halted", "此 TWAP 已不再处于停止状态"],
+  ["This rebalance is no longer halted", "此再平衡已不再处于停止状态"],
   ["ETH 26 Dec has an isolated position or orders on Boros. Close them on Boros first.", "ETH 26 Dec 在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
   ["accountId must be 0: the app reads and trades only the main Boros account", "账户 ID 必须为 0：应用只读取并交易 Boros 主账户"],
   ["This market has an isolated position or orders on Boros. Close them on Boros first.", "该市场在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
@@ -731,6 +777,18 @@ describe('localizeServerText in English', () => {
   it.each(UNKNOWN)('passes %s through', (text) => {
     expect(localizeServerText(text)).toBe(text);
   });
+
+  // A halted job keeps the reason it stored, and a reply can come from a
+  // server not yet updated: the old "borrow" wording reads as the new.
+  it.each([
+    ['No borrow to repay.', 'No debt to clear.'],
+    [
+      'Not enough margin. USDT · CrossEx has no borrow for a Convert to repay. Add margin, then Resume.',
+      'Not enough margin. USDT · CrossEx has no debt for a Convert to repay. Add margin, then Resume.',
+    ],
+  ])('reads the old wording %s as the new', (old, now) => {
+    expect(localizeServerText(old)).toBe(now);
+  });
 });
 
 describe('localizeServerText in Chinese', () => {
@@ -745,7 +803,12 @@ describe('localizeServerText in Chinese', () => {
     expect(localizeServerText(text)).toBe(chinese);
   });
 
-  it('translates a margin halt that names the open leg, one sentence group at a time', () => {
+  it('maps the running TWAP lock to its trade locale text', () => {
+    const text = 'A TWAP is running. Plain orders and transfers wait until it ends; another TWAP may run on other markets.';
+    expect(localizeServerText(text)).toBe(i18n.t('trade.twap.lock.running'));
+  });
+
+    it('translates a margin halt that names the open leg, one sentence group at a time', () => {
     const head = 'The margin ratio is under 103%, so the app will not Convert. Add margin, then Resume.';
     const tail = 'The Hyperliquid short is 1 ETH smaller than before.';
     expect(localizeServerText(`${head} ${tail}`)).toBe(i18n.t('errors.sentences', { first: localizeServerText(head), rest: localizeServerText(tail) }));

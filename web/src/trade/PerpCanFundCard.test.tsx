@@ -24,9 +24,11 @@ const rowText = (fund: HTMLElement, label: string) =>
   [...fund.querySelectorAll('.justify-between')].find((row) => row.textContent?.startsWith(label))?.textContent ?? '';
 
 describe('PerpCanFundCard', () => {
-  it.each([50, 6_000_000])('funded at $%i scale: the card is hidden', (scale) => {
+  it.each([50, 6_000_000])('funded at $%i scale: a tick, and available margin before → after', (scale) => {
     const m = { required: scale, gateRequired: scale * 1.05 + scale * 0.001, confident: true };
-    expect(card(m.gateRequired * 2, m)).toBeNull();
+    const fund = card(m.gateRequired * 2, m)!;
+    expect(fund.querySelector('[aria-label="Enough margin"]')).toHaveClass('text-grass');
+    expect(rowText(fund, 'Available margin')).toContain('→');
   });
 
   it.each([50, 6_000_000])('short at $%i scale: red cross, need, margin now and the top-up with its account', (scale) => {
