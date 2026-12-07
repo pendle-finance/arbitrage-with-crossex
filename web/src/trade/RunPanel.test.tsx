@@ -464,7 +464,7 @@ describe('RunModal, a deal run', () => {
     expect(await screen.findByText(/^Opened 0\.05 ETH each/)).toBeInTheDocument();
     expect(screen.getByText('Avg price · Gate')).toBeInTheDocument();
     expect(screen.getByText('Avg price · Binance')).toBeInTheDocument();
-    expect(screen.getByText('+$0.0165 (+0.013%)')).toBeInTheDocument(); // 0.33 gap × 0.05 ETH, both legs in dollars
+    expect(screen.getByText('+$0.02 (+0.013%)')).toBeInTheDocument(); // 0.33 gap × 0.05 ETH, both legs in dollars
     expect(screen.getByText('Fees')).toBeInTheDocument();
     expect(screen.getByText('$0.09')).toBeInTheDocument();
     expect(screen.getByText('Took')).toBeInTheDocument();
@@ -603,7 +603,7 @@ describe('RunModal, a deal run', () => {
     expect(screen.getByText(/^Opened 0\.05 ETH each/).closest('.alert-green')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
     expect(screen.queryByText('Target reached')).not.toBeInTheDocument();
-    expect(screen.getByText('+$0.0165 (+0.013%)')).toBeInTheDocument(); // 0.33 gap × 0.05 ETH, both legs in dollars
+    expect(screen.getByText('+$0.02 (+0.013%)')).toBeInTheDocument(); // 0.33 gap × 0.05 ETH, both legs in dollars
   });
 
   it('an engine alert on the deal reads in the app language', async () => {

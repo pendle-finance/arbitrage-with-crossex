@@ -6,7 +6,7 @@ import { Chip } from '../components/Chip';
 import { ResultBox } from '../components/ResultBox';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { Spinner } from '../components/Spinner';
-import { fmtPct, num, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
+import { fmtPct, fmtUsd, num, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
 import { decimalsOf, formatRestPrice } from '../lib/ticks';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
@@ -187,7 +187,7 @@ export function dealRunProps(
     const sign = slip.usd >= 0 ? '+' : '−';
     // Both legs together, in dollars: the price gap times the matched size.
     // Green is in your favor, red against; the colour says it, no word.
-    const amount = `${sign}$${sigGrouped(Math.abs(slip.usd))}`;
+    const amount = `${sign}${fmtUsd(Math.abs(slip.usd))}`;
     const pct = `${sign}${fmtPct(Math.abs(slip.pct), 3)}`;
     return [{ label: <SlipLabel label={label} />, value: t('trade.twap.run.slippageValue', { amount, pct }), tone: slip.usd >= 0 ? 'gain' : 'loss' }];
   };

@@ -232,7 +232,7 @@ describe('RunView, TWAP running', () => {
   it('favorable is green: both legs in dollars, gap 0.37 × 146.12 matched', () => {
     renderRun(job());
     const value = within(rowOf('Slippage')).getByText(/^\+\$/);
-    expect(value.textContent).toBe('+$54.0644 (+0.021%)');
+    expect(value.textContent).toBe('+$54.06 (+0.021%)');
     expect(value.textContent).not.toMatch(/Favorable|USDT per coin/);
     expect(value.className).toContain('text-emerald-400');
   });
@@ -240,7 +240,7 @@ describe('RunView, TWAP running', () => {
   it('adverse is red', () => {
     renderRun(job({ legs: [leg('Gate', 'LONG', '146.12', '1730.21'), leg('Hyperliquid', 'SHORT', '146.12', '1729.84')] }));
     const value = within(rowOf('Slippage')).getByText(/^−\$/);
-    expect(value.textContent).toBe('−$54.0644 (−0.021%)');
+    expect(value.textContent).toBe('−$54.06 (−0.021%)');
     expect(value.textContent).not.toMatch(/Adverse|USDT per coin/);
     expect(value.className).toContain('text-rose-400');
   });
