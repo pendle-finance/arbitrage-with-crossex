@@ -226,6 +226,16 @@ describe('SliceJobView, a Realize that hands on to its transfer', () => {
     expect(screen.getByText('Total cost, realize + transfer').parentElement).toHaveTextContent(/\$11\.25.*\$10\.00/);
   });
 
+  it.each([
+    [12_772, 1],
+    [0.5, 0],
+  ])('done with $%s of debt left: the amount and Next show %s time(s)', (debtLeftUsd, times) => {
+    const job = withRoute({ status: 'done', startedAt: REBALANCE_NOW - 5_000, doneAt: REBALANCE_NOW, qty: 499 }, { status: 'done' });
+    show(realized, { ...job, then: { ...job.then!, debtLeftUsd } });
+    expect(screen.queryAllByText('About $12,772.00 of debt is left.')).toHaveLength(times);
+    expect(screen.queryAllByRole('button', { name: /^Next: Move cash/ })).toHaveLength(times);
+  });
+
   it('shows no total of both while the transfer runs', () => {
     show(realized, withRoute({ status: 'running', startedAt: REBALANCE_NOW - 5_000 }, { status: 'running' }));
     expect(screen.queryByText('Total cost, realize + transfer')).toBeNull();

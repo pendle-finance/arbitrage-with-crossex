@@ -347,6 +347,7 @@ export interface JobThen {
   tries?: number;
   costUsd?: number;
   amount?: number;
+  debtLeftUsd?: number;
 }
 
 const THEN_STATES: readonly string[] = ['pending', 'planning', 'started', 'nothing'];
@@ -364,7 +365,7 @@ function isJobThen(value: unknown): value is JobThen {
   );
 }
 
-const THEN_NUMBERS = ['shownMoveUsd', 'since', 'tries', 'costUsd', 'amount'] as const;
+const THEN_NUMBERS = ['shownMoveUsd', 'since', 'tries', 'costUsd', 'amount', 'debtLeftUsd'] as const;
 
 /** A saved hand-on with any number it carries that is not finite left out:
  * a planning window starts again, and a cost or amount is not shown. */

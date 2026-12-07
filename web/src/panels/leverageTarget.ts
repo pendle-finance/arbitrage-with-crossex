@@ -1,6 +1,7 @@
 import type { CrossexAccount, PositionsResponse } from '../api/types';
 import { roundToStep, stripZeros } from '../lib/ticks';
 import type { OpenPair } from './assets/pairs';
+import { HYPERLIQUID_INTEREST_FREE_USDC } from './RebalanceHovers';
 import { IM_STOP } from './rebalanceImStop';
 
 /**
@@ -12,6 +13,9 @@ export const GUIDE_BUFFER: Readonly<Record<string, number>> = { BTC: 0.1, ETH: 0
 export const OTHER_BUFFER = 0.35;
 
 export const DEBT_TARGET = Math.floor(IM_STOP * 100 - 1) / 100;
+
+const paysInterest = (asset: CrossexAccount['assets'][number]): boolean =>
+  Math.abs(Number(asset.liability)) >= 1 + (asset.coin === 'USDC' && asset.exchangeType === 'HYPERLIQUID' ? HYPERLIQUID_INTEREST_FREE_USDC : 0);
 
 export const bufferOf = (base: string): number => GUIDE_BUFFER[base] ?? OTHER_BUFFER;
 
@@ -25,7 +29,7 @@ export interface Leverage {
   marginUsd: number;
   availableUsd: number;
   /** IM used the guide's buffers leave: the margin at max leverage over that
-   * margin plus each coin's buffer, or `DEBT_TARGET` when there is debt and
+   * margin plus each coin's buffer, or `DEBT_TARGET` when a debt pays interest and
    * that is lower (`forDebt`). Null with no positions. */
   guideTarget: number | null;
   forDebt: boolean;
@@ -44,7 +48,7 @@ export function leverageOf(account: CrossexAccount | undefined, positions: Posit
     needed += im * (1 + bufferOf(baseOf.get(p.symbol) ?? ''));
   }
   const guide = needed > 0 ? held / needed : null;
-  const forDebt = guide !== null && guide > DEBT_TARGET && (account?.assets ?? []).some((asset) => Math.abs(Number(asset.liability)) >= 1);
+  const forDebt = guide !== null && guide > DEBT_TARGET && (account?.assets ?? []).some(paysInterest);
   return {
     imUsed: imUsd / marginUsd,
     imUsd,

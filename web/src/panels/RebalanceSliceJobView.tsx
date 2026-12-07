@@ -7,12 +7,13 @@ import { RunningIcon } from '../components/Spinner';
 import { ResultBox } from '../components/ResultBox';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
+import { borrowTotalUsd } from '../lib/borrow';
 import { fmtAbout, fmtUsd, num, prettyVenue, WALLET_SHORT } from '../lib/fmt';
 import { RunView } from '../trade/RunView';
 import { sideWord, SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
 import { spanText } from '../lib/span';
 import { markPriceOf, ProgressBar } from './RebalanceBits';
-import { ROUTE_LABEL } from './RebalanceHovers';
+import { DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { MoveJobView } from './RebalanceMoveJobView';
 import { inRoutePart, routePartOf } from './rebalanceJobSteps';
 import { poolCoin, poolKey, sideText, sizeText } from './rebalanceCopy';
@@ -55,8 +56,10 @@ export function realizeStepText(job: RebalanceJob): string | null {
   });
 }
 const pctText = (ratio: number): string => num(ratio * 100, 1);
+const debtLeftOf = (job: RebalanceJob, view: RebalanceView): number =>
+  inRoutePart(job) ? (job.then?.debtLeftUsd ?? 0) + (job.leftUsd ?? 0) : borrowTotalUsd(view.buckets);
 export const showsNext = (job: RebalanceJob, view: RebalanceView): boolean =>
-  isSliceJob(job) && job.status === 'done' && (job.kind === 'delever' ? !job.twap : !inRoutePart(job)) && view.buckets.some((bucket) => bucket.borrow > 0);
+  isSliceJob(job) && job.status === 'done' && !(job.kind === 'delever' && job.twap) && debtLeftOf(job, view) >= DUST;
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
@@ -242,6 +245,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       <>
         {realizedBox([], whole)}
         <MoveJobView {...props} job={routePartOf(job)} />
+        {showsNext(job, view) && <Line tone="num text-gold">{sk('debtLeft', { amount: fmtUsd(debtLeftOf(job, view)) })}</Line>}
+        {nextMove()}
       </>
     );
   }

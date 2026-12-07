@@ -2426,11 +2426,12 @@ describe('the transfer a Realize hands on to', () => {
     ({ balanced: false, moves: 120.5, shortOfEven: 0, recommended: 'convert', routes: { mix: null, loop: null, convert }, ...over }) as unknown as EvenPlan;
   const balanced = { balanced: true, moves: 0, recommended: null } as const;
   const then = { route: 'convert', shownCostUsd: 0.5, shownMoveUsd: 120.5 } as const;
-  const started = { kind: 'steps', route: 'convert', steps: [step], costUsd: 0.5, amount: 120.5, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 };
+  const started = { kind: 'steps', route: 'convert', steps: [step], costUsd: 0.5, amount: 120.5, debtLeftUsd: 0, target: [], routeImpactUsd: 0.1, idleSaleUsd: 0 };
   const moving = (move: number, costUsd: number): RoutePlan => route({ costUsd, steps: [{ ...step, move }] });
 
   it('plans the picked route with its steps and cost', () => {
     expect(routeAfterRealize(planOf(route()), then)).toEqual(started);
+    expect(routeAfterRealize(planOf(route(), { shortOfEven: 40 }), then)).toEqual({ ...started, debtLeftUsd: 40 });
   });
 
   it('refuses a route that is closed, with its reason', () => {

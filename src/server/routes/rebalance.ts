@@ -346,6 +346,7 @@ export function routeAfterRealize(plan: EvenPlan, then: Pick<JobThen, 'route' | 
     steps: picked.steps,
     costUsd: picked.costUsd,
     amount: fresh.moveUsd,
+    debtLeftUsd: plan.shortOfEven,
     target: picked.after,
     routeImpactUsd: picked.priceImpactUsd,
     idleSaleUsd: picked.idleSale?.usdc ?? 0,

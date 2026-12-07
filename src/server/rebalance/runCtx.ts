@@ -40,7 +40,7 @@ export interface RunnerDeps {
 /** The transfer after a Realize: its steps, or why it does not start, or
  * nothing left to move. */
 export type PlanNext =
-  | { kind: 'steps'; route: RouteName; steps: PlannedStep[]; costUsd: number; amount: number; target: WalletAfter[]; routeImpactUsd: number; idleSaleUsd: number }
+  | { kind: 'steps'; route: RouteName; steps: PlannedStep[]; costUsd: number; amount: number; debtLeftUsd: number; target: WalletAfter[]; routeImpactUsd: number; idleSaleUsd: number }
   | { kind: 'refused'; reason: string; offer?: Pick<JobThen, 'route' | 'shownCostUsd' | 'shownMoveUsd'> }
   | { kind: 'nothing' };
 

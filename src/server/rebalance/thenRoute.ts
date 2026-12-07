@@ -21,6 +21,10 @@ export async function planRoute(ctx: RunCtx): Promise<void> {
   // A pause asked while the transfer is planned ends the run paused, as a
   // pause in the transfer's steps does; Resume plans again.
   if (job.pauseRequested) return ctx.pauseNow();
+  const halt = (reason: string) => {
+    job.pauseRequested = false;
+    return ctx.halt(reason);
+  };
   const since = then.since ?? deps.now();
   let next: PlanNext;
   try {
@@ -28,7 +32,7 @@ export async function planRoute(ctx: RunCtx): Promise<void> {
     next = await deps.planNext(job);
   } catch {
     const waited = deps.now() - since;
-    if (waited >= PLAN_NEXT_MS) return ctx.halt(PLAN_NEXT_UNREAD);
+    if (waited >= PLAN_NEXT_MS) return halt(PLAN_NEXT_UNREAD);
     const tries = (then.tries ?? 0) + 1;
     job.then = { ...then, since, tries };
     deps.jobs.write(job);
@@ -37,7 +41,7 @@ export async function planRoute(ctx: RunCtx): Promise<void> {
   }
   if (next.kind === 'refused') {
     job.then = { ...then, ...next.offer };
-    return ctx.halt(next.reason);
+    return halt(next.reason);
   }
   const { since: _since, tries: _tries, ...shown } = then;
   if (next.kind === 'nothing') {
@@ -56,6 +60,6 @@ export async function planRoute(ctx: RunCtx): Promise<void> {
   if (next.idleSaleUsd > 0) job.idleSaleUsd = next.idleSaleUsd;
   else delete job.idleSaleUsd;
   job.routeCostUsd = 0;
-  job.then = { ...shown, route: next.route, state: 'started', costUsd: next.costUsd, amount: next.amount };
+  job.then = { ...shown, route: next.route, state: 'started', costUsd: next.costUsd, amount: next.amount, debtLeftUsd: next.debtLeftUsd };
   deps.jobs.write(job);
 }

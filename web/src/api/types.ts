@@ -652,6 +652,7 @@ export interface RebalanceThen {
   state: 'pending' | 'planning' | 'started' | 'nothing';
   costUsd?: number;
   amount?: number;
+  debtLeftUsd?: number;
 }
 
 /** The run view the server puts on a TWAP and on a sliced Realize or Delever. */

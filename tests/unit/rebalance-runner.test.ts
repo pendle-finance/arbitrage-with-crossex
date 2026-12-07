@@ -10564,7 +10564,7 @@ describe('golden: Realize and Delever slices', () => {
 describe('Realize, then the transfer it hands on to', () => {
   const THEN: NonNullable<Job['then']> = { goal: 'repay', route: 'convert', shownCostUsd: 0.3, state: 'pending' };
   const routeSteps: PlannedStep[] = [{ ...convert(100), from: 'HYPERLIQUID', to: 'CROSSEX' }];
-  const planned: PlanNext = { kind: 'steps', route: 'convert', steps: routeSteps, costUsd: 0.2, amount: 100, target: [], routeImpactUsd: 0, idleSaleUsd: 0 };
+  const planned: PlanNext = { kind: 'steps', route: 'convert', steps: routeSteps, costUsd: 0.2, amount: 100, debtLeftUsd: 25, target: [], routeImpactUsd: 0, idleSaleUsd: 0 };
   const thenRun = (planNext?: RunnerDeps['planNext'], venue = sliceVenue()) => {
     const h = sliceRun(venue, {
       exec: 'market',
@@ -10589,7 +10589,7 @@ describe('Realize, then the transfer it hands on to', () => {
       ['Slices', 'realize', 'done'],
       ['Convert', 'route', 'done'],
     ]);
-    expect(job).toMatchObject({ status: 'done', then: { state: 'started', route: 'convert', costUsd: 0.2, amount: 100 } });
+    expect(job).toMatchObject({ status: 'done', then: { state: 'started', route: 'convert', costUsd: 0.2, amount: 100, debtLeftUsd: 25 } });
     expect(job.routeCostUsd).toBeCloseTo(100 - 100 * 0.998, 6);
     expect(h.count('createCrossexConvertOrder')).toBe(1);
     const plain = thenRun();
@@ -10720,6 +10720,18 @@ describe('Realize, then the transfer it hands on to', () => {
       ['Slices', 'realize', 'done'],
       ['Convert', 'route', 'done'],
     ]);
+  });
+
+  it('a pause asked for while the plan is refused ends in that one halt, so the first Resume goes on', async () => {
+    const answers: PlanNext[] = [{ kind: 'refused', reason: 'Spot is closed.' }, planned];
+    const { h } = thenRun(async () => {
+      if (answers.length === 2) h.jobs.read()!.pauseRequested = true;
+      return answers.shift()!;
+    });
+    await h.run();
+    expect(h.jobs.read()).toMatchObject({ status: 'halted', paused: false, pauseRequested: false, haltReason: 'Spot is closed.' });
+    await h.resume();
+    expect(h.jobs.read()).toMatchObject({ status: 'done', then: { state: 'started' } });
   });
 
   it('a pause asked for during the transfer stops before its next step sends, and Resume goes on', async () => {

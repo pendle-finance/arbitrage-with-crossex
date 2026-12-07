@@ -39,9 +39,10 @@ describe('leverage as CrossEx IM used, against a target', () => {
     const owing = (liability: string) => ({ ...account(17_000, 16_000), assets: [{ coin: 'USDC', exchangeType: 'HYPERLIQUID', liability }] }) as CrossexAccount;
     expect(DEBT_TARGET).toBe(0.88);
     expect(DEBT_TARGET).toBeLessThanOrEqual(IM_STOP - 0.01);
-    expect(leverageOf(owing('5000'), btc)).toMatchObject({ guideTarget: DEBT_TARGET, forDebt: true });
+    expect(leverageOf(owing('15000'), btc)).toMatchObject({ guideTarget: DEBT_TARGET, forDebt: true });
+    expect(leverageOf(owing('5000'), btc)).toMatchObject({ guideTarget: 1 / 1.1, forDebt: false });
     expect(leverageOf(owing('0'), btc)).toMatchObject({ guideTarget: 1 / 1.1, forDebt: false });
-    expect(leverageOf(owing('5000'), ETH)).toMatchObject({ guideTarget: 1 / 1.25, forDebt: false });
+    expect(leverageOf(owing('15000'), ETH)).toMatchObject({ guideTarget: 1 / 1.25, forDebt: false });
   });
 
   it('sizes a delever to land on target, and none at or under it', () => {
