@@ -64,7 +64,9 @@ export function RebalanceModal({
   const [started, setStarted] = useState(false);
 
   useEffect(() => {
-    if (live) setSawRun(true);
+    if (!live || job === null) return;
+    setSawRun(true);
+    setTab(jobTab(job));
   }, [job?.id, job?.status]);
 
   const shown = job !== null && (live || (ended && (sawRun || started || unseenResult)));

@@ -253,9 +253,11 @@ export function TwapActs({
             {tr('trade.twap.run.resume')}
           </button>
         ) : null}
-        <HoldToConfirmButton tone="outline" compact className="flex-1" disabled={pending} onConfirm={() => abandon.mutate(jobId)}>
-          {tr('trade.twap.run.holdStop')}
-        </HoldToConfirmButton>
+        {(twap || state === 'halted') && (
+          <HoldToConfirmButton tone="outline" compact className="flex-1" disabled={pending} onConfirm={() => abandon.mutate(jobId)}>
+            {tr('trade.twap.run.holdStop')}
+          </HoldToConfirmButton>
+        )}
       </div>
       {error && <span className="text-[11px] text-rose-400">{localizeServerText(error.message)}</span>}
     </div>

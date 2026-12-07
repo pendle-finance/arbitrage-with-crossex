@@ -331,6 +331,27 @@ describe('GET /api/asset-view/:address', () => {
     expect(again.every((c) => c.includes('/market-acc-infos-by-root') || c.includes('/active-positions'))).toBe(true);
   });
 
+  it('keeps the last Gate positions when the read after a trade meets a rate limit', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/positions', { status: 429, body: { label: 'TOO_MANY_REQUESTS', message: 'too many requests' } });
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+
+    const view = async (query: string) => {
+      const res = await get(`/api/asset-view/${ADDR}?since=0${query}`);
+      expect(res.statusCode).toBe(200);
+      const data = res.json().data as { assets: { perpOpen: unknown[] }[]; warnings: string[] };
+      return { perps: data.assets.flatMap((a) => a.perpOpen), warnings: data.warnings.join(' ') };
+    };
+    const before = await view('');
+    expect(before.perps).toHaveLength(gatePositions.length);
+    const limited = await view('&fresh=live');
+    expect(limited.perps).toEqual(before.perps);
+    expect(limited.warnings).not.toContain('Gate positions');
+  });
+
   it('shares one build between the same view asked twice while it builds', async () => {
     let positionReads = 0;
     app = makeTestApp({ borosFetch: borosStub(borosBodies()) });

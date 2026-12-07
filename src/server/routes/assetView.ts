@@ -714,6 +714,16 @@ export function createAssetViewBuilder(deps: AppDeps) {
     }
   };
 
+  const readOrLast = async <T>(key: string, ttlMs: number, read: () => Promise<T>, fresh: boolean): Promise<T> => {
+    try {
+      return (await deps.cache.get(key, ttlMs, read, { fresh })).value;
+    } catch (err) {
+      const last = classifyGateError(err).category === 'rate-limited' ? deps.cache.peek<T>(key) : undefined;
+      if (last === undefined) throw err;
+      return last;
+    }
+  };
+
   return async function buildAssetView(params: AssetViewParams): Promise<AssetViewOut> {
     const { address, requestedSinceSec, legSince, fresh } = params;
     const liveFresh = fresh || params.freshLive === true;
@@ -724,11 +734,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let perpPositions: PerpPositionLike[] = [];
     let perpAvailable = true;
     try {
-      const { value } = await deps.cache.get(
+      const value = await readOrLast(
         'positions',
         TTL.live,
         async () => (await deps.getClients().crossEx.listCrossexPositions()).body,
-        { fresh: liveFresh },
+        liveFresh,
       );
       perpPositions = rememberMarks(value as PerpPositionLike[]).rows;
     } catch (err) {
@@ -746,11 +756,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let perpClosedFromSec = 0;
     if (perpAvailable) {
       try {
-        const { value } = await deps.cache.get(
+        const value = await readOrLast(
           'crossex:closed-positions',
           TTL.boros,
           () => fetchClosedPositions(deps),
-          { fresh: liveFresh },
+          liveFresh,
         );
         closedRows = value.rows;
         perpClosedFromSec = value.coversFromSec;
