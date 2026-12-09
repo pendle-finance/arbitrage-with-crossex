@@ -149,7 +149,9 @@ describe('SettingsDrawer', () => {
     const title = screen.getByRole('heading', { name: 'Terminal setup' });
     expect(title.compareDocumentPosition(row('Gate API key')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Replace credentials' })).toBeNull();
-    expect(screen.queryByRole('switch')).toBeNull();
+    // The only switch is data sharing's; the collapsed setup rows show none.
+    const sharing = screen.getByRole('heading', { name: 'Share data with Pendle' }).closest('section') as HTMLElement;
+    expect(screen.getAllByRole('switch')).toEqual([within(sharing).getByRole('switch')]);
   });
 
   it('telegram state line', async () => {
