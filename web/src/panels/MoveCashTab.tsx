@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../api/client';
 import { useCustomPlan, useStartRebalance, useTransfer, type CustomMove } from '../api/queries';
@@ -23,11 +24,12 @@ import { HOLD_LABEL, HOVER, nothingToMove, PAYS_BACK, poolCoin, poolKey, waitsFo
 import { crossexImFull } from './rebalanceImStop';
 import { daysText, defaultGoal, DUST, fmtCoinOrUsd, isCashLimitedEven, keyOf, movesOf, paybackDays, pickedRoute } from './RebalanceHovers';
 import { costPartsUsd, planSteps, receivingBorrow, receivingHeld, ROUTE_NAME_CELL, RouteRow, sharedCoin, SpotLines } from './RebalanceHovers';
-import { adviceTone, Term, worthLine } from './RebalanceHovers';
+import { adviceTone, ROUTE_LABEL, Term, worthLine } from './RebalanceHovers';
 import { acceptedOf, cashLimitedText, canClearDebt, CUSTOM_DEBOUNCE_MS, initialGoal, isStale, parsedAmount, PLAN_CHANGED_LABEL, plainOf, presetOffText, shownOrder } from './rebalanceModalPlan';
 import type { Accepted } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
 import { bestDebtPick, DebtOptions } from './RebalanceMethods';
+import { ClearDebtStrip, RealizeTally, type ClearDebtStage } from './ClearDebtSteps';
 
 /** The route the plan moves the cash by after realizing first. */
 function bestRealizeRoute(view: RebalanceView): RouteName {
@@ -47,7 +49,10 @@ export function MoveCashTab({
   onGoal,
   realizing = false,
   realizeBody,
-  startRoute,
+  startRealizeRoute,
+  onRealizeRoute,
+  realizeStage = 0,
+  onRealizeStage,
 }: {
   view: RebalanceView;
   holdMs?: number;
@@ -57,12 +62,17 @@ export function MoveCashTab({
   onTransfer?: (coin: TransferCoin, wallet: GateAccount) => void;
   /** The goal as picked, for the dialog's title. */
   onGoal?: (goal: GoalKind) => void;
-  /** Clearing debt by realizing uPnL first: the realize form stands in for
-   * the transfer one, and the picked route is the transfer after it. */
+  /** Clearing debt by realizing uPnL first: step 1 is the realize form,
+   * step 2 the picked route's transfer form. */
   realizing?: boolean;
-  realizeBody?: (route: RouteName) => ReactNode;
-  /** The route picked before a realize, for the transfer after it. */
-  startRoute?: RouteName;
+  realizeBody?: () => ReactNode;
+  /** The route picked to follow the realize, kept across a realize run. */
+  startRealizeRoute?: RouteName | null;
+  onRealizeRoute?: (route: RouteName) => void;
+  /** Where realizing first is: 0 picking the method, then its two steps.
+   * Kept by the dialog, so a realize run's Next comes back to step 1. */
+  realizeStage?: ClearDebtStage;
+  onRealizeStage?: (stage: ClearDebtStage) => void;
 }) {
   const { t } = useTranslation();
   const transfer = useTransfer().data;
@@ -75,17 +85,18 @@ export function MoveCashTab({
   const [customFrom, setCustomFrom] = useState<Pool>('HYPERLIQUID');
   const [customTo, setCustomTo] = useState<Pool>('CROSSEX');
   const [acceptNext, setAcceptNext] = useState(false);
-  const [pick, setPick] = useState<RouteName | null>(() => (startRoute && view.plans.repay.routes[startRoute]?.available ? startRoute : null));
-  const [realizeRoute, setRealizeRoute] = useState<RouteName>(() => bestRealizeRoute(view));
-  // A poll that finds the debt no longer needs a Realize turns its rows off:
-  // fall back to the plain transfer rather than keep an off row picked.
+  const [pick, setPick] = useState<RouteName | null>(null);
+  const [realizeRoute, setRealizeRouteState] = useState<RouteName>(() => startRealizeRoute ?? bestRealizeRoute(view));
+  const setRealizeRoute = (route: RouteName) => {
+    setRealizeRouteState(route);
+    onRealizeRoute?.(route);
+  };
+  // Realizing first runs as two steps on their own screen. Step 1 stays put
+  // when a realize makes the cash enough: the tally says so, and Continue
+  // moves on.
+  const setRealizeStage = (stage: ClearDebtStage) => onRealizeStage?.(stage);
   const needsRealize = view.fullPlan?.needsRealize === true;
   const realizeFirst = realizing || (needsRealize && view.plans.repay.balanced);
-  const neededRealize = useRef(needsRealize);
-  useEffect(() => {
-    if (realizing && neededRealize.current && !needsRealize) onTab('move');
-    neededRealize.current = needsRealize;
-  }, [realizing, needsRealize]);
 
   const moveOf = (text: string): CustomMove | null => {
     const amount = parsedAmount(text);
@@ -281,6 +292,65 @@ export function MoveCashTab({
     );
   }
 
+  const plainForm = (
+    <>
+      <MoveCashWallets
+        custom={goal === 'custom'}
+        sent={fromPools}
+        arrives={toPools}
+        cashMoved={cashMoved}
+        hasBorrow={flow.hasBorrow}
+        pools={walletPools}
+        from={customFrom}
+        to={customTo}
+        text={customText}
+        fromCash={fromCash}
+        onFrom={(pool) => editCustom(() => setCustomFrom(pool))}
+        onTo={(pool) => editCustom(() => setCustomTo(pool))}
+        onText={(text) => editCustom(() => setCustomText(text))}
+      />
+      {body}
+    </>
+  );
+  const twoStep = goal === 'repay' && realizeFirst && realizeBody !== undefined;
+  const backLink = (label: string, to: ClearDebtStage) => (
+    <button type="button" className="btn-link inline-flex items-center self-start gap-1.5 text-xs" onClick={() => setRealizeStage(to)}>
+      <ArrowLeft size={13} aria-hidden />
+      {label}
+    </button>
+  );
+
+  // The picked method's own screen: its two steps, each step's action first
+  // and the way on after it.
+  if (twoStep && realizeStage !== 0) {
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <ClearDebtStrip step={realizeStage} route={realizeRoute} />
+          {backLink(t('accounts.clearSteps.changeMethod'), 0)}
+        </div>
+        {realizeStage === 1 ? (
+          <>
+            {realizeBody()}
+            <RealizeTally
+              view={view}
+              route={realizeRoute}
+              onContinue={() => {
+                choose(realizeRoute);
+                setRealizeStage(2);
+              }}
+            />
+          </>
+        ) : (
+          <>
+            {backLink(t('accounts.clearSteps.back'), 1)}
+            {plainForm}
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
@@ -307,24 +377,14 @@ export function MoveCashTab({
           }}
         />
       )}
-      {goal === 'repay' && realizeFirst && realizeBody ? realizeBody(realizeRoute) : (
+      {twoStep ? (
+        <button type="button" className="btn-primary w-full gap-1.5" onClick={() => setRealizeStage(1)}>
+          {t('accounts.clearSteps.start', { route: ROUTE_LABEL[realizeRoute] })}
+          <ArrowRight size={14} aria-hidden />
+        </button>
+      ) : (
         <>
-      <MoveCashWallets
-        custom={goal === 'custom'}
-        sent={fromPools}
-        arrives={toPools}
-        cashMoved={cashMoved}
-        hasBorrow={flow.hasBorrow}
-        pools={walletPools}
-        from={customFrom}
-        to={customTo}
-        text={customText}
-        fromCash={fromCash}
-        onFrom={(pool) => editCustom(() => setCustomFrom(pool))}
-        onTo={(pool) => editCustom(() => setCustomTo(pool))}
-        onText={(text) => editCustom(() => setCustomText(text))}
-      />
-      {body}
+      {plainForm}
         </>
       )}
     </div>

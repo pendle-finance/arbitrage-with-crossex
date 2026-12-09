@@ -72,6 +72,11 @@ const byValueDesc = (a: number | null, b: number | null): number => {
  * group-major, so a cross-group tie on APR would break by GROUP rank rather
  * than by the pair-level tiebreak, ranking a strictly worse trade first.
  */
+/** A pair's identity across refreshes and settings: its cohort and its Boros markets. */
+export function opportunityPairKey(group: OpportunityGroup, pair: OpportunityPair): string {
+  return `${group.tokenId}:${group.maturity}:${pair.borosLegs.map((leg) => leg.marketId).join(':')}`;
+}
+
 export function toRows(
   groups: OpportunityGroup[],
   /** Keys shown on the previous render — see `HYSTERESIS_APR`. */
@@ -109,7 +114,7 @@ export function toRows(
         if (stats) stats.hidden += 1;
         continue;
       }
-      const key = `${group.tokenId}:${group.maturity}:${pair.borosLegs.map((leg) => leg.marketId).join(':')}`;
+      const key = opportunityPairKey(group, pair);
       // A pair already on screen holds its place down to the band; a new one
       // still has to clear zero to earn a slot.
       if (apr < (shownKeys?.has(key) ? HYSTERESIS_APR : 0)) {

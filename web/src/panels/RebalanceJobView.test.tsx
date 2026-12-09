@@ -168,12 +168,12 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.queryByText('Pair PnL')).not.toBeInTheDocument();
   });
 
-  it('realize done next move cash', () => {
+  it('realize done: Next goes back to Clear debt, on the realize steps', () => {
     const { onTab } = show(rebalanceViews.ownerRealizeDone);
-    const next = screen.getByRole('button', { name: 'Next: Move cash' });
+    const next = screen.getByRole('button', { name: 'Next: Clear debt' });
     expect(next).toHaveClass('btn-primary');
     fireEvent.click(next);
-    expect(onTab).toHaveBeenCalledWith('move');
+    expect(onTab).toHaveBeenCalledWith('realize');
   });
 
   it('delever running legs', () => {

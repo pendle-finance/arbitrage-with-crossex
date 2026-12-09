@@ -260,7 +260,7 @@ const RULES: readonly Rule[] = [
   [/^Only a sliced run can pause\.$/, 'notSliced'],
   [/^Pick Clear debt, All or Custom before you realize\.$/, 'realizeTargetNeeded'],
   [/^Enter the Custom amount before you realize\.$/, 'realizeCustomNeeded'],
-  [/^This wallet has no uPnL to realize now\. Pick another wallet\.$/, 'walletNoUpnl'],
+  [/^This exchange has no winning leg to realize now\. Pick another\.$/, 'exchangeNoUpnl'],
   [/^A Delever needs perps, Boros legs and an order mode\.$/, 'deleverNeeds'],
   [/^A TWAP needs a client id, a deal, a duration and a slice count\.$/, 'twapNeeds'],
   [/^A Delever closes two perps\.$/, 'deleverTwoPerps'],

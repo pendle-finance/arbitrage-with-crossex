@@ -519,7 +519,7 @@
   "notSliced": "Only a sliced run can pause.",
   "realizeTargetNeeded": "Pick Clear debt, All or Custom before you realize.",
   "realizeCustomNeeded": "Enter the Custom amount before you realize.",
-  "walletNoUpnl": "This wallet has no uPnL to realize now. Pick another wallet.",
+  "exchangeNoUpnl": "This exchange has no winning leg to realize now. Pick another.",
   "deleverNeeds": "A Delever needs perps, Boros legs and an order mode.",
   "twapNeeds": "A TWAP needs a client id, a deal, a duration and a slice count.",
   "deleverTwoPerps": "A Delever closes two perps.",

@@ -127,10 +127,10 @@ Each account's margin (it liquidates at 100% maintenance used), each CrossEx wal
 | Tool | Use it to |
 |---|---|
 | **Move cash** | Clear debt, balance wallets by position size, or move a custom amount |
-| **Realize uPnL, then** a route | Inside **Clear debt**: turn the winning leg's gain into cash, then the cash moves to the wallet in debt on its own; you don't press anything after the Realize. Your size stays the same. |
+| **Realize uPnL, then** a route | Inside **Clear debt**, two steps. Step 1: pick an exchange with a winning leg and realize; the tally shows how much of the debt the route now clears. Realize on another exchange if you need more. Step 2: **Continue** to the route and move the cash. Your size stays the same. |
 | **Delever** | Shrink a pair: perps and Boros together. Open it from the pair on **Positions**, or from **Delever a pair** on the Clear debt card. |
 
-Cash moves by **Spot loop** (a few dollars a round, needs available margin), **Convert** (instant, 0.2%), or **Spot loop + Convert** (loop what margin allows, convert the rest). Realize, Delever and TWAP runs can be paused while they run; Stop (TWAP) or Abandon (Realize, Delever) ends one. A cash move can't be stopped once started. The transfer after a Realize can refuse to start if the route changed: check the new route, then press **Next**. If a run stops on its own, **Resume** never sends a step twice.
+Cash moves by **Spot loop** (a few dollars a round, needs available margin), **Convert** (instant, 0.2%), or **Spot loop + Convert** (loop what margin allows, convert the rest). Realize, Delever and TWAP runs can be paused while they run; Stop (TWAP) or Abandon (Realize, Delever) ends one. A cash move can't be stopped once started. If a run stops on its own, **Resume** never sends a step twice.
 
 ## Manual transfer
 
@@ -266,7 +266,7 @@ Gate lends you the gap, charges interest every hour, and holds part of the debt 
 no: Leave it for now | Check again tomorrow. Hyperliquid debt under 10k USDC is free.
 ? Do your other wallets have spare cash?
 yes: Rebalance: Clear debt | Move cash into the wallet in debt. Cheapest fix.
-end: Realize uPnL, then Clear debt | In **Clear debt**, pick **Realize uPnL, then** a route. It closes and reopens just enough of the winning leg, then moves the cash across on its own.
+end: Realize uPnL, then Clear debt | In **Clear debt**, pick **Realize uPnL, then** a route. Step 1 closes and reopens just enough of the winning leg on the exchange you pick. Step 2 moves the cash across.
 ```
 
 Then keep your leverage at target, so your APR on capital holds:

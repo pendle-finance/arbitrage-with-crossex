@@ -519,7 +519,7 @@
   "notSliced": "只有分片执行的任务可以暂停。",
   "realizeTargetNeeded": "兑现前请先选择还清借款、全部或自定义。",
   "realizeCustomNeeded": "兑现前请先输入自定义金额。",
-  "walletNoUpnl": "这个钱包现在没有可兑现的未实现盈亏。请选择其他钱包。",
+  "exchangeNoUpnl": "这个交易所现在没有可兑现的盈利仓位。请选择其他交易所。",
   "deleverNeeds": "降规模需要永续合约、Boros 腿和下单方式。",
   "twapNeeds": "TWAP 需要客户端 ID、交易任务、时长和分片数。",
   "deleverTwoPerps": "降规模会平掉两条永续合约。",

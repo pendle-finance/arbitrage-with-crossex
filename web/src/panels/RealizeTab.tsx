@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRealizeCustom, useStartRebalance } from '../api/queries';
-import type { Pool, PriceImpactPreview, RealizeExec, RealizePlan, RealizeTab as RealizeTabData, RealizeTwap, RealizeTwapTargets, RebalanceView, RouteName, SliceOption } from '../api/types';
+import type { PriceImpactPreview, RealizeAccount, RealizeExec, RealizePlan, RealizeTab as RealizeTabData, RealizeTwap, RealizeTwapTargets, RebalanceView, SliceOption } from '../api/types';
 import { AmountPresets } from '../components/AmountPresets';
-import { EmptyState } from '../components/EmptyState';
 import { OrdersGroup, perMode } from '../components/OrdersGroup';
 import { TokenIcon } from '../components/AssetIcon';
 import { ListPicker } from '../components/ListPicker';
@@ -17,7 +16,7 @@ import { spanText } from '../lib/span';
 import { useDebounced } from '../lib/useDebounced';
 import { borrowRows, RebalanceBeforeAfter, type WalletChange } from './RebalanceBeforeAfter';
 import { VerdictAlert } from './RebalanceBits';
-import { keyOf, ROUTE_LABEL, SLICE_HOVER } from './RebalanceHovers';
+import { keyOf, SLICE_HOVER } from './RebalanceHovers';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
 import { PlanSteps, realizeText, refusalOf, TotalCost, type CostRow } from './RebalancePlanBits';
 import { CONVERT_TO, poolCoin, poolKey, WALLET_LABEL } from './rebalanceCopy';
@@ -42,49 +41,51 @@ type TabProps = {
   lock: string | null;
   onTab: (tab: RebalanceTab) => void;
   onStarted: () => void;
-  /** The route the cash takes once realized, kept on the job for the transfer after it. */
-  route?: RouteName;
 };
 
 export function RealizeTab(props: TabProps) {
   const base = props.view.realize ?? null;
-  const [picked, setPicked] = useState<Pool | null>(null);
-  const pool = base && picked !== null && base.pools.includes(picked) ? picked : (base?.pool ?? null);
-  const other = base !== null && pool !== null && pool !== base.pool;
-  const poolQuery = useRealizeCustom(null, other ? pool : null);
-  const loaded = other ? (poolQuery.data?.realize ?? null) : null;
-  const lost = other && loaded !== null && !loaded.pools.includes(pool);
+  const [picked, setPicked] = useState<string | null>(null);
+  const has = (exchange: string): boolean => base?.accounts.some((row) => row.exchange === exchange) ?? false;
+  const exchange = base && picked !== null && has(picked) ? picked : (base?.exchange ?? null);
+  const other = base !== null && exchange !== null && exchange !== base.exchange;
+  const exchangeQuery = useRealizeCustom(null, other ? exchange : null);
+  const loaded = other ? (exchangeQuery.data?.realize ?? null) : null;
+  const lost = other && loaded !== null && !loaded.accounts.some((row) => row.exchange === exchange);
   useEffect(() => {
     if (lost) setPicked(null);
   }, [lost]);
-  const tab = other ? (loaded?.pool === pool ? loaded : null) : base;
+  const tab = other ? (loaded?.exchange === exchange ? loaded : null) : base;
   return (
     <>
-      {base && pool && <RealizeWallet view={props.view} pools={base.pools} pool={pool} onPick={setPicked} />}
-      {other && !tab ? <Skeleton className="h-40 w-full" /> : <RealizeBody key={pool ?? ''} {...props} tab={tab} />}
+      {base && exchange && <RealizeAccountPicker accounts={base.accounts} exchange={exchange} onPick={setPicked} />}
+      {other && !tab ? <Skeleton className="h-40 w-full" /> : <RealizeBody key={exchange ?? ''} {...props} tab={tab} />}
     </>
   );
 }
 
-function RealizeWallet({ view, pools, pool, onPick }: { view: RebalanceView; pools: Pool[]; pool: Pool; onPick: (pool: Pool) => void }) {
+/** One exchange at a time: each shows the uPnL its winning legs hold. */
+function RealizeAccountPicker({ accounts, exchange, onPick }: { accounts: RealizeAccount[]; exchange: string; onPick: (exchange: string) => void }) {
   const { t } = useTranslation();
-  const walletOf = (p: Pool): string => WALLET_LABEL[poolKey(p)] ?? poolKey(p);
-  const upnlOf = (p: Pool): number => view.buckets.find((b) => keyOf(b) === poolKey(p))?.upnl ?? 0;
-  const shown = pools.includes(pool) ? pools : [pool, ...pools];
   return (
     <div className="flex flex-col gap-1.5">
-      <span className={microLabelClass}>{t('accounts.realizeTab.walletLabel')}</span>
+      <span className={microLabelClass}>{t('accounts.realizeTab.accountLabel')}</span>
       <ListPicker
-        label={t('accounts.realizeTab.walletLabel')}
-        value={pool}
+        label={t('accounts.realizeTab.accountLabel')}
+        value={exchange}
         onChange={onPick}
-        rows={shown.map((p) => ({
-          key: p,
-          icon: <TokenIcon symbol={poolCoin(p)} size={16} />,
-          name: walletOf(p),
+        rows={accounts.map((row) => ({
+          key: row.exchange,
+          icon: <TokenIcon symbol={poolCoin(row.pool)} size={16} />,
+          // Hyperliquid and Lighter are each their own wallet; the USDT
+          // exchanges share one, so they also say which exchange.
+          name:
+            row.pool === 'CROSSEX'
+              ? t('accounts.realizeTab.accountName', { venue: prettyVenue(row.exchange), wallet: WALLET_LABEL[poolKey(row.pool)] ?? poolKey(row.pool) })
+              : (WALLET_LABEL[poolKey(row.pool)] ?? poolKey(row.pool)),
           value: (
             <>
-              {t('accounts.balances.upnl')} <SignedNumber value={upnlOf(p)} format={(n) => num(n, 0)} /> {poolCoin(p)}
+              {t('accounts.balances.upnl')} <SignedNumber value={row.upnlUsd} format={(n) => num(n, 0)} /> {poolCoin(row.pool)}
             </>
           ),
         }))}
@@ -93,7 +94,7 @@ function RealizeWallet({ view, pools, pool, onPick }: { view: RebalanceView; poo
   );
 }
 
-function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabProps & { tab: RealizeTabData | null }) {
+function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: RealizeTabData | null }) {
   const { t } = useTranslation();
   const toast = useToast();
   const start = useStartRebalance();
@@ -117,11 +118,11 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
   const takerSec = maker.taker.sec !== null && maker.taker.picked ? maker.taker.sec : null;
   const never = exec === 'maker' && maker.taker.takerAfter.kind === 'never';
   const close = exec === 'market' ? { exec } : never ? { exec, takerAfterSec: null } : takerSec !== null ? { exec, takerAfterSec: takerSec } : { exec };
-  const customQuery = useRealizeCustom(amount === 'custom' ? debouncedUsd : null, tab ? tab.pool : null, twapQuery, close);
+  const customQuery = useRealizeCustom(amount === 'custom' ? debouncedUsd : null, tab ? tab.exchange : null, twapQuery, close);
   const customPlan = customQuery.data?.realize?.custom ?? null;
   const fetched = customQuery.data?.realize ?? null;
   const own = amount === 'custom' && (customQuery.isPlaceholderData || !fetched?.custom) ? null : fetched;
-  useTwapDefault(twap, own && own.pool === tab?.pool ? own.twapDefault[TWAP_TARGET[amount]] : undefined, exec);
+  useTwapDefault(twap, own && own.exchange === tab?.exchange ? own.twapDefault[TWAP_TARGET[amount]] : undefined, exec);
   const customLeadNow = customPlan?.legs[0]?.qty ?? 0;
   useEffect(() => {
     if (customLeadNow > 0) setCustomLead(customLeadNow);
@@ -151,17 +152,10 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
     if (!twapPricing) setAllCap(allNet);
   }, [twapPricing, allNet]);
 
+  // Step 1 with every winning leg realized: the tally under it and its
+  // Continue take it from here.
   if (!tab || (!clearDebt && !all)) {
-    return (
-      <EmptyState
-        title={t('accounts.realizeTab.noUpnl')}
-        action={
-          <button type="button" className="btn" onClick={() => onTab('move')}>
-            {t('accounts.rebalanceTabs.move')}
-          </button>
-        }
-      />
-    );
+    return <p className="text-xs text-ink-300">{t('accounts.realizeTab.nothingLeft')}</p>;
   }
 
   const customMissing = amount === 'custom' && customUsd === null;
@@ -197,24 +191,13 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
 
   const oneOrder = !twapPlan && slice?.count === 1;
   const orderSec = perMode((mode) => (twapPlan ? twapPlan.durationSec / Math.max(1, twapPlan.slices) : slice ? slice.seconds[mode] / Math.max(1, slice.count) : null));
-  // The transfer after this amount's own realize. A route that is not open
-  // for it gives way to the best one that is, named and priced here.
-  const transfer = route ? ((amount === 'custom' ? fetched : (liveTab ?? tab))?.transfers[TWAP_TARGET[amount]] ?? null) : null;
-  const openRoute = route && transfer?.routes[route] ? route : (transfer?.recommended ?? null);
-  const thenUsd = (openRoute && transfer?.routes[openRoute]?.costUsd) ?? null;
-  // The route goes to the server only with its cost, so a transfer is never
-  // started at a price the trader did not see; without it this is a Realize.
-  const thenRoute = thenUsd !== null ? openRoute : null;
-  // Each order card, the total and the method picked above all read the same
-  // whole: the realize plus the transfer after it.
-  const orderCost = perMode((mode) => (active ? costFor(active, mode).totalUsd + (thenUsd ?? 0) : null));
+  const orderCost = perMode((mode) => (active ? costFor(active, mode).totalUsd : null));
   const rows: CostRow[] = cost && !(twap.on && twapBlocked)
     ? [
         { label: t('accounts.realizeTab.tradingFee'), usd: cost.feeUsd },
         ...(cost.convertUsd > 0 ? [{ label: t('accounts.moveCash.convertFee'), usd: cost.convertUsd }] : []),
         { label: t('accounts.realizeTab.priceImpact'), usd: cost.impactUsd, hover: SLICE_HOVER.priceImpact },
-        ...(thenRoute !== null && thenUsd !== null ? [{ label: t('accounts.realizeTab.thenRoute', { route: ROUTE_LABEL[thenRoute] }), usd: thenUsd }] : []),
-        { label: t(thenRoute !== null ? 'accounts.realizeTab.totalWithTransfer' : 'accounts.realizeTab.totalCost'), usd: cost.totalUsd + (thenUsd ?? 0), strong: true },
+        { label: t('accounts.realizeTab.totalCost'), usd: cost.totalUsd, strong: true },
       ]
     : [];
 
@@ -226,13 +209,18 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
   const fundShort: FundShort[] | null = marginShort
     ? [{ account: WALLET_LABEL['USDT/CROSSEX'], required: marginShort.requiredUsd, available: marginShort.availableUsd, coin: null, usdPerCoin: null }]
     : null;
-  const after: WalletChange[] = active
+  // The paying wallet: the closed legs' uPnL turns into cash, less the cost
+  // and any Convert sent on to the other wallet's debt.
+  const payer = view.buckets.find((b) => keyOf(b) === poolKey(tab.pool));
+  const realized = active ? active.legs.reduce((total, leg) => total + leg.realizedUsd, 0) : 0;
+  const after: WalletChange[] = active && payer
     ? [
         {
           key: poolKey(tab.pool),
           label: wallet,
           rows: [
-            { label: t('accounts.realizeTab.realizedAfterCost'), before: null, after: net, unit: 'coin' },
+            { label: t('accounts.balances.upnl'), before: payer.upnl, after: payer.upnl - realized, unit: 'coin' },
+            { label: t('accounts.realizeTab.cash'), before: payer.cash, after: payer.cash + net - landed, unit: 'coin' },
           ],
         },
         ...(target ? [{ key: targetKey, label: WALLET_LABEL[targetKey] ?? targetKey, rows: borrowRows(target, Math.max(0, target.borrow - landed), null) }] : []),
@@ -261,10 +249,9 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
       {
         kind: 'realize',
         exec,
-        ...(thenRoute !== null && thenUsd !== null ? { route: thenRoute, thenCostUsd: thenUsd } : {}),
         realizeUsd: amount === 'custom' ? (debouncedUsd ?? net) : net,
         realizeTarget: TARGET[amount],
-        realizePool: tab.pool,
+        realizeExchange: tab.exchange,
         costUsd: cost.totalUsd,
         realizeShown: active.legs.map((leg) => ({ symbol: leg.symbol, at: leg.margin?.at ?? null, firstQty: leg.margin?.firstQty ?? null })),
         ...(twapPlan && twapQuery
@@ -340,13 +327,9 @@ function RealizeBody({ view, tab, holdMs, lock, onTab, onStarted, route }: TabPr
           holdLabel={
             pricing
               ? t('common.refreshing')
-              : thenRoute !== null
-                ? twapPlan
-                  ? t('accounts.realizeTab.holdRealizeThenTwap', { route: ROUTE_LABEL[thenRoute], duration: spanText(twapPlan.durationSec) })
-                  : t('accounts.realizeTab.holdRealizeThen', { route: ROUTE_LABEL[thenRoute] })
-                : twapPlan
-                  ? t('accounts.realizeTab.holdRealizeTwap', { duration: spanText(twapPlan.durationSec) })
-                  : t('accounts.realizeTab.holdRealize')
+              : twapPlan
+                ? t('accounts.realizeTab.holdRealizeTwap', { duration: spanText(twapPlan.durationSec) })
+                : t('accounts.realizeTab.holdRealize')
           }
           optional={false}
           stale={false}

@@ -2211,15 +2211,22 @@ describe('realizeTabOf', () => {
       notionalUsd: 20 * ETH_MARK + BTC_MARK,
     });
 
-    it('lists both wallets, the debt plan wallet first', () => {
+    it('lists each exchange with a winning leg, the winning wallet first', () => {
       const tab = realizeTabOf(book.buckets, book.account, book.inputs, null);
+      expect(tab?.exchange).toBe('HYPERLIQUID');
       expect(tab?.pool).toBe('HYPERLIQUID');
       expect(tab?.pools).toEqual(['HYPERLIQUID', 'CROSSEX']);
+      expect(tab?.accounts.map((row) => [row.exchange, row.pool])).toEqual([
+        ['HYPERLIQUID', 'HYPERLIQUID'],
+        ['GATE', 'CROSSEX'],
+      ]);
+      expect(tab?.accounts[1].upnlUsd).toBeCloseTo(2_000, 6);
       expect(tab?.clearDebt).not.toBeNull();
     });
 
-    it('a picked wallet realizes only its own perps, and Clear debt stays with the debt plan wallet', () => {
-      const tab = realizeTabOf(book.buckets, book.account, book.inputs, 1_000, 'CROSSEX');
+    it('a picked exchange realizes only its own perps, and Clear debt stays with the debt plan wallet', () => {
+      const tab = realizeTabOf(book.buckets, book.account, book.inputs, 1_000, 'GATE');
+      expect(tab?.exchange).toBe('GATE');
       expect(tab?.pool).toBe('CROSSEX');
       expect(tab?.clearDebt).toBeNull();
       for (const plan of [tab?.all, tab?.custom]) {
@@ -2231,8 +2238,25 @@ describe('realizeTabOf', () => {
       expect(tab?.slices.custom).not.toBeNull();
     });
 
-    it('a picked wallet with no perp in profit falls back to the first wallet', () => {
-      expect(realizeTabOf(book.buckets, book.account, book.inputs, null, 'LIGHTER')?.pool).toBe('HYPERLIQUID');
+    it('a picked exchange with no winning leg falls back to the first one', () => {
+      expect(realizeTabOf(book.buckets, book.account, book.inputs, null, 'LIGHTER')?.exchange).toBe('HYPERLIQUID');
+    });
+
+    it('two USDT exchanges in profit are two accounts, each realizing only its own legs', () => {
+      const perps = [...(book.inputs.perps ?? []), perp('BINANCE_FUTURE_ETH_USDT', -1, ETH_MARK + 300, ETH_MARK)];
+      const inputs = {
+        ...book.inputs,
+        perps,
+        books: { ...book.inputs.books, BINANCE_FUTURE_ETH_USDT: GATE_ETH },
+        feeRows: [...(book.inputs.feeRows ?? []), { exchangeType: 'BINANCE', futureMakerFee: '0.0002', futureTakerFee: '0.0005' }],
+        perpRules: { ...book.inputs.perpRules, BINANCE_FUTURE_ETH_USDT: book.inputs.perpRules?.GATE_FUTURE_ETH_USDT ?? {} },
+      };
+      const tab = realizeTabOf(book.buckets, book.account, inputs, null, 'BINANCE');
+      expect(tab?.accounts.map((row) => row.exchange)).toEqual(['HYPERLIQUID', 'GATE', 'BINANCE']);
+      expect(tab?.exchange).toBe('BINANCE');
+      expect(tab?.all?.legs.map((leg) => leg.symbol)).toEqual(['BINANCE_FUTURE_ETH_USDT']);
+      const gate = realizeTabOf(book.buckets, book.account, inputs, null, 'GATE');
+      expect(gate?.all?.legs.map((leg) => leg.symbol)).toEqual(['GATE_FUTURE_BTC_USDT']);
     });
   });
 });

@@ -106,6 +106,10 @@ export interface OpportunityCostBreakdown {
   /** 0 under `roll` — nothing is closed. */
   perpExitFeesUsd: number | null;
   perpExitSlippageUsd: number | null;
+  /** What closing the perps at maturity costs (fees + slippage), priced under
+   * EITHER exit mode — the spread-return scenarios need it even when `roll`
+   * leaves it out of `totalUsd`. Equals the two exit fields under `close`. */
+  perpCloseUsd: number | null;
   totalUsd: number | null;
   /** totalUsd / (N × T) — the cost expressed as an APR drag. */
   annualizedApr: number | null;
@@ -136,9 +140,12 @@ export interface OpportunityCapitalBreakdown {
   borosIms: { marketId: number; imUsd: number | null }[];
   perpShortImUsd: number | null;
   perpLongImUsd: number | null;
-  /** Max leverage used to size the perp leg's margin; null when unknown. */
+  /** The venue's max leverage for the perp leg; null when unknown. */
   shortLeverageMax: number | null;
   longLeverageMax: number | null;
+  /** The leverage the perp leg's margin is sized at: max × `leverageShare`. */
+  shortLeverage: number | null;
+  longLeverage: number | null;
 }
 
 export interface OpportunityPair {
@@ -172,6 +179,9 @@ export interface OpportunityPair {
   /** notionalUsd / capitalUsd — the ratio between the two net APRs. */
   effectiveLeverage: number | null;
   estProfitUsd: number | null;
+  /** The perp book's mid, USD per coin, to read the notional as a coin size;
+   * null when neither leg's book has one. */
+  perpMidUsd: number | null;
   secondsToMaturity: number;
   /** Plain-language sentences: every null above, plus standing caveats. */
   reasons: string[];
@@ -206,6 +216,7 @@ export interface OpportunitiesResult {
     borosEntry: BorosEntryMode;
     entryMode: EntryMode;
     exitMode: ExitMode;
+    leverageShare: number;
   };
   warnings: string[];
 }
@@ -251,6 +262,9 @@ export interface BuildOpportunitiesOptions {
   borosEntry: BorosEntryMode;
   entryMode: EntryMode;
   exitMode: ExitMode;
+  /** Share of each venue's max leverage the perp margin is sized at, in
+   * (0, 1]. Absent = 1 (max leverage). Lower leverage posts more capital. */
+  leverageShare?: number;
   /** Taker-fee rate that replaces every market's own when set (≥ 0) — the
    * BOROS_TAKER_FEE_OVERRIDE env knob, resolved once by the route. */
   takerFeeOverride?: number;
@@ -573,8 +587,8 @@ export function borosHealthFactor(netBalance: number, maintMargin: number): numb
 }
 
 /**
- * Initial margin one perp leg posts at the venue's max leverage — what
- * `PairTicket` actually opens at. Deliberately EXCLUDES preflight's
+ * Initial margin one perp leg posts at the given leverage — the venue's max
+ * (what `PairTicket` actually opens at) unless a lower share is asked for. Deliberately EXCLUDES preflight's
  * `PREFLIGHT_MARGIN_BUFFER` and `TAKER_FEE_RESERVE`: those make preflight a
  * sufficiency check, whereas the capital figure here (like the Positions view's)
  * is raw initial margin. Null when the leverage cap is unknown or non-positive.
@@ -959,10 +973,11 @@ function buildPair(
   const shortCost = perpLegCost(shortLeg, 'SHORT', input, notionalUsd, reasons);
   const longCost = perpLegCost(longLeg, 'LONG', input, notionalUsd, reasons);
   const entry = assignPerpCosts(shortCost, longCost, (l) => l.entrySlipUsd, notionalUsd, entryMode);
+  const close = assignPerpCosts(shortCost, longCost, (l) => l.exitSlipUsd, notionalUsd, entryMode);
+  const perpCloseUsd =
+    close.feesUsd === null || close.slippageUsd === null ? null : close.feesUsd + close.slippageUsd;
   const exit =
-    exitMode === 'roll'
-      ? { feesUsd: 0, slippageUsd: 0, makerLeg: null as 'short' | 'long' | null }
-      : assignPerpCosts(shortCost, longCost, (l) => l.exitSlipUsd, notionalUsd, entryMode);
+    exitMode === 'roll' ? { feesUsd: 0, slippageUsd: 0, makerLeg: null as 'short' | 'long' | null } : close;
   if (entryMode === 'maker-hedge') {
     if (entry.makerLeg) {
       const maker = entry.makerLeg === 'short' ? shortLeg : longLeg;
@@ -1034,15 +1049,20 @@ function buildPair(
 
   const shortLeverageMax = leverageMaxOf(shortLeg);
   const longLeverageMax = leverageMaxOf(longLeg);
+  const leverageShare = options.leverageShare ?? 1;
+  const shortLeverage = shortLeverageMax === null ? null : shortLeverageMax * leverageShare;
+  const longLeverage = longLeverageMax === null ? null : longLeverageMax * leverageShare;
   const capital: OpportunityCapitalBreakdown = {
     borosIms: boros.map(({ build }, i) => ({
       marketId: build.row.marketId,
       imUsd: borosIm(build, borosLegs[i].execApr),
     })),
-    perpShortImUsd: perpInitialMarginUsd(notionalUsd, shortLeverageMax),
-    perpLongImUsd: perpInitialMarginUsd(notionalUsd, longLeverageMax),
+    perpShortImUsd: perpInitialMarginUsd(notionalUsd, shortLeverage),
+    perpLongImUsd: perpInitialMarginUsd(notionalUsd, longLeverage),
     shortLeverageMax,
     longLeverageMax,
+    shortLeverage,
+    longLeverage,
   };
   const capitalParts = [
     ...capital.borosIms.map((leg) => leg.imUsd),
@@ -1060,6 +1080,8 @@ function buildPair(
       ? null
       : estProfitUsd / (capitalPriced * ctx.yearsToMaturity);
   const effectiveLeverage = capitalPriced === null ? null : notionalUsd / capitalPriced;
+  const perpMidUsd =
+    [shortLeg, longLeg].map((leg) => touchOf(input.venueBooks.get(bookKeyOf(leg)) ?? null)?.mid ?? 0).find((mid) => mid > 0) ?? null;
 
   return {
     base: shortLeg.base === longLeg.base ? shortLeg.base : ctx.plan.underlying,
@@ -1078,6 +1100,7 @@ function buildPair(
       perpEntrySlippageUsd: entry.slippageUsd,
       perpExitFeesUsd: exit.feesUsd,
       perpExitSlippageUsd: exit.slippageUsd,
+      perpCloseUsd,
       totalUsd,
       annualizedApr,
     },
@@ -1087,6 +1110,7 @@ function buildPair(
     netFixedAprOnCapital,
     effectiveLeverage,
     estProfitUsd,
+    perpMidUsd,
     secondsToMaturity: ctx.secondsToMaturity,
     reasons: [...new Set(reasons)],
   };
@@ -1267,6 +1291,7 @@ export function buildOpportunities(
       borosEntry: options.borosEntry,
       entryMode: options.entryMode,
       exitMode: options.exitMode,
+      leverageShare: options.leverageShare ?? 1,
     },
     warnings: [...new Set(warnings)],
   };

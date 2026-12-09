@@ -1,7 +1,7 @@
 import { type NormalizedBook, parseBinanceBook, touchOf } from '../estimate/books';
 import type { VenueFeeRow } from '../estimate/fees';
 import { walkBook } from '../estimate/fill';
-import { floorDecimalString, floorToStep, roundToStep } from '../numbers';
+import { floorDecimalString, floorToStep, parseSymbol, roundToStep } from '../numbers';
 import { splitSlices, TWAP_LIMITS } from '../twap';
 import {
   borrowImRateOf,
@@ -12,6 +12,7 @@ import {
   minQtyOf,
   type PerpRule,
   planRealize,
+  paysOn,
   positiveOf,
   profitPoolOf,
   type RealizeEstimate,
@@ -283,6 +284,8 @@ export interface PlanInputs {
   twapSliceSec?: number;
   realizeExec?: RealizeExec;
   realizeTakerAfterSec?: number | null;
+  /** The exchange a realize closes on; unset, any with a winning leg. */
+  realizeExchange?: string;
 }
 
 export type BookLevel = [price: number, size: number];
@@ -1065,6 +1068,7 @@ export function realizeInput(
   const payer = buckets.find(isWallet(poolWallet(paying.from)));
   return {
     pool: paying.from,
+    ...(inputs.realizeExchange === undefined ? {} : { exchange: inputs.realizeExchange }),
     moveUsd: paying.moveUsd,
     cashUsd: paying.cashUsd,
     borrowUsd: receiver?.borrow ?? 0,
@@ -1304,9 +1308,18 @@ export interface RealizeTransfer {
   routes: Partial<Record<RouteName, { costUsd: number; moveUsd: number }>>;
 }
 
+/** An exchange with a winning leg: a realize closes on one at a time. */
+export interface RealizeAccount {
+  exchange: string;
+  pool: Pool;
+  upnlUsd: number;
+}
+
 export interface RealizeTab {
+  exchange: string;
   pool: Pool;
   pools: Pool[];
+  accounts: RealizeAccount[];
   clearDebt: RealizePlan | null;
   all: RealizePlan | null;
   custom: RealizePlan | null;
@@ -1384,11 +1397,20 @@ const interestDaysOf = (costUsd: number, savesPerDayUsd: number): number | null 
 
 const ROUTE_ORDER: readonly RouteName[] = ['loop', 'mix', 'convert'];
 
-function profitPoolsOf(buckets: Bucket[], perps: RealizePerp[], folded: RealizePlan | null): Pool[] {
-  const upnlOf = (pool: Pool): number => buckets.find(isWallet(poolWallet(pool)))?.upnl ?? 0;
-  const lead = folded?.legs[0]?.pool;
-  const pools = POOLS.filter((pool) => pool === lead || perps.some((perp) => profitPoolOf(perp) === pool));
-  return pools.sort((a, b) => (a === lead ? -1 : b === lead ? 1 : upnlOf(b) - upnlOf(a)));
+/** Each exchange with a winning leg, the winning wallets' first, the most uPnL first within. */
+function profitAccountsOf(buckets: Bucket[], perps: RealizePerp[]): RealizeAccount[] {
+  const walletUpnl = (pool: Pool): number => buckets.find(isWallet(poolWallet(pool)))?.upnl ?? 0;
+  const byExchange = new Map<string, RealizeAccount>();
+  for (const perp of perps) {
+    const pool = profitPoolOf(perp);
+    if (pool === null) continue;
+    const { exchange } = parseSymbol(perp.symbol ?? '');
+    const qty = Number(perp.positionQty);
+    const upnlUsd = qty * (Number(perp.markPrice) - Number(perp.entryPrice));
+    const row = byExchange.get(exchange) ?? { exchange, pool, upnlUsd: 0 };
+    byExchange.set(exchange, { ...row, upnlUsd: row.upnlUsd + upnlUsd });
+  }
+  return [...byExchange.values()].sort((a, b) => walletUpnl(b.pool) - walletUpnl(a.pool) || b.upnlUsd - a.upnlUsd);
 }
 
 export function realizeTwapNeedOf(plan: RealizePlan | null, books: PlanInputs['books']): { on: boolean; slices: number } {
@@ -1968,21 +1990,24 @@ function leadSliceOf(plan: RealizePlan | null, inputs: PlanInputs): SliceOption 
 export function realizeTabOf(
   buckets: Bucket[],
   account: AccountLike,
-  inputs: PlanInputs,
+  given: PlanInputs,
   customUsd: number | null,
-  pickedPool?: Pool,
+  pickedExchange?: string,
   search?: TwapSearch,
 ): RealizeTab | null {
+  const accounts = profitAccountsOf(buckets, given.perps ?? []);
+  const picked = accounts.find((row) => row.exchange === pickedExchange) ?? accounts[0];
+  if (picked === undefined) return null;
+  const { exchange, pool } = picked;
+  const pools = [...new Set(accounts.map((row) => row.pool))];
+  const inputs: PlanInputs = { ...given, realizeExchange: exchange };
   const plain = oneOrderOf(inputs);
   const twapIn = inputs.twapSlices !== undefined;
   const shownExec = plain.realizeExec;
   const asExec = (exec: RealizeExec): PlanInputs => (exec === shownExec ? plain : { ...plain, realizeExec: exec });
   const debtOff = hasChargedBorrow(buckets) ? planMoves(buckets, account, plain, REPAY_GOAL) : null;
   const folded = twapIn ? (debtOff ? planMoves(buckets, account, inputs, REPAY_GOAL).realize : null) : (debtOff?.realize ?? null);
-  const pools = profitPoolsOf(buckets, inputs.perps ?? [], folded);
-  const pool = pickedPool !== undefined && pools.includes(pickedPool) ? pickedPool : pools[0];
-  if (pool === undefined) return null;
-  const foldedPool = folded?.legs[0]?.pool ?? pools[0];
+  const foldedPool = folded?.legs[0]?.pool ?? pool;
   const ownLegs = (folded?.legs ?? []).filter((leg) => leg.pool === pool);
   const clearDebt =
     folded && pool === foldedPool && (ownLegs.length > 0 || folded.refused !== null) ? { ...folded, ...realizePlanOf(ownLegs, folded.refused) } : null;
@@ -2009,7 +2034,7 @@ export function realizeTabOf(
   const customFingerprint = once(() => ({ ...fingerprint(), margins: [...fingerprint().margins, customAmount] }));
   const searchAt = (target: RealizeTarget, exec: RealizeExec): SearchAt => ({
     search,
-    key: [`${target}:${exec}:${pool}`, exec === 'maker' ? takerAfter : ''].join('|'),
+    key: [`${target}:${exec}:${exchange}`, exec === 'maker' ? takerAfter : ''].join('|'),
     mode: search?.panel === undefined || (search.panel && exec === shownExec) ? 'window' : 'serve',
     fingerprint: target === 'custom' ? customFingerprint : fingerprint,
   });
@@ -2053,8 +2078,10 @@ export function realizeTabOf(
   const allRuns = all || twapIn ? byExec((exec) => runsUpTo('all', exec, Infinity, all, () => 0)) : none;
   const customRuns = custom ? byExec((exec) => runsUpTo('custom', exec, cashUsd + customAmount, custom, (plan) => Math.max(0, customAmount - netOf(plan)))) : none;
   return {
+    exchange,
     pool,
     pools,
+    accounts,
     clearDebt,
     all,
     custom,
@@ -2114,7 +2141,7 @@ function planMoves(buckets: Bucket[], account: AccountLike, inputs: PlanInputs, 
   const gateMovable = gateCash >= DUST_USDC ? gateCash : 0;
   const equity = sum(pools.map((pool) => equityOf(wallets, pool)));
   const mayRealize = goal.kind === 'repay' && hasChargedBorrow(buckets);
-  const realizable = new Set(mayRealize ? (inputs.perps ?? []).flatMap((perp) => profitPoolOf(perp) ?? []) : []);
+  const realizable = new Set(mayRealize ? (inputs.perps ?? []).flatMap((perp) => (paysOn(perp, inputs.realizeExchange) ? (profitPoolOf(perp) ?? []) : [])) : []);
   const targets: Record<Pool, number> =
     goal.kind === 'repay'
       ? repayTargets({ ...wallets, gateMovable }, pools, realizable)

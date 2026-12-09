@@ -220,8 +220,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   const nextMove = () =>
     showsNext(job, view) ? (
-      <button type="button" className="btn-primary w-full gap-1.5" onClick={() => onTab?.('move')}>
-        {sk('next')}
+      <button type="button" className="btn-primary w-full gap-1.5" onClick={() => onTab?.(job.kind === 'realize' ? 'realize' : 'move')}>
+        {sk(job.kind === 'realize' ? 'nextRealize' : 'next')}
         <ArrowRight size={14} aria-hidden />
       </button>
     ) : null;

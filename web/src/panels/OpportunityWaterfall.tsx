@@ -201,8 +201,10 @@ function buildProfitSteps(pair: OpportunityPair, notionalUsd: number): Waterfall
 function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
   const cap = pair.capital;
   const total = pair.capitalUsd as number;
-  const lev = (max: number | null) =>
-    max === null || !Number.isFinite(max) ? '' : ` @ ${max}x`;
+  // The leverage the margin is sized at (max × the leverage share); older
+  // responses carry only the max.
+  const lev = (used: number | null | undefined) =>
+    used === null || used === undefined || !Number.isFinite(used) ? '' : ` @ ${+used.toFixed(1)}x`;
 
   // Capital is neither income nor cost, so it is drawn in `info` blue rather
   // than the grass/grey the profit chart uses for gains and costs.
@@ -238,10 +240,10 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
       'cap-perp-short',
       cap.perpShortImUsd,
       'bg-info/35',
-      t('opportunities.waterfall.perpShortIm', { lev: lev(cap.shortLeverageMax) }),
+      t('opportunities.waterfall.perpShortIm', { lev: lev(cap.shortLeverage ?? cap.shortLeverageMax) }),
       t('opportunities.waterfall.perpImTitleShort', {
         venue: prettyVenue(pair.shortLeg.venue),
-        lev: lev(cap.shortLeverageMax),
+        lev: lev(cap.shortLeverage ?? cap.shortLeverageMax),
         usd: fmtUsd(cap.perpShortImUsd ?? 0),
       }),
     ],
@@ -249,10 +251,10 @@ function buildCapitalSteps(pair: OpportunityPair): WaterfallStep[] {
       'cap-perp-long',
       cap.perpLongImUsd,
       'bg-info/35',
-      t('opportunities.waterfall.perpLongIm', { lev: lev(cap.longLeverageMax) }),
+      t('opportunities.waterfall.perpLongIm', { lev: lev(cap.longLeverage ?? cap.longLeverageMax) }),
       t('opportunities.waterfall.perpImTitleLong', {
         venue: prettyVenue(pair.longLeg.venue),
-        lev: lev(cap.longLeverageMax),
+        lev: lev(cap.longLeverage ?? cap.longLeverageMax),
         usd: fmtUsd(cap.perpLongImUsd ?? 0),
       }),
     ],
