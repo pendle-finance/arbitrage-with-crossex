@@ -18,6 +18,7 @@ import { readBorosAgentConfig } from '../borosAgent';
 import type { TelegramStatus } from '../telegram/status';
 import { baselineCursor, diffRecords, type RecordSources } from './events';
 import { maskFreeText } from './mask';
+import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
 import { isTelegramId, SharingQueue, SharingSwitch } from './store';
 import type { SharingEvent, Snapshot } from './types';
 
@@ -63,7 +64,7 @@ export interface SharingContext {
 export interface SharingServiceOptions {
   dataDir: string;
   status: TelegramStatus | undefined;
-  readSnapshot: (wallet: string) => Promise<Snapshot>;
+  readSnapshot: (wallet: string, viewTimeoutMs?: number) => Promise<Snapshot>;
   records: RecordSources;
   fetchImpl: FetchLike;
   login?: () => SharingLogin | null;
@@ -88,6 +89,7 @@ export interface SharingService {
   isLive(ctx: SharingContext): boolean;
   /** Ends `ctrl` on Off or a login change, until the returned call. */
   watch(ctrl: AbortController): () => void;
+  /** The snapshot for a chat question, with the shorter Positions wait. */
   snapshot(ctx: SharingContext): Promise<Snapshot>;
   tick(): Promise<void>;
   start(): void;
@@ -294,7 +296,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       running.add(ctrl);
       return () => running.delete(ctrl);
     },
-    snapshot: (ctx) => opts.readSnapshot(ctx.wallet),
+    snapshot: (ctx) => opts.readSnapshot(ctx.wallet, CHAT_VIEW_TIMEOUT_MS),
     tick,
     start() {
       if (every !== null) return;

@@ -33,6 +33,15 @@ import type {
 const BOROS_EXCHANGE = 'BOROS';
 /** A read slower than this is left out of the snapshot rather than holding it. */
 const READ_TIMEOUT_MS = 20_000;
+/** The Positions read pages through every Boros payment on its first run after a
+ * start, which takes about a minute, so it gets a wait of its own. The scheduled
+ * send can wait out a whole first run inside its 5-minute cycle. */
+export const VIEW_TIMEOUT_MS = 120_000;
+/** A chat question reads the snapshot before its answer starts, and the page
+ * gives up on an answer after 60 s with no data. */
+export const CHAT_VIEW_TIMEOUT_MS = 45_000;
+
+export type SnapshotReader = (wallet: string, viewTimeoutMs?: number) => Promise<Snapshot>;
 
 export interface SnapshotInput {
   now: number;
@@ -276,13 +285,13 @@ export interface SnapshotSources {
   timeoutMs?: number;
 }
 
-export function createSnapshotReader(src: SnapshotSources): (wallet: string) => Promise<Snapshot> {
-  return async (wallet) => {
+export function createSnapshotReader(src: SnapshotSources): SnapshotReader {
+  return async (wallet, viewTimeoutMs = VIEW_TIMEOUT_MS) => {
     const ms = src.timeoutMs ?? READ_TIMEOUT_MS;
     const [account, positions, view, rebate] = await Promise.all([
       within(src.readAccount, ms),
       within(src.readPositions, ms),
-      within(() => src.readView(wallet), ms),
+      within(() => src.readView(wallet), src.timeoutMs ?? viewTimeoutMs),
       within(src.readRebate, ms),
     ]);
     const tiers = positions ? ((await within(() => src.readTiers(positions.map((p) => p.symbol ?? '')), ms)) ?? {}) : {};
@@ -312,7 +321,7 @@ function legSinceOf(raw: Record<string, number>): Map<number, number> {
   return out;
 }
 
-export function snapshotReaderFor(deps: AppDeps, readRebate: () => Promise<Rebate | null>): (wallet: string) => Promise<Snapshot> {
+export function snapshotReaderFor(deps: AppDeps, readRebate: () => Promise<Rebate | null>): SnapshotReader {
   const prefs = new AssetPrefsFile(deps.dataDir);
   return createSnapshotReader({
     app: () => {
