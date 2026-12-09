@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { generatePrivateKey } from 'viem/accounts';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CrossexAccount, CrossexPosition } from '../../web/src/api/types';
 import type { FetchLike } from '../../src/core/boros/client';
 import { Store } from '../../src/engine/db';
@@ -11,7 +11,7 @@ import { CHAT_PRODUCT, CHAT_STREAM_URL, type StreamFetch } from '../../src/serve
 import { baselineCursor, borosEvent, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
-import { buildSnapshot, renderSnapshotForChat } from '../../src/server/sharing/snapshot';
+import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
 import type { Snapshot } from '../../src/server/sharing/types';
 import { TelegramStatus } from '../../src/server/telegram/status';
 import { HOST, makeTestApp } from './helpers/gate-nock';
@@ -427,6 +427,32 @@ describe('snapshot allow-list', () => {
     // A row with no coin names nothing, and the backend would refuse the whole snapshot for it.
     expect(snapshot.balances).toEqual([{ coin: 'USDC', venue: 'HYPERLIQUID', cash: 1000, equity: 1100, upnl: 100, borrowed: 0 }]);
     expect(snapshot.pnl.realisedUsd).toBeNull();
+  });
+
+  it('waits for a slow Positions read longer than for the other reads', async () => {
+    vi.useFakeTimers();
+    try {
+      const after = <T,>(ms: number, value: T) => () => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+      const read = createSnapshotReader({
+        app: () => ({ version: '1.9.0', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null }),
+        readAccount: after(70_000, account),
+        readPositions: async () => [position],
+        readTiers: async () => ({}),
+        readView: after(70_000, view),
+        readExclusions: () => ({}),
+        readRebate: async () => null,
+        now: Date.now,
+      });
+      const scheduled = read(WALLET);
+      const chat = read(WALLET, CHAT_VIEW_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(VIEW_TIMEOUT_MS);
+      const [sent, asked] = await Promise.all([scheduled, chat]);
+      expect(sent.boros).not.toBeNull();
+      expect(sent.account).toBeNull();
+      expect(asked.boros).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders for the chat under 6 KB', () => {

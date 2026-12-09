@@ -41,8 +41,7 @@ import { assetViewBuilderFor } from './routes/assetView';
 import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
 import { createSharingService } from './sharing/service';
-import { snapshotReaderFor } from './sharing/snapshot';
-import type { Snapshot } from './sharing/types';
+import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
 
 const port = Number(process.env.PORT ?? 6688);
 // Loopback only, always: this server exposes a credentialed trading API and
@@ -274,11 +273,11 @@ const telegramLink = createTelegramLink({
 });
 
 const transferJobs = new TransferFile(dataDir);
-let readSnapshot: ((wallet: string) => Promise<Snapshot>) | null = null;
+let readSnapshot: SnapshotReader | null = null;
 const sharing = createSharingService({
   dataDir,
   status: telegramStatus,
-  readSnapshot: (wallet) => (readSnapshot ??= snapshotReaderFor(appDeps, loadRebate))(wallet),
+  readSnapshot: (wallet, viewTimeoutMs) => (readSnapshot ??= snapshotReaderFor(appDeps, loadRebate))(wallet, viewTimeoutMs),
   records: { store: engine?.store, rebalance: rebalanceJobs, transfer: transferJobs, twaps: twapJobs },
   fetchImpl: resolveBorosFetch(),
 });
