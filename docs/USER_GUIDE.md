@@ -293,6 +293,17 @@ end: Hold | After a dump, add by opening more of the pair from Opportunities, th
 - **Roll over** before maturity.
 - **Top up the buffer** after you add to a position.
 
+## Ask AI and data sharing
+
+**Share data with Pendle** in Settings is Off by default. Turn it on to get the **Ask AI** chat, which can see your positions, and private support from the Pendle team on Telegram.
+
+- **It needs** Telegram alerts set up and a Boros login.
+- **What is sent:** your Gate and Boros positions, margin, balances and PnL every 5 minutes and after each action, the opportunities you view, and each action with its result. **What is sent** in Settings shows the full list.
+- **Never sent:** your Gate API key and secret, your Boros agent key and your Gate account IDs.
+- **Ask AI** answers in text only. It can explain your positions and the app, but it cannot place an order, move money or change a setting.
+- **Contact Boros** in the chat opens the ticket page on the Boros app.
+- **Turn it off** any time in Settings. Sending stops right away, and the chat closes. Pendle keeps the data already sent.
+
 ---
 
 # FAQ
