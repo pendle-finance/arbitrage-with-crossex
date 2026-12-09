@@ -196,8 +196,7 @@ describe('sender', () => {
       'https://boros.test/apis/v1/crossex-sharing/events',
     ]);
     const [snap, events] = api.calls;
-    expect(Object.keys(snap.body).sort()).toEqual(['account', 'agent', 'signature', 'snapshot', 'telegramId', 'timestamp']);
-    expect(snap.body.telegramId).toBe(TELEGRAM_ID);
+    expect(Object.keys(snap.body).sort()).toEqual(['account', 'agent', 'signature', 'snapshot', 'timestamp']);
     expect(typeof snap.body.timestamp).toBe('number');
     expect((events.body.events as unknown[]).length).toBe(1);
     expect(service.state().lastSentAt).not.toBeNull();
@@ -209,7 +208,7 @@ describe('sender', () => {
     service.setOn(true);
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
     await service.tick();
-    const auth = ['account', 'agent', 'signature', 'telegramId', 'timestamp'];
+    const auth = ['account', 'agent', 'signature', 'timestamp'];
     const [snap, events] = api.calls;
     expect(Object.keys(snap.body).sort()).toEqual([...auth, 'snapshot'].sort());
     expect(Object.keys(events.body).sort()).toEqual([...auth, 'events'].sort());
@@ -218,7 +217,6 @@ describe('sender', () => {
       expect(body.agent).toMatch(/^0x[0-9a-fA-F]{40}$/);
       expect(body.signature).toMatch(/^0x[0-9a-f]+$/i);
       expect(Number.isInteger(body.timestamp)).toBe(true);
-      expect(body.telegramId).toMatch(/^\d{1,20}$/);
     }
     expect(Object.keys(snap.body.snapshot as object).sort()).toEqual(
       ['takenAt', 'app', 'deals', 'perps', 'boros', 'liquidation', 'account', 'balances', 'borosAccounts', 'pnl'].sort(),

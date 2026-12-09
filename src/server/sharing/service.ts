@@ -168,7 +168,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       res = await opts.fetchImpl(`${baseUrl}${route}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ...auth, telegramId: ctx.telegramId, ...payload }),
+        body: JSON.stringify({ ...auth, ...payload }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]),
       });
     } catch {
