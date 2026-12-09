@@ -25,6 +25,8 @@ export interface TerminalView {
   coins: Array<TriggerCoin & { priceNow: number | null }>;
   active: boolean;
   alertTo: string | null;
+  /** The wallet's Telegram account. Absent from an older bot. */
+  telegramId?: string | null;
 }
 
 export interface TriggerSync {
@@ -38,8 +40,12 @@ export interface BotClient {
   /** The bot links the code only for the wallet on screen, so the link names it. */
   requestLink(body: { keyHash: string; version: string }, key?: string): Promise<{ code: string; expiresAt: string }>;
   getTerminal(key: string): Promise<void>;
-  /** `wallet` is the wallet the bot sends alerts for, when its reply names one. */
-  putTriggers(key: string, body: TriggerSync): Promise<{ settings: TelegramSettings; wallet: string | null }>;
+  /** `wallet` is the wallet the bot sends alerts for, when its reply names one.
+   * `telegramId` is that wallet's Telegram account; null from an older bot. */
+  putTriggers(
+    key: string,
+    body: TriggerSync,
+  ): Promise<{ settings: TelegramSettings; wallet: string | null; telegramId: string | null }>;
   patchSettings(key: string, body: Partial<TelegramSettings>): Promise<TelegramSettings>;
   deleteTerminal(key: string): Promise<void>;
 }
@@ -100,6 +106,11 @@ function settingsOf(body: unknown): TelegramSettings {
 function walletOf(body: unknown): string | null {
   const wallet = (body as { wallet?: unknown } | null)?.wallet;
   return typeof wallet === 'string' && wallet !== '' ? wallet.toLowerCase() : null;
+}
+
+function telegramIdOf(body: unknown): string | null {
+  const id = (body as { telegramId?: unknown } | null)?.telegramId;
+  return typeof id === 'string' && /^\d{1,20}$/.test(id) ? id : null;
 }
 
 export interface BotClientOptions {
@@ -178,7 +189,7 @@ export function createBotClient(opts: BotClientOptions): BotClient {
         });
         return call('PUT', '/terminal/triggers', { key, body: { ...body, coins } });
       });
-      return { settings: settingsOf(reply), wallet: walletOf(reply) };
+      return { settings: settingsOf(reply), wallet: walletOf(reply), telegramId: telegramIdOf(reply) };
     },
     async patchSettings(key, body) {
       return settingsOf(await call('PATCH', '/terminal/settings', { key, body }));

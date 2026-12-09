@@ -1,0 +1,313 @@
+/**
+ * Opt-in data sharing: the switch, the 5-minute sender and the event queue.
+ *
+ * The switch belongs to a Telegram account, not to the machine: it is On only
+ * for the Telegram ID the bot reports for the logged-in Boros wallet. Nothing
+ * is read, queued or sent while it is Off, and turning it Off needs no
+ * network. Off, a logout and a login change abort every send and chat answer
+ * in flight.
+ */
+import { createHash } from 'node:crypto';
+import type { Hex } from 'viem';
+import type { SharingLock, SharingState } from '../../../web/src/api/sharing';
+import { BOROS_NETWORK } from '../../../web/src/lib/borosNetwork';
+import type { FetchLike } from '../../core/boros/client';
+import { signAgentAuth } from '../../core/boros/rebateApi';
+import { CoreError } from '../../core/errors';
+import { readBorosAgentConfig } from '../borosAgent';
+import type { TelegramStatus } from '../telegram/status';
+import { baselineCursor, diffRecords, type RecordSources } from './events';
+import { maskFreeText } from './mask';
+import { isTelegramId, SharingQueue, SharingSwitch } from './store';
+import type { SharingEvent, Snapshot } from './types';
+
+const SEND_EVERY_MS = 300_000;
+const AFTER_ACTION_MS = 10_000;
+const SEND_TIMEOUT_MS = 15_000;
+const BATCH_MAX = 50;
+/** How the backend's agent guard refuses a revoked key or a stale signature. */
+const LOGIN_REFUSED = /invalid agent|request expired/i;
+
+export const SHARING_BASE_URL = `${BOROS_NETWORK.apiBase}/v1/crossex-sharing`;
+export const LOCKED_MESSAGE: Record<SharingLock, string> = {
+  login: 'Log in to Boros first.',
+  telegram: 'Connect Telegram alerts for this wallet first.',
+};
+
+export type AbortReason = 'off' | 'login';
+
+export interface SharingLogin {
+  wallet: string;
+  root: Hex;
+  agentPrivateKey: Hex;
+}
+
+export function currentBorosLogin(): SharingLogin | null {
+  try {
+    const config = readBorosAgentConfig();
+    return config ? { wallet: config.root.toLowerCase(), root: config.root, agentPrivateKey: config.agentPrivateKey } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Who a chat answer or a send is for. A change in either ends it. */
+export interface SharingContext {
+  wallet: string;
+  telegramId: string;
+  loginKey: string;
+  userId: string;
+  login: SharingLogin;
+}
+
+export interface SharingServiceOptions {
+  dataDir: string;
+  status: TelegramStatus | undefined;
+  readSnapshot: (wallet: string) => Promise<Snapshot>;
+  records: RecordSources;
+  fetchImpl: FetchLike;
+  login?: () => SharingLogin | null;
+  baseUrl?: string;
+  now?: () => number;
+  everyMs?: number;
+  afterActionMs?: number;
+}
+
+export interface SharingService {
+  state(): SharingState;
+  /** Throws a validation error when turning On while locked. */
+  setOn(on: boolean): SharingState;
+  /** Queues an event while On; drops it while Off. */
+  record(event: SharingEvent): void;
+  /** Sends soon after an action. */
+  nudge(): void;
+  /** Called after the Boros login was saved or removed. */
+  loginChanged(): void;
+  /** Null while Off or locked. */
+  context(): SharingContext | null;
+  isLive(ctx: SharingContext): boolean;
+  /** Ends `ctrl` on Off or a login change, until the returned call. */
+  watch(ctrl: AbortController): () => void;
+  snapshot(ctx: SharingContext): Promise<Snapshot>;
+  tick(): Promise<void>;
+  start(): void;
+  stop(): void;
+}
+
+type PostResult = 'sent' | 'bad' | 'stop' | 'error' | 'aborted';
+
+function messageOf(body: unknown): string {
+  const message = (body as { message?: unknown } | null)?.message;
+  if (typeof message === 'string') return message;
+  if (Array.isArray(message)) return message.filter((m) => typeof m === 'string').join('; ');
+  return '';
+}
+
+export function createSharingService(opts: SharingServiceOptions): SharingService {
+  const now = opts.now ?? Date.now;
+  const loginOf = opts.login ?? currentBorosLogin;
+  const baseUrl = (opts.baseUrl ?? SHARING_BASE_URL).replace(/\/+$/, '');
+  const toggle = new SharingSwitch(opts.dataDir);
+  const queue = new SharingQueue(opts.dataDir);
+  const running = new Set<AbortController>();
+  let lastSentAt: number | null = null;
+  let lastError: SharingState['lastError'] = null;
+  let haltedFor: string | null = null;
+  let seenLoginKey: string | null | undefined;
+  let ticking: Promise<void> | null = null;
+  let again = false;
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  let every: ReturnType<typeof setInterval> | null = null;
+
+  const abortAll = (reason: AbortReason): void => {
+    for (const ctrl of running) ctrl.abort(reason);
+    running.clear();
+  };
+
+  const loginKeyOf = (login: SharingLogin | null): string | null =>
+    login ? createHash('sha256').update(`${login.wallet}|${login.agentPrivateKey}`).digest('hex') : null;
+
+  const noticeLogin = (key: string | null): void => {
+    if (seenLoginKey !== undefined && key !== seenLoginKey) abortAll('login');
+    seenLoginKey = key;
+  };
+
+  const telegramIdFor = (wallet: string): string | null => {
+    const s = opts.status;
+    if (!s || s.auth !== 'ok' || s.unlinkedWallet === wallet || s.alertWallet !== wallet) return null;
+    return isTelegramId(s.telegramId) ? s.telegramId : null;
+  };
+
+  const read = (): { locked: SharingLock | null; ctx: SharingContext | null; telegramId: string | null } => {
+    const login = loginOf();
+    const loginKey = loginKeyOf(login);
+    noticeLogin(loginKey);
+    if (!login || !loginKey) return { locked: 'login', ctx: null, telegramId: null };
+    const telegramId = telegramIdFor(login.wallet);
+    if (!telegramId) return { locked: 'telegram', ctx: null, telegramId: null };
+    const ctx = toggle.isOn(telegramId)
+      ? { wallet: login.wallet, telegramId, loginKey, userId: toggle.userId(telegramId), login }
+      : null;
+    return { locked: null, ctx, telegramId };
+  };
+
+  const isLive = (ctx: SharingContext): boolean => {
+    const current = read().ctx;
+    return current !== null && current.telegramId === ctx.telegramId && current.loginKey === ctx.loginKey;
+  };
+
+  const state = (): SharingState => {
+    const { locked, ctx } = read();
+    return { on: ctx !== null, locked, lastSentAt, lastError };
+  };
+
+  const post = async (route: string, ctx: SharingContext, payload: object, signal: AbortSignal): Promise<PostResult> => {
+    const auth = await signAgentAuth({ root: ctx.login.root, accountId: 0, agentPrivateKey: ctx.login.agentPrivateKey });
+    let res: Awaited<ReturnType<FetchLike>>;
+    try {
+      res = await opts.fetchImpl(`${baseUrl}${route}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...auth, telegramId: ctx.telegramId, ...payload }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]),
+      });
+    } catch {
+      if (signal.aborted) return 'aborted';
+      lastError = { at: now(), message: 'Could not reach the Boros backend.' };
+      return 'error';
+    }
+    if (signal.aborted || !isLive(ctx)) return 'aborted';
+    if (res.ok) {
+      lastSentAt = now();
+      lastError = null;
+      return 'sent';
+    }
+    const message = messageOf(await res.json().catch(() => null));
+    if (LOGIN_REFUSED.test(message)) {
+      haltedFor = ctx.loginKey;
+      lastError = { at: now(), message: 'Boros refused this login. Sharing stops until you log in again.' };
+      return 'stop';
+    }
+    lastError = { at: now(), message: maskFreeText(`The Boros backend answered ${res.status}${message ? `: ${message}` : '.'}`) };
+    return res.status === 400 ? 'bad' : 'error';
+  };
+
+  const readRecords = (ctx: SharingContext): void => {
+    const owner = queue.for(ctx.wallet, ctx.telegramId);
+    try {
+      if (!owner.cursor) {
+        queue.push(owner, [], baselineCursor(opts.records, now()));
+        return;
+      }
+      const { events, cursor } = diffRecords(opts.records, owner.cursor, now());
+      queue.push(owner, events, cursor);
+    } catch (err) {
+      console.warn(`Data sharing could not read the terminal's records: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const sendOnce = async (): Promise<void> => {
+    const ctx = read().ctx;
+    if (!ctx) return;
+    readRecords(ctx);
+    if (haltedFor === ctx.loginKey) return;
+    const ctrl = new AbortController();
+    running.add(ctrl);
+    try {
+      const snapshot = await opts.readSnapshot(ctx.wallet);
+      if (ctrl.signal.aborted || !isLive(ctx)) return;
+      const sent = await post('/snapshots', ctx, { snapshot }, ctrl.signal);
+      if (sent !== 'sent' && sent !== 'bad') return;
+      const owner = queue.for(ctx.wallet, ctx.telegramId);
+      while (owner.events.length > 0) {
+        const batch = owner.events.slice(0, BATCH_MAX);
+        const result = await post('/events', ctx, { events: batch }, ctrl.signal);
+        if (result !== 'sent' && result !== 'bad') return;
+        // A batch the backend refuses as malformed would block every later
+        // event, so it is dropped; the error stays on the status line.
+        queue.drop(owner, new Set(batch.map((e) => e.id)));
+      }
+    } finally {
+      running.delete(ctrl);
+    }
+  };
+
+  const tick = (): Promise<void> => {
+    if (ticking) {
+      again = true;
+      return ticking;
+    }
+    ticking = sendOnce()
+      .catch((err: unknown) => {
+        lastError = { at: now(), message: maskFreeText(err instanceof Error ? err.message : String(err)) };
+      })
+      .finally(() => {
+        ticking = null;
+        if (again) {
+          again = false;
+          void tick();
+        }
+      });
+    return ticking;
+  };
+
+  const nudge = (): void => {
+    if (soon !== null || read().ctx === null) return;
+    soon = setTimeout(() => {
+      soon = null;
+      void tick();
+    }, opts.afterActionMs ?? AFTER_ACTION_MS);
+    soon.unref?.();
+  };
+
+  return {
+    state,
+    setOn(on) {
+      const { locked, telegramId } = read();
+      if (on) {
+        if (locked || !telegramId) throw new CoreError(LOCKED_MESSAGE[locked ?? 'telegram'], 'validation');
+        toggle.set(telegramId, true);
+        nudge();
+        return state();
+      }
+      const id = telegramId ?? opts.status?.telegramId ?? null;
+      if (isTelegramId(id)) toggle.set(id, false);
+      abortAll('off');
+      if (soon !== null) clearTimeout(soon);
+      soon = null;
+      queue.clear();
+      lastError = null;
+      return state();
+    },
+    record(event) {
+      const ctx = read().ctx;
+      if (!ctx) return;
+      queue.push(queue.for(ctx.wallet, ctx.telegramId), [event]);
+    },
+    nudge,
+    loginChanged() {
+      read();
+    },
+    context: () => read().ctx,
+    isLive,
+    watch(ctrl) {
+      running.add(ctrl);
+      return () => running.delete(ctrl);
+    },
+    snapshot: (ctx) => opts.readSnapshot(ctx.wallet),
+    tick,
+    start() {
+      if (every !== null) return;
+      every = setInterval(() => void tick(), opts.everyMs ?? SEND_EVERY_MS);
+      every.unref?.();
+      nudge();
+    },
+    stop() {
+      if (every !== null) clearInterval(every);
+      if (soon !== null) clearTimeout(soon);
+      every = null;
+      soon = null;
+      abortAll('off');
+    },
+  };
+}

@@ -1,0 +1,90 @@
+{
+  "askAi": "问 AI",
+  "askAiTitle": "询问你的仓位",
+  "panel": {
+    "title": "问 AI",
+    "newChat": "新对话",
+    "contact": "联系 Boros",
+    "contactTitle": "向 Boros 团队提交工单",
+    "close": "关闭"
+  },
+  "prompts": {
+    "rebalance": "我需要再平衡吗？",
+    "liquidation": "哪条腿离清算最近？",
+    "funds": "我的资金去哪了？",
+    "fixedRate": "固定利率组合是怎么运作的？"
+  },
+  "composer": {
+    "placeholder": "输入问题",
+    "send": "发送",
+    "stop": "停止",
+    "count": "{{n}} / {{max}}"
+  },
+  "phase": {
+    "thinking": "思考中",
+    "retrieval": "正在搜索文档",
+    "retrievalDone": "正在阅读资料",
+    "answer": "正在撰写回答",
+    "evaluation": "正在检查回答"
+  },
+  "answer": {
+    "asOf": "仓位数据截至 {{time}}。不构成投资建议。",
+    "copy": "复制",
+    "copied": "已复制",
+    "sources": "来源：",
+    "good": "回答有用",
+    "bad": "回答没用",
+    "again": "重新回答",
+    "stopped": "已停止。",
+    "violation": "我无法回答这个问题。请点击“联系 Boros”询问团队。"
+  },
+  "failed": {
+    "lost": "没有回答。连接已断开。",
+    "server": "没有回答。{{message}}",
+    "limited": "提问太频繁。请在 {{n}} 秒后重试。",
+    "limitedNow": "提问太频繁。",
+    "tryAgain": "重试"
+  },
+  "consent": {
+    "title": "与 Pendle 共享数据？",
+    "youGet": "你将获得",
+    "sent": "发送内容",
+    "when": "发送时间",
+    "linkedTo": "关联到",
+    "neverSent": "从不发送",
+    "aiChat": "AI 对话",
+    "turnOffLabel": "关闭",
+    "getChatbot": "能看到你仓位的 AI 聊天机器人",
+    "getSupport": "专属支持：Pendle 团队可以通过 Telegram 联系你",
+    "sentPositions": "Gate 和 Boros 的仓位、保证金、余额和盈亏",
+    "sentOpportunities": "你查看过的机会",
+    "sentActions": "每次操作及其结果，例如交易、划转和再平衡",
+    "sentExecution": "滑点、手续费、成交和错误",
+    "sentApp": "应用版本、操作系统和运行时长",
+    "whenEvery": "每 5 分钟一次，以及每次操作之后",
+    "linkedWallet": "你的钱包 {{wallet}}",
+    "linkedWalletNone": "你已登录的 Boros 钱包",
+    "linkedTelegram": "你的 Telegram 账户及其关联的其他钱包",
+    "neverKeys": "Gate API 密钥和 Secret Key、Boros 代理密钥、Gate 账户 ID",
+    "chatGoogle": "每个问题都会连同你的仓位和余额发送给 Google 的 AI 模型",
+    "chatKept": "Pendle 会保存你的问题、回答和你的评价",
+    "offAnyTime": "随时可在设置中关闭。发送会立即停止",
+    "offKept": "Pendle 会保留已发送的数据",
+    "cancel": "取消",
+    "turnOn": "开启",
+    "close": "关闭"
+  },
+  "settings": {
+    "title": "与 Pendle 共享数据",
+    "on": "开",
+    "off": "关",
+    "whatIsSent": "发送哪些内容",
+    "offCaption": "开启后可使用 AI 聊天机器人和专属支持。",
+    "lockedTelegram": "请先设置 Telegram 提醒。",
+    "lockedLogin": "请先登录 Boros。",
+    "sentAgo": "{{age}}已发送",
+    "notSent": "尚未发送。",
+    "failed": "上次发送失败 · {{time}}",
+    "unavailable": "无法读取此设置。"
+  }
+}
