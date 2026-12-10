@@ -8,8 +8,8 @@ import { CHAT_HISTORY_MAX, CHAT_QUESTION_MAX } from '../../../web/src/api/sharin
 import { CoreError } from '../../core/errors';
 import type { AbortReason } from './service';
 
-/** The chat product the answers come from. */
-export const CHAT_PRODUCT = 'bobot_v2';
+/** The chat product the answers come from; the bot team set it up for this terminal, and it is also the platform. */
+export const CHAT_PRODUCT = 'arbitrage_tool';
 const CHAT_BASE = 'https://api-v2.pendle.finance/bff/v1/proxy-external';
 export const CHAT_STREAM_URL = `${CHAT_BASE}/chat-bot/${CHAT_PRODUCT}/stream`;
 export const CHAT_VOTE_URL = `${CHAT_BASE}/upvote-bot`;
@@ -71,7 +71,7 @@ export function chatUpstreamBody(req: ChatRequest, context: string, userId: stri
     question: [{ type: 'text', content: req.question }],
     message_history: [...req.history.map((h) => turn(h.author, h.author === 'bot', h.content, h.at)), turn('user', false, context, now)],
     mode: 'command',
-    platform: 'webchat',
+    platform: CHAT_PRODUCT,
     user_id: userId,
   };
 }
