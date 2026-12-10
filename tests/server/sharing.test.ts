@@ -7,7 +7,7 @@ import type { CrossexAccount, CrossexPosition } from '../../web/src/api/types';
 import type { FetchLike } from '../../src/core/boros/client';
 import { Store } from '../../src/engine/db';
 import type { AssetViewOut } from '../../src/server/routes/assetView';
-import { CHAT_PRODUCT, CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
+import { CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
 import { baselineCursor, borosEvent, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
@@ -502,7 +502,8 @@ describe('chat route', () => {
 
     const { url, body } = upstream.calls[0];
     expect(url).toBe(CHAT_STREAM_URL);
-    expect(url).toContain(`/chat-bot/${CHAT_PRODUCT}/stream`);
+    expect(url).toContain('/chat-bot/arbitrage_tool/stream');
+    expect(body.platform).toBe('arbitrage_tool');
     expect(body.question).toEqual([{ type: 'text', content: 'What is my liquidation price?' }]);
     const history = body.message_history as Array<Record<string, unknown>>;
     expect(history).toHaveLength(2);
