@@ -9,7 +9,7 @@ import {
   SCENARIOS,
   spreadForReturn,
   spreadReturnModel,
-} from './spreadReturn';
+} from './spreadReturnModel';
 
 describe('spreadReturnModel', () => {
   it('returns the card APR at the locked spread under the card exit mode (close)', () => {

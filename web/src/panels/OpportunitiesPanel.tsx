@@ -74,7 +74,7 @@ import { OpportunityFilterBar } from './OpportunityFilterBar';
 import { canChartCapital, canChartProfit, OpportunityWaterfall } from './OpportunityWaterfall';
 import { SIZE_PRESETS } from './opportunitySizes';
 import { SpreadReturnModal } from './SpreadReturnModal';
-import { spreadReturnModel } from './spreadReturn';
+import { spreadReturnModel } from './spreadReturnModel';
 import { heldBorosOf, heldPerpsOf, repriceHeld, type HeldBook, type HeldTag } from './heldPerps';
 import { applyRebate } from './opportunityRebate';
 import { rebateAccountLabel, rebateAppliesTo, rebateChipLabel, rebateLegsNote } from '../lib/rebate';
