@@ -1,0 +1,566 @@
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { generatePrivateKey } from 'viem/accounts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CrossexAccount, CrossexPosition } from '../../web/src/api/types';
+import type { FetchLike } from '../../src/core/boros/client';
+import { Store } from '../../src/engine/db';
+import type { AssetViewOut } from '../../src/server/routes/assetView';
+import { CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
+import { baselineCursor, borosEvent, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
+import { maskFreeText } from '../../src/server/sharing/mask';
+import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
+import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
+import type { Snapshot } from '../../src/server/sharing/types';
+import { TelegramStatus } from '../../src/server/telegram/status';
+import { HOST, makeTestApp } from './helpers/gate-nock';
+import { makeBotStub, VIEW } from './helpers/telegram';
+
+const WALLET = '0x1111111111111111111111111111111111111111';
+const TELEGRAM_ID = '424242';
+const SETTINGS = { liquidation: true, interest: true, maturity: true, rollover: true };
+
+let dataDir: string;
+let login: SharingLogin | null;
+let services: SharingService[] = [];
+
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(tmpdir(), 'sharing-'));
+  login = { wallet: WALLET, root: WALLET, agentPrivateKey: generatePrivateKey() };
+});
+
+afterEach(() => {
+  for (const s of services) s.stop();
+  services = [];
+});
+
+function linkedStatus(telegramId: string | null = TELEGRAM_ID): TelegramStatus {
+  const status = new TelegramStatus();
+  status.setSynced(Date.now(), SETTINGS, WALLET, telegramId);
+  return status;
+}
+
+const emptySnapshot = (): Snapshot =>
+  buildSnapshot({
+    now: Date.parse('2026-12-08T08:20:00.000Z'),
+    app: { version: '1.9.0', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 60, updateAvailable: false, latestVersion: '1.9.0' },
+    account: null,
+    positions: null,
+    tiers: {},
+    view: null,
+    exclusions: {},
+    rebate: null,
+  });
+
+interface Sent {
+  url: string;
+  body: Record<string, unknown>;
+}
+
+function backend(answer: (call: Sent) => { status: number; body: unknown } = () => ({ status: 201, body: { ok: true } })) {
+  const calls: Sent[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    const call = { url, body: JSON.parse(init?.body ?? '{}') as Record<string, unknown> };
+    calls.push(call);
+    const res = answer(call);
+    return { ok: res.status < 300, status: res.status, json: async () => res.body };
+  };
+  return { calls, fetchImpl };
+}
+
+function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store } = {}) {
+  const service = createSharingService({
+    dataDir,
+    status: over.status ?? linkedStatus(),
+    readSnapshot: async () => emptySnapshot(),
+    records: { store: over.store },
+    fetchImpl: over.fetchImpl ?? backend().fetchImpl,
+    login: () => login,
+    baseUrl: 'https://boros.test/apis/v1/crossex-sharing',
+    afterActionMs: 60_000,
+  });
+  services.push(service);
+  return service;
+}
+
+const encoder = new TextEncoder();
+const frame = (obj: object): Uint8Array => encoder.encode(`data: ${JSON.stringify(obj)}\n\n`);
+const SUMMARY = { type: 'summary', request_id: 'r1', answer: 'Hello', security_violation: false, suggested_action: 'respond', citations: [] };
+
+/** A chat upstream the test drives: each call gets a stream the test writes to. */
+function chatUpstream(respond?: (init: Parameters<StreamFetch>[1]) => Response) {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let push: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let called!: () => void;
+  const started = new Promise<void>((resolve) => {
+    called = resolve;
+  });
+  const chatFetch: StreamFetch = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
+    called();
+    if (respond) return respond(init);
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          push = c;
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+  return { calls, chatFetch, started, push: (chunk: Uint8Array) => push?.enqueue(chunk), end: () => push?.close() };
+}
+
+function chatApp(service: SharingService, chatFetch: StreamFetch, chatTimeouts?: { idleMs?: number; ceilingMs?: number }) {
+  return makeTestApp({ dataDir, sharing: { service, chatFetch, chatTimeouts } });
+}
+
+const errorFrames = (body: string): Array<Record<string, unknown>> =>
+  body
+    .split('\n\n')
+    .filter((b) => b.startsWith('data:'))
+    .map((b) => JSON.parse(b.slice(5)) as Record<string, unknown>)
+    .filter((f) => f.type === 'error');
+
+describe('switch and locks', () => {
+  it('is Off by default and Off sends, queues and records nothing', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    expect(service.state()).toEqual({ on: false, locked: null, lastSentAt: null, lastError: null });
+    service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.tick();
+    expect(api.calls).toHaveLength(0);
+    expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);
+  });
+
+  it('locks to telegram when the bot gives no Telegram ID (an older bot)', async () => {
+    const service = makeService({ status: linkedStatus(null) });
+    expect(service.state().locked).toBe('telegram');
+    const app = chatApp(service, chatUpstream().chatFetch);
+    const res = await app.inject({ method: 'PUT', url: '/api/sharing', headers: HOST, payload: { on: true } });
+    expect(res.statusCode).toBe(409);
+    expect(service.state().on).toBe(false);
+  });
+
+  it('reads telegramId from the bot reply, and null from an older bot', async () => {
+    const newer = makeBotStub(async () => ({ status: 200, body: { ...VIEW, telegramId: TELEGRAM_ID } }));
+    const sync = { syncedAt: new Date().toISOString(), port: 1, version: '1', coins: [] };
+    expect((await newer.bot.putTriggers('k', sync)).telegramId).toBe(TELEGRAM_ID);
+    const older = makeBotStub(async () => ({ status: 200, body: VIEW }));
+    expect((await older.bot.putTriggers('k', sync)).telegramId).toBeNull();
+  });
+
+  it('locks to login when there is no Boros login', () => {
+    login = null;
+    expect(makeService().state().locked).toBe('login');
+  });
+
+  it('belongs to the Telegram ID: another Telegram account on the wallet is Off', () => {
+    const status = linkedStatus();
+    const service = makeService({ status });
+    expect(service.setOn(true).on).toBe(true);
+    status.setSynced(Date.now(), SETTINGS, WALLET, '999');
+    expect(service.state()).toMatchObject({ on: false, locked: null });
+  });
+
+  it('drops page events while Off and queues them while On', async () => {
+    const service = makeService();
+    const app = chatApp(service, chatUpstream().chatFetch);
+    const event = { type: 'opportunity-viewed', coin: 'ETH', longVenue: 'HYPERLIQUID', shortVenue: 'BINANCE', maturity: 1798156800 };
+    const off = await app.inject({ method: 'POST', url: '/api/sharing/events', headers: HOST, payload: event });
+    expect(off.statusCode).toBe(204);
+    expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);
+
+    service.setOn(true);
+    const on = await app.inject({ method: 'POST', url: '/api/sharing/events', headers: HOST, payload: event });
+    expect(on.statusCode).toBe(204);
+    const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
+    expect(queued.events).toHaveLength(1);
+    expect(queued.events[0]).toMatchObject({ type: 'opportunity-viewed', coin: 'ETH', capitalUsd: null });
+
+    service.setOn(false);
+    expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);
+  });
+});
+
+describe('sender', () => {
+  it('signs and sends a snapshot and the queued events while On', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.tick();
+    expect(api.calls.map((c) => c.url)).toEqual([
+      'https://boros.test/apis/v1/crossex-sharing/snapshots',
+      'https://boros.test/apis/v1/crossex-sharing/events',
+    ]);
+    const [snap, events] = api.calls;
+    expect(Object.keys(snap.body).sort()).toEqual(['account', 'agent', 'signature', 'snapshot', 'timestamp']);
+    expect(typeof snap.body.timestamp).toBe('number');
+    expect((events.body.events as unknown[]).length).toBe(1);
+    expect(service.state().lastSentAt).not.toBeNull();
+  });
+
+  it('posts exactly the top-level keys the backend allows, with the types it checks', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.tick();
+    const auth = ['account', 'agent', 'signature', 'timestamp'];
+    const [snap, events] = api.calls;
+    expect(Object.keys(snap.body).sort()).toEqual([...auth, 'snapshot'].sort());
+    expect(Object.keys(events.body).sort()).toEqual([...auth, 'events'].sort());
+    for (const { body } of api.calls) {
+      expect(body.account).toMatch(/^0x[0-9a-f]{42}$/i);
+      expect(body.agent).toMatch(/^0x[0-9a-fA-F]{40}$/);
+      expect(body.signature).toMatch(/^0x[0-9a-f]+$/i);
+      expect(Number.isInteger(body.timestamp)).toBe(true);
+    }
+    expect(Object.keys(snap.body.snapshot as object).sort()).toEqual(
+      ['takenAt', 'app', 'deals', 'perps', 'boros', 'liquidation', 'account', 'balances', 'borosAccounts', 'pnl'].sort(),
+    );
+    expect(events.body.events).toEqual([{ id: 'pg-1', at: expect.any(String), type: 'contact-clicked' }]);
+  });
+
+  it('stops sending on "Invalid agent" until the next login', async () => {
+    const api = backend(() => ({ status: 401, body: { message: 'Invalid agent' } }));
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    await service.tick();
+    expect(api.calls).toHaveLength(1);
+    expect(service.state().lastError?.message).toMatch(/log in again/);
+    await service.tick();
+    expect(api.calls).toHaveLength(1);
+
+    login = { wallet: WALLET, root: WALLET, agentPrivateKey: generatePrivateKey() };
+    service.loginChanged();
+    await service.tick();
+    expect(api.calls).toHaveLength(2);
+  });
+
+  it('turning Off aborts a send in flight and records nothing', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      calls.push(url);
+      await held;
+      if (init?.signal?.aborted) throw new Error('aborted');
+      return { ok: true, status: 201, json: async () => ({ ok: true }) };
+    };
+    const service = makeService({ fetchImpl });
+    service.setOn(true);
+    const tick = service.tick();
+    while (calls.length === 0) await new Promise((r) => setImmediate(r));
+    service.setOn(false);
+    release();
+    await tick;
+    expect(service.state().lastSentAt).toBeNull();
+    expect(service.state().lastError).toBeNull();
+  });
+
+  it('reads alerts past the cursor and masks their text', () => {
+    const store = new Store(':memory:');
+    const now = Date.now();
+    store.alert('warn', null, 'old', now);
+    const cursor = baselineCursor({ store }, now);
+    store.alert('error', 'p1', 'Gate refused key 0xabcdef0123456789abcdef for account 123456789', now + 1);
+    const { events } = diffRecords({ store }, cursor, now + 2);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'alert', level: 'error', runId: 'p1' });
+    expect(JSON.stringify(events[0])).not.toMatch(/abcdef0123|123456789/);
+  });
+});
+
+describe('backend formats', () => {
+  it('sends page venues in upper case and refuses a spread name', () => {
+    const viewed = pageEvent(parsePageEvent({ type: 'opportunity-viewed', coin: 'ETH', longVenue: 'Hyperliquid', shortVenue: 'OKX', maturity: null }), 0);
+    expect(viewed).toMatchObject({ longVenue: 'HYPERLIQUID', shortVenue: 'OKX', maturity: null });
+    expect(() => parsePageEvent({ type: 'opportunity-viewed', coin: 'ETH', longVenue: 'HL-GATE', shortVenue: 'OKX' })).toThrow(/longVenue/);
+  });
+
+  it('names a Boros leg by venue key, and a spread leg by market only', () => {
+    const estimate = { legs: [{ marketId: 101, venue: 'Hyperliquid', base: 'ETH' }, { marketId: 205, venue: 'HL-GATE', base: 'ETH' }] };
+    const body = { intent: 'open', legs: [{ marketId: 101, direction: 'short' }, { marketId: 205, direction: 'long' }] };
+    const event = borosEvent('pair', body, {}, 200, { data: { estimate, result: {} } }, 0);
+    expect(event).toMatchObject({ status: 'done', legs: [{ venue: 'HYPERLIQUID', marketId: 101 }, { venue: null, marketId: 205 }] });
+  });
+
+  it('hashes an id the backend would refuse, the same way each time', () => {
+    expect(wireId('pr-m4x9k2-s1-2-done-1796718000000')).toBe('pr-m4x9k2-s1-2-done-1796718000000');
+    const long = `rb-${'x'.repeat(70)}-done`;
+    expect(wireId(long)).toMatch(/^h-[0-9a-f]{40}$/);
+    expect(wireId(long)).toBe(wireId(long));
+    expect(wireId('tf-a b-done')).toMatch(/^h-[0-9a-f]{40}$/);
+    expect(wireVenue(' gate ')).toBe('GATE');
+    expect(wireVenue('')).toBeNull();
+  });
+});
+
+describe('snapshot allow-list', () => {
+  const SECRETS = ['AKIA-SECRET-KEY-VALUE-1', 'gate-secret-value', '77665544', 'acct-998877', '0x' + 'ab'.repeat(32)];
+
+  const position = {
+    symbol: 'HYPERLIQUID_FUTURE_ETH_USDC',
+    positionSide: 'LONG',
+    positionQty: '10',
+    positionValue: '30000',
+    entryPrice: '2990',
+    markPrice: '3000',
+    leverage: '20',
+    upnl: '100',
+    upnlRate: '0.003',
+    fundingFee: '1',
+    fee: '2',
+    initialMargin: '1500',
+    maintenanceMargin: '300',
+    maxLeverage: '25',
+    apiKey: SECRETS[0],
+    secret: SECRETS[1],
+    uid: SECRETS[2],
+    accountId: SECRETS[3],
+  } as unknown as CrossexPosition;
+
+  const account = {
+    marginBalance: '50000',
+    availableMargin: '40000',
+    initialMargin: '1500',
+    maintenanceMargin: '300',
+    initialMarginRate: '0.03',
+    maintenanceMarginRate: '0.006',
+    accountMode: 'CROSS_EXCHANGE',
+    positionMode: 'SINGLE',
+    uid: SECRETS[2],
+    userId: SECRETS[2],
+    apiKey: SECRETS[0],
+    assets: [
+      { coin: 'USDC', exchangeType: 'HYPERLIQUID', balance: '1000', equity: '1100', availableBalance: '900', upnl: '100', liability: '0', accountId: SECRETS[3], secret: SECRETS[1] },
+      { exchangeType: 'CROSSEX', balance: '5' },
+    ],
+  } as unknown as CrossexAccount;
+
+  const view = {
+    sinceSec: 0,
+    nowSec: 1_800_000_000,
+    defaultSinceSec: null,
+    supportedCoins: ['ETH'],
+    earliestSec: null,
+    coverage: { settlementsFromSec: 0, perpClosedFromSec: 0, borosTxnsComplete: true, backfilling: false },
+    interest: { paidUsd: 0, byCoin: {}, coversFromSec: 0, available: true },
+    convertLoss: { lossUsd: 0, count: 0, coversFromSec: 0, available: true },
+    warnings: [],
+    agentPrivateKey: SECRETS[4],
+    borosMargin: [
+      { tokenId: 1, collateral: 'WETH', isCross: true, healthFactor: 2.5, availableToken: 1, equityToken: 2, availableUsd: 3000, equityUsd: 6000, maintMarginUsd: 900, agentKey: SECRETS[4] },
+    ],
+    assets: [
+      {
+        base: 'ETH',
+        supported: true,
+        priceUsd: 3000,
+        earliestSec: null,
+        perpClosed: [],
+        borosHistory: [],
+        perpOpen: [
+          { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 30000, entryPrice: 2990, markPrice: 3000, leverage: 20, upnlUsd: 100, fundingUsd: 5, feesUsd: 2, imUsd: 1500, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null, uid: SECRETS[2] },
+        ],
+        borosOpen: [
+          { marketId: 101, venue: 'HYPERLIQUID', spreadVenues: null, maturity: 1_798_156_800, collateral: 'WETH', side: 'SHORT', sizeToken: 10, notionalUsd: 30000, entryApr: 0.06, markApr: 0.061, floatingApr: 0.05, liquidationApr: 0.2, suggestedLiquidationApr: 0.15, toSuggestedUsd: 0, toSuggestedToken: 0, marginMode: 'cross', settleUsd: 0, mtmUsd: 0, imUsd: 900, settleFeeApr: 0.001, apiKey: SECRETS[0] },
+        ],
+      },
+    ],
+  } as unknown as AssetViewOut;
+
+  const ALLOWED = new Set([
+    // top level
+    'takenAt', 'app', 'deals', 'perps', 'boros', 'liquidation', 'account', 'balances', 'borosAccounts', 'pnl',
+    // app
+    'version', 'platform', 'osRelease', 'uptimeSec', 'updateAvailable', 'latestVersion',
+    // deals
+    'coin', 'longVenue', 'shortVenue', 'notionalUsd', 'maturity', 'fixedApr', 'symbol', 'qty', 'marketId', 'size', 'entryApr',
+    // perps
+    'venue', 'side', 'entryPrice', 'markPrice', 'leverage', 'initialMarginUsd', 'maintenanceMarginUsd', 'upnlUsd', 'fundingUsd', 'feesUsd', 'openedAt',
+    // boros
+    'venues', 'collateral', 'markApr', 'liquidationApr', 'suggestedLiquidationApr', 'marginMode',
+    // liquidation
+    'known', 'down', 'up', 'price', 'move',
+    // account and balances
+    'equityUsd', 'availableMarginUsd', 'cash', 'equity', 'upnl', 'borrowed',
+    // borosAccounts
+    'available', 'healthFactor',
+    // pnl
+    'unrealisedUsd', 'realisedUsd', 'since',
+  ]);
+
+  const keysOf = (value: unknown, out = new Set<string>()): Set<string> => {
+    if (Array.isArray(value)) value.forEach((v) => keysOf(v, out));
+    else if (value && typeof value === 'object') {
+      for (const [k, v] of Object.entries(value)) {
+        out.add(k);
+        keysOf(v, out);
+      }
+    }
+    return out;
+  };
+
+  it('carries only allow-listed fields, whatever extra keys a venue sends', () => {
+    const snapshot = buildSnapshot({
+      now: Date.now(),
+      app: { version: '1.9.0', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null },
+      account,
+      positions: [position],
+      tiers: {},
+      view,
+      exclusions: {},
+      rebate: null,
+    });
+    const json = JSON.stringify(snapshot);
+    for (const secret of SECRETS) expect(json).not.toContain(secret);
+    const extra = [...keysOf(snapshot)].filter((k) => !ALLOWED.has(k));
+    expect(extra).toEqual([]);
+    expect(snapshot.perps?.[0]).toMatchObject({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', side: 'long', qty: 10, fundingUsd: 5 });
+    expect(snapshot.boros?.[0]).toMatchObject({ marketId: 101, side: 'short', venues: ['HYPERLIQUID'] });
+    // A row with no coin names nothing, and the backend would refuse the whole snapshot for it.
+    expect(snapshot.balances).toEqual([{ coin: 'USDC', venue: 'HYPERLIQUID', cash: 1000, equity: 1100, upnl: 100, borrowed: 0 }]);
+    expect(snapshot.pnl.realisedUsd).toBeNull();
+  });
+
+  it('waits for a slow Positions read longer than for the other reads', async () => {
+    vi.useFakeTimers();
+    try {
+      const after = <T,>(ms: number, value: T) => () => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+      const read = createSnapshotReader({
+        app: () => ({ version: '1.9.0', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null }),
+        readAccount: after(70_000, account),
+        readPositions: async () => [position],
+        readTiers: async () => ({}),
+        readView: after(70_000, view),
+        readExclusions: () => ({}),
+        readRebate: async () => null,
+        now: Date.now,
+      });
+      const scheduled = read(WALLET);
+      const chat = read(WALLET, CHAT_VIEW_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(VIEW_TIMEOUT_MS);
+      const [sent, asked] = await Promise.all([scheduled, chat]);
+      expect(sent.boros).not.toBeNull();
+      expect(sent.account).toBeNull();
+      expect(asked.boros).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders for the chat under 6 KB', () => {
+    expect(renderSnapshotForChat(emptySnapshot()).length).toBeLessThanOrEqual(6_000);
+  });
+
+  it('masks long hex, long mixed runs and long numbers in free text', () => {
+    const text = maskFreeText(`key 0x${'a1'.repeat(10)} token Ab12Cd34Ef56Gh78Ij90Kl12Mn uid 1234567 qty 12.5`);
+    expect(text).toBe('key [masked] token [masked] uid [masked] qty 12.5');
+    expect(maskFreeText('x'.repeat(400))).toHaveLength(300);
+  });
+});
+
+describe('chat route', () => {
+  it('refuses while Off', async () => {
+    const upstream = chatUpstream();
+    const app = chatApp(makeService(), upstream.chatFetch);
+    const res = await app.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toMatchObject({ category: 'validation', message: 'Turn on data sharing first.' });
+    const vote = await app.inject({ method: 'POST', url: '/api/chat/vote', headers: HOST, payload: { requestId: 'r1', kind: 'upvote' } });
+    expect(vote.statusCode).toBe(403);
+    expect(upstream.calls).toHaveLength(0);
+  });
+
+  it('passes the answer through, with the snapshot as the last history entry', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const upstream = chatUpstream();
+    const app = chatApp(service, upstream.chatFetch);
+    const chat = app.inject({
+      method: 'POST',
+      url: '/api/chat',
+      headers: HOST,
+      payload: { question: 'What is my liquidation price?', history: [{ author: 'user', content: 'hello', at: 1 }] },
+    });
+    await upstream.started;
+    upstream.push(frame({ type: 'start', request_id: 'r1' }));
+    upstream.push(frame({ type: 'text', round: 1, content: 'Hello' }));
+    upstream.push(frame(SUMMARY));
+    const res = await chat;
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/event-stream/);
+    expect(res.body).toContain('"type":"text"');
+    expect(res.body).toContain('"type":"summary"');
+    expect(errorFrames(res.body)).toEqual([]);
+
+    const { url, body } = upstream.calls[0];
+    expect(url).toBe(CHAT_STREAM_URL);
+    expect(url).toContain('/chat-bot/arbitrage_tool/stream');
+    expect(body.platform).toBe('arbitrage_tool');
+    expect(body.question).toEqual([{ type: 'text', content: 'What is my liquidation price?' }]);
+    const history = body.message_history as Array<Record<string, unknown>>;
+    expect(history).toHaveLength(2);
+    expect(history[1]).toMatchObject({ author: 'user', is_bot: false });
+    expect(String(history[1].content)).toContain('"takenAt"');
+    expect(body.user_id).toMatch(/^arb_[0-9a-f]{24}$/);
+    expect(String(body.user_id)).not.toContain(TELEGRAM_ID);
+  });
+
+  it('ends a running answer with an error frame when sharing is turned Off', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const upstream = chatUpstream();
+    const app = chatApp(service, upstream.chatFetch);
+    const chat = app.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+    await upstream.started;
+    upstream.push(frame({ type: 'text', round: 1, content: 'Hel' }));
+    const off = await app.inject({ method: 'PUT', url: '/api/sharing', headers: HOST, payload: { on: false } });
+    expect(off.json().data.on).toBe(false);
+    const res = await chat;
+    const errors = errorFrames(res.body);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toMatch(/Data sharing is off/);
+  });
+
+  it('times out a stalled stream', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const upstream = chatUpstream();
+    const app = chatApp(service, upstream.chatFetch, { idleMs: 50 });
+    const res = await app.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+    expect(errorFrames(res.body)).toEqual([{ type: 'error', category: 'network', message: 'The answer stopped coming. Ask again.' }]);
+  });
+
+  it('gives an error frame when the stream ends without a summary', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const upstream = chatUpstream();
+    const app = chatApp(service, upstream.chatFetch);
+    const chat = app.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+    await upstream.started;
+    upstream.push(frame({ type: 'text', round: 1, content: 'Hel' }));
+    upstream.end();
+    const res = await chat;
+    expect(res.body).toContain('"type":"text"');
+    expect(errorFrames(res.body)).toEqual([{ type: 'error', category: 'network', message: 'The answer ended early. Ask again.' }]);
+  });
+
+  it('turns an upstream 429 into an error frame with retryAfterSec', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const withHeader = chatApp(service, chatUpstream(() => new Response('', { status: 429, headers: { 'retry-after': '30' } })).chatFetch);
+    const a = await withHeader.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+    expect(errorFrames(a.body)).toEqual([expect.objectContaining({ category: 'rate_limited', retryAfterSec: 30 })]);
+
+    const without = chatApp(service, chatUpstream(() => new Response('', { status: 429 })).chatFetch);
+    const b = await without.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+    expect(errorFrames(b.body)).toEqual([expect.objectContaining({ category: 'rate_limited', retryAfterSec: 60 })]);
+  });
+});

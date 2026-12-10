@@ -234,7 +234,7 @@ export function createTelegramSync(opts: TelegramSyncOptions): TelegramSync {
         version: opts.version,
         coins: coins.map((coin) => ({ ...coin, rolls: rollsFor(coin.coin, syncedAt) })),
       });
-      if (keyKept()) opts.status.setSynced(syncedAt, reply.settings, reply.wallet ?? wallet);
+      if (keyKept()) opts.status.setSynced(syncedAt, reply.settings, reply.wallet ?? wallet, reply.telegramId);
     } catch (err) {
       if (!keyKept()) return;
       if (err instanceof BotAuthError && err.reason === 'wallet-unlinked' && wallet !== null) {

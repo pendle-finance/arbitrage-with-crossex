@@ -26,7 +26,7 @@ export class ApiError extends Error {
 
 /** Resolve /api paths against the page origin so requests work in the browser
  * (Vite dev proxy → localhost:6688) AND in jsdom/msw tests (absolute URLs). */
-function apiUrl(path: string): string {
+export function apiUrl(path: string): string {
   const origin =
     typeof window !== 'undefined' && window.location ? window.location.origin : 'http://localhost:6688';
   return new URL(`/api${path}`, origin).toString();
@@ -36,7 +36,7 @@ function apiUrl(path: string): string {
  * serves it. Absent in dev (the Vite proxy attaches the header server-side);
  * the untouched placeholder means the same thing —
  * this page did not come from the terminal backend, so send nothing. */
-function authHeader(): Record<string, string> {
+export function authHeader(): Record<string, string> {
   const token =
     typeof document === 'undefined'
       ? null
