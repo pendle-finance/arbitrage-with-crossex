@@ -25,6 +25,8 @@ import {
   type ReactNode,
 } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
+import { isSharingOn, postSharingEvent } from '../chat/sharingApi';
 import { t } from '../i18n';
 import { amountError } from '../lib/amount';
 import {
@@ -72,7 +74,7 @@ import { OpportunityFilterBar } from './OpportunityFilterBar';
 import { canChartCapital, canChartProfit, OpportunityWaterfall } from './OpportunityWaterfall';
 import { SIZE_PRESETS } from './opportunitySizes';
 import { SpreadReturnModal } from './SpreadReturnModal';
-import { spreadReturnModel } from './spreadReturn';
+import { spreadReturnModel } from './spreadReturnModel';
 import { heldBorosOf, heldPerpsOf, repriceHeld, type HeldBook, type HeldTag } from './heldPerps';
 import { applyRebate } from './opportunityRebate';
 import { rebateAccountLabel, rebateAppliesTo, rebateChipLabel, rebateLegsNote } from '../lib/rebate';
@@ -1041,6 +1043,7 @@ export function OpportunitiesPanel() {
   }, []);
   const shownKeysRef = useRef<ReadonlySet<string>>(new Set());
   const flow = useTradeFlowOptional();
+  const queryClient = useQueryClient();
 
   const persist = (next: Partial<StoredControls>) =>
     writeJson(OPPORTUNITIES_STORAGE_KEY, {
@@ -1151,6 +1154,14 @@ export function OpportunitiesPanel() {
   // with markets that do not exist.
   const openStrategy = useCallback(
     (pair: OpportunityPair, maturitySec: number, sizeBase?: number) => {
+      if (flow && isSharingOn(queryClient))
+        postSharingEvent({
+          type: 'opportunity-viewed',
+          coin: pair.base,
+          longVenue: pair.longLeg.venue,
+          shortVenue: pair.shortLeg.venue,
+          maturity: maturitySec,
+        });
       return flow?.openWizard({
         base: pair.base,
         borosLongVenue: pair.longLeg.venue,
@@ -1172,7 +1183,7 @@ export function OpportunitiesPanel() {
         ...(sizeBase !== undefined && sizeBase > 0 ? { sizeBase } : {}),
       });
     },
-    [flow, entryMode],
+    [flow, entryMode, queryClient],
   );
 
   // The simulation, boxed up like the CrossEx landing page: what the list is

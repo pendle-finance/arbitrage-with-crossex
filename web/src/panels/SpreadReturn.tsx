@@ -1,5 +1,5 @@
 /** The Simulate returns pop-up's body — the Swiss Knife layout on the card's
- * own pricing (spreadReturn.ts): the locked spread and the settings on the
+ * own pricing (spreadReturnModel.ts): the locked spread and the settings on the
  * left, the return on capital it earns under each way of running the perps on
  * the right. Drag the spread line, or type a spread, to see what a different
  * lock pays. */
@@ -20,7 +20,7 @@ import {
   spreadReturnModel,
   type ScenarioId,
   type SpreadBasis,
-} from './spreadReturn';
+} from './spreadReturnModel';
 
 type Source = 'mid' | 'spot' | 'manual';
 

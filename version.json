@@ -4,6 +4,7 @@
     "Simulate returns on each opportunity: see what the locked spread earns on capital, and try other spreads, capital, leverage and fee tiers",
     "Realize uPnL works on Lighter, Binance, OKX, Bybit and Aster, not only Hyperliquid and Gate",
     "Clear debt runs in two steps: realize on one exchange at a time, watch how much of the debt your cash covers, then move the cash",
-    "The realize preview shows your uPnL and cash before and after"
+    "The realize preview shows your uPnL and cash before and after",
+    "Ask AI about your own positions: turn on Share data with Pendle in Settings, off by default"
   ]
 }

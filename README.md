@@ -182,7 +182,8 @@ trade journal out from under a live process that is still placing orders.
   it through an SSH tunnel (`ssh -N -L 16688:127.0.0.1:6688 you@host`), then
   http://localhost:16688. Do not put it behind a proxy: anyone who can load the page
   can trade.
-- **No telemetry, no analytics.** The app's only outbound requests are: `api.gateio.ws`
+- **No telemetry, no analytics, unless you turn on data sharing** (next point). With it
+  off, the app's only outbound requests are: `api.gateio.ws`
   (signed, your account and orders); `api-boros.pendle.finance`
   (public market data, keyed only by an EVM address you choose to enter; the Boros
   orders your agent key signs; and the agent approval your wallet signs); the venues'
@@ -200,6 +201,20 @@ trade journal out from under a live process that is still placing orders.
   The installer downloads only from `nodejs.org` (Node.js), `github.com` and
   `codeload.github.com` (the app), `raw.githubusercontent.com` (the install script), and
   `registry.npmjs.org` and `registry.yarnpkg.com` (JavaScript packages).
+- **Data sharing is Off by default.** If you turn on **Share data with Pendle** in
+  Settings (it needs Telegram alerts and a Boros login), the app sends
+  `api-boros.pendle.finance` a snapshot of your Gate and Boros positions, margin,
+  balances and PnL every 5 minutes and after each action, plus each action and its
+  result. Your Boros agent key signs each request, and the data is linked to your
+  wallet. The Pendle team can message you through the Telegram account that gets
+  that wallet's alerts. The snapshot is built field by field from a fixed
+  list, so it never contains your Gate API key or secret, your Boros agent key, the
+  Telegram link key, the local API token or Gate account IDs. Like any web request,
+  each one shows your IP address to the server. While sharing is on, each **Ask AI**
+  question goes with your positions and balances to `api-v2.pendle.finance`, which
+  passes it to Google's AI model; Pendle keeps your questions, the answers and your
+  ratings. Turn it off any time: sending stops at once, and Pendle keeps what it
+  already received.
 - **Other accounts on your computer can't drive it.** Binding to loopback stops the
   network; it does not stop another local process from simply calling the API. So every
   request that can read your account or trade must carry a random token, created on
@@ -298,9 +313,13 @@ Please read the installer, the uninstaller, and the application source code, the
 4. Where are my exchange API keys stored, and do they ever leave my machine other than
    in signed requests to Gate.io's official API (api.gateio.ws)?
 5. Is there any telemetry, analytics, or other "phoning home" in the app or installer?
-   The README claims the only outbound hosts are Gate.io, public Boros/venue market-data
-   APIs, and a version check against raw.githubusercontent.com — verify that list is
-   complete.
+   The README claims that with data sharing Off (the default) the only outbound hosts
+   are Gate.io, public Boros/venue market-data APIs, the Telegram alerts backend if
+   linked, and a version check against raw.githubusercontent.com — verify that list is
+   complete. With data sharing On, it also sends position snapshots to
+   api-boros.pendle.finance and chat questions to api-v2.pendle.finance: check that
+   nothing is sent while it is Off, and that a snapshot can never contain API keys,
+   the Boros agent key or Gate account IDs.
 6. Is the app's web server reachable from other devices on my network, or only from my
    own machine?
 7. Could this app withdraw funds from my exchange account? Which API permissions does it
