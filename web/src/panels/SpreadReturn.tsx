@@ -337,6 +337,7 @@ export function SpreadReturn({
             </span>
             <SegmentedToggle<SpreadBasis>
               fill
+              className="[&_.seg-btn]:px-2"
               value={basis}
               onChange={setBasis}
               ariaLabel={t('opportunities.spreadReturn.showSpread')}
@@ -415,8 +416,9 @@ export function SpreadReturn({
               {ticks(axes.y).map((v) => (
                 <g key={`y${v}`}>
                   <line x1={PAD.l} x2={PAD.l + plotW} y1={sy(v)} y2={sy(v)} stroke="rgb(255 255 255 / 0.05)" />
-                  {/* The spread's own pill takes the label slot near its line. */}
-                  {Math.abs(sy(v) - sy(shown)) > 12 && (
+                  {/* The spread's own pill takes the label slot near its line:
+                      half the pill (9) plus half a label (6), and a pixel. */}
+                  {Math.abs(sy(v) - sy(shown)) > 16 && (
                     <text x={PAD.l - 6} y={sy(v)} dy="0.32em" textAnchor="end" className="fill-ink-500 text-[10px]">
                       {+(v * 100).toFixed(2)}
                     </text>
@@ -454,22 +456,25 @@ export function SpreadReturn({
                 )}
                 <line x1={PAD.l} x2={PAD.l + plotW} y1={sy(shown)} y2={sy(shown)} stroke={GOLD} strokeWidth={2} />
               </g>
-              {/* Each marker drops past the axis, then bends to the top of its
-                  box below — the chart and the boxes read as one figure. */}
+              {/* Each marker drops to the axis and picks up again under the
+                  axis labels, then bends to the top of its box below — the
+                  chart and the boxes read as one figure. Stacked boxes (below
+                  sm) sit under each other, so only the drop is drawn. */}
               {SCENARIOS.map((id, i) => {
                 const x = Math.min(PAD.l + plotW, Math.max(PAD.l, sx(returnOnCapital(model, gross, id))));
                 const boxW = (plotW + PAD.l + PAD.r - 2 * BOX_GAP) / 3;
                 const boxX = i * (boxW + BOX_GAP) + boxW / 2;
-                const bend = PAD.t + plotH + 36;
+                const axis = PAD.t + plotH;
+                const stroke = { fill: 'none', stroke: SCENARIO_STYLE[id].color, strokeOpacity: 0.6, strokeWidth: 1.25 };
                 return (
-                  <polyline
-                    key={`c-${id}`}
-                    points={`${x},${sy(shown)} ${x},${bend} ${boxX},${H + CONNECT}`}
-                    fill="none"
-                    stroke={SCENARIO_STYLE[id].color}
-                    strokeOpacity={0.6}
-                    strokeWidth={1.25}
-                  />
+                  <g key={`c-${id}`}>
+                    <polyline points={`${x},${sy(shown)} ${x},${axis}`} {...stroke} />
+                    <polyline
+                      className="max-sm:hidden"
+                      points={`${x},${axis + 32} ${x},${axis + 36} ${boxX},${H + CONNECT}`}
+                      {...stroke}
+                    />
+                  </g>
                 );
               })}
               {SCENARIOS.map((id) => (
@@ -503,7 +508,7 @@ export function SpreadReturn({
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {SCENARIOS.map((id) => {
               const r = returnOnCapital(model, gross, id);
               const profit = profitUsd(model, gross, id);
@@ -521,7 +526,7 @@ export function SpreadReturn({
                       {t(`opportunities.spreadReturn.scenario.${id}.name`)}
                     </span>
                     {id === headline && source === 'spot' && model.execSpreadApr !== null && !whatIf && (
-                      <span className="rounded bg-wash/[0.08] px-1.5 py-px text-[10px] text-ink-300" title={t('opportunities.spreadReturn.cardAprTitle')}>
+                      <span className="rounded bg-wash/[0.08] px-1.5 py-px text-[10px] leading-3 text-ink-300" title={t('opportunities.spreadReturn.cardAprTitle')}>
                         {t('opportunities.spreadReturn.cardApr')}
                       </span>
                     )}
