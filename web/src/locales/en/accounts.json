@@ -398,7 +398,7 @@
     "realize": "Realize uPnL",
     "tallyTitle": "Cash for the debt",
     "debt": "Debt",
-    "clearsNow": "Available cash",
+    "clearsNow": "Clears now",
     "left": "Debt left",
     "continue": "Continue to {{route}}",
     "continuePart": "Continue to {{route}} · clears {{pct}}%",

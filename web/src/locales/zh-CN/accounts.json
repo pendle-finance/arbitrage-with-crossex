@@ -392,7 +392,7 @@
     "realize": "兑现未实现盈亏",
     "tallyTitle": "用于还款的现金",
     "debt": "借款",
-    "clearsNow": "可用现金",
+    "clearsNow": "当前可清偿",
     "left": "剩余借款",
     "continue": "继续：{{route}}",
     "continuePart": "继续：{{route}} · 还清 {{pct}}%",
