@@ -9,6 +9,7 @@ import { Store } from '../../src/engine/db';
 import type { AssetViewOut } from '../../src/server/routes/assetView';
 import { CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
 import { baselineCursor, borosEvent, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
+import { sharingHook } from '../../src/server/routes/sharing';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
@@ -280,6 +281,25 @@ describe('sender', () => {
     expect(service.state().lastError).toBeNull();
   });
 
+  it('never sends records made while a logout showed sharing Off', async () => {
+    const store = new Store(':memory:');
+    const api = backend();
+    const service = makeService({ store, fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    await service.tick();
+    const now = Date.now();
+    const saved = login;
+    login = null;
+    expect(service.state()).toMatchObject({ on: false, locked: 'login' });
+    store.alert('error', 'p1', 'while logged out', now + 1);
+    login = saved;
+    expect(service.state().on).toBe(true);
+    store.alert('error', 'p2', 'after login', Date.now() + 5);
+    await service.tick();
+    const sent = api.calls.filter((c) => c.url.endsWith('/events')).flatMap((c) => c.body.events as Array<Record<string, unknown>>);
+    expect(sent.map((e) => e.runId)).toEqual(['p2']);
+  });
+
   it('reads alerts past the cursor and masks their text', () => {
     const store = new Store(':memory:');
     const now = Date.now();
@@ -290,6 +310,23 @@ describe('sender', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ type: 'alert', level: 'error', runId: 'p1' });
     expect(JSON.stringify(events[0])).not.toMatch(/abcdef0123|123456789/);
+  });
+});
+
+describe('preview events', () => {
+  it('records an open ticket\'s repeated preview once, and a changed one again', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const hook = sharingHook(service);
+    const preview = (qty: string) => {
+      const req = { method: 'POST', routeOptions: { url: '/api/preview' }, body: { actions: [{ qty, a: { symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY' } }] } };
+      const payload = JSON.stringify({ ok: true, data: { previews: [{ symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', estNotional: 6000 }] } });
+      return hook(req as never, { statusCode: 200 } as never, payload);
+    };
+    for (let i = 0; i < 5; i++) await preview('2');
+    await preview('3');
+    const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
+    expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(2);
   });
 });
 

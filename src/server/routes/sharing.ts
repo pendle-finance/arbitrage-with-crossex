@@ -42,11 +42,22 @@ const BOROS_ROUTES: Record<string, BorosRoute> = {
 const ACTION_ROUTES =
   /^\/api\/(deals|deals\/:id\/\w+|rebalance|rebalance\/:id\/\w+|twap|twap\/:id\/\w+|transfer|boros\/(pair|roll)\/execute|boros\/pair\/market\/:marketId\/cancel-and-close)$/;
 
+/** An open ticket posts the same preview every 3 s; one is recorded per window. */
+const PREVIEW_REPEAT_MS = 300_000;
+
 /**
  * Records the preview and Boros send events from the routes' own answers, so
  * those routes stay as they are. Never changes or delays the answer.
  */
 export function sharingHook(sharing: SharingService) {
+  const previewsSeen = new Map<string, number>();
+  const firstPreview = (body: unknown, now: number): boolean => {
+    for (const [key, at] of previewsSeen) if (now - at >= PREVIEW_REPEAT_MS) previewsSeen.delete(key);
+    const key = JSON.stringify(body ?? null);
+    if (previewsSeen.has(key)) return false;
+    previewsSeen.set(key, now);
+    return true;
+  };
   return async (req: FastifyRequest, reply: FastifyReply, payload: unknown): Promise<unknown> => {
     try {
       const route = req.routeOptions.url ?? '';
@@ -55,7 +66,9 @@ export function sharingHook(sharing: SharingService) {
       if (typeof payload !== 'string' || sharing.context() === null) return payload;
       const now = Date.now();
       let event = null;
-      if (route === '/api/preview' && reply.statusCode < 300) event = previewEvent(req.body, JSON.parse(payload), now);
+      if (route === '/api/preview' && reply.statusCode < 300 && firstPreview(req.body, now)) {
+        event = previewEvent(req.body, JSON.parse(payload), now);
+      }
       const boros = BOROS_ROUTES[route];
       if (boros) event = borosEvent(boros, req.body, req.params, reply.statusCode, JSON.parse(payload), now);
       if (event) sharing.record(event);
