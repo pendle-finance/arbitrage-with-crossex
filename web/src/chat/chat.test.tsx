@@ -181,6 +181,22 @@ describe('Settings section', () => {
     expect(within(dialog).queryByRole('button', { name: 'Turn on' })).toBeNull();
   });
 
+  it('keeps the field table folded until All fields sent is clicked', async () => {
+    mockSharing(sharingState());
+    renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'What is sent' }));
+    const dialog = await screen.findByRole('dialog');
+    const fold = within(dialog).getByRole('button', { name: 'All fields sent' });
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(within(dialog).queryByRole('table')).toBeNull();
+
+    await user.click(fold);
+    const rows = within(within(dialog).getByRole('table')).getAllByRole('row');
+    expect(rows).toHaveLength(20);
+    expect(within(dialog).getByRole('row', { name: /^Perps Per perp: venue, side, size/ })).toBeInTheDocument();
+  });
+
   it('shows the error when turning on fails, and stays off', async () => {
     mockSharing(sharingState());
     server.use(

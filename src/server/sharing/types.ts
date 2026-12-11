@@ -1,6 +1,6 @@
 /**
  * What the terminal sends to the Boros backend while data sharing is on. Every
- * field is named here: the backend refuses a field it does not know, so a key
+ * field is named here: the backend stores only the fields it lists, so a key
  * or an account ID has no field to travel in. `null` means the terminal could
  * not read it; `0` and `[]` mean it read none.
  */
