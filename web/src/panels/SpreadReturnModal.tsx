@@ -83,6 +83,8 @@ export function SpreadReturnModal({
   }, [query.data?.groups, pairKey]);
   const whatIf = leverage !== '1' || feeTier !== 'account' || capitalUsd !== params.sizeUsd;
   const missing = query.data !== undefined && !query.isPlaceholderData && repriced === null;
+  // A failed re-price has no data: never show the opened pair's numbers under it.
+  const failed = whatIf && query.isError && repriced === null;
   const served = repriced?.pair ?? openedPair;
   const group = repriced?.group ?? openedGroup;
 
@@ -191,18 +193,18 @@ export function SpreadReturnModal({
           {t('opportunities.panel.recomputing')}
         </span>
       )}
-      {whatIf && missing && (
+      {(whatIf && missing) || failed ? (
         <span className="text-[11px] leading-[15px] text-warning" role="alert">
-          {t('opportunities.spreadReturn.notPriced')}
+          {t(failed ? 'opportunities.spreadReturn.repriceFailed' : 'opportunities.spreadReturn.notPriced')}
         </span>
-      )}
+      ) : null}
     </>
   );
 
   return (
     <Modal title={title} onClose={onClose} widthClass="w-[1360px] max-w-[calc(100vw-32px)]">
       {/* Never the default-priced pair under a what-if it doesn't price at. */}
-      <SpreadReturn pair={pair} settings={settings} unpriced={whatIf && missing} whatIf={whatIf} hasPerps={hasPerps} />
+      <SpreadReturn pair={pair} settings={settings} unpriced={(whatIf && missing) || failed} whatIf={whatIf} hasPerps={hasPerps} />
     </Modal>
   );
 }

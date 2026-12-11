@@ -309,7 +309,7 @@
     "fees": "Perp fee tier",
     "feesTitle": "The CrossEx fee tier the perp costs use. My account reads your own fee schedule (VIP 0 without a Gate key). A VIP tier is a what-if.",
     "feesAccount": "My account",
-    "notPriced": "This pair can't be priced at these settings. Try another leverage or fee tier.",
+    "notPriced": "This pair can't be priced at these settings.",
     "noChart": "No returns to chart at these settings.",
     "lockedOnBoros": "Spread locked on Boros",
     "reset": "Back to the live spread",
@@ -369,6 +369,7 @@
         "desc": "Perps already open, no perp fees",
         "tip": "The perps came in from an earlier maturity and roll on. This maturity pays no perp fees or slippage."
       }
-    }
+    },
+    "repriceFailed": "Could not price these settings. Change one to try again."
   }
 }

@@ -24,6 +24,12 @@ describe('SpreadReturn', () => {
     expect(screen.getByText(/^Mid [\d.]+% · Spot —$/)).toBeInTheDocument();
   });
 
+  it('says a size the books cannot fill needs OTC when it has no capital figure to chart', () => {
+    render(<SpreadReturn pair={makeOpportunityPair({ execSpreadApr: null, borosImpactApr: null, capitalUsd: null })} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Too large for the books. Contact the team for an OTC rate.');
+    expect(screen.queryByText('No returns to chart at these settings.')).not.toBeInTheDocument();
+  });
+
   it('tags Card APR only on the spot spread the card quotes, not on mid', async () => {
     render(<SpreadReturn pair={makeOpportunityPair()} />);
     expect(screen.getByText('Card APR')).toBeInTheDocument();

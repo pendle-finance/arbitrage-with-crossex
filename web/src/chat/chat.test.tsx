@@ -129,7 +129,7 @@ describe('Ask AI button', () => {
 
 describe('Settings section', () => {
   it.each([
-    ['telegram', 'Set up Telegram alerts first.'],
+    ['telegram', 'Set up Telegram alerts for this wallet first.'],
     ['login', 'Log in to Boros first.'],
   ] as const)('locked by %s: the switch is disabled and says why', async (locked, caption) => {
     mockSharing(sharingState({ locked }));

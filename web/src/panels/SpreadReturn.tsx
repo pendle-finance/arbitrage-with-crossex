@@ -192,8 +192,16 @@ export function SpreadReturn({
     return (
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[350px_1fr]">
         <div className="flex flex-col gap-3">{settings}</div>
+        {/* A size the books can't fill has no locked rate, so no capital and no model. */}
         <div className="flex min-h-[200px] items-center justify-center rounded-lg bg-wash/[0.04] text-[12px] text-ink-400">
-          {t('opportunities.spreadReturn.noChart')}
+          {!unpriced && pair.execSpreadApr === null ? (
+            <span role="alert" className="flex items-start gap-1.5 text-warning">
+              <TriangleAlert size={12} aria-hidden className="mt-0.5 flex-none" />
+              {t('opportunities.spreadReturn.thinBook')}
+            </span>
+          ) : (
+            t('opportunities.spreadReturn.noChart')
+          )}
         </div>
       </div>
     );

@@ -363,25 +363,32 @@ const CHAT_PREAMBLE =
 const roundNumbers = (_key: string, value: unknown): unknown =>
   typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(6)) : value;
 
+const CHAT_TRIMMED = 'The book is too large to send whole: some sections are left out, and the lists keep only the 8 largest rows by notional.\n';
+
 type Trimmable = { -readonly [K in keyof Snapshot]: Snapshot[K] | undefined };
+
+const largest = <T extends { notionalUsd: number }>(rows: T[] | null | undefined): T[] | null | undefined =>
+  rows && [...rows].sort((a, b) => Math.abs(b.notionalUsd) - Math.abs(a.notionalUsd)).slice(0, 8);
 
 /** The snapshot as one chat message, cut section by section to fit. */
 export function renderSnapshotForChat(snapshot: Snapshot, max = CHAT_CONTEXT_MAX): string {
   const copy = structuredClone(snapshot) as Trimmable;
-  const render = (): string => CHAT_PREAMBLE + JSON.stringify(copy, roundNumbers);
+  let trimmed = false;
+  const render = (): string => CHAT_PREAMBLE + (trimmed ? CHAT_TRIMMED : '') + JSON.stringify(copy, roundNumbers);
   const cuts: Array<() => void> = [
     () => (copy.balances = undefined),
     () => (copy.borosAccounts = undefined),
     () => copy.deals?.forEach((d) => ((d as Partial<SnapshotDeal>).perps = undefined)),
     () => copy.deals?.forEach((d) => ((d as Partial<SnapshotDeal>).boros = undefined)),
     () => (copy.app = undefined),
-    () => (copy.boros = copy.boros?.slice(0, 8)),
-    () => (copy.perps = copy.perps?.slice(0, 8)),
-    () => (copy.deals = copy.deals?.slice(0, 8)),
+    () => (copy.boros = largest(copy.boros)),
+    () => (copy.perps = largest(copy.perps)),
+    () => (copy.deals = largest(copy.deals)),
   ];
   let text = render();
   for (const cut of cuts) {
     if (text.length <= max) break;
+    trimmed = true;
     cut();
     text = render();
   }
