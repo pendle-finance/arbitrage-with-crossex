@@ -69,7 +69,7 @@ export function RealizeTally({ view, route, onContinue }: { view: RebalanceView;
       ))}
       {reason && <p className="text-[11px] text-ink-400">{reason}</p>}
       <button type="button" className={`${whole ? 'btn-primary' : 'btn'} mt-1.5 w-full gap-1.5`} disabled={!some} onClick={onContinue}>
-        {whole
+        {whole || !some
           ? t('accounts.clearSteps.continue', { route: ROUTE_LABEL[route] })
           : t('accounts.clearSteps.continuePart', { route: ROUTE_LABEL[route], pct })}
         <ArrowRight size={14} aria-hidden />
