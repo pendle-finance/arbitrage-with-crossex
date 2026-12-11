@@ -1,10 +1,12 @@
 /**
  * Opt-in data sharing: the switch, the 5-minute sender and the event queue.
  *
- * The switch belongs to a Telegram account, not to the machine: it is On only
- * for the Telegram ID the bot reports for the logged-in Boros wallet. Nothing
- * is read, queued or sent while it is Off, and turning it Off needs no
- * network. Off, a logout and a login change abort every send and chat answer
+ * The switch belongs to a wallet, not to the machine: it is On only for the
+ * logged-in Boros wallet that turned it on, and only while that wallet's
+ * Telegram alerts sync. The bot links a terminal only to a wallet with
+ * Telegram and drops the link when Telegram goes, so a working sync is the
+ * Telegram check. Nothing is read, queued or sent while it is Off, and
+ * turning it Off needs no network. Off, a logout and a login change abort every send and chat answer
  * in flight.
  */
 import { createHash } from 'node:crypto';
@@ -19,7 +21,7 @@ import type { TelegramStatus } from '../telegram/status';
 import { baselineCursor, diffRecords, type RecordSources } from './events';
 import { maskFreeText } from './mask';
 import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
-import { isTelegramId, SharingQueue, SharingSwitch } from './store';
+import { SharingQueue, SharingSwitch } from './store';
 import type { SharingEvent, Snapshot } from './types';
 
 const SEND_EVERY_MS = 300_000;
@@ -55,7 +57,6 @@ export function currentBorosLogin(): SharingLogin | null {
 /** Who a chat answer or a send is for. A change in either ends it. */
 export interface SharingContext {
   wallet: string;
-  telegramId: string;
   loginKey: string;
   userId: string;
   login: SharingLogin;
@@ -134,29 +135,25 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     seenLoginKey = key;
   };
 
-  const telegramIdFor = (wallet: string): string | null => {
+  const telegramSyncs = (wallet: string): boolean => {
     const s = opts.status;
-    if (!s || s.auth !== 'ok' || s.unlinkedWallet === wallet || s.alertWallet !== wallet) return null;
-    return isTelegramId(s.telegramId) ? s.telegramId : null;
+    return s !== undefined && s.auth === 'ok' && s.unlinkedWallet !== wallet && s.alertWallet === wallet;
   };
 
-  const read = (): { locked: SharingLock | null; ctx: SharingContext | null; telegramId: string | null } => {
+  const read = (): { locked: SharingLock | null; ctx: SharingContext | null } => {
     const login = loginOf();
     const loginKey = loginKeyOf(login);
     noticeLogin(loginKey);
-    if (!login || !loginKey) return { locked: 'login', ctx: null, telegramId: null };
-    const telegramId = telegramIdFor(login.wallet);
-    if (!telegramId) return { locked: 'telegram', ctx: null, telegramId: null };
-    const ctx = toggle.isOn(telegramId)
-      ? { wallet: login.wallet, telegramId, loginKey, userId: toggle.userId(telegramId), login }
+    if (!login || !loginKey) return { locked: 'login', ctx: null };
+    if (!telegramSyncs(login.wallet)) return { locked: 'telegram', ctx: null };
+    const ctx = toggle.isOn(login.wallet)
+      ? { wallet: login.wallet, loginKey, userId: toggle.userId(login.wallet), login }
       : null;
-    return { locked: null, ctx, telegramId };
+    return { locked: null, ctx };
   };
 
-  const isLive = (ctx: SharingContext): boolean => {
-    const current = read().ctx;
-    return current !== null && current.telegramId === ctx.telegramId && current.loginKey === ctx.loginKey;
-  };
+  // The login key hashes the wallet too, so a new wallet or agent ends the context.
+  const isLive = (ctx: SharingContext): boolean => read().ctx?.loginKey === ctx.loginKey;
 
   const state = (): SharingState => {
     const { locked, ctx } = read();
@@ -195,7 +192,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   };
 
   const readRecords = (ctx: SharingContext): void => {
-    const owner = queue.for(ctx.wallet, ctx.telegramId);
+    const owner = queue.for(ctx.wallet);
     try {
       if (!owner.cursor) {
         queue.push(owner, [], baselineCursor(opts.records, now()));
@@ -220,7 +217,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       if (ctrl.signal.aborted || !isLive(ctx)) return;
       const sent = await post('/snapshots', ctx, { snapshot }, ctrl.signal);
       if (sent !== 'sent' && sent !== 'bad') return;
-      const owner = queue.for(ctx.wallet, ctx.telegramId);
+      const owner = queue.for(ctx.wallet);
       while (owner.events.length > 0) {
         const batch = owner.events.slice(0, BATCH_MAX);
         const result = await post('/events', ctx, { events: batch }, ctrl.signal);
@@ -265,15 +262,15 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   return {
     state,
     setOn(on) {
-      const { locked, telegramId } = read();
+      const { locked } = read();
+      const login = loginOf();
       if (on) {
-        if (locked || !telegramId) throw new CoreError(LOCKED_MESSAGE[locked ?? 'telegram'], 'validation');
-        toggle.set(telegramId, true);
+        if (locked || !login) throw new CoreError(LOCKED_MESSAGE[locked ?? 'login'], 'validation');
+        toggle.set(login.wallet, true);
         nudge();
         return state();
       }
-      const id = telegramId ?? opts.status?.telegramId ?? null;
-      if (isTelegramId(id)) toggle.set(id, false);
+      if (login) toggle.set(login.wallet, false);
       abortAll('off');
       if (soon !== null) clearTimeout(soon);
       soon = null;
@@ -284,7 +281,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     record(event) {
       const ctx = read().ctx;
       if (!ctx) return;
-      queue.push(queue.for(ctx.wallet, ctx.telegramId), [event]);
+      queue.push(queue.for(ctx.wallet), [event]);
     },
     nudge,
     loginChanged() {

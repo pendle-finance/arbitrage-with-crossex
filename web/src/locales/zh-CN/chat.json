@@ -64,7 +64,7 @@
     "whenEvery": "每 5 分钟一次，以及每次操作之后",
     "linkedWallet": "你的钱包 {{wallet}}",
     "linkedWalletNone": "你已登录的 Boros 钱包",
-    "linkedTelegram": "你的 Telegram 账户及其关联的其他钱包",
+    "linkedTelegram": "接收此钱包提醒的 Telegram 账户，Pendle 团队可通过它联系你",
     "neverKeys": "Gate API 密钥和 Secret Key、Boros 代理密钥、Gate 账户 ID",
     "chatGoogle": "每个问题都会连同你的仓位和余额发送给 Google 的 AI 模型",
     "chatKept": "Pendle 会保存你的问题、回答和你的评价",

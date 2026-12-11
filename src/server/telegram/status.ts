@@ -9,13 +9,10 @@ export class TelegramStatus {
   settings: TelegramSettings | null = null;
   alertWallet: string | null = null;
   unlinkedWallet: string | null = null;
-  /** The Telegram account of `alertWallet`, as the bot last reported it. */
-  telegramId: string | null = null;
 
-  setSynced(at: number, settings: TelegramSettings, wallet: string | null = null, telegramId: string | null = null): void {
+  setSynced(at: number, settings: TelegramSettings, wallet: string | null = null): void {
     this.lastSyncAt = at;
     this.alertWallet = wallet;
-    this.telegramId = telegramId;
     this.unlinkedWallet = null;
     this.lastSyncError = null;
     this.auth = 'ok';

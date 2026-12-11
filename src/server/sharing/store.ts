@@ -1,7 +1,7 @@
 /**
- * The two owner-only files behind data sharing: the switch (which Telegram
- * accounts turned it on, plus a salt made once), and the queue of events not
- * yet sent with the cursor they were read up to.
+ * The two owner-only files behind data sharing: the switch (which wallets
+ * turned it on, plus a salt made once), and the queue of events not yet sent
+ * with the cursor they were read up to.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -15,8 +15,9 @@ const QUEUE_FILE = 'sharing-queue.json';
 /** Past this many unsent events the oldest are dropped. */
 export const QUEUE_CAP = 2_000;
 
-const TELEGRAM_ID = /^\d{1,20}$/;
-export const isTelegramId = (v: unknown): v is string => typeof v === 'string' && TELEGRAM_ID.test(v);
+const WALLET = /^0x[0-9a-f]{40}$/;
+/** Lowercase wallets only, as `currentBorosLogin` gives them. */
+const isWallet = (v: unknown): v is string => typeof v === 'string' && WALLET.test(v);
 
 interface SwitchData {
   salt: string;
@@ -32,33 +33,32 @@ export class SharingSwitch {
     const stored = readOwnerJson(this.file, (raw): SwitchData | null => {
       const r = raw as { salt?: unknown; on?: unknown } | null;
       if (typeof r?.salt !== 'string' || !/^[0-9a-f]{32,}$/.test(r.salt)) return null;
-      return { salt: r.salt, on: Array.isArray(r.on) ? r.on.filter(isTelegramId) : [] };
+      return { salt: r.salt, on: Array.isArray(r.on) ? r.on.filter(isWallet) : [] };
     });
     this.data = stored ?? { salt: randomBytes(32).toString('hex'), on: [] };
     if (!stored) writeOwnerOnlyJson(this.file, this.data);
   }
 
-  isOn(telegramId: string): boolean {
-    return this.data.on.includes(telegramId);
+  isOn(wallet: string): boolean {
+    return this.data.on.includes(wallet);
   }
 
-  set(telegramId: string, on: boolean): void {
-    if (this.isOn(telegramId) === on) return;
-    const ids = on ? [...this.data.on, telegramId] : this.data.on.filter((id) => id !== telegramId);
-    this.data = { ...this.data, on: ids };
+  set(wallet: string, on: boolean): void {
+    if (this.isOn(wallet) === on) return;
+    const wallets = on ? [...this.data.on, wallet] : this.data.on.filter((w) => w !== wallet);
+    this.data = { ...this.data, on: wallets };
     writeOwnerOnlyJson(this.file, this.data);
   }
 
-  /** The id the chat service sees: stable per Telegram account, and not the
-   * Telegram ID itself. */
-  userId(telegramId: string): string {
-    return `arb_${createHash('sha256').update(telegramId + this.data.salt).digest('hex').slice(0, 24)}`;
+  /** The id the chat service sees: stable per wallet on this machine, and not
+   * the wallet itself. */
+  userId(wallet: string): string {
+    return `arb_${createHash('sha256').update(wallet + this.data.salt).digest('hex').slice(0, 24)}`;
   }
 }
 
 export interface QueueData {
   wallet: string;
-  telegramId: string;
   cursor: Cursor | null;
   events: SharingEvent[];
 }
@@ -71,16 +71,16 @@ export class SharingQueue {
     this.file = path.join(dataDir, QUEUE_FILE);
     this.data = readOwnerJson(this.file, (raw): QueueData | null => {
       const r = raw as Partial<QueueData> | null;
-      if (typeof r?.wallet !== 'string' || !isTelegramId(r.telegramId) || !Array.isArray(r.events)) return null;
-      return { wallet: r.wallet, telegramId: r.telegramId, cursor: r.cursor ?? null, events: r.events };
+      if (!r || !isWallet(r.wallet) || !Array.isArray(r.events)) return null;
+      return { wallet: r.wallet, cursor: r.cursor ?? null, events: r.events };
     });
   }
 
-  /** The queue for this wallet and Telegram account. One kept for another
-   * is dropped: its events belong to someone else's switch. */
-  for(wallet: string, telegramId: string): QueueData {
-    if (this.data?.wallet !== wallet || this.data.telegramId !== telegramId) {
-      this.data = { wallet, telegramId, cursor: null, events: [] };
+  /** The queue for this wallet. One kept for another wallet is dropped: its
+   * events belong to that wallet's switch. */
+  for(wallet: string): QueueData {
+    if (this.data?.wallet !== wallet) {
+      this.data = { wallet, cursor: null, events: [] };
       this.save();
     }
     return this.data;

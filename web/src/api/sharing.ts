@@ -3,7 +3,7 @@
 export type SharingLock = 'telegram' | 'login';
 
 export interface SharingState {
-  /** True only when the switch is saved On for this wallet's Telegram account and nothing locks it. */
+  /** True only when the switch is saved On for the logged-in wallet and nothing locks it. */
   on: boolean;
   locked: SharingLock | null;
   lastSentAt: number | null;

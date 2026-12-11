@@ -206,7 +206,7 @@ trade journal out from under a live process that is still placing orders.
   `api-boros.pendle.finance` a snapshot of your Gate and Boros positions, margin,
   balances and PnL every 5 minutes and after each action, plus each action and its
   result. Your Boros agent key signs each request, and the data is linked to your
-  wallet and your Telegram account. The snapshot is built field by field from a fixed
+  wallet only. The snapshot is built field by field from a fixed
   list, so it never contains your Gate API key or secret, your Boros agent key, the
   Telegram link key, the local API token or Gate account IDs. Like any web request,
   each one shows your IP address to the server. While sharing is on, each **Ask AI**

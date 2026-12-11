@@ -15,10 +15,9 @@ import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapsh
 import type { Snapshot } from '../../src/server/sharing/types';
 import { TelegramStatus } from '../../src/server/telegram/status';
 import { HOST, makeTestApp } from './helpers/gate-nock';
-import { makeBotStub, VIEW } from './helpers/telegram';
 
 const WALLET = '0x1111111111111111111111111111111111111111';
-const TELEGRAM_ID = '424242';
+const OTHER_WALLET = '0x2222222222222222222222222222222222222222';
 const SETTINGS = { liquidation: true, interest: true, maturity: true, rollover: true };
 
 let dataDir: string;
@@ -35,9 +34,9 @@ afterEach(() => {
   services = [];
 });
 
-function linkedStatus(telegramId: string | null = TELEGRAM_ID): TelegramStatus {
+function linkedStatus(wallet: string | null = WALLET): TelegramStatus {
   const status = new TelegramStatus();
-  status.setSynced(Date.now(), SETTINGS, WALLET, telegramId);
+  status.setSynced(Date.now(), SETTINGS, wallet);
   return status;
 }
 
@@ -134,8 +133,8 @@ describe('switch and locks', () => {
     expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);
   });
 
-  it('locks to telegram when the bot gives no Telegram ID (an older bot)', async () => {
-    const service = makeService({ status: linkedStatus(null) });
+  it('locks to telegram when Telegram alerts sync for another wallet', async () => {
+    const service = makeService({ status: linkedStatus(OTHER_WALLET) });
     expect(service.state().locked).toBe('telegram');
     const app = chatApp(service, chatUpstream().chatFetch);
     const res = await app.inject({ method: 'PUT', url: '/api/sharing', headers: HOST, payload: { on: true } });
@@ -143,12 +142,15 @@ describe('switch and locks', () => {
     expect(service.state().on).toBe(false);
   });
 
-  it('reads telegramId from the bot reply, and null from an older bot', async () => {
-    const newer = makeBotStub(async () => ({ status: 200, body: { ...VIEW, telegramId: TELEGRAM_ID } }));
-    const sync = { syncedAt: new Date().toISOString(), port: 1, version: '1', coins: [] };
-    expect((await newer.bot.putTriggers('k', sync)).telegramId).toBe(TELEGRAM_ID);
-    const older = makeBotStub(async () => ({ status: 200, body: VIEW }));
-    expect((await older.bot.putTriggers('k', sync)).telegramId).toBeNull();
+  it('locks to telegram when Telegram alerts never synced, and when the bot drops the link', () => {
+    expect(makeService({ status: new TelegramStatus() }).state().locked).toBe('telegram');
+    const status = linkedStatus();
+    const service = makeService({ status });
+    expect(service.setOn(true).on).toBe(true);
+    status.setAuth('removed');
+    expect(service.state()).toMatchObject({ on: false, locked: 'telegram' });
+    status.setSynced(Date.now(), SETTINGS, WALLET);
+    expect(service.state()).toMatchObject({ on: true, locked: null });
   });
 
   it('locks to login when there is no Boros login', () => {
@@ -156,12 +158,16 @@ describe('switch and locks', () => {
     expect(makeService().state().locked).toBe('login');
   });
 
-  it('belongs to the Telegram ID: another Telegram account on the wallet is Off', () => {
+  it('belongs to the wallet: another logged-in wallet starts Off', () => {
     const status = linkedStatus();
     const service = makeService({ status });
     expect(service.setOn(true).on).toBe(true);
-    status.setSynced(Date.now(), SETTINGS, WALLET, '999');
+    login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
+    status.setSynced(Date.now(), SETTINGS, OTHER_WALLET);
     expect(service.state()).toMatchObject({ on: false, locked: null });
+    login = { wallet: WALLET, root: WALLET, agentPrivateKey: generatePrivateKey() };
+    status.setSynced(Date.now(), SETTINGS, WALLET);
+    expect(service.state()).toMatchObject({ on: true, locked: null });
   });
 
   it('drops page events while Off and queues them while On', async () => {
@@ -510,7 +516,7 @@ describe('chat route', () => {
     expect(history[1]).toMatchObject({ author: 'user', is_bot: false });
     expect(String(history[1].content)).toContain('"takenAt"');
     expect(body.user_id).toMatch(/^arb_[0-9a-f]{24}$/);
-    expect(String(body.user_id)).not.toContain(TELEGRAM_ID);
+    expect(String(body.user_id)).not.toContain(WALLET.slice(2, 12));
   });
 
   it('ends a running answer with an error frame when sharing is turned Off', async () => {
