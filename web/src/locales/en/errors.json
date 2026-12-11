@@ -574,5 +574,17 @@
   "routeChanged": "The route changed.",
   "twapRestBelowLotBoth": "{{qty}} {{coin}} left: below one lot of both markets",
   "twapRestBelowLotOne": "{{qty}} {{coin}} left: below one lot of the market",
-  "capUnderLot": "The size cap is under one lot ({{lot}} {{coin}}). Nothing was sent."
+  "capUnderLot": "The size cap is under one lot ({{lot}} {{coin}}). Nothing was sent.",
+  "sharingTurnOnFirst": "Turn on data sharing first.",
+  "sharingNotSetUp": "Data sharing is not set up on this server.",
+  "sharingLoginFirst": "Log in to Boros first.",
+  "sharingTelegramFirst": "Connect Telegram alerts for this wallet first.",
+  "chatStoppedOff": "Data sharing is off, so the answer stopped.",
+  "chatStoppedLogin": "The Boros login changed, so the answer stopped.",
+  "chatTooLong": "The answer took too long. Ask again.",
+  "chatUnreachable": "Could not reach the chat service. Ask again.",
+  "chatTooMany": "Too many questions in a minute. Wait, then ask again.",
+  "chatAnswered": "The chat service answered {{status}}. Ask again.",
+  "chatStoppedComing": "The answer stopped coming. Ask again.",
+  "chatEndedEarly": "The answer ended early. Ask again."
 }

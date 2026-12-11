@@ -117,6 +117,11 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   let lastSentAt: number | null = null;
   let lastError: SharingState['lastError'] = null;
   let haltedFor: string | null = null;
+  // Set when sharing stops being live (Off, a lock, a logout, another wallet).
+  // When it is live again the record cursor restarts from then, so records made
+  // while the page showed Off are never sent.
+  let rebase = false;
+  let wasLive = false;
   let seenLoginKey: string | null | undefined;
   let ticking: Promise<void> | null = null;
   let again = false;
@@ -141,15 +146,31 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     return s !== undefined && s.auth === 'ok' && s.unlinkedWallet !== wallet && s.alertWallet === wallet;
   };
 
+  const stopped = (locked: SharingLock): { locked: SharingLock; ctx: null } => {
+    if (wasLive) rebase = true;
+    wasLive = false;
+    return { locked, ctx: null };
+  };
+
   const read = (): { locked: SharingLock | null; ctx: SharingContext | null } => {
     const login = loginOf();
     const loginKey = loginKeyOf(login);
     noticeLogin(loginKey);
-    if (!login || !loginKey) return { locked: 'login', ctx: null };
-    if (!telegramSyncs(login.wallet)) return { locked: 'telegram', ctx: null };
+    if (!login || !loginKey) return stopped('login');
+    if (!telegramSyncs(login.wallet)) return stopped('telegram');
     const ctx = toggle.isOn(login.wallet)
       ? { wallet: login.wallet, loginKey, userId: toggle.userId(login.wallet), login }
       : null;
+    if (!ctx && wasLive) rebase = true;
+    wasLive = ctx !== null;
+    if (ctx && rebase) {
+      rebase = false;
+      try {
+        queue.push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));
+      } catch {
+        // The next send's read sets the cursor if this one could not.
+      }
+    }
     return { locked: null, ctx };
   };
 

@@ -687,8 +687,9 @@ export function rebalanceRoutes(deps: AppDeps) {
       const closeInputs = { ...inputs, realizeExec: close.exec, realizeTakerAfterSec: close.takerAfterSec };
       const search = twapSearchNow(userId, close.exec !== undefined);
       const realize = realizeTabOf(buckets, account.value, twap?.slices === undefined ? closeInputs : { ...closeInputs, twapSlices: twap.slices, twapSliceSec: twapSliceSecOf(twap) }, realizeUsd, realizeExchange, search);
-      // The plan prices the realize form's own best run, so the form opens on what the plan shows.
-      const fullPlan = fullPlanOf(buckets, account.value, inputs, search, realize?.clearDebtSlices);
+      // The plan prices the realize form's own best run, on the form's exchange,
+      // so the form opens on what the plan shows.
+      const fullPlan = fullPlanOf(buckets, account.value, realize ? { ...inputs, realizeExchange: realize.exchange } : inputs, search, realize?.clearDebtSlices);
       const imUsed = imUsedOf(account.value);
       const stale = [account, positions, rates, paid, coins, rules, fees, tickers].some((r) => r.stale);
       return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };

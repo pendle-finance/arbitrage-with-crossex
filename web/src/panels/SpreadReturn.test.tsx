@@ -24,6 +24,18 @@ describe('SpreadReturn', () => {
     expect(screen.getByText(/^Mid [\d.]+% · Spot —$/)).toBeInTheDocument();
   });
 
+  it('tags Card APR only on the spot spread the card quotes, not on mid', async () => {
+    render(<SpreadReturn pair={makeOpportunityPair()} />);
+    expect(screen.getByText('Card APR')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: 'Mid' }));
+    expect(screen.queryByText('Card APR')).not.toBeInTheDocument();
+  });
+
+  it('shows no Card APR tag when the card has no fill spread to quote', () => {
+    render(<SpreadReturn pair={makeOpportunityPair({ execSpreadApr: null, borosImpactApr: null })} />);
+    expect(screen.queryByText('Card APR')).not.toBeInTheDocument();
+  });
+
   it('holds a typed spread to the live spread ± 4 pp', async () => {
     const pair = makeOpportunityPair();
     render(<SpreadReturn pair={pair} />);
