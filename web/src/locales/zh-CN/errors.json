@@ -574,5 +574,17 @@
   "routeChanged": "路线已变化。",
   "twapRestBelowLotBoth": "剩余 {{qty}} {{coin}}：不足两个市场共同的一个下单单位",
   "twapRestBelowLotOne": "剩余 {{qty}} {{coin}}：不足该市场的一个下单单位",
-  "capUnderLot": "规模上限低于一个下单单位（{{lot}} {{coin}}）。未发送任何订单。"
+  "capUnderLot": "规模上限低于一个下单单位（{{lot}} {{coin}}）。未发送任何订单。",
+  "sharingTurnOnFirst": "请先开启数据共享。",
+  "sharingNotSetUp": "此服务器未设置数据共享。",
+  "sharingLoginFirst": "请先登录 Boros。",
+  "sharingTelegramFirst": "请先为此钱包设置 Telegram 提醒。",
+  "chatStoppedOff": "数据共享已关闭，回答已停止。",
+  "chatStoppedLogin": "Boros 登录已变更，回答已停止。",
+  "chatTooLong": "回答耗时过长，请重新提问。",
+  "chatUnreachable": "无法连接聊天服务，请重新提问。",
+  "chatTooMany": "一分钟内提问过多，请稍后再问。",
+  "chatAnswered": "聊天服务返回 {{status}}，请重新提问。",
+  "chatStoppedComing": "回答中断，请重新提问。",
+  "chatEndedEarly": "回答提前结束，请重新提问。"
 }

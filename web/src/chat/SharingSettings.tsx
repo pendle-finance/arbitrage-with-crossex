@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { SharingState } from '../api/sharing';
 import { useBorosAgent } from '../api/queries';
 import { Switch } from '../components/Switch';
+import { localizeServerText } from '../i18n/serverMessages';
 import { fmtClock, fmtSyncAge } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { ConsentModal } from './ConsentModal';
@@ -66,7 +67,7 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
         <p className="text-xs text-ink-400">
           {state ? <Caption state={state} now={now} /> : sharing.isError ? t('chat.settings.unavailable') : null}
         </p>
-        {offFailed && <p className="text-xs text-guava">{setSharing.error.message}</p>}
+        {offFailed && <p className="text-xs text-guava">{localizeServerText(setSharing.error.message)}</p>}
       </div>
       {consent && (
         <ConsentModal
@@ -74,7 +75,7 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
           onClose={closeConsent}
           onTurnOn={consent === 'turn-on' ? turnOn : undefined}
           pending={setSharing.isPending}
-          error={consent === 'turn-on' && setSharing.isError ? setSharing.error.message : null}
+          error={consent === 'turn-on' && setSharing.isError ? localizeServerText(setSharing.error.message) : null}
         />
       )}
     </section>
