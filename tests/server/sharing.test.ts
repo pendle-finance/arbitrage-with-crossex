@@ -526,6 +526,28 @@ describe('snapshot allow-list', () => {
     expect(renderSnapshotForChat(emptySnapshot())).not.toContain('too large');
   });
 
+  it('keeps the liquidation lines and whole JSON when every list is full', () => {
+    const boros = (i: number) => ({
+      marketId: 100 + i, coin: 'ETH', venues: ['GATE', 'HYPERLIQUID'], side: 'long' as const, maturity: 1_800_000_000, collateral: 'USDT', size: 10 + i,
+      notionalUsd: 30_000 + i, entryApr: 0.071234, markApr: 0.069876, liquidationApr: 0.312345, suggestedLiquidationApr: 0.25, marginMode: 'cross' as const, initialMarginUsd: 1_234.56,
+    });
+    const perp = (i: number) => ({
+      symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1.2345, notionalUsd: 40_000 + i,
+      entryPrice: 3_012.34, markPrice: 3_001.23, leverage: 10, initialMarginUsd: 400.12, maintenanceMarginUsd: 200.06, upnlUsd: 12.34, fundingUsd: 5.67, feesUsd: 1.23, openedAt: '2026-12-01T00:00:00.000Z',
+    });
+    const deal = (i: number) => ({
+      coin: `C${i}`, longVenue: 'GATE', shortVenue: 'HYPERLIQUID', notionalUsd: 50_000 + i, maturity: 1_800_000_000, fixedApr: 0.054321,
+      perps: [{ symbol: `GATE_FUTURE_C${i}_USDT`, qty: 1.2345, notionalUsd: 40_000 + i }], boros: [{ marketId: 100 + i, size: 10 + i, notionalUsd: 30_000 + i, entryApr: 0.071234 }],
+    });
+    const liquidation = [{ coin: 'ETH', known: true, down: { price: 2_100.5, move: -0.3, venue: 'GATE' }, up: { price: 4_200.5, move: 0.4, venue: 'HYPERLIQUID' } }];
+    const range = (f: (i: number) => unknown) => Array.from({ length: 8 }, (_, i) => f(i));
+    const text = renderSnapshotForChat({ ...emptySnapshot(), boros: range(boros), perps: range(perp), deals: range(deal), liquidation } as Snapshot);
+    expect(text.length).toBeLessThanOrEqual(6_000);
+    const json = JSON.parse(text.slice(text.indexOf('{')));
+    expect(json.liquidation).toEqual(liquidation);
+    expect(json.pnl).toBeDefined();
+  });
+
   it('masks long hex, long mixed runs and long numbers in free text', () => {
     const text = maskFreeText(`key 0x${'a1'.repeat(10)} token Ab12Cd34Ef56Gh78Ij90Kl12Mn uid 1234567 qty 12.5`);
     expect(text).toBe('key [masked] token [masked] uid [masked] qty 12.5');
