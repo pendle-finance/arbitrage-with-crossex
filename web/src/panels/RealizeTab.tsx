@@ -337,6 +337,8 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
           lock={lock}
           pricing={pricing}
           holdMs={holdMs}
+          // Clear debt step 1 puts the debt card under the hold.
+          pinned={false}
           disabled={lock !== null || start.isPending || pricing || (twap.on && twapBlocked) || (exec === 'maker' && takerOff) || !active || active.legs.length === 0 || !(Math.round(net) >= 1)}
           onRefresh={() => void customQuery.refetch()}
           onConfirm={confirm}

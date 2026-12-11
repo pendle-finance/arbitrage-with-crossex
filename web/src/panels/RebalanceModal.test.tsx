@@ -2272,6 +2272,13 @@ describe('RebalanceModal Realize uPnL tab', () => {
     expect(await screen.findByRole('button', { name: 'Hold to realize' })).toBeInTheDocument();
   });
 
+  it('Clear debt step 1 keeps the hold in place, above the debt card', async () => {
+    showSteps(owner);
+    const footer = (await screen.findByRole('button', { name: 'Hold to realize' })).closest('.border-t')!;
+    expect(footer.className).not.toMatch(/\bsticky\b|-mb-5/);
+    expect(footer.compareDocumentPosition(within(dialog()).getByText('Cash for the debt')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('while a new custom amount prices, the hold reads Refreshing and nothing above or below it moves', async () => {
     serve({});
     server.use(http.get('/api/rebalance', () => new Promise(() => {})));
