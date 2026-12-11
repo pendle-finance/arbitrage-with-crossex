@@ -2258,6 +2258,22 @@ describe('realizeTabOf', () => {
       const gate = realizeTabOf(book.buckets, book.account, inputs, null, 'GATE');
       expect(gate?.all?.legs.map((leg) => leg.symbol)).toEqual(['GATE_FUTURE_BTC_USDT']);
     });
+
+    it('the full plan prices the realize on the tab\'s exchange only', () => {
+      const perps = [...(book.inputs.perps ?? []), perp('BINANCE_FUTURE_ETH_USDT', -1, ETH_MARK + 300, ETH_MARK)];
+      const inputs = {
+        ...book.inputs,
+        perps,
+        books: { ...book.inputs.books, BINANCE_FUTURE_ETH_USDT: GATE_ETH },
+        feeRows: [...(book.inputs.feeRows ?? []), { exchangeType: 'BINANCE', futureMakerFee: '0.0002', futureTakerFee: '0.0005' }],
+        perpRules: { ...book.inputs.perpRules, BINANCE_FUTURE_ETH_USDT: book.inputs.perpRules?.GATE_FUTURE_ETH_USDT ?? {} },
+      };
+      const cost = (exchange: string) => fullPlanOf(book.buckets, book.account, { ...inputs, realizeExchange: exchange })?.realizeCostUsd;
+      // Only the Hyperliquid legs pay this debt: a tab on Binance realizes nothing toward it.
+      expect(cost('HYPERLIQUID')).toBeGreaterThan(0);
+      expect(cost('BINANCE')).toBe(0);
+      expect(cost('GATE')).toBe(0);
+    });
   });
 });
 
