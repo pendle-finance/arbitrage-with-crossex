@@ -4,8 +4,9 @@
  * The switch belongs to a wallet, not to the machine: it is On only for the
  * logged-in Boros wallet that turned it on, and only while that wallet's
  * Telegram alerts sync. The bot links a terminal only to a wallet with
- * Telegram and drops the link when Telegram goes, so a working sync is the
- * Telegram check. Nothing is read, queued or sent while it is Off, and
+ * Telegram and drops the link when the wallet unlinks Telegram, so a working
+ * sync is the Telegram check. A user who blocks the bot keeps the link; a
+ * failed sync keeps the last status until one works again. Nothing is read, queued or sent while it is Off, and
  * turning it Off needs no network. Off, a logout and a login change abort every send and chat answer
  * in flight.
  */
@@ -266,6 +267,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       const login = loginOf();
       if (on) {
         if (locked || !login) throw new CoreError(LOCKED_MESSAGE[locked ?? 'login'], 'validation');
+        // A queue left from before this Turn on holds records made while Off.
+        if (!toggle.isOn(login.wallet)) queue.clear();
         toggle.set(login.wallet, true);
         nudge();
         return state();

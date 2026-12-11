@@ -170,6 +170,17 @@ describe('switch and locks', () => {
     expect(service.state()).toMatchObject({ on: true, locked: null });
   });
 
+  it('starts a fresh queue on Turn on, so a leftover queue file is not sent', () => {
+    const stale = { wallet: WALLET, cursor: { at: '2026-01-01T00:00:00.000Z' }, events: [{ id: 'old', at: '2026-01-01T00:00:00.000Z', type: 'contact-clicked' }] };
+    fs.writeFileSync(path.join(dataDir, 'sharing-queue.json'), JSON.stringify(stale));
+    const service = makeService();
+    service.setOn(true);
+    service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
+    expect(queued.events.map((e: { id: string }) => e.id)).toEqual(['pg-1']);
+    expect(queued.cursor).toBeNull();
+  });
+
   it('drops page events while Off and queues them while On', async () => {
     const service = makeService();
     const app = chatApp(service, chatUpstream().chatFetch);
