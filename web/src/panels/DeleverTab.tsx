@@ -197,7 +197,7 @@ export function DeleverTab({
   const request = pair !== null && close !== null ? requestOf(pair, close, exec, twapSent) : null;
   const query = useDeleverPlan(request);
   const twapWait = useTwapDefault(twap, query.data && query.data.twapDefault, exec, query.data !== undefined && !query.isPlaceholderData);
-  const takerOff = useTwapTakerAfter(maker.taker, twap.on, query.data?.twap?.plan?.takerAfterSec ?? null);
+  const takerOff = useTwapTakerAfter(maker.taker, twap.on, query.data?.twap?.plan?.takerAfterSec ?? null, twap.input);
   const takerBad = exec === 'maker' && takerOff;
 
   if (loading) return <Skeleton className="h-40 w-full" />;

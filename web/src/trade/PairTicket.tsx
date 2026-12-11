@@ -340,7 +340,7 @@ export function PairTicket({
     setAutoPick(nextAutoPick);
   }, [nextAutoPick?.auto, nextAutoPick?.why]);
 
-  const takerBlocked = useTwapTakerAfter(taker, twapOn, twapPreview?.plan?.takerAfterSec ?? null);
+  const takerBlocked = useTwapTakerAfter(taker, twapOn, twapPreview?.plan?.takerAfterSec ?? null, twap.input);
   const makerPreviewLeg = makerIsLong ? legLong : legShort;
   const hedgePreviewLeg = makerIsLong ? legShort : legLong;
   const rest = makerPreviewLeg?.restEstimate;

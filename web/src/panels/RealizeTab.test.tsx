@@ -70,7 +70,7 @@ const stepList = (): HTMLElement => {
 /** The TWAP header: the switch, the verdict on the right, the impact line under it. */
 const twapHeader = (): HTMLElement => screen.getByRole('switch', { name: 'TWAP' }).closest('div.flex-col') as HTMLElement;
 
-/** The "Splits the taker order" line under the TWAP switch; its hover holds the price impact. */
+/** The "Splits order execution" line under the TWAP switch; its hover holds the price impact. */
 const twapImpactRow = (): Element | null => {
   const splits = twapSplits();
   return splits && twapHeader().contains(splits) ? splits : null;

@@ -273,7 +273,7 @@
       "saves": "省 {{usd}}",
       "littleGain": "收益很小",
       "tradeOff": "更慢，价格可能变动",
-      "splits": "拆分 taker 订单"
+      "splits": "拆分订单执行"
     },
     "server": {
       "sliceMin": "{{venue}} 每片至少 {{min}} {{coin}}（{{usd}}）。",

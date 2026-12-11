@@ -100,7 +100,7 @@ yes: Taker + taker | Both legs at market
 end: Maker + taker | A limit order on one side, each fill hedged at market. Cheaper.
 ```
 
-With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves).
+With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves). With TWAP on, **Taker after** applies to each slice and follows the slice interval: a change to the duration or the slice count sets it to 80% of the new interval. A TWAP takes at most one slice a minute.
 
 While the limit order rests, the run window shows it on the order book. **To best** moves it to the best price, or type a price to move it there. **Market order now** finishes at market, and **Hold to stop** ends the run.
 
