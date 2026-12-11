@@ -513,6 +513,19 @@ describe('snapshot allow-list', () => {
     expect(renderSnapshotForChat(emptySnapshot()).length).toBeLessThanOrEqual(6_000);
   });
 
+  it('cuts a large book to its largest rows and says it was cut', () => {
+    const perp = (i: number) => ({
+      symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1, notionalUsd: i === 29 ? 5_000_000 : 1_000 + i,
+      entryPrice: 1, markPrice: 1, leverage: 10, initialMarginUsd: 100, maintenanceMarginUsd: 50, upnlUsd: 0, fundingUsd: 0, feesUsd: 0, openedAt: null,
+    });
+    const text = renderSnapshotForChat({ ...emptySnapshot(), perps: Array.from({ length: 30 }, (_, i) => perp(i)) });
+    expect(text.length).toBeLessThanOrEqual(6_000);
+    expect(text).toContain('too large to send whole');
+    expect(text).toContain('GATE_FUTURE_C29_USDT');
+    expect(text).not.toContain('GATE_FUTURE_C0_USDT');
+    expect(renderSnapshotForChat(emptySnapshot())).not.toContain('too large');
+  });
+
   it('masks long hex, long mixed runs and long numbers in free text', () => {
     const text = maskFreeText(`key 0x${'a1'.repeat(10)} token Ab12Cd34Ef56Gh78Ij90Kl12Mn uid 1234567 qty 12.5`);
     expect(text).toBe('key [masked] token [masked] uid [masked] qty 12.5');
