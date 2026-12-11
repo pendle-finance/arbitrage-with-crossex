@@ -363,12 +363,12 @@ const CHAT_PREAMBLE =
 const roundNumbers = (_key: string, value: unknown): unknown =>
   typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(6)) : value;
 
-const CHAT_TRIMMED = 'The book is too large to send whole: some sections are left out, and the lists keep only the 8 largest rows by notional.\n';
+const CHAT_TRIMMED = 'The book is too large to send whole: some sections are left out, and long lists keep only their largest rows by notional.\n';
 
 type Trimmable = { -readonly [K in keyof Snapshot]: Snapshot[K] | undefined };
 
-const largest = <T extends { notionalUsd: number }>(rows: T[] | null | undefined): T[] | null | undefined =>
-  rows && [...rows].sort((a, b) => Math.abs(b.notionalUsd) - Math.abs(a.notionalUsd)).slice(0, 8);
+const largest = <T extends { notionalUsd: number }>(rows: T[] | null | undefined, keep: number): T[] | null | undefined =>
+  rows && [...rows].sort((a, b) => Math.abs(b.notionalUsd) - Math.abs(a.notionalUsd)).slice(0, keep);
 
 /** The snapshot as one chat message, cut section by section to fit. */
 export function renderSnapshotForChat(snapshot: Snapshot, max = CHAT_CONTEXT_MAX): string {
@@ -381,9 +381,13 @@ export function renderSnapshotForChat(snapshot: Snapshot, max = CHAT_CONTEXT_MAX
     () => copy.deals?.forEach((d) => ((d as Partial<SnapshotDeal>).perps = undefined)),
     () => copy.deals?.forEach((d) => ((d as Partial<SnapshotDeal>).boros = undefined)),
     () => (copy.app = undefined),
-    () => (copy.boros = largest(copy.boros)),
-    () => (copy.perps = largest(copy.perps)),
-    () => (copy.deals = largest(copy.deals)),
+    // Lists shrink before the liquidation, account and PnL lines go, and the
+    // text is never cut mid-JSON while a list can still shrink.
+    ...[8, 4, 2, 1, 0].flatMap((keep) => [
+      () => (copy.boros = largest(copy.boros, keep)),
+      () => (copy.perps = largest(copy.perps, keep)),
+      () => (copy.deals = largest(copy.deals, keep)),
+    ]),
   ];
   let text = render();
   for (const cut of cuts) {

@@ -83,8 +83,10 @@ export function SpreadReturnModal({
   }, [query.data?.groups, pairKey]);
   const whatIf = leverage !== '1' || feeTier !== 'account' || capitalUsd !== params.sizeUsd;
   const missing = query.data !== undefined && !query.isPlaceholderData && repriced === null;
-  // A failed re-price has no data: never show the opened pair's numbers under it.
-  const failed = whatIf && query.isError && repriced === null;
+  // A failed re-price has no data: never show the opened pair's numbers under
+  // it. Each poll retries it, and while it does, placeholder data holds the
+  // last settings' list, so a key that has failed stays failed until it prices.
+  const failed = whatIf && ((query.isError && repriced === null) || (query.isPlaceholderData && query.errorUpdatedAt > 0));
   const served = repriced?.pair ?? openedPair;
   const group = repriced?.group ?? openedGroup;
 
@@ -188,7 +190,7 @@ export function SpreadReturnModal({
           ))}
         </select>
       </label>
-      {whatIf && (query.isFetching || query.isPlaceholderData) && (
+      {whatIf && !failed && (query.isFetching || query.isPlaceholderData) && (
         <span className="text-[11px] text-ink-500" role="status">
           {t('opportunities.panel.recomputing')}
         </span>
