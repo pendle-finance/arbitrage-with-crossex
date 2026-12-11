@@ -125,7 +125,7 @@
     "off": "关",
     "whatIsSent": "发送哪些内容",
     "offCaption": "开启后可使用 AI 聊天机器人和专属支持。",
-    "lockedTelegram": "请先设置 Telegram 提醒。",
+    "lockedTelegram": "请先为此钱包设置 Telegram 提醒。",
     "lockedLogin": "请先登录 Boros。",
     "sentAgo": "{{age}}已发送",
     "notSent": "尚未发送。",
