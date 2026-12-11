@@ -512,7 +512,7 @@ export function SpreadReturn({
                       <span aria-hidden className="inline-block size-2 rounded-sm" style={{ background: color }} />
                       {t(`opportunities.spreadReturn.scenario.${id}.name`)}
                     </span>
-                    {id === headline && source !== 'manual' && !whatIf && (
+                    {id === headline && source === 'spot' && model.execSpreadApr !== null && !whatIf && (
                       <span className="rounded bg-wash/[0.08] px-1.5 py-px text-[10px] text-ink-300" title={t('opportunities.spreadReturn.cardAprTitle')}>
                         {t('opportunities.spreadReturn.cardApr')}
                       </span>
