@@ -2224,6 +2224,34 @@ describe('realizeTabOf', () => {
       expect(tab?.clearDebt).not.toBeNull();
     });
 
+    it('opens on the exchange that pays the debt, not the wallet with the most uPnL', () => {
+      // $8,000 of debt on USDT · CrossEx, which holds $3,000 of uPnL; the debt
+      // plan realizes the $2,000 Hyperliquid leg instead.
+      const b = realizeBook({
+        usdt: { cash: -8_000, upnl: 3_000 },
+        usdc: { cash: 100, upnl: 2_000 },
+        availableMargin: 20_000,
+        perps: [
+          perp('HYPERLIQUID_FUTURE_ETH_USDC', -4, ETH_MARK + 500, ETH_MARK),
+          perp('GATE_FUTURE_ETH_USDT', 20, ETH_MARK, ETH_MARK),
+          perp('GATE_FUTURE_BTC_USDT', -1, BTC_MARK + 1_000, BTC_MARK),
+          perp('BINANCE_FUTURE_ETH_USDT', -4, ETH_MARK + 500, ETH_MARK),
+        ],
+        books: { HYPERLIQUID_FUTURE_ETH_USDC: HL_ETH, GATE_FUTURE_ETH_USDT: GATE_ETH, GATE_FUTURE_BTC_USDT: GATE_BTC, BINANCE_FUTURE_ETH_USDT: GATE_ETH },
+        notionalUsd: 20 * ETH_MARK + BTC_MARK,
+      });
+      const inputs = {
+        ...b.inputs,
+        feeRows: [...(b.inputs.feeRows ?? []), { exchangeType: 'BINANCE', futureMakerFee: '0.0002', futureTakerFee: '0.0005' }],
+        perpRules: { ...b.inputs.perpRules, BINANCE_FUTURE_ETH_USDT: b.inputs.perpRules?.GATE_FUTURE_ETH_USDT ?? {} },
+      };
+      const tab = realizeTabOf(b.buckets, b.account, inputs, null);
+      expect(tab?.accounts[0].exchange).toBe('BINANCE');
+      expect(tab?.exchange).toBe('HYPERLIQUID');
+      expect(tab?.clearDebt?.legs.map((leg) => leg.symbol)).toEqual(['HYPERLIQUID_FUTURE_ETH_USDC']);
+      expect(fullPlanOf(b.buckets, b.account, { ...inputs, realizeExchange: tab?.exchange })?.needsRealize).toBe(true);
+    });
+
     it('a picked exchange realizes only its own perps, and Clear debt stays with the debt plan wallet', () => {
       const tab = realizeTabOf(book.buckets, book.account, book.inputs, 1_000, 'GATE');
       expect(tab?.exchange).toBe('GATE');

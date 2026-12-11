@@ -1996,7 +1996,11 @@ export function realizeTabOf(
   search?: TwapSearch,
 ): RealizeTab | null {
   const accounts = profitAccountsOf(buckets, given.perps ?? []);
-  const picked = accounts.find((row) => row.exchange === pickedExchange) ?? accounts[0];
+  // With debt, the tab opens on the exchange the debt plan realizes on, so
+  // Clear debt, its price and step 1 all run on one exchange.
+  const debtExchange = (): string | undefined =>
+    hasChargedBorrow(buckets) ? planMoves(buckets, account, { ...oneOrderOf(given), realizeExchange: undefined }, REPAY_GOAL).realize?.legs[0]?.exchange : undefined;
+  const picked = accounts.find((row) => row.exchange === (pickedExchange ?? debtExchange())) ?? accounts[0];
   if (picked === undefined) return null;
   const { exchange, pool } = picked;
   const pools = [...new Set(accounts.map((row) => row.pool))];
