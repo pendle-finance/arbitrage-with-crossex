@@ -516,7 +516,7 @@ const ENGLISH = [
 const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["The Boros login changed, so the answer stopped.", "Boros 登录已变更，回答已停止。"],
   ["The chat service answered 502. Ask again.", "聊天服务返回 502，请重新提问。"],
-  ["Connect Telegram alerts for this wallet first.", "请先为此钱包设置 Telegram 提醒。"],
+  ["Set up Telegram alerts for the logged-in wallet first.", "请先为已登录的钱包设置 Telegram 提醒。"],
   ["Turn on data sharing first.", "请先开启数据共享。"],
   ["Nothing matched inside the rate bound.", "利率上限内没有成交。"],
   ["Only 0.2 of 0.5 matched inside the rate bound.", "利率上限内只成交了 0.5 中的 0.2。"],

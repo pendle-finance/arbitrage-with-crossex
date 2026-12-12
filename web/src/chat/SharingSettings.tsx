@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SharingState } from '../api/sharing';
-import { useBorosAgent } from '../api/queries';
 import { Switch } from '../components/Switch';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtClock, fmtSyncAge } from '../lib/fmt';
@@ -11,6 +10,7 @@ import { useSetSharing, useSharing } from './sharingApi';
 
 function Caption({ state, now }: { state: SharingState; now: number }) {
   const { t } = useTranslation();
+  if (state.on && state.locked) return <>{t('chat.settings.paused')}</>;
   if (state.locked === 'telegram') return <>{t('chat.settings.lockedTelegram')}</>;
   if (state.locked === 'login') return <>{t('chat.settings.lockedLogin')}</>;
   if (!state.on) return <>{t('chat.settings.offCaption')}</>;
@@ -26,11 +26,9 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
   const { t } = useTranslation();
   const sharing = useSharing();
   const setSharing = useSetSharing();
-  const agent = useBorosAgent();
   const now = useNow(30_000);
   const [consent, setConsent] = useState<'turn-on' | 'view' | null>(null);
   const state = sharing.data;
-  const wallet = agent.data?.configured ? agent.data.rootMasked : null;
 
   const closeConsent = () => {
     setConsent(null);
@@ -53,7 +51,7 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
         <div className="flex items-center justify-between">
           <Switch
             on={state?.on === true}
-            disabled={!state || state.locked !== null || setSharing.isPending}
+            disabled={!state || (!state.on && state.locked !== null) || setSharing.isPending}
             onChange={(next) => {
               if (next) setConsent('turn-on');
               else setSharing.mutate(false);
@@ -71,7 +69,6 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
       </div>
       {consent && (
         <ConsentModal
-          wallet={wallet}
           onClose={closeConsent}
           onTurnOn={consent === 'turn-on' ? turnOn : undefined}
           pending={setSharing.isPending}

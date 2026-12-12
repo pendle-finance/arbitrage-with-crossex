@@ -75,14 +75,11 @@ function AllFields() {
  * only shows the list.
  */
 export function ConsentModal({
-  wallet,
   onClose,
   onTurnOn,
   pending = false,
   error = null,
 }: {
-  /** The logged-in wallet, masked. */
-  wallet: string | null;
   onClose: () => void;
   onTurnOn?: () => void;
   pending?: boolean;
@@ -109,9 +106,7 @@ export function ConsentModal({
             <li>{t('chat.consent.whenEvery')}</li>
           </Row>
           <Row label={t('chat.consent.linkedTo')}>
-            <li className="num">
-              {wallet ? t('chat.consent.linkedWallet', { wallet }) : t('chat.consent.linkedWalletNone')}
-            </li>
+            <li>{t('chat.consent.linkedTerminal')}</li>
             <li>{t('chat.consent.linkedTelegram')}</li>
           </Row>
           <Row label={t('chat.consent.neverSent')}>

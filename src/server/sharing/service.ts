@@ -1,14 +1,13 @@
 /**
  * Opt-in data sharing: the switch, the 5-minute sender and the event queue.
  *
- * The switch belongs to a wallet, not to the machine: it is On only for the
- * logged-in Boros wallet that turned it on, and only while that wallet's
- * Telegram alerts sync. The bot links a terminal only to a wallet with
- * Telegram and drops the link when the wallet unlinks Telegram, so a working
- * sync is the Telegram check. A user who blocks the bot keeps the link; a
- * failed sync keeps the last status until one works again. Nothing is read, queued or sent while it is Off, and
- * turning it Off needs no network. Off, a logout and a login change abort every send and chat answer
- * in flight.
+ * The switch belongs to the terminal: once On, it covers every Boros wallet
+ * logged in here, and each send is signed by the wallet logged in at the time
+ * and carries the terminal ID. Turning it On needs the logged-in wallet's
+ * Telegram alerts to sync; a lost Telegram link later does not turn it Off.
+ * While On with no login nothing is sent. Nothing is read, queued or sent
+ * while it is Off, and turning it Off needs no network or login. Off, a logout
+ * and a login change abort every send and chat answer in flight.
  */
 import { createHash } from 'node:crypto';
 import type { Hex } from 'viem';
@@ -35,7 +34,7 @@ const LOGIN_REFUSED = /invalid agent|request expired/i;
 export const SHARING_BASE_URL = `${BOROS_NETWORK.apiBase}/v1/crossex-sharing`;
 export const LOCKED_MESSAGE: Record<SharingLock, string> = {
   login: 'Log in to Boros first.',
-  telegram: 'Connect Telegram alerts for this wallet first.',
+  telegram: 'Set up Telegram alerts for the logged-in wallet first.',
 };
 
 export type AbortReason = 'off' | 'login';
@@ -59,6 +58,7 @@ export function currentBorosLogin(): SharingLogin | null {
 export interface SharingContext {
   wallet: string;
   loginKey: string;
+  terminalId: string;
   userId: string;
   login: SharingLogin;
 }
@@ -86,7 +86,7 @@ export interface SharingService {
   nudge(): void;
   /** Called after the Boros login was saved or removed. */
   loginChanged(): void;
-  /** Null while Off or locked. */
+  /** Null while Off or logged out. */
   context(): SharingContext | null;
   isLive(ctx: SharingContext): boolean;
   /** Ends `ctrl` on Off or a login change, until the returned call. */
@@ -117,9 +117,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   let lastSentAt: number | null = null;
   let lastError: SharingState['lastError'] = null;
   let haltedFor: string | null = null;
-  // Set when sharing stops being live (Off, a lock, a logout, another wallet).
-  // When it is live again the record cursor restarts from then, so records made
-  // while the page showed Off are never sent.
+  // Set when sharing stops being live (Off or a logout). When it is live again
+  // the record cursor restarts from then, so records made while nothing could
+  // be sent are never sent.
   let rebase = false;
   let wasLive = false;
   let seenLoginKey: string | null | undefined;
@@ -146,21 +146,20 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     return s !== undefined && s.auth === 'ok' && s.unlinkedWallet !== wallet && s.alertWallet === wallet;
   };
 
-  const stopped = (locked: SharingLock): { locked: SharingLock; ctx: null } => {
-    if (wasLive) rebase = true;
-    wasLive = false;
-    return { locked, ctx: null };
-  };
+  const lockOf = (login: SharingLogin | null, on: boolean): SharingLock | null =>
+    !login ? 'login' : on || telegramSyncs(login.wallet) ? null : 'telegram';
 
-  const read = (): { locked: SharingLock | null; ctx: SharingContext | null } => {
+  const read = (): { login: SharingLogin | null; ctx: SharingContext | null } => {
     const login = loginOf();
     const loginKey = loginKeyOf(login);
     noticeLogin(loginKey);
-    if (!login || !loginKey) return stopped('login');
-    if (!telegramSyncs(login.wallet)) return stopped('telegram');
-    const ctx = toggle.isOn(login.wallet)
-      ? { wallet: login.wallet, loginKey, userId: toggle.userId(login.wallet), login }
-      : null;
+    if (!login || !loginKey) {
+      if (wasLive) rebase = true;
+      wasLive = false;
+      return { login: null, ctx: null };
+    }
+    const terminalId = toggle.terminalId();
+    const ctx = toggle.isOn() ? { wallet: login.wallet, loginKey, terminalId, userId: terminalId, login } : null;
     if (!ctx && wasLive) rebase = true;
     wasLive = ctx !== null;
     if (ctx && rebase) {
@@ -171,15 +170,16 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
         // The next send's read sets the cursor if this one could not.
       }
     }
-    return { locked: null, ctx };
+    return { login, ctx };
   };
 
   // The login key hashes the wallet too, so a new wallet or agent ends the context.
   const isLive = (ctx: SharingContext): boolean => read().ctx?.loginKey === ctx.loginKey;
 
   const state = (): SharingState => {
-    const { locked, ctx } = read();
-    return { on: ctx !== null, locked, lastSentAt, lastError };
+    const { login } = read();
+    const on = toggle.isOn();
+    return { on, locked: lockOf(login, on), lastSentAt, lastError };
   };
 
   const post = async (route: string, ctx: SharingContext, payload: object, signal: AbortSignal): Promise<PostResult> => {
@@ -189,7 +189,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       res = await opts.fetchImpl(`${baseUrl}${route}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ...auth, ...payload }),
+        body: JSON.stringify({ ...auth, terminalId: ctx.terminalId, ...payload }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]),
       });
     } catch {
@@ -284,17 +284,17 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   return {
     state,
     setOn(on) {
-      const { locked } = read();
-      const login = loginOf();
       if (on) {
-        if (locked || !login) throw new CoreError(LOCKED_MESSAGE[locked ?? 'login'], 'validation');
+        const { login } = read();
+        const locked = lockOf(login, toggle.isOn());
+        if (locked) throw new CoreError(LOCKED_MESSAGE[locked], 'validation');
         // A queue left from before this Turn on holds records made while Off.
-        if (!toggle.isOn(login.wallet)) queue.clear();
-        toggle.set(login.wallet, true);
+        if (!toggle.isOn()) queue.clear();
+        toggle.set(true);
         nudge();
         return state();
       }
-      if (login) toggle.set(login.wallet, false);
+      toggle.set(false);
       abortAll('off');
       if (soon !== null) clearTimeout(soon);
       soon = null;
@@ -309,6 +309,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     },
     nudge,
     loginChanged() {
+      lastError = null;
       read();
     },
     context: () => read().ctx,

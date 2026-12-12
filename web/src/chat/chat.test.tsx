@@ -129,13 +129,24 @@ describe('Ask AI button', () => {
 
 describe('Settings section', () => {
   it.each([
-    ['telegram', 'Set up Telegram alerts for this wallet first.'],
+    ['telegram', 'Set up Telegram alerts for the logged-in wallet first.'],
     ['login', 'Log in to Boros first.'],
-  ] as const)('locked by %s: the switch is disabled and says why', async (locked, caption) => {
+  ] as const)('Off and locked by %s: the switch is disabled and says why', async (locked, caption) => {
     mockSharing(sharingState({ locked }));
     renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
     expect(await screen.findByText(caption)).toBeInTheDocument();
     expect(screen.getByRole('switch')).toBeDisabled();
+  });
+
+  it('On while logged out says it is paused and can still be turned Off', async () => {
+    const world = mockSharing(sharingState({ on: true, locked: 'login' }));
+    renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
+    expect(await screen.findByText('Paused. Log in to Boros to send.')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('switch', { name: 'On' }));
+    await waitFor(() => expect(world.puts).toEqual([{ on: false }]));
+    expect(await screen.findByText('Log in to Boros first.')).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Off' })).toBeDisabled();
   });
 
   it('shows the caption for off, the last send and a failed send', async () => {
@@ -164,7 +175,7 @@ describe('Settings section', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('switch', { name: 'Off' }));
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('Your wallet 0xabab…abab')).toBeInTheDocument();
+    expect(await within(dialog).findByText('This terminal and every Boros wallet you log in with on it')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(world.puts).toEqual([]);
@@ -225,7 +236,7 @@ describe('consent flow in the app', () => {
     const user = userEvent.setup();
     await user.click(await sharingSwitch('Off'));
     const dialog = (await screen.findByText('Share data with Pendle?')).closest('[role="dialog"]') as HTMLElement;
-    expect(within(dialog).getByText('Your wallet 0xabab…abab')).toBeInTheDocument();
+    expect(within(dialog).getByText('This terminal and every Boros wallet you log in with on it')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Turn on' }));
     expect(await screen.findByRole('complementary', { name: 'Ask AI' })).toBeInTheDocument();
     expect(world.puts).toEqual([{ on: true }]);

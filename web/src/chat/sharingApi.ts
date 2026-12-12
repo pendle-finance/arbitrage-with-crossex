@@ -8,7 +8,7 @@ export function useSharing() {
   return useQuery({
     queryKey: sharingKey,
     queryFn: () => fetchJson<SharingState>('/sharing'),
-    // The caption shows the last send, and a lost login or Telegram link turns sharing off.
+    // The caption shows the last send, and a lost login pauses sharing.
     refetchInterval: 30_000,
   });
 }

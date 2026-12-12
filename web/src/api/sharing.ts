@@ -3,7 +3,7 @@
 export type SharingLock = 'telegram' | 'login';
 
 export interface SharingState {
-  /** True only when the switch is saved On for the logged-in wallet and nothing locks it. */
+  /** The saved switch for this terminal. On with `locked: 'login'` means paused: nothing is sent until a login. */
   on: boolean;
   locked: SharingLock | null;
   lastSentAt: number | null;
