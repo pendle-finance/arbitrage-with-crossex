@@ -1,13 +1,14 @@
 /** Shapes of the local data-sharing and chat routes, shared by the server and the page. */
 
-/** Why sharing is paused: no Boros login, no Telegram alerts for this wallet,
- * or the first Telegram check since the app started has not answered yet. */
+/** What stops sharing. While saved On only `login` can (paused until a login);
+ * while Off, Turn on also needs Telegram alerts for the logged-in wallet
+ * (`telegram`), or waits for the first Telegram check since start (`checking`). */
 export type SharingLock = 'telegram' | 'login' | 'checking';
 
 export interface SharingState {
-  /** True only when the switch is saved On for the logged-in wallet and nothing locks it. */
+  /** Sending: saved On, and nothing locks it. */
   on: boolean;
-  /** The switch is saved On for the logged-in wallet, sending or paused by a lock. */
+  /** The switch for this terminal is saved On, sending or paused by a lock. */
   saved: boolean;
   locked: SharingLock | null;
   lastSentAt: number | null;

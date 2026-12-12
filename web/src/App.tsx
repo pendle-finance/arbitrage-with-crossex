@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Sparkles } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
+import { useBorosAgent, useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
 import { AskAiUnlock } from './chat/AskAiUnlock';
 import { useSharing } from './chat/sharingApi';
 import { AccountStatusStrip } from './panels/accounts/AccountsUi';
@@ -59,6 +59,8 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
   }, []);
   const headerRef = useRef<HTMLElement>(null);
   const sharingOn = useSharing().data?.on === true;
+  // A new login starts a new chat: the old answers describe the other wallet's book.
+  const chatWallet = useBorosAgent().data?.root ?? 'none';
   const [chatOpen, setChatOpen] = useState(false);
   // Ask AI before sharing is on: what it unlocks and the steps left.
   const [unlockOpen, setUnlockOpen] = useState(false);
@@ -245,7 +247,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
           {/* Mounted only while sharing is on: unmounting clears the chat and stops an answer. */}
           {sharingOn && (
             <Suspense fallback={null}>
-              <ChatPanel open={chatOpen} onClose={() => setChatOpen(false)} headerRef={headerRef} />
+              <ChatPanel key={chatWallet} open={chatOpen} onClose={() => setChatOpen(false)} headerRef={headerRef} />
             </Suspense>
           )}
           <SettingsDrawer

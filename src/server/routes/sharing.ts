@@ -117,6 +117,8 @@ export function sharingRoutes(deps: AppDeps) {
       const service = sharing();
       const body = parseChatRequest(req.body);
       const ctx = service.context();
+      if (!ctx && service.state().saved)
+        return refuse(reply, { code: 403, category: 'validation', message: LOCKED_MESSAGE.login, retryable: false });
       if (!ctx) return offRefusal(reply);
       const snapshot = await service.snapshot(ctx).catch(() => null);
       if (!service.isLive(ctx)) return offRefusal(reply);

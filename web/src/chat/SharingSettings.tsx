@@ -2,7 +2,6 @@ import { Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SharingState } from '../api/sharing';
-import { useBorosAgent } from '../api/queries';
 import { Switch } from '../components/Switch';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtClock, fmtSyncAge } from '../lib/fmt';
@@ -12,9 +11,7 @@ import { useSetSharing, useSharing } from './sharingApi';
 
 function Caption({ state, now }: { state: SharingState; now: number }) {
   const { t } = useTranslation();
-  // Saved On but paused: say so, and what brings it back.
-  if (state.saved && state.locked === 'checking') return <>{t('chat.settings.pausedChecking')}</>;
-  if (state.saved && state.locked === 'telegram') return <span className="text-gold">{t('chat.settings.pausedTelegram')}</span>;
+  // Saved On but paused (only a missing login pauses it): say so, and what brings it back.
   if (state.saved && state.locked === 'login') return <span className="text-gold">{t('chat.settings.pausedLogin')}</span>;
   if (state.locked === 'checking') return <>{t('chat.settings.checking')}</>;
   if (state.locked === 'telegram') return <>{t('chat.settings.lockedTelegram')}</>;
@@ -32,11 +29,9 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
   const { t } = useTranslation();
   const sharing = useSharing();
   const setSharing = useSetSharing();
-  const agent = useBorosAgent();
   const now = useNow(30_000);
   const [consent, setConsent] = useState<'turn-on' | 'view' | null>(null);
   const state = sharing.data;
-  const wallet = agent.data?.configured ? agent.data.rootMasked : null;
 
   const closeConsent = () => {
     setConsent(null);
@@ -84,7 +79,6 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
       </div>
       {consent && (
         <ConsentModal
-          wallet={wallet}
           onClose={closeConsent}
           onTurnOn={consent === 'turn-on' ? turnOn : undefined}
           pending={setSharing.isPending}

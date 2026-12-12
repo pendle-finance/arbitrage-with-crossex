@@ -29,7 +29,9 @@ positions.
   one "Realized, after cost" figure.
 - **Clear debt lists every way at first,** with the recommended one on top.
 - **Share data with Pendle and Ask AI.** A new switch in Settings, Off by default, needs Telegram
-  alerts and a Boros login. Turning it On shows what is sent and what is never sent. While On,
+  alerts and a Boros login. Turning it On shows what is sent and what is never sent. The switch
+  belongs to this terminal: once On, it covers every Boros wallet you log in with here, until you
+  turn it Off. While logged out, sending pauses. While On,
   the terminal sends Pendle your Gate and Boros positions, margin, balances and PnL every 5
   minutes and after each action, plus your actions and their results. API keys, the Boros agent
   key and Gate account IDs are never sent. **Ask AI** in the header then opens a chat that sees

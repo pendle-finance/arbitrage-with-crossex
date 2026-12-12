@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -13,6 +14,7 @@ import { sharingHook } from '../../src/server/routes/sharing';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
+import { SharingSwitch } from '../../src/server/sharing/store';
 import type { Snapshot } from '../../src/server/sharing/types';
 import { deleteTelegramKey, newTelegramKey, writeTelegramKey } from '../../src/server/telegram/keyFile';
 import { TelegramStatus } from '../../src/server/telegram/status';
@@ -146,24 +148,23 @@ describe('switch and locks', () => {
     expect(service.state().on).toBe(false);
   });
 
-  it('locks to telegram when Telegram alerts never synced, and when the bot drops the link', () => {
+  it('locks Turn on to telegram when Telegram alerts never synced, and stays On when the bot drops the link later', () => {
     expect(makeService({ status: new TelegramStatus() }).state().locked).toBe('telegram');
     const status = linkedStatus();
     const service = makeService({ status });
     expect(service.setOn(true).on).toBe(true);
     status.setAuth('removed');
-    expect(service.state()).toMatchObject({ on: false, locked: 'telegram' });
-    status.setSynced(Date.now(), SETTINGS, WALLET);
     expect(service.state()).toMatchObject({ on: true, locked: null });
+    expect(service.context()).not.toBeNull();
   });
 
-  it('a saved switch paused by a lock reads saved, and Off still turns it off', () => {
+  it('a lost Telegram link keeps a saved switch sending, and Off then locks Turn on to telegram', () => {
     const status = linkedStatus();
     const service = makeService({ status });
     service.setOn(true);
     status.setAuth('removed');
-    expect(service.state()).toMatchObject({ on: false, saved: true, locked: 'telegram' });
-    expect(service.setOn(false)).toMatchObject({ on: false, saved: false });
+    expect(service.state()).toMatchObject({ on: true, saved: true, locked: null });
+    expect(service.setOn(false)).toMatchObject({ on: false, saved: false, locked: 'telegram' });
     status.setSynced(Date.now(), SETTINGS, WALLET);
     expect(service.state()).toMatchObject({ on: false, saved: false, locked: null });
   });
@@ -203,16 +204,65 @@ describe('switch and locks', () => {
     expect(makeService().state().locked).toBe('login');
   });
 
-  it('belongs to the wallet: another logged-in wallet starts Off', () => {
-    const status = linkedStatus();
-    const service = makeService({ status });
+  it('belongs to the terminal: a second wallet with no Telegram keeps it On and sends signed by itself', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
     expect(service.setOn(true).on).toBe(true);
+    await service.tick();
     login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
-    status.setSynced(Date.now(), SETTINGS, OTHER_WALLET);
-    expect(service.state()).toMatchObject({ on: false, locked: null });
-    login = { wallet: WALLET, root: WALLET, agentPrivateKey: generatePrivateKey() };
-    status.setSynced(Date.now(), SETTINGS, WALLET);
+    service.loginChanged();
     expect(service.state()).toMatchObject({ on: true, locked: null });
+    await service.tick();
+    const [a, b] = api.calls.filter((c) => c.url.endsWith('/snapshots'));
+    expect(String(a.body.account).toLowerCase().startsWith(WALLET)).toBe(true);
+    expect(String(b.body.account).toLowerCase().startsWith(OTHER_WALLET)).toBe(true);
+    expect(a.body.terminalId).toMatch(/^arb_[0-9a-f]{32}$/);
+    expect(b.body.terminalId).toBe(a.body.terminalId);
+  });
+
+  it('refuses Turn on while the logged-in wallet has no Telegram alerts, even after another wallet turned it on', () => {
+    const service = makeService();
+    service.setOn(true);
+    service.setOn(false);
+    login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
+    expect(service.state()).toMatchObject({ on: false, locked: 'telegram' });
+    expect(() => service.setOn(true)).toThrow('Set up Telegram alerts for the logged-in wallet first.');
+    expect(service.state().on).toBe(false);
+  });
+
+  it('pauses while On and logged out: shows On, locked to login, and sends nothing', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    login = null;
+    expect(service.state()).toEqual({ on: false, saved: true, locked: 'login', lastSentAt: null, lastError: null });
+    expect(service.context()).toBeNull();
+    await service.tick();
+    expect(api.calls).toHaveLength(0);
+    expect(() => service.setOn(true)).toThrow('Log in to Boros first.');
+  });
+
+  it('stays On, in memory as on disk, when saving Off fails', () => {
+    const service = makeService();
+    service.setOn(true);
+    fs.chmodSync(dataDir, 0o500);
+    try {
+      expect(() => service.setOn(false)).toThrow();
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+    expect(service.state().on).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing.json'), 'utf8')).on).toBe(true);
+  });
+
+  it('turns Off while logged out, and Off is saved across a restart', () => {
+    const service = makeService();
+    service.setOn(true);
+    login = null;
+    expect(service.setOn(false)).toMatchObject({ on: false, locked: 'login' });
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing.json'), 'utf8')).on).toBe(false);
+    login = { wallet: WALLET, root: WALLET, agentPrivateKey: generatePrivateKey() };
+    expect(makeService().state()).toMatchObject({ on: false, locked: null });
   });
 
   it('starts a fresh queue on Turn on, so a leftover queue file is not sent', () => {
@@ -223,7 +273,7 @@ describe('switch and locks', () => {
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.map((e: { id: string }) => e.id)).toEqual(['pg-1']);
-    expect(queued.cursor).toBeNull();
+    expect(queued.cursor).not.toEqual(stale.cursor);
   });
 
   it('drops page events while Off and queues them while On', async () => {
@@ -246,6 +296,39 @@ describe('switch and locks', () => {
   });
 });
 
+describe('switch file', () => {
+  const SALT = 'ab'.repeat(32);
+  const file = () => path.join(dataDir, 'sharing.json');
+  const expectedId = (salt: string) => `arb_${createHash('sha256').update(`terminal:${salt}`).digest('hex').slice(0, 32)}`;
+
+  it('with no file makes a salt, starts Off and writes the file', () => {
+    const toggle = new SharingSwitch(dataDir);
+    expect(toggle.isOn()).toBe(false);
+    const saved = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    expect(saved).toEqual({ salt: expect.stringMatching(/^[0-9a-f]{64}$/), on: false });
+    expect(toggle.terminalId()).toBe(expectedId(saved.salt));
+    expect(toggle.terminalId()).toMatch(/^arb_[0-9a-f]{32}$/);
+  });
+
+  it('reads an older file that lists wallets as Off and keeps its salt, so the terminal ID is unchanged', () => {
+    fs.writeFileSync(file(), JSON.stringify({ salt: SALT, on: [WALLET] }));
+    const toggle = new SharingSwitch(dataDir);
+    expect(toggle.isOn()).toBe(false);
+    expect(toggle.terminalId()).toBe(expectedId(SALT));
+  });
+
+  it('reads on: true as On', () => {
+    fs.writeFileSync(file(), JSON.stringify({ salt: SALT, on: true }));
+    expect(new SharingSwitch(dataDir).isOn()).toBe(true);
+  });
+
+  it('gives the same terminal ID to every instance on the same data dir', () => {
+    const first = new SharingSwitch(dataDir);
+    first.set(true);
+    expect(new SharingSwitch(dataDir).terminalId()).toBe(first.terminalId());
+  });
+});
+
 describe('sender', () => {
   it('signs and sends a snapshot and the queued events while On', async () => {
     const api = backend();
@@ -258,7 +341,7 @@ describe('sender', () => {
       'https://boros.test/apis/v1/crossex-sharing/events',
     ]);
     const [snap, events] = api.calls;
-    expect(Object.keys(snap.body).sort()).toEqual(['account', 'agent', 'signature', 'snapshot', 'timestamp']);
+    expect(Object.keys(snap.body).sort()).toEqual(['account', 'agent', 'signature', 'snapshot', 'terminalId', 'timestamp']);
     expect(typeof snap.body.timestamp).toBe('number');
     expect((events.body.events as unknown[]).length).toBe(1);
     expect(service.state().lastSentAt).not.toBeNull();
@@ -270,11 +353,12 @@ describe('sender', () => {
     service.setOn(true);
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
     await service.tick();
-    const auth = ['account', 'agent', 'signature', 'timestamp'];
+    const auth = ['account', 'agent', 'signature', 'timestamp', 'terminalId'];
     const [snap, events] = api.calls;
     expect(Object.keys(snap.body).sort()).toEqual([...auth, 'snapshot'].sort());
     expect(Object.keys(events.body).sort()).toEqual([...auth, 'events'].sort());
     for (const { body } of api.calls) {
+      expect(body.terminalId).toMatch(/^arb_[0-9a-f]{32}$/);
       expect(body.account).toMatch(/^0x[0-9a-f]{42}$/i);
       expect(body.agent).toMatch(/^0x[0-9a-fA-F]{40}$/);
       expect(body.signature).toMatch(/^0x[0-9a-f]+$/i);
@@ -325,7 +409,7 @@ describe('sender', () => {
     expect(service.state().lastError).toBeNull();
   });
 
-  it('never sends records made while a logout showed sharing Off', async () => {
+  it('never sends records made while logged out', async () => {
     const store = new Store(':memory:');
     const api = backend();
     const service = makeService({ store, fetchImpl: api.fetchImpl });
@@ -334,7 +418,7 @@ describe('sender', () => {
     const now = Date.now();
     const saved = login;
     login = null;
-    expect(service.state()).toMatchObject({ on: false, locked: 'login' });
+    expect(service.state()).toMatchObject({ on: false, saved: true, locked: 'login' });
     store.alert('error', 'p1', 'while logged out', now + 1);
     login = saved;
     expect(service.state().on).toBe(true);
@@ -342,6 +426,40 @@ describe('sender', () => {
     await service.tick();
     const sent = api.calls.filter((c) => c.url.endsWith('/events')).flatMap((c) => c.body.events as Array<Record<string, unknown>>);
     expect(sent.map((e) => e.runId)).toEqual(['p2']);
+  });
+
+  it('never sends records made while logged out across a restart', async () => {
+    const store = new Store(':memory:');
+    const api = backend();
+    const first = makeService({ store, fetchImpl: api.fetchImpl });
+    first.setOn(true);
+    await first.tick();
+    first.stop();
+    const saved = login;
+    login = null;
+    const restarted = makeService({ store, fetchImpl: api.fetchImpl });
+    expect(restarted.state()).toMatchObject({ on: false, saved: true, locked: 'login' });
+    store.alert('error', 'p1', 'while logged out', Date.now() + 1);
+    login = saved;
+    expect(restarted.state()).toMatchObject({ on: true, locked: null });
+    store.alert('error', 'p2', 'after login', Date.now() + 5);
+    await restarted.tick();
+    const sent = api.calls.filter((c) => c.url.endsWith('/events')).flatMap((c) => c.body.events as Array<Record<string, unknown>>);
+    expect(sent.map((e) => e.runId)).toEqual(['p2']);
+  });
+
+  it('drops the first wallet\'s unsent events when another wallet logs in, so none go out signed by it', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    service.record({ id: 'pg-a', at: new Date().toISOString(), type: 'contact-clicked' });
+    login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
+    service.loginChanged();
+    service.record({ id: 'pg-b', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.tick();
+    const events = api.calls.filter((c) => c.url.endsWith('/events'));
+    expect(events.every((c) => String(c.body.account).toLowerCase().startsWith(OTHER_WALLET))).toBe(true);
+    expect(events.flatMap((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id))).toEqual(['pg-b']);
   });
 
   it('reads alerts past the cursor and masks their text', () => {
@@ -611,6 +729,22 @@ describe('chat route', () => {
     expect(upstream.calls).toHaveLength(0);
   });
 
+  it('asks for a login while On and logged out', async () => {
+    const upstream = chatUpstream();
+    const service = makeService();
+    service.setOn(true);
+    login = null;
+    const res = await chatApp(service, upstream.chatFetch).inject({
+      method: 'POST',
+      url: '/api/chat',
+      headers: HOST,
+      payload: { question: 'hi', history: [] },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toMatchObject({ category: 'validation', message: 'Log in to Boros first.' });
+    expect(upstream.calls).toHaveLength(0);
+  });
+
   it('passes the answer through, with the snapshot as the last history entry', async () => {
     const service = makeService();
     service.setOn(true);
@@ -642,8 +776,36 @@ describe('chat route', () => {
     expect(history).toHaveLength(2);
     expect(history[1]).toMatchObject({ author: 'user', is_bot: false });
     expect(String(history[1].content)).toContain('"takenAt"');
-    expect(body.user_id).toMatch(/^arb_[0-9a-f]{24}$/);
     expect(String(body.user_id)).not.toContain(WALLET.slice(2, 12));
+  });
+
+  it('sends the terminal ID as the chat user_id, the same for every wallet', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    await service.tick();
+    const terminalId = api.calls[0].body.terminalId;
+    const ask = async () => {
+      const upstream = chatUpstream(
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(frame(SUMMARY));
+                c.close();
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          ),
+      );
+      const res = await chatApp(service, upstream.chatFetch).inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+      expect(res.statusCode).toBe(200);
+      return upstream.calls[0].body.user_id;
+    };
+    expect(await ask()).toBe(terminalId);
+    login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
+    service.loginChanged();
+    expect(await ask()).toBe(terminalId);
   });
 
   it('ends a running answer with an error frame when sharing is turned Off', async () => {

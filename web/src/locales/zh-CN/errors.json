@@ -578,7 +578,7 @@
   "sharingTurnOnFirst": "请先开启数据共享。",
   "sharingNotSetUp": "此服务器未设置数据共享。",
   "sharingLoginFirst": "请先登录 Boros。",
-  "sharingTelegramFirst": "请先为此钱包设置 Telegram 提醒。",
+  "sharingTelegramFirst": "请先为已登录的钱包设置 Telegram 提醒。",
   "sharingTelegramChecking": "正在检查此钱包的 Telegram 提醒，请稍后再试。",
   "chatStoppedOff": "数据共享已关闭，回答已停止。",
   "chatStoppedLogin": "Boros 登录已变更，回答已停止。",

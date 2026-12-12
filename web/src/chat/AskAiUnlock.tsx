@@ -2,7 +2,6 @@ import { Check } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SharingState } from '../api/sharing';
-import { useBorosAgent } from '../api/queries';
 import { Modal } from '../components/Modal';
 import { Spinner } from '../components/Spinner';
 import { localizeServerText } from '../i18n/serverMessages';
@@ -77,17 +76,14 @@ export function AskAiUnlock({
   const { t } = useTranslation();
   const sharing = useSharing();
   const setSharing = useSetSharing();
-  const agent = useBorosAgent();
   const [consent, setConsent] = useState(false);
   const active = useActiveWallet();
   const setup = useSetupState();
   const steps = unlockSteps(setup.isLoading ? undefined : sharing.data, { canTrade: active.canTrade, telegramDone: setup.steps.telegram === 'done' });
-  const wallet = agent.data?.configured ? agent.data.rootMasked : null;
 
   if (consent) {
     return (
       <ConsentModal
-        wallet={wallet}
         onClose={() => {
           setConsent(false);
           setSharing.reset();

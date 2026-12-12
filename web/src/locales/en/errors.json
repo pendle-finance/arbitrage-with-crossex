@@ -578,7 +578,7 @@
   "sharingTurnOnFirst": "Turn on data sharing first.",
   "sharingNotSetUp": "Data sharing is not set up on this server.",
   "sharingLoginFirst": "Log in to Boros first.",
-  "sharingTelegramFirst": "Connect Telegram alerts for this wallet first.",
+  "sharingTelegramFirst": "Set up Telegram alerts for the logged-in wallet first.",
   "sharingTelegramChecking": "Checking Telegram alerts for this wallet. Try again in a moment.",
   "chatStoppedOff": "Data sharing is off, so the answer stopped.",
   "chatStoppedLogin": "The Boros login changed, so the answer stopped.",

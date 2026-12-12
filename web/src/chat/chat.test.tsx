@@ -170,30 +170,23 @@ describe('unlock steps', () => {
 
 describe('Settings section', () => {
   it.each([
-    ['telegram', 'Set up Telegram alerts for this wallet first.'],
+    ['telegram', 'Set up Telegram alerts for the logged-in wallet first.'],
     ['login', 'Log in to Boros first.'],
-  ] as const)('locked by %s: the switch is disabled and says why', async (locked, caption) => {
+  ] as const)('Off and locked by %s: the switch is disabled and says why', async (locked, caption) => {
     mockSharing(sharingState({ locked }));
     renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
     expect(await screen.findByText(caption)).toBeInTheDocument();
     expect(screen.getByRole('switch')).toBeDisabled();
   });
 
-  it('saved On but paused reads On · paused with what brings it back, and still turns Off', async () => {
-    const world = mockSharing(sharingState({ saved: true, locked: 'telegram' }));
+  it('saved On while logged out reads On · paused with what brings it back, and still turns Off', async () => {
+    const world = mockSharing(sharingState({ saved: true, locked: 'login' }));
     renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
     const toggle = await screen.findByRole('switch', { name: 'On · paused' });
     expect(toggle).toBeEnabled();
-    expect(screen.getByText('Paused: set up Telegram alerts for this wallet to resume.')).toBeInTheDocument();
+    expect(screen.getByText('Paused: log in to Boros to resume.')).toBeInTheDocument();
     await userEvent.click(toggle);
     await waitFor(() => expect(world.puts).toEqual([{ on: false }]));
-  });
-
-  it('right after a restart, a saved switch reads as checking Telegram, not Off', async () => {
-    mockSharing(sharingState({ saved: true, locked: 'checking' }));
-    renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
-    expect(await screen.findByRole('switch', { name: 'On · paused' })).toBeEnabled();
-    expect(screen.getByText('Checking Telegram alerts. Sending resumes once they answer.')).toBeInTheDocument();
   });
 
   it('shows the caption for off, the last send and a failed send', async () => {
@@ -222,7 +215,7 @@ describe('Settings section', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('switch', { name: 'Off' }));
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('Your wallet 0xabab…abab')).toBeInTheDocument();
+    expect(await within(dialog).findByText('This terminal and every Boros wallet you log in with on it')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(world.puts).toEqual([]);
@@ -283,7 +276,7 @@ describe('consent flow in the app', () => {
     const user = userEvent.setup();
     await user.click(await sharingSwitch('Off'));
     const dialog = (await screen.findByText('Share data with Pendle?')).closest('[role="dialog"]') as HTMLElement;
-    expect(within(dialog).getByText('Your wallet 0xabab…abab')).toBeInTheDocument();
+    expect(within(dialog).getByText('This terminal and every Boros wallet you log in with on it')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Turn on' }));
     expect(await screen.findByRole('complementary', { name: 'Ask AI' })).toBeInTheDocument();
     expect(world.puts).toEqual([{ on: true }]);

@@ -1,7 +1,7 @@
 /**
- * The two owner-only files behind data sharing: the switch (which wallets
- * turned it on, plus a salt made once), and the queue of events not yet sent
- * with the cursor they were read up to.
+ * The two owner-only files behind data sharing: the switch (On or Off for this
+ * terminal, plus a salt made once that seeds the terminal ID), and the queue of
+ * events not yet sent with the cursor they were read up to.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -21,7 +21,7 @@ const isWallet = (v: unknown): v is string => typeof v === 'string' && WALLET.te
 
 interface SwitchData {
   salt: string;
-  on: string[];
+  on: boolean;
 }
 
 export class SharingSwitch {
@@ -33,27 +33,30 @@ export class SharingSwitch {
     const stored = readOwnerJson(this.file, (raw): SwitchData | null => {
       const r = raw as { salt?: unknown; on?: unknown } | null;
       if (typeof r?.salt !== 'string' || !/^[0-9a-f]{32,}$/.test(r.salt)) return null;
-      return { salt: r.salt, on: Array.isArray(r.on) ? r.on.filter(isWallet) : [] };
+      // An older file holds a list of wallets here; that consent covered one
+      // wallet only, so it reads as Off.
+      return { salt: r.salt, on: r.on === true };
     });
-    this.data = stored ?? { salt: randomBytes(32).toString('hex'), on: [] };
+    this.data = stored ?? { salt: randomBytes(32).toString('hex'), on: false };
     if (!stored) writeOwnerOnlyJson(this.file, this.data);
   }
 
-  isOn(wallet: string): boolean {
-    return this.data.on.includes(wallet);
+  isOn(): boolean {
+    return this.data.on;
   }
 
-  set(wallet: string, on: boolean): void {
-    if (this.isOn(wallet) === on) return;
-    const wallets = on ? [...this.data.on, wallet] : this.data.on.filter((w) => w !== wallet);
-    this.data = { ...this.data, on: wallets };
-    writeOwnerOnlyJson(this.file, this.data);
+  set(on: boolean): void {
+    if (this.data.on === on) return;
+    // File first: a failed write must not show Off while the file still says On.
+    const next = { ...this.data, on };
+    writeOwnerOnlyJson(this.file, next);
+    this.data = next;
   }
 
-  /** The id the chat service sees: stable per wallet on this machine, and not
-   * the wallet itself. */
-  userId(wallet: string): string {
-    return `arb_${createHash('sha256').update(wallet + this.data.salt).digest('hex').slice(0, 24)}`;
+  /** Stable for this data dir across wallets, restarts and updates, and not
+   * reversible to the salt. */
+  terminalId(): string {
+    return `arb_${createHash('sha256').update(`terminal:${this.data.salt}`).digest('hex').slice(0, 32)}`;
   }
 }
 
