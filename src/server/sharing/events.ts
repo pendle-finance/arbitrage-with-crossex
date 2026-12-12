@@ -285,7 +285,9 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
       // listAlerts returns the raw SQLite row, whose column is pair_id.
       const pairId = (alert as AlertRow & { pair_id?: string | null }).pair_id ?? alert.pairId ?? null;
       events.push({
-        id: `al-${alert.id}`,
+        // The row id is a counter every install starts at 1, and the backend keeps one
+        // event per wallet and id: the time keeps two terminals on one wallet apart.
+        id: `al-${alert.ts}-${alert.id}`,
         at: iso(alert.ts),
         type: 'alert',
         level: alert.level === 'error' || alert.level === 'warn' ? alert.level : 'info',

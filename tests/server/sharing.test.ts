@@ -473,6 +473,20 @@ describe('sender', () => {
     expect(events[0]).toMatchObject({ type: 'alert', level: 'error', runId: 'p1' });
     expect(JSON.stringify(events[0])).not.toMatch(/abcdef0123|123456789/);
   });
+
+  it('gives the same alert the same id on every read, and two installs\' first alerts different ids', () => {
+    const now = Date.now();
+    const first = new Store(':memory:');
+    const second = new Store(':memory:');
+    const firstCursor = baselineCursor({ store: first }, now);
+    const secondCursor = baselineCursor({ store: second }, now);
+    first.alert('error', 'p1', 'one', now + 1);
+    second.alert('error', 'p1', 'one', now + 7);
+    const ids = (store: Store, cursor: typeof firstCursor) => diffRecords({ store }, cursor, now + 10).events.map((e) => e.id);
+    expect(ids(first, firstCursor)).toHaveLength(1);
+    expect(ids(first, firstCursor)).toEqual(ids(first, firstCursor));
+    expect(ids(first, firstCursor)[0]).not.toEqual(ids(second, secondCursor)[0]);
+  });
 });
 
 describe('preview events', () => {
