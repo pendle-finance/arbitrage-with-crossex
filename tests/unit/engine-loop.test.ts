@@ -508,6 +508,26 @@ describe('user commands', () => {
   });
 });
 
+describe('refusals Gate makes before routing', () => {
+  it('a risk-control refusal stops the deal and says why', async () => {
+    const w = mkWorld();
+    w.venue.nextCreate = Array(TUNING.MAX_POC_REJECTS).fill('reject:RISK_CHECK_MARKET_FORBIDDEN');
+    await stepChecked(w, 20);
+    expect(w.store.getPair(w.pairId)!.mode).toBe('DONE');
+    const alerts = w.store.listAlerts({ unackedOnly: true });
+    expect(alerts.some((a) => /risk control blocks this account from trading/.test(a.message))).toBe(true);
+  });
+
+  it('orders proven never placed count as failures: the deal stops instead of re-placing forever', async () => {
+    const w = mkWorld();
+    w.venue.nextCreate = Array(TUNING.MAX_POC_REJECTS + 5).fill('unknown-lost');
+    const ticksInWindow = Math.ceil(TUNING.AMBIGUITY_MS / TUNING.TICK_MS);
+    await stepChecked(w, (ticksInWindow + 5) * (TUNING.MAX_POC_REJECTS + 1));
+    expect(w.store.getPair(w.pairId)!.mode).toBe('DONE');
+    expect(w.venue.createCalls.length).toBe(TUNING.MAX_POC_REJECTS);
+  });
+});
+
 describe('hedge walls (hazard 7)', () => {
   it('persistent hedge rejects HALT the pair: maker canceled, no completion, alert raised', async () => {
     const w = mkWorld();

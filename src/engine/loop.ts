@@ -307,6 +307,11 @@ async function resolvePending(deps: LoopDeps, pair: PairRow, o: OrderRow): Promi
       quarantinedStatus: null,
       resolvedAt: now,
     });
+    // A create that never landed is a failed attempt like a refusal: without
+    // this, a refusal we cannot classify re-places one order per ambiguity
+    // window forever and the deal never stops.
+    if (o.leg === 'A') bumpClipWall(deps, pair, now);
+    else bumpHedgeWall(deps, pair, now);
     return;
   }
   deps.store.alert(
@@ -361,6 +366,10 @@ async function observeOpen(deps: LoopDeps, pair: PairRow, o: OrderRow): Promise<
   );
 }
 
+/** Gate's risk control refuses this account on the market; retrying cannot help. */
+const RISK_BLOCKED_ALERT = (contract: string): string =>
+  `Gate's risk control blocks this account from trading ${contract} (RISK_CHECK_MARKET_FORBIDDEN). Ask Gate support why, or use another venue.`;
+
 /** The write-ahead submission protocol: reservation commits BEFORE the wire call. */
 async function performPlace(
   deps: LoopDeps,
@@ -409,6 +418,9 @@ async function performPlace(
       closeReason: `rejected:${out.label}`,
       resolvedAt: deps.clock.now(),
     });
+    if (/RISK_CHECK_MARKET_FORBIDDEN/i.test(out.label)) {
+      deps.store.alert('error', pair.id, RISK_BLOCKED_ALERT(leg.contract), deps.clock.now());
+    }
     if (a.leg === 'A' && a.kind === 'maker' && isOrderAllowanceRefusal(out.label)) {
       const refusedAt = deps.clock.now();
       const wait = refusedAt + tuning(deps).REPEG_REFUSED_WAIT_MS;

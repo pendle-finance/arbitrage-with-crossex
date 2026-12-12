@@ -29,4 +29,19 @@ describe('gateVenue.create', () => {
       expect(classifyGateError({ response: { data: { label } } }).category).toBe('order-allowance');
     },
   );
+
+  it.each(['RISK_CHECK_MARKET_FORBIDDEN', 'TRADE_DELIST_OPEN_PROHIBITED_ERROR', 'TRADE_SYM_NOT_SUPPORT', 'NOT_BEST_ACCOUNT_ROUTER'])(
+    'reads %s as a definite refusal: Gate never created the order',
+    async (label) => {
+      const venue = gateVenue(() => refusing(label));
+      const out = await venue.create({ contract: 'HYPERLIQUID_FUTURE_ETH_USDC', side: 'SELL', qty: '6.87', tif: 'ioc', clientText: 't-p1.A3' });
+      expect(out.kind).toBe('reject');
+    },
+  );
+
+  it('names risk control, not the API key, for RISK_CHECK_MARKET_FORBIDDEN', () => {
+    const c = classifyGateError({ response: { data: { label: 'RISK_CHECK_MARKET_FORBIDDEN' } } });
+    expect(c.category).toBe('venue-rejected');
+    expect(c.message).toMatch(/risk control/);
+  });
 });
