@@ -17,6 +17,7 @@ import type { FetchLike } from '../../core/boros/client';
 import { signAgentAuth } from '../../core/boros/rebateApi';
 import { CoreError } from '../../core/errors';
 import { readBorosAgentConfig } from '../borosAgent';
+import { readTelegramKey } from '../telegram/keyFile';
 import type { TelegramStatus } from '../telegram/status';
 import { baselineCursor, diffRecords, type RecordSources } from './events';
 import { maskFreeText } from './mask';
@@ -27,6 +28,7 @@ import type { SharingEvent, Snapshot } from './types';
 const SEND_EVERY_MS = 300_000;
 const AFTER_ACTION_MS = 10_000;
 const SEND_TIMEOUT_MS = 15_000;
+const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
 /** How the backend's agent guard refuses a revoked key or a stale signature. */
 const LOGIN_REFUSED = /invalid agent|request expired/i;
@@ -35,6 +37,7 @@ export const SHARING_BASE_URL = `${BOROS_NETWORK.apiBase}/v1/crossex-sharing`;
 export const LOCKED_MESSAGE: Record<SharingLock, string> = {
   login: 'Log in to Boros first.',
   telegram: 'Set up Telegram alerts for the logged-in wallet first.',
+  checking: 'Checking Telegram alerts for this wallet. Try again in a moment.',
 };
 
 export type AbortReason = 'off' | 'login';
@@ -74,6 +77,9 @@ export interface SharingServiceOptions {
   now?: () => number;
   everyMs?: number;
   afterActionMs?: number;
+  /** Whether Boros accepts the login's agent key: false when it was never
+   * approved or has expired. Absent, every stored key counts. */
+  checkLogin?: (login: SharingLogin) => Promise<boolean>;
 }
 
 export interface SharingService {
@@ -94,6 +100,8 @@ export interface SharingService {
   /** The snapshot for a chat question, with the shorter Positions wait. */
   snapshot(ctx: SharingContext): Promise<Snapshot>;
   tick(): Promise<void>;
+  /** Asks Boros whether the stored agent key works; a refused one locks to login. */
+  checkLogin(): Promise<void>;
   start(): void;
   stop(): void;
 }
@@ -122,6 +130,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   // again the record cursor restarts from then, so records made while nothing
   // could be sent are never sent.
   let rebase = false;
+  let refusedLogin: string | null = null;
+  let loginChecked: { key: string; at: number } | null = null;
   let seenLoginKey: string | null | undefined;
   let ticking: Promise<void> | null = null;
   let again = false;
@@ -146,14 +156,32 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     return s !== undefined && s.auth === 'ok' && s.unlinkedWallet !== wallet && s.alertWallet === wallet;
   };
 
-  const lockOf = (login: SharingLogin | null, on: boolean): SharingLock | null =>
-    !login ? 'login' : on || telegramSyncs(login.wallet) ? null : 'telegram';
+  // Telegram is linked on this machine, but no sync has answered since the app
+  // started: the first one runs at start, so this is a wait, not a missing link.
+  const telegramChecking = (): boolean => {
+    const s = opts.status;
+    if (s === undefined || s.auth !== null || s.lastSyncAt !== null) return false;
+    try {
+      return readTelegramKey(opts.dataDir) !== null;
+    } catch {
+      return false;
+    }
+  };
+
+  // `login` is null for no login and for a key Boros refuses. Telegram gates
+  // only Turn on: once saved On, a wallet without Telegram still sends.
+  const lockOf = (login: SharingLogin | null, saved: boolean): SharingLock | null => {
+    if (!login) return 'login';
+    if (saved || telegramSyncs(login.wallet)) return null;
+    return telegramChecking() ? 'checking' : 'telegram';
+  };
 
   const read = (): { login: SharingLogin | null; ctx: SharingContext | null } => {
     const login = loginOf();
     const loginKey = loginKeyOf(login);
     noticeLogin(loginKey);
-    if (!login || !loginKey) {
+    // A key Boros refuses (never approved, expired) is not a login.
+    if (!login || !loginKey || refusedLogin === loginKey) {
       rebase = true;
       return { login: null, ctx: null };
     }
@@ -176,8 +204,10 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   const state = (): SharingState => {
     const { login } = read();
-    const on = toggle.isOn();
-    return { on, locked: lockOf(login, on), lastSentAt, lastError };
+    const saved = toggle.isOn();
+    const locked = lockOf(login, saved);
+    // Saved On but paused by a lock (no login): the page shows it On, and Off still works.
+    return { on: saved && locked === null, saved, locked, lastSentAt, lastError };
   };
 
   const post = async (route: string, ctx: SharingContext, payload: object, signal: AbortSignal): Promise<PostResult> => {
@@ -251,12 +281,24 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     }
   };
 
+  const checkLogin = async (): Promise<void> => {
+    const login = loginOf();
+    if (!login || !opts.checkLogin) return;
+    const key = loginKeyOf(login);
+    // The page polls every 30 s; one answer serves them all.
+    if (key !== null && loginChecked?.key === key && now() - loginChecked.at < LOGIN_CHECK_MS) return;
+    const ok = await opts.checkLogin(login).catch(() => true);
+    refusedLogin = ok ? null : key;
+    loginChecked = key === null ? null : { key, at: now() };
+  };
+
   const tick = (): Promise<void> => {
     if (ticking) {
       again = true;
       return ticking;
     }
-    ticking = sendOnce()
+    ticking = checkLogin()
+      .then(sendOnce)
       .catch((err: unknown) => {
         lastError = { at: now(), message: maskFreeText(err instanceof Error ? err.message : String(err)) };
       })
@@ -281,6 +323,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   return {
     state,
+    checkLogin,
     setOn(on) {
       if (on) {
         const { login } = read();
@@ -308,6 +351,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     nudge,
     loginChanged() {
       lastError = null;
+      // A new or newly approved key is checked again on the next read.
+      loginChecked = null;
+      refusedLogin = null;
       read();
     },
     context: () => read().ctx,

@@ -39,6 +39,7 @@ const RULES: readonly Rule[] = [
   [/^Data sharing is not set up on this server\.$/, 'sharingNotSetUp'],
   [/^Log in to Boros first\.$/, 'sharingLoginFirst'],
   [/^Set up Telegram alerts for the logged-in wallet first\.$/, 'sharingTelegramFirst'],
+  [/^Checking Telegram alerts for this wallet\. Try again in a moment\.$/, 'sharingTelegramChecking'],
   [/^Data sharing is off, so the answer stopped\.$/, 'chatStoppedOff'],
   [/^The Boros login changed, so the answer stopped\.$/, 'chatStoppedLogin'],
   [/^The answer took too long\. Ask again\.$/, 'chatTooLong'],

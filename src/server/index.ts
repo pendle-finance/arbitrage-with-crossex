@@ -40,6 +40,7 @@ import { createTelegramSync, readTriggerCoins } from './telegram/sync';
 import { assetViewBuilderFor } from './routes/assetView';
 import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
+import { readAgentApproval } from './borosAgentApproval';
 import { createSharingService } from './sharing/service';
 import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
 
@@ -280,6 +281,12 @@ const sharing = createSharingService({
   readSnapshot: (wallet, viewTimeoutMs) => (readSnapshot ??= snapshotReaderFor(appDeps, loadRebate))(wallet, viewTimeoutMs),
   records: { store: engine?.store, rebalance: rebalanceJobs, transfer: transferJobs, twaps: twapJobs },
   fetchImpl: resolveBorosFetch(),
+  // Boros must still accept the agent key: a stored key it never approved, or
+  // one that expired, is not a login. "Unknown" (Boros unreachable) keeps it.
+  checkLogin: async (login) => {
+    const approval = await readAgentApproval(resolveBorosFetch(), { root: login.root, accountId: 0, agentPrivateKey: login.agentPrivateKey });
+    return approval.state !== 'not-approved' && approval.state !== 'expired';
+  },
 });
 
 const webDist = path.join(repoRoot, 'web', 'dist');
@@ -330,7 +337,10 @@ const appDeps = {
     },
     // A new login syncs Telegram alerts for this wallet now, not at the next
     // 5-minute sync.
-    onApproved: () => telegramSync.requestSync('login'),
+    onApproved: () => {
+      telegramSync.requestSync('login');
+      sharing.loginChanged();
+    },
     onLoginChanged: () => sharing.loginChanged(),
   },
   credentials: {

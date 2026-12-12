@@ -146,7 +146,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   };
   const activeTwap = realizeTwap ? realizeTwap[TWAP_TARGET[amount]] : null;
   const twapPlan = twap.on ? (activeTwap?.plan ?? null) : null;
-  const takerOff = useTwapTakerAfter(maker.taker, twap.on, twapPlan?.takerAfterSec ?? null);
+  const takerOff = useTwapTakerAfter(maker.taker, twap.on, twapPlan?.takerAfterSec ?? null, twap.input);
   const allNet = shownAll ? Math.max(0, netOf(shownAll, costFor(shownAll, exec))) : 0;
   useEffect(() => {
     if (!twapPricing) setAllCap(allNet);

@@ -16,12 +16,14 @@ import { createSharingService, type SharingLogin, type SharingService } from '..
 import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
 import { SharingSwitch } from '../../src/server/sharing/store';
 import type { Snapshot } from '../../src/server/sharing/types';
+import { deleteTelegramKey, newTelegramKey, writeTelegramKey } from '../../src/server/telegram/keyFile';
 import { TelegramStatus } from '../../src/server/telegram/status';
 import { HOST, makeTestApp } from './helpers/gate-nock';
 
 const WALLET = '0x1111111111111111111111111111111111111111';
 const OTHER_WALLET = '0x2222222222222222222222222222222222222222';
 const SETTINGS = { liquidation: true, interest: true, maturity: true, rollover: true };
+const TELEGRAM_KEY = newTelegramKey(0);
 
 let dataDir: string;
 let login: SharingLogin | null;
@@ -71,7 +73,7 @@ function backend(answer: (call: Sent) => { status: number; body: unknown } = () 
   return { calls, fetchImpl };
 }
 
-function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store } = {}) {
+function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store; checkLogin?: () => Promise<boolean> } = {}) {
   const service = createSharingService({
     dataDir,
     status: over.status ?? linkedStatus(),
@@ -81,6 +83,7 @@ function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; sto
     login: () => login,
     baseUrl: 'https://boros.test/apis/v1/crossex-sharing',
     afterActionMs: 60_000,
+    ...(over.checkLogin ? { checkLogin: over.checkLogin } : {}),
   });
   services.push(service);
   return service;
@@ -129,7 +132,7 @@ describe('switch and locks', () => {
   it('is Off by default and Off sends, queues and records nothing', async () => {
     const api = backend();
     const service = makeService({ fetchImpl: api.fetchImpl });
-    expect(service.state()).toEqual({ on: false, locked: null, lastSentAt: null, lastError: null });
+    expect(service.state()).toEqual({ on: false, saved: false, locked: null, lastSentAt: null, lastError: null });
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
     await service.tick();
     expect(api.calls).toHaveLength(0);
@@ -153,6 +156,47 @@ describe('switch and locks', () => {
     status.setAuth('removed');
     expect(service.state()).toMatchObject({ on: true, locked: null });
     expect(service.context()).not.toBeNull();
+  });
+
+  it('a lost Telegram link keeps a saved switch sending, and Off then locks Turn on to telegram', () => {
+    const status = linkedStatus();
+    const service = makeService({ status });
+    service.setOn(true);
+    status.setAuth('removed');
+    expect(service.state()).toMatchObject({ on: true, saved: true, locked: null });
+    expect(service.setOn(false)).toMatchObject({ on: false, saved: false, locked: 'telegram' });
+    status.setSynced(Date.now(), SETTINGS, WALLET);
+    expect(service.state()).toMatchObject({ on: false, saved: false, locked: null });
+  });
+
+  it('right after a start, a Telegram link on this machine reads as checking until the first sync answers', () => {
+    writeTelegramKey(dataDir, TELEGRAM_KEY);
+    const status = new TelegramStatus();
+    const service = makeService({ status });
+    expect(service.state().locked).toBe('checking');
+    status.setSynced(Date.now(), SETTINGS, WALLET);
+    expect(service.state().locked).toBeNull();
+    // No link on this machine: nothing to wait for, Telegram is simply not set up.
+    deleteTelegramKey(dataDir);
+    expect(makeService({ status: new TelegramStatus() }).state().locked).toBe('telegram');
+  });
+
+  it('a stored key Boros refuses locks to login and sends nothing; asked once per 30 s', async () => {
+    const api = backend();
+    let accepted = false;
+    let asks = 0;
+    const service = makeService({ fetchImpl: api.fetchImpl, checkLogin: async () => { asks++; return accepted; } });
+    service.setOn(true);
+    await service.checkLogin();
+    // Consent stays saved: the switch reads paused until Boros accepts a key.
+    expect(service.state()).toMatchObject({ on: false, saved: true, locked: 'login' });
+    await service.tick();
+    expect(api.calls).toHaveLength(0);
+    expect(asks).toBe(1);
+    accepted = true;
+    service.loginChanged();
+    await service.checkLogin();
+    expect(service.state()).toMatchObject({ on: true, locked: null });
   });
 
   it('locks to login when there is no Boros login', () => {
@@ -191,7 +235,7 @@ describe('switch and locks', () => {
     const service = makeService({ fetchImpl: api.fetchImpl });
     service.setOn(true);
     login = null;
-    expect(service.state()).toEqual({ on: true, locked: 'login', lastSentAt: null, lastError: null });
+    expect(service.state()).toEqual({ on: false, saved: true, locked: 'login', lastSentAt: null, lastError: null });
     expect(service.context()).toBeNull();
     await service.tick();
     expect(api.calls).toHaveLength(0);
@@ -374,7 +418,7 @@ describe('sender', () => {
     const now = Date.now();
     const saved = login;
     login = null;
-    expect(service.state()).toMatchObject({ on: true, locked: 'login' });
+    expect(service.state()).toMatchObject({ on: false, saved: true, locked: 'login' });
     store.alert('error', 'p1', 'while logged out', now + 1);
     login = saved;
     expect(service.state().on).toBe(true);
@@ -394,7 +438,7 @@ describe('sender', () => {
     const saved = login;
     login = null;
     const restarted = makeService({ store, fetchImpl: api.fetchImpl });
-    expect(restarted.state()).toMatchObject({ on: true, locked: 'login' });
+    expect(restarted.state()).toMatchObject({ on: false, saved: true, locked: 'login' });
     store.alert('error', 'p1', 'while logged out', Date.now() + 1);
     login = saved;
     expect(restarted.state()).toMatchObject({ on: true, locked: null });

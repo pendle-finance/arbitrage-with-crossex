@@ -54,8 +54,6 @@
     "neverSent": "Never sent",
     "aiChat": "AI chat",
     "turnOffLabel": "Turn off",
-    "getChatbot": "AI chatbot that sees your positions",
-    "getSupport": "Private support: the Pendle team can message you on Telegram",
     "sentPositions": "Gate and Boros positions, margin, balances and PnL",
     "sentOpportunities": "Opportunities you view",
     "sentActions": "Every action and its result, such as trades, transfers and rebalances",
@@ -123,13 +121,34 @@
     "on": "On",
     "off": "Off",
     "whatIsSent": "What is sent",
-    "offCaption": "Unlocks the AI chatbot and private support.",
     "lockedTelegram": "Set up Telegram alerts for the logged-in wallet first.",
     "lockedLogin": "Log in to Boros first.",
-    "paused": "Paused. Log in to Boros to send.",
     "sentAgo": "Sent {{age}}",
     "notSent": "Not sent yet.",
     "failed": "Last send failed · {{time}}",
-    "unavailable": "Could not read this setting."
+    "unavailable": "Could not read this setting.",
+    "unlockLine": "Unlocks Ask AI and personal service",
+    "paused": "On · paused",
+    "checking": "Checking Telegram alerts…",
+    "pausedLogin": "Paused: log in to Boros to resume."
+  },
+  "benefits": {
+    "chat": "AI chat that sees your positions",
+    "group": "Private group with the Pendle team",
+    "otc": "OTC deals",
+    "alerts": "Alerts on opportunities, big market moves and unhealthy positions",
+    "support": "Direct support"
+  },
+  "unlock": {
+    "headline": "Share your data with Pendle to unlock",
+    "stepsLabel": "Steps to unlock",
+    "stepLogin": "Log in to Boros",
+    "stepTelegram": "Set up Telegram alerts for this wallet",
+    "stepShare": "Turn on Share data with Pendle",
+    "doLogin": "Log in",
+    "doTelegram": "Set up",
+    "doShare": "Turn on",
+    "done": "Done",
+    "checking": "Checking"
   }
 }

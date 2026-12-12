@@ -100,7 +100,7 @@ yes: Taker + taker | Both legs at market
 end: Maker + taker | A limit order on one side, each fill hedged at market. Cheaper.
 ```
 
-With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves).
+With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves). With TWAP on, **Taker after** applies to each slice and follows the slice interval: a change to the duration or the slice count sets it to 80% of the new interval. A TWAP takes at most one slice a minute.
 
 While the limit order rests, the run window shows it on the order book. **To best** moves it to the best price, or type a price to move it there. **Market order now** finishes at market, and **Hold to stop** ends the run.
 
@@ -295,7 +295,7 @@ end: Hold | After a dump, add by opening more of the pair from Opportunities, th
 
 ## Ask AI and data sharing
 
-**Share data with Pendle** in Settings is Off by default. Turn it on to get the **Ask AI** chat, which can see your positions, and private support from the Pendle team on Telegram.
+**Share data with Pendle** in Settings is Off by default. Turn it on to get the **Ask AI** chat, which can see your positions, and personal service from the Pendle team: a private group, OTC deals, alerts on opportunities, big market moves and unhealthy positions, and direct support. Until it is on, **Ask AI** in the header lists the steps left to unlock it.
 
 - **It needs** Telegram alerts set up and a Boros login.
 - **It covers this terminal:** once on, it stays on for every Boros wallet you log in with here. While you are logged out, sending pauses.

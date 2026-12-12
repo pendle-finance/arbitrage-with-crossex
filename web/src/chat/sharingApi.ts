@@ -1,10 +1,24 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
+import { useBorosAgent, useTelegram } from '../api/queries';
 import { apiUrl, authHeader, fetchJson, putJson } from '../api/client';
 import type { ChatVote, SharingPageEvent, SharingState } from '../api/sharing';
 
 export const sharingKey = ['sharing'] as const;
 
 export function useSharing() {
+  const qc = useQueryClient();
+  // What unlocks sharing (the Boros login and the Telegram link for its wallet)
+  // is read again at once when either changes, not on the next 30 s poll.
+  const agent = useBorosAgent().data;
+  const telegram = useTelegram().data;
+  const unlockKey = [agent?.root, agent?.approval, agent?.expired, telegram?.state, telegram?.alertWallet].join('|');
+  const first = useRef(unlockKey);
+  useEffect(() => {
+    if (first.current === unlockKey) return;
+    first.current = unlockKey;
+    void qc.invalidateQueries({ queryKey: sharingKey });
+  }, [qc, unlockKey]);
   return useQuery({
     queryKey: sharingKey,
     queryFn: () => fetchJson<SharingState>('/sharing'),
@@ -49,6 +63,5 @@ export function postChatVote(vote: ChatVote): void {
 
 /** Reads the cached switch, so a caller outside the chat never adds a request of its own. */
 export function isSharingOn(qc: QueryClient): boolean {
-  const state = qc.getQueryData<SharingState>(sharingKey);
-  return state?.on === true && state.locked === null;
+  return qc.getQueryData<SharingState>(sharingKey)?.on === true;
 }

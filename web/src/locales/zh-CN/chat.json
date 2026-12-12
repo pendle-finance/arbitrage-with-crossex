@@ -54,8 +54,6 @@
     "neverSent": "从不发送",
     "aiChat": "AI 对话",
     "turnOffLabel": "关闭",
-    "getChatbot": "能看到你仓位的 AI 聊天机器人",
-    "getSupport": "专属支持：Pendle 团队可以通过 Telegram 联系你",
     "sentPositions": "Gate 和 Boros 的仓位、保证金、余额和盈亏",
     "sentOpportunities": "你查看过的机会",
     "sentActions": "每次操作及其结果，例如交易、划转和再平衡",
@@ -123,13 +121,34 @@
     "on": "开",
     "off": "关",
     "whatIsSent": "发送哪些内容",
-    "offCaption": "开启后可使用 AI 聊天机器人和专属支持。",
     "lockedTelegram": "请先为已登录的钱包设置 Telegram 提醒。",
     "lockedLogin": "请先登录 Boros。",
-    "paused": "已暂停。登录 Boros 后继续发送。",
     "sentAgo": "{{age}}已发送",
     "notSent": "尚未发送。",
     "failed": "上次发送失败 · {{time}}",
-    "unavailable": "无法读取此设置。"
+    "unavailable": "无法读取此设置。",
+    "unlockLine": "解锁问 AI 和专属服务",
+    "paused": "开 · 已暂停",
+    "checking": "正在检查 Telegram 提醒…",
+    "pausedLogin": "已暂停：登录 Boros 后恢复。"
+  },
+  "benefits": {
+    "chat": "能看到你仓位的 AI 问答",
+    "group": "与 Pendle 团队的专属群组",
+    "otc": "OTC 交易",
+    "alerts": "机会、市场大幅波动和仓位风险提醒",
+    "support": "专属支持"
+  },
+  "unlock": {
+    "headline": "与 Pendle 共享数据即可解锁",
+    "stepsLabel": "解锁步骤",
+    "stepLogin": "登录 Boros",
+    "stepTelegram": "为此钱包设置 Telegram 提醒",
+    "stepShare": "打开与 Pendle 共享数据",
+    "doLogin": "登录",
+    "doTelegram": "设置",
+    "doShare": "打开",
+    "done": "已完成",
+    "checking": "检查中"
   }
 }

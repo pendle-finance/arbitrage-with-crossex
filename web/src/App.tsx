@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { BookOpen, Sparkles } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBorosAgent, useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
+import { AskAiUnlock } from './chat/AskAiUnlock';
 import { useSharing } from './chat/sharingApi';
 import { AccountStatusStrip } from './panels/accounts/AccountsUi';
 import { ActiveWalletChip } from './components/ActiveWalletChip';
@@ -57,12 +58,12 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
     setGuideOpen(true);
   }, []);
   const headerRef = useRef<HTMLElement>(null);
-  // Paused (On but logged out) counts as off here: the chat route refuses without a login.
-  const sharing = useSharing().data;
-  const sharingOn = sharing?.on === true && sharing.locked === null;
+  const sharingOn = useSharing().data?.on === true;
   // A new login starts a new chat: the old answers describe the other wallet's book.
   const chatWallet = useBorosAgent().data?.root ?? 'none';
   const [chatOpen, setChatOpen] = useState(false);
+  // Ask AI before sharing is on: what it unlocks and the steps left.
+  const [unlockOpen, setUnlockOpen] = useState(false);
   // Off closes the chat for good: turning sharing back on must not reopen it by itself.
   const [wasSharingOn, setWasSharingOn] = useState(sharingOn);
   if (wasSharingOn !== sharingOn) {
@@ -174,7 +175,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
               onOpenSettingsAt={openSettingsAt}
               onGuide={openGuideFromHeader}
               chatOpen={chatOpen}
-              onAskAi={sharingOn ? () => setChatOpen((v) => !v) : null}
+              onAskAi={sharingOn ? () => setChatOpen((v) => !v) : () => setUnlockOpen(true)}
             />
             {/* INSIDE the sticky header: a hedge about to mature must stay on
                 screen while the trader scrolls a long tab, and it is news for
@@ -226,6 +227,23 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
             </>
           )}
           <RebalanceModalHost />
+          {unlockOpen && !sharingOn && (
+            <AskAiUnlock
+              onClose={() => setUnlockOpen(false)}
+              onOpenLogin={() => {
+                setUnlockOpen(false);
+                openLogin();
+              }}
+              onOpenTelegram={() => {
+                setUnlockOpen(false);
+                openSettingsAt('telegram');
+              }}
+              onTurnedOn={() => {
+                setUnlockOpen(false);
+                setChatOpen(true);
+              }}
+            />
+          )}
           {/* Mounted only while sharing is on: unmounting clears the chat and stops an answer. */}
           {sharingOn && (
             <Suspense fallback={null}>
@@ -292,7 +310,7 @@ function HeaderBar({
   onGuide: () => void;
   chatOpen: boolean;
   /** Null while data sharing is off: there is no chat then. */
-  onAskAi: (() => void) | null;
+  onAskAi: () => void;
 }) {
   const { t } = useTranslation();
   // The guide is where traders learn the strategy, so it is named, not just
@@ -356,18 +374,17 @@ function HeaderBar({
             ]}
           />
           <span className="ml-auto flex shrink-0 items-center gap-2">
-            {onAskAi && (
-              <button
-                type="button"
-                title={t('chat.askAiTitle')}
-                aria-expanded={chatOpen}
-                onClick={onAskAi}
-                className="inline-flex h-[35px] shrink-0 items-center gap-2 rounded-[4px] bg-wash/10 px-3 text-[13px] font-medium text-ink-50 transition-colors hover:bg-wash/[0.15]"
-              >
-                <Sparkles size={16} strokeWidth={1.6} aria-hidden />
-                {t('chat.askAi')}
-              </button>
-            )}
+            {/* Always here: before sharing is on it opens what sharing unlocks. */}
+            <button
+              type="button"
+              title={t('chat.askAiTitle')}
+              aria-expanded={chatOpen}
+              onClick={onAskAi}
+              className="inline-flex h-[35px] shrink-0 items-center gap-2 rounded-[4px] bg-wash/10 px-3 text-[13px] font-medium text-ink-50 transition-colors hover:bg-wash/[0.15]"
+            >
+              <Sparkles size={16} strokeWidth={1.6} aria-hidden />
+              {t('chat.askAi')}
+            </button>
             {guide}
             <OrderTicketButton />
           </span>
