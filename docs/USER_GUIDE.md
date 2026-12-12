@@ -295,7 +295,7 @@ end: Hold | After a dump, add by opening more of the pair from Opportunities, th
 
 ## Ask AI and data sharing
 
-**Share data with Pendle** in Settings is Off by default. Turn it on to get the **Ask AI** chat, which can see your positions, and private support from the Pendle team on Telegram.
+**Share data with Pendle** in Settings is Off by default. Turn it on to get the **Ask AI** chat, which can see your positions, and personal service from the Pendle team: a private group, OTC deals, alerts on opportunities, big market moves and unhealthy positions, and direct support. Until it is on, **Ask AI** in the header lists the steps left to unlock it.
 
 - **It needs** Telegram alerts set up and a Boros login.
 - **What is sent:** your Gate and Boros positions, margin, balances and PnL every 5 minutes and after each action, the opportunities you view, and each action with its result. **What is sent** in Settings shows the full list.

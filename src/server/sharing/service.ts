@@ -18,6 +18,7 @@ import type { FetchLike } from '../../core/boros/client';
 import { signAgentAuth } from '../../core/boros/rebateApi';
 import { CoreError } from '../../core/errors';
 import { readBorosAgentConfig } from '../borosAgent';
+import { readTelegramKey } from '../telegram/keyFile';
 import type { TelegramStatus } from '../telegram/status';
 import { baselineCursor, diffRecords, type RecordSources } from './events';
 import { maskFreeText } from './mask';
@@ -28,6 +29,7 @@ import type { SharingEvent, Snapshot } from './types';
 const SEND_EVERY_MS = 300_000;
 const AFTER_ACTION_MS = 10_000;
 const SEND_TIMEOUT_MS = 15_000;
+const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
 /** How the backend's agent guard refuses a revoked key or a stale signature. */
 const LOGIN_REFUSED = /invalid agent|request expired/i;
@@ -36,6 +38,7 @@ export const SHARING_BASE_URL = `${BOROS_NETWORK.apiBase}/v1/crossex-sharing`;
 export const LOCKED_MESSAGE: Record<SharingLock, string> = {
   login: 'Log in to Boros first.',
   telegram: 'Connect Telegram alerts for this wallet first.',
+  checking: 'Checking Telegram alerts for this wallet. Try again in a moment.',
 };
 
 export type AbortReason = 'off' | 'login';
@@ -74,6 +77,9 @@ export interface SharingServiceOptions {
   now?: () => number;
   everyMs?: number;
   afterActionMs?: number;
+  /** Whether Boros accepts the login's agent key: false when it was never
+   * approved or has expired. Absent, every stored key counts. */
+  checkLogin?: (login: SharingLogin) => Promise<boolean>;
 }
 
 export interface SharingService {
@@ -94,6 +100,8 @@ export interface SharingService {
   /** The snapshot for a chat question, with the shorter Positions wait. */
   snapshot(ctx: SharingContext): Promise<Snapshot>;
   tick(): Promise<void>;
+  /** Asks Boros whether the stored agent key works; a refused one locks to login. */
+  checkLogin(): Promise<void>;
   start(): void;
   stop(): void;
 }
@@ -121,6 +129,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   // When it is live again the record cursor restarts from then, so records made
   // while the page showed Off are never sent.
   let rebase = false;
+  let refusedLogin: string | null = null;
+  let loginChecked: { key: string; at: number } | null = null;
   let wasLive = false;
   let seenLoginKey: string | null | undefined;
   let ticking: Promise<void> | null = null;
@@ -146,6 +156,18 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     return s !== undefined && s.auth === 'ok' && s.unlinkedWallet !== wallet && s.alertWallet === wallet;
   };
 
+  // Telegram is linked on this machine, but no sync has answered since the app
+  // started: the first one runs at start, so this is a wait, not a missing link.
+  const telegramChecking = (): boolean => {
+    const s = opts.status;
+    if (s === undefined || s.auth !== null || s.lastSyncAt !== null) return false;
+    try {
+      return readTelegramKey(opts.dataDir) !== null;
+    } catch {
+      return false;
+    }
+  };
+
   const stopped = (locked: SharingLock): { locked: SharingLock; ctx: null } => {
     if (wasLive) rebase = true;
     wasLive = false;
@@ -156,8 +178,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     const login = loginOf();
     const loginKey = loginKeyOf(login);
     noticeLogin(loginKey);
-    if (!login || !loginKey) return stopped('login');
-    if (!telegramSyncs(login.wallet)) return stopped('telegram');
+    // A key Boros refuses (never approved, expired) is not a login.
+    if (!login || !loginKey || refusedLogin === loginKey) return stopped('login');
+    if (!telegramSyncs(login.wallet)) return stopped(telegramChecking() ? 'checking' : 'telegram');
     const ctx = toggle.isOn(login.wallet)
       ? { wallet: login.wallet, loginKey, userId: toggle.userId(login.wallet), login }
       : null;
@@ -179,7 +202,10 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   const state = (): SharingState => {
     const { locked, ctx } = read();
-    return { on: ctx !== null, locked, lastSentAt, lastError };
+    const login = loginOf();
+    // Saved On but paused by a lock: the page shows it On, and Off still works.
+    const saved = ctx !== null || (locked !== null && login !== null && toggle.isOn(login.wallet));
+    return { on: ctx !== null, saved, locked, lastSentAt, lastError };
   };
 
   const post = async (route: string, ctx: SharingContext, payload: object, signal: AbortSignal): Promise<PostResult> => {
@@ -253,12 +279,24 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     }
   };
 
+  const checkLogin = async (): Promise<void> => {
+    const login = loginOf();
+    if (!login || !opts.checkLogin) return;
+    const key = loginKeyOf(login);
+    // The page polls every 30 s; one answer serves them all.
+    if (key !== null && loginChecked?.key === key && now() - loginChecked.at < LOGIN_CHECK_MS) return;
+    const ok = await opts.checkLogin(login).catch(() => true);
+    refusedLogin = ok ? null : key;
+    loginChecked = key === null ? null : { key, at: now() };
+  };
+
   const tick = (): Promise<void> => {
     if (ticking) {
       again = true;
       return ticking;
     }
-    ticking = sendOnce()
+    ticking = checkLogin()
+      .then(sendOnce)
       .catch((err: unknown) => {
         lastError = { at: now(), message: maskFreeText(err instanceof Error ? err.message : String(err)) };
       })
@@ -283,6 +321,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   return {
     state,
+    checkLogin,
     setOn(on) {
       const { locked } = read();
       const login = loginOf();
@@ -309,6 +348,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     },
     nudge,
     loginChanged() {
+      // A new or newly approved key is checked again on the next read.
+      loginChecked = null;
+      refusedLogin = null;
       read();
     },
     context: () => read().ctx,

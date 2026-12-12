@@ -90,12 +90,17 @@ export function sharingRoutes(deps: AppDeps) {
     refuse(reply, { code: 403, category: 'validation', message: TURN_ON_FIRST, retryable: false });
 
   return async function plugin(app: FastifyInstance): Promise<void> {
-    app.get('/sharing', async (_req, reply) => reply.ok(sharing().state()));
+    app.get('/sharing', async (_req, reply) => {
+      const service = sharing();
+      await service.checkLogin();
+      return reply.ok(service.state());
+    });
 
     app.put('/sharing', async (req, reply) => {
       const on = (req.body as { on?: unknown } | null)?.on;
       if (typeof on !== 'boolean') throw new CoreError('on must be true or false', 'validation');
       const service = sharing();
+      await service.checkLogin();
       const { locked } = service.state();
       if (on && locked) return refuse(reply, { code: 409, category: 'validation', message: LOCKED_MESSAGE[locked], retryable: false });
       return reply.ok(service.setOn(on));

@@ -3,6 +3,7 @@ import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '../components/Modal';
 import { Spinner } from '../components/Spinner';
+import { SharingBenefits } from './SharingBenefits';
 
 const Row = ({ label, children }: { label: string; children: ReactNode }) => (
   <div className="grid grid-cols-[116px_1fr] gap-4 border-t border-ink-800 py-3 first:border-t-0 max-sm:grid-cols-1 max-sm:gap-1.5">
@@ -93,10 +94,10 @@ export function ConsentModal({
     <Modal title={t('chat.consent.title')} onClose={onClose} locked={pending} widthClass="w-[540px]">
       <div className="flex flex-col gap-4 text-[13px] leading-[1.45]">
         <div>
-          <Row label={t('chat.consent.youGet')}>
-            <li>{t('chat.consent.getChatbot')}</li>
-            <li>{t('chat.consent.getSupport')}</li>
-          </Row>
+          <div className="grid grid-cols-[116px_1fr] gap-4 pb-3 max-sm:grid-cols-1 max-sm:gap-1.5">
+            <span className="text-ink-400">{t('chat.consent.youGet')}</span>
+            <SharingBenefits compact />
+          </div>
           <Row label={t('chat.consent.sent')}>
             <li>{t('chat.consent.sentPositions')}</li>
             <li>{t('chat.consent.sentOpportunities')}</li>

@@ -1,4 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
+import { unlockSteps } from './AskAiUnlock';
+import { SETUP_SHOWN_KEY } from '../panels/setup/setupState';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -43,6 +45,7 @@ function sse(chunks: string[], { hang = false }: { hang?: boolean } = {}) {
 
 const sharingState = (over: Partial<SharingState> = {}): SharingState => ({
   on: false,
+  saved: over.on ?? false,
   locked: null,
   lastSentAt: null,
   lastError: null,
@@ -57,7 +60,7 @@ function mockSharing(initial: SharingState) {
     http.put('/api/sharing', async ({ request }) => {
       const body = (await request.json()) as { on: boolean };
       world.puts.push(body);
-      world.state = { ...world.state, on: body.on };
+      world.state = { ...world.state, on: body.on, saved: body.on };
       return HttpResponse.json(env(world.state));
     }),
     http.post('/api/sharing/events', async ({ request }) => {
@@ -70,6 +73,8 @@ function mockSharing(initial: SharingState) {
 }
 
 function mockApp() {
+  // The first-run Settings prompt would open over the dialogs these tests open.
+  localStorage.setItem(SETUP_SHOWN_KEY, 'true');
   server.use(
     ...setupHandlers(
       agentStatus({ configured: true, root: `0x${'ab'.repeat(20)}`, rootMasked: '0xabab…abab' }),
@@ -104,26 +109,62 @@ async function askFirstPrompt() {
 }
 
 describe('Ask AI button', () => {
-  it('is absent while sharing is off and present while it is on', async () => {
+  it('is always there: while sharing is off it opens what sharing unlocks and the steps left, while on the chat', async () => {
     mockApp();
-    let reads = 0;
-    server.use(
-      http.get('/api/sharing', () => {
-        reads++;
-        return HttpResponse.json(env(sharingState()));
-      }),
-    );
+    mockSharing(sharingState({ locked: 'telegram' }));
+    const user = userEvent.setup();
     const first = renderWithClient(<App />);
     await screen.findByRole('tablist', { name: 'Sections' });
-    await waitFor(() => expect(reads).toBeGreaterThan(0));
-    await screen.findByRole('button', { name: /User guide/ });
-    expect(screen.queryByRole('button', { name: 'Ask AI' })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: 'Ask AI' }));
+    const unlock = await screen.findByRole('dialog');
+    await within(unlock).findByRole('button', { name: 'Set up' });
+    expect(within(unlock).getByText('Share your data with Pendle to unlock')).toBeInTheDocument();
+    expect(within(unlock).getByText('Private group with the Pendle team')).toBeInTheDocument();
+    expect(within(unlock).getByText('OTC deals')).toBeInTheDocument();
+    const steps = within(within(unlock).getByRole('list', { name: 'Steps to unlock' })).getAllByRole('listitem');
+    expect(steps[0]).toHaveTextContent('Log in to BorosDone');
+    expect(within(steps[1]).getByRole('button', { name: 'Set up' })).toBeInTheDocument();
+    expect(within(steps[2]).queryByRole('button')).toBeNull();
     expect(screen.queryByRole('complementary', { name: 'Ask AI', hidden: true })).toBeNull();
     first.unmount();
 
     mockSharing(sharingState({ on: true, lastSentAt: Date.now() }));
     renderWithClient(<App />);
-    expect(await screen.findByRole('button', { name: 'Ask AI' })).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Ask AI' }));
+    expect(await screen.findByRole('complementary', { name: 'Ask AI' })).toBeInTheDocument();
+  });
+
+  it('with nothing locked, Turn on in the unlock panel asks for consent and opens the chat once it is on', async () => {
+    mockApp();
+    const world = mockSharing(sharingState());
+    const user = userEvent.setup();
+    renderWithClient(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Ask AI' }));
+    const list = await screen.findByRole('list', { name: 'Steps to unlock' });
+    await user.click(await within(list).findByRole('button', { name: 'Turn on' }));
+    const consent = await screen.findByRole('dialog');
+    expect(within(consent).getByText('Never sent')).toBeInTheDocument();
+    await user.click(within(consent).getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(world.puts).toEqual([{ on: true }]));
+    expect(await screen.findByRole('complementary', { name: 'Ask AI' })).toBeInTheDocument();
+  });
+});
+
+describe('unlock steps', () => {
+  const ready = sharingState();
+  it('a wallet on screen that cannot trade is not logged in, whatever key the server holds', () => {
+    expect(unlockSteps(ready, { canTrade: false, telegramDone: true })).toEqual({ login: 'next', telegram: 'later', share: 'later' });
+  });
+  it('a key Boros refuses locks to login on the server, and the step says log in', () => {
+    expect(unlockSteps(sharingState({ locked: 'login' }), { canTrade: true, telegramDone: true }).login).toBe('next');
+  });
+  it('logged in, Telegram for another wallet: Telegram is next; checking after a restart reads as checking', () => {
+    expect(unlockSteps(ready, { canTrade: true, telegramDone: false })).toEqual({ login: 'done', telegram: 'next', share: 'later' });
+    expect(unlockSteps(sharingState({ locked: 'checking' }), { canTrade: true, telegramDone: false }).telegram).toBe('checking');
+  });
+  it('all set: Turn on is next, and before the state is read no step acts', () => {
+    expect(unlockSteps(ready, { canTrade: true, telegramDone: true }).share).toBe('next');
+    expect(unlockSteps(undefined, { canTrade: true, telegramDone: true })).toEqual({ login: 'later', telegram: 'later', share: 'later' });
   });
 });
 
@@ -138,10 +179,27 @@ describe('Settings section', () => {
     expect(screen.getByRole('switch')).toBeDisabled();
   });
 
+  it('saved On but paused reads On · paused with what brings it back, and still turns Off', async () => {
+    const world = mockSharing(sharingState({ saved: true, locked: 'telegram' }));
+    renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
+    const toggle = await screen.findByRole('switch', { name: 'On · paused' });
+    expect(toggle).toBeEnabled();
+    expect(screen.getByText('Paused: set up Telegram alerts for this wallet to resume.')).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await waitFor(() => expect(world.puts).toEqual([{ on: false }]));
+  });
+
+  it('right after a restart, a saved switch reads as checking Telegram, not Off', async () => {
+    mockSharing(sharingState({ saved: true, locked: 'checking' }));
+    renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
+    expect(await screen.findByRole('switch', { name: 'On · paused' })).toBeEnabled();
+    expect(screen.getByText('Checking Telegram alerts. Sending resumes once they answer.')).toBeInTheDocument();
+  });
+
   it('shows the caption for off, the last send and a failed send', async () => {
     const world = mockSharing(sharingState());
     const view = renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
-    expect(await screen.findByText('Unlocks the AI chatbot and private support.')).toBeInTheDocument();
+    expect(await screen.findByText('Unlocks Ask AI and personal service')).toBeInTheDocument();
     view.unmount();
 
     world.state = sharingState({ on: true, lastSentAt: Date.now() - 120_000 });
@@ -272,7 +330,8 @@ describe('consent flow in the app', () => {
     await user.click(await sharingSwitch('On'));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Ask AI', hidden: true })).toBeNull());
     expect(screen.queryByText('Partial answer')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Ask AI' })).toBeNull();
+    // Ask AI stays, now opening what sharing unlocks.
+    expect(screen.getByRole('button', { name: 'Ask AI' })).toBeInTheDocument();
     await waitFor(() => expect(cancelled).toBe(true));
     expect(world.puts).toEqual([{ on: false }]);
     spy.mockRestore();
