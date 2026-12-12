@@ -100,7 +100,7 @@ yes: Taker + taker | Both legs at market
 end: Maker + taker | A limit order on one side, each fill hedged at market. Cheaper.
 ```
 
-With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves).
+With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves). With TWAP on, **Taker after** applies to each slice and follows the slice interval: a change to the duration or the slice count sets it to 80% of the new interval. A TWAP takes at most one slice a minute.
 
 While the limit order rests, the run window shows it on the order book. **To best** moves it to the best price, or type a price to move it there. **Market order now** finishes at market, and **Hold to stop** ends the run.
 
@@ -127,10 +127,10 @@ Each account's margin (it liquidates at 100% maintenance used), each CrossEx wal
 | Tool | Use it to |
 |---|---|
 | **Move cash** | Clear debt, balance wallets by position size, or move a custom amount |
-| **Realize uPnL, then** a route | Inside **Clear debt**: turn the winning leg's gain into cash, then the cash moves to the wallet in debt on its own; you don't press anything after the Realize. Your size stays the same. |
+| **Realize uPnL, then** a route | Inside **Clear debt**, two steps. Step 1: pick an exchange with a winning leg and realize; the tally shows how much of the debt the route now clears. Realize on another exchange if you need more. Step 2: **Continue** to the route and move the cash. Your size stays the same. |
 | **Delever** | Shrink a pair: perps and Boros together. Open it from the pair on **Positions**, or from **Delever a pair** on the Clear debt card. |
 
-Cash moves by **Spot loop** (a few dollars a round, needs available margin), **Convert** (instant, 0.2%), or **Spot loop + Convert** (loop what margin allows, convert the rest). Realize, Delever and TWAP runs can be paused while they run; Stop (TWAP) or Abandon (Realize, Delever) ends one. A cash move can't be stopped once started. The transfer after a Realize can refuse to start if the route changed: check the new route, then press **Next**. If a run stops on its own, **Resume** never sends a step twice.
+Cash moves by **Spot loop** (a few dollars a round, needs available margin), **Convert** (instant, 0.2%), or **Spot loop + Convert** (loop what margin allows, convert the rest). Realize, Delever and TWAP runs can be paused while they run; Stop (TWAP) or Abandon (Realize, Delever) ends one. A cash move can't be stopped once started. If a run stops on its own, **Resume** never sends a step twice.
 
 ## Manual transfer
 
@@ -266,7 +266,7 @@ Gate lends you the gap, charges interest every hour, and holds part of the debt 
 no: Leave it for now | Check again tomorrow. Hyperliquid debt under 10k USDC is free.
 ? Do your other wallets have spare cash?
 yes: Rebalance: Clear debt | Move cash into the wallet in debt. Cheapest fix.
-end: Realize uPnL, then Clear debt | In **Clear debt**, pick **Realize uPnL, then** a route. It closes and reopens just enough of the winning leg, then moves the cash across on its own.
+end: Realize uPnL, then Clear debt | In **Clear debt**, pick **Realize uPnL, then** a route. Step 1 closes and reopens just enough of the winning leg on the exchange you pick. Step 2 moves the cash across.
 ```
 
 Then keep your leverage at target, so your APR on capital holds:
@@ -292,6 +292,18 @@ end: Hold | After a dump, add by opening more of the pair from Opportunities, th
 - **Check Boros margin**: keep each liquidation APR around 5% away from the current mark rate.
 - **Roll over** before maturity.
 - **Top up the buffer** after you add to a position.
+
+## Ask AI and data sharing
+
+**Share data with Pendle** in Settings is Off by default. Turn it on to get the **Ask AI** chat, which can see your positions, and personal service from the Pendle team: a private group, OTC deals, alerts on opportunities, big market moves and unhealthy positions, and direct support. Until it is on, **Ask AI** in the header lists the steps left to unlock it.
+
+- **It needs** Telegram alerts set up and a Boros login.
+- **It covers this terminal:** once on, it stays on for every Boros wallet you log in with here. While you are logged out, sending pauses.
+- **What is sent:** your Gate and Boros positions, margin, balances and PnL every 5 minutes and after each action, the opportunities you view, and each action with its result. **What is sent** in Settings shows the full list.
+- **Never sent:** your Gate API key and secret, your Boros agent key and your Gate account IDs.
+- **Ask AI** answers in text only. It can explain your positions and the app, but it cannot place an order, move money or change a setting.
+- **Contact Boros** in the chat opens the ticket page on the Boros app.
+- **Turn it off** any time in Settings. Sending stops right away, and the chat closes. Pendle keeps the data already sent.
 
 ---
 

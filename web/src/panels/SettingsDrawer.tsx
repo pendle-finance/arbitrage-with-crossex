@@ -2,6 +2,7 @@ import { RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCheckForUpdate, useVersion } from '../api/queries';
+import { SharingSettings } from '../chat/SharingSettings';
 import { Drawer } from '../components/Drawer';
 import { GithubMark } from '../components/GithubMark';
 import { SegmentedToggle } from '../components/SegmentedToggle';
@@ -15,10 +16,13 @@ export function SettingsDrawer({
   open,
   onClose,
   focusStep = null,
+  onSharingOn = () => undefined,
 }: {
   open: boolean;
   onClose: () => void;
   focusStep?: SetupStep | null;
+  /** Runs once data sharing is saved On from this drawer. */
+  onSharingOn?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const language: Language = isLanguage(i18n.language) ? i18n.language : LANGUAGES[0].code;
@@ -64,6 +68,7 @@ export function SettingsDrawer({
             fill
           />
         </section>
+        <SharingSettings onTurnedOn={onSharingOn} />
         <section>
           <h3 className="mb-2 text-[12px] font-normal leading-[14.52px] text-ink-300">
             {t('app.settingsDrawer.about')}

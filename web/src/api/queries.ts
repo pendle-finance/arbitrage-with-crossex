@@ -95,7 +95,9 @@ export const qk = {
     borosEntry: BorosEntryMode,
     entryMode: EntryMode,
     exitMode: ExitMode,
-  ) => ['opportunities', sizeBy, sizeUsd, borosEntry, entryMode, exitMode] as const,
+    leverageShare: number,
+    feeTier: OpportunityFeeTier | null,
+  ) => ['opportunities', sizeBy, sizeUsd, borosEntry, entryMode, exitMode, leverageShare, feeTier] as const,
   deal: (id: string) => ['deal', id] as const,
   activeDeals: ['deals', 'active'] as const,
   alerts: ['alerts'] as const,
@@ -373,6 +375,12 @@ export interface OpportunitiesParams {
   borosEntry: BorosEntryMode;
   entryMode: EntryMode;
   exitMode: ExitMode;
+  /** Share of each venue's max perp leverage the capital is sized at, (0, 1].
+   * Absent = max leverage. */
+  leverageShare?: number;
+  /** A simulated CrossEx fee tier; absent/null = the account's own schedule
+   * (VIP 0 when there is no account). */
+  feeTier?: OpportunityFeeTier | null;
 }
 
 /** Route bounds (src/server/routes/opportunities.ts): anything outside them is
@@ -409,13 +417,18 @@ export function isValidOpportunitySize(sizeBy: OpportunitySizeBy, usd: number): 
  * a different computation. `keepPreviousData` covers both the 12s poll and a
  * size/mode switch, so the cards never blank out mid-recompute (read
  * `isPlaceholderData` to dim them). */
-export function useOpportunities(p: OpportunitiesParams) {
+export function useOpportunities(params: OpportunitiesParams) {
+  // Defaults filled in, so the list and a what-if at the same settings share
+  // one cache entry.
+  const p = { ...params, leverageShare: params.leverageShare ?? 1, feeTier: params.feeTier ?? null };
   const search =
     `?${p.sizeBy === 'capital' ? 'capitalUsd' : 'notionalUsd'}=${p.sizeUsd}&borosEntry=${p.borosEntry}` +
-    `&entryMode=${p.entryMode}&exitMode=${p.exitMode}`;
+    `&entryMode=${p.entryMode}&exitMode=${p.exitMode}` +
+    (p.leverageShare === 1 ? '' : `&leverageShare=${p.leverageShare}`) +
+    (p.feeTier === null ? '' : `&feeTier=${p.feeTier}`);
   const shown = useTabActive();
   return useQuery({
-    queryKey: qk.opportunities(p.sizeBy, p.sizeUsd, p.borosEntry, p.entryMode, p.exitMode),
+    queryKey: qk.opportunities(p.sizeBy, p.sizeUsd, p.borosEntry, p.entryMode, p.exitMode, p.leverageShare, p.feeTier),
     queryFn: () => fetchJson<OpportunitiesResult>(`/opportunities${search}`),
     enabled: (query) => isValidOpportunitySize(p.sizeBy, p.sizeUsd) && canFetch(shown, query),
     refetchInterval: shown ? 12_000 : false,
@@ -743,13 +756,13 @@ export interface RealizeClose {
 
 export function useRealizeCustom(
   usd: number | null,
-  pool: Pool | null = null,
+  exchange: string | null = null,
   twap: { durationSec: number; slices: number } | null = null,
   close: RealizeClose | null = null,
 ) {
   const query = [
     usd !== null && usd > 0 ? `realizeUsd=${usd}` : null,
-    pool !== null ? `realizePool=${pool}` : null,
+    exchange !== null ? `realizeExchange=${exchange}` : null,
     twap !== null ? `twapDurationSec=${twap.durationSec}&twapSlices=${twap.slices}` : null,
     close !== null ? `realizeExec=${close.exec}` : null,
     close?.takerAfterSec !== undefined ? `realizeTakerAfterSec=${close.takerAfterSec ?? 'never'}` : null,
@@ -757,7 +770,7 @@ export function useRealizeCustom(
     .filter((part) => part !== null)
     .join('&');
   return useQuery({
-    queryKey: [...qk.rebalance, 'realize', usd ?? 0, pool ?? '', twap?.durationSec ?? 0, twap?.slices ?? 0, close?.exec ?? '', close?.takerAfterSec === null ? 'never' : (close?.takerAfterSec ?? 0)] as const,
+    queryKey: [...qk.rebalance, 'realize', usd ?? 0, exchange ?? '', twap?.durationSec ?? 0, twap?.slices ?? 0, close?.exec ?? '', close?.takerAfterSec === null ? 'never' : (close?.takerAfterSec ?? 0)] as const,
     queryFn: () => fetchJson<RebalanceView>(`/rebalance?${query}`),
     enabled: query !== '',
     placeholderData: keepPreviousData,
@@ -782,7 +795,7 @@ export interface StartRebalanceBody extends Partial<CustomMove> {
   exec?: RealizeExec;
   realizeUsd?: number;
   realizeTarget?: 'clear-debt' | 'all' | 'custom';
-  realizePool?: Pool;
+  realizeExchange?: string;
   realizeShown?: { symbol: string; at: 'before' | 'gap' | null; firstQty: number | null }[];
   delever?: DeleverRequest;
   maker?: { takerAfterSec: number | null; repegBehindBp: number | null };

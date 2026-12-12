@@ -117,7 +117,7 @@ describe.each([
     expect(after).toBeCloseTo(base - lossUsd, 2);
 
     const rows = await breakdownOf(body);
-    expect(coins(rows).filter((_, i) => i % 2 === 0)).toEqual([expect.stringMatching(/ETH$/), expect.stringMatching(/SOL$/)]);
+    expect(coins(rows).filter((_, i) => i % 2 === 0).sort()).toEqual([expect.stringMatching(/ETH$/), expect.stringMatching(/SOL$/)]);
     expect(rows.slice(4)).toEqual(['Convert loss (3 Converts)', fmtUsd(-lossUsd), 'Total', fmtUsd(after)]);
     const coinSum = coins(rows)
       .filter((_, i) => i % 2 === 1)
@@ -136,6 +136,31 @@ describe.each([
 });
 
 describe('PnL breakdown edge cases', () => {
+  it('names the three coins that moved PnL most and sums the rest into Others', async () => {
+    const pnl = { ETH: 1, SOL: -50, BTC: 30, XAU: 0.5, HYPE: 20 };
+    const body = view(50);
+    body.assets = Object.entries(pnl).map(([base, fundingUsd]) => group(base, { perpOpen: [{ ...perp(50), symbol: `GATE_FUTURE_${base}_USDT`, fundingUsd }] }));
+    const total = await totalShown(body);
+    const rows = await breakdownOf(body);
+    const head = rows.slice(0, 8);
+    expect(head.filter((_, i) => i % 2 === 0)).toEqual([
+      expect.stringMatching(/SOL$/),
+      expect.stringMatching(/BTC$/),
+      expect.stringMatching(/HYPE$/),
+      'Others (2)',
+    ]);
+    expect(head[7]).toBe(fmtUsd(1.5));
+    expect(rows.slice(8)).toEqual(['Total', fmtUsd(total)]);
+  });
+
+  it('keeps a single leftover coin on its own row', async () => {
+    const body = view(50);
+    body.assets = ['ETH', 'SOL', 'BTC', 'HYPE'].map((base) => group(base, { perpOpen: [{ ...perp(50), symbol: `GATE_FUTURE_${base}_USDT` }] }));
+    const rows = await breakdownOf(body);
+    expect(rows).not.toContain('Others (1)');
+    expect(rows.filter((r) => /(ETH|SOL|BTC|HYPE)$/.test(r))).toHaveLength(4);
+  });
+
   it('lists a net Convert gain as a gain and adds it to the total', async () => {
     const base = await totalShown(view(50));
     const gain = view(50, { lossUsd: -0.5, count: 1, coversFromSec: 0, available: true });

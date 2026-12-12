@@ -6,6 +6,7 @@ import App from './App';
 import type { OpenOrder, PositionsResponse, RebalanceBucket, TradesResponse, VenueFees } from './api/types';
 import { ACTIVE_TAB_KEY } from './components/TabBar';
 import { USER_GUIDE_RAW_URL } from './components/UserGuideModal';
+import { SETUP_SHOWN_KEY } from './panels/setup/setupState';
 import {
   account,
   agentStatus,
@@ -44,6 +45,9 @@ const agentOff = agentStatus();
 const telegramOff = telegramInfo();
 
 function mockApp({ orders = [] as OpenOrder[] } = {}) {
+  // The first-run Settings prompt is SetupPage's to test: here it would open
+  // Settings over whatever dialog a test opens.
+  localStorage.setItem(SETUP_SHOWN_KEY, 'true');
   server.use(
     ...setupHandlers(
       agentStatus({ configured: true, root: `0x${'ab'.repeat(20)}` }),

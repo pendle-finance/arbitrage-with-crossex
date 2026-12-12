@@ -13,7 +13,7 @@
  * drive. Executing only PREFILLS the pair ticket — submission stays behind its
  * hold-to-confirm control.
  */
-import { ArrowLeftRight, ArrowUpRight, Search, TriangleAlert } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpRight, ChartSpline, Search, TriangleAlert } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -25,6 +25,8 @@ import {
   type ReactNode,
 } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
+import { isSharingOn, postSharingEvent } from '../chat/sharingApi';
 import { t } from '../i18n';
 import { amountError } from '../lib/amount';
 import {
@@ -70,6 +72,9 @@ import { useDebounced } from '../lib/useDebounced';
 import { useTradeFlowOptional } from '../trade/TradeFlow';
 import { OpportunityFilterBar } from './OpportunityFilterBar';
 import { canChartCapital, canChartProfit, OpportunityWaterfall } from './OpportunityWaterfall';
+import { SIZE_PRESETS } from './opportunitySizes';
+import { SpreadReturnModal } from './SpreadReturnModal';
+import { spreadReturnModel } from './spreadReturnModel';
 import { heldBorosOf, heldPerpsOf, repriceHeld, type HeldBook, type HeldTag } from './heldPerps';
 import { applyRebate } from './opportunityRebate';
 import { rebateAccountLabel, rebateAppliesTo, rebateChipLabel, rebateLegsNote } from '../lib/rebate';
@@ -91,17 +96,6 @@ export { OPPORTUNITIES_STORAGE_KEY };
 /** v1 coupled the notional to the Boros entry mode ('market-100k'); v2 splits
  * them into two independent knobs, so v1 blobs are migrated once and dropped. */
 const LEGACY_STORAGE_KEY = 'crossex.opportunities.v1';
-
-/** Shortcuts that fill the size box. The box is the size; a preset is lit only
- * while the box holds exactly its amount. */
-type SizePreset = '10k' | '100k' | '500k' | '1m';
-
-const SIZE_PRESETS: { value: SizePreset; label: string; usd: number }[] = [
-  { value: '10k', label: '$10k', usd: 10_000 },
-  { value: '100k', label: '$100k', usd: 100_000 },
-  { value: '500k', label: '$500k', usd: 500_000 },
-  { value: '1m', label: '$1M', usd: 1_000_000 },
-];
 
 const ENTRY_MODE_LABEL = {
   'both-market': 'opportunities.panel.entryBothMarket',
@@ -548,14 +542,29 @@ const CARD_OPEN_BG = { backgroundImage: 'linear-gradient(to bottom, rgb(96 121 2
 /** The card's hairlines: one step above the surface, as the Boros list draws them. */
 const CARD_RULE = 'border-[#2B3B55]';
 
+/** The card a Simulate returns pop-up was opened from, as it was priced then:
+ * the pop-up re-prices the same pair (by `key`) at its own settings. */
+interface Simulating {
+  key: string;
+  group: OpportunityGroup;
+  pair: OpportunityPair;
+  hasPerps: boolean;
+}
+
 const OpportunityCard = memo(function OpportunityCard({
+  rowKey,
   group,
   pair: served,
   rebate = null,
   includeRebate = false,
   onOpenStrategy,
+  onSimulate,
   held = null,
 }: {
+  /** The row's pair key (opportunityFilters `toRows`). */
+  rowKey: string;
+  /** Opens the Simulate returns pop-up for this card. */
+  onSimulate: (s: Simulating) => void;
   /** Set when this row is a later maturity of a hedge the reader runs: the
    * band says so, and the "existing perp position" toggle starts ON. */
   held?: HeldTag | null;
@@ -874,24 +883,37 @@ const OpportunityCard = memo(function OpportunityCard({
               </Stat>
             )}
           </span>
-          {/* ONE action: the strategy is two ordered executions, and the
-              wizard this opens states the order (rate legs, then the hedge). */}
-          <button
-            type="button"
-            className="btn btn-primary ml-auto h-[35px] px-5 text-[14px] font-semibold"
-            aria-label={t('opportunities.card.openStrategyFor', {
-              base,
-              short: prettyVenue(pair.shortLeg.venue),
-              long: prettyVenue(pair.longLeg.venue),
-              collateral: group.collateral,
-              date: fmtDateLocal(group.maturity),
-            })}
-            disabled={executeDisabled}
-            title={executeTitle}
-            onClick={openStrategy}
-          >
-            {t('opportunities.card.openStrategy')}
-          </button>
+          {/* The primary action: the strategy is two ordered executions, and
+              the wizard this opens states the order (rate legs, then the
+              hedge). Simulate returns only opens a what-if pop-up. */}
+          <span className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              className="btn h-[35px] px-4 text-[14px] font-semibold"
+              disabled={spreadReturnModel(pair) === null}
+              title={t('opportunities.spreadReturn.simulateTitle')}
+              onClick={() => onSimulate({ key: rowKey, group, pair: served, hasPerps })}
+            >
+              <ChartSpline size={15} aria-hidden />
+              {t('opportunities.spreadReturn.simulate')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary h-[35px] px-5 text-[14px] font-semibold"
+              aria-label={t('opportunities.card.openStrategyFor', {
+                base,
+                short: prettyVenue(pair.shortLeg.venue),
+                long: prettyVenue(pair.longLeg.venue),
+                collateral: group.collateral,
+                date: fmtDateLocal(group.maturity),
+              })}
+              disabled={executeDisabled}
+              title={executeTitle}
+              onClick={openStrategy}
+            >
+              {t('opportunities.card.openStrategy')}
+            </button>
+          </span>
         </div>
       </div>
 
@@ -1001,6 +1023,9 @@ export function OpportunitiesPanel() {
   const [entryMode, setEntryMode] = useState<EntryMode>(stored.entryMode);
   const [exitMode, setExitMode] = useState<ExitMode>(stored.exitMode);
   const [includeRebate, setIncludeRebate] = useState<boolean>(stored.includeRebate);
+  // The card whose Simulate returns pop-up is open, by its pair key.
+  const [simulating, setSimulating] = useState<Simulating | null>(null);
+  const simulate = useCallback((next: Simulating) => setSimulating(next), []);
   const [sizeStr, setSizeStr] = useState(String(stored.capitalUsd));
   const [sizeFocused, setSizeFocused] = useState(false);
   // The last VALID capital: a half-typed entry must never blank the list.
@@ -1018,6 +1043,7 @@ export function OpportunitiesPanel() {
   }, []);
   const shownKeysRef = useRef<ReadonlySet<string>>(new Set());
   const flow = useTradeFlowOptional();
+  const queryClient = useQueryClient();
 
   const persist = (next: Partial<StoredControls>) =>
     writeJson(OPPORTUNITIES_STORAGE_KEY, {
@@ -1128,6 +1154,14 @@ export function OpportunitiesPanel() {
   // with markets that do not exist.
   const openStrategy = useCallback(
     (pair: OpportunityPair, maturitySec: number, sizeBase?: number) => {
+      if (flow && isSharingOn(queryClient))
+        postSharingEvent({
+          type: 'opportunity-viewed',
+          coin: pair.base,
+          longVenue: pair.longLeg.venue,
+          shortVenue: pair.shortLeg.venue,
+          maturity: maturitySec,
+        });
       return flow?.openWizard({
         base: pair.base,
         borosLongVenue: pair.longLeg.venue,
@@ -1149,7 +1183,7 @@ export function OpportunitiesPanel() {
         ...(sizeBase !== undefined && sizeBase > 0 ? { sizeBase } : {}),
       });
     },
-    [flow, entryMode],
+    [flow, entryMode, queryClient],
   );
 
   // The simulation, boxed up like the CrossEx landing page: what the list is
@@ -1384,9 +1418,22 @@ export function OpportunitiesPanel() {
               rebate={hasRebate ? rebate : null}
               includeRebate={includeRebate}
               onOpenStrategy={flow ? openStrategy : null}
+              rowKey={row.key}
+              onSimulate={simulate}
             />
           ))}
         </div>
+      )}
+      {simulating && (
+        <SpreadReturnModal
+          params={{ sizeBy: 'capital', sizeUsd, borosEntry, entryMode, exitMode }}
+          pairKey={simulating.key}
+          group={simulating.group}
+          pair={simulating.pair}
+          hasPerps={simulating.hasPerps}
+          rebate={hasRebate && includeRebate ? rebate : null}
+          onClose={() => setSimulating(null)}
+        />
       )}
     </div>
   );

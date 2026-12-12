@@ -294,5 +294,82 @@
     "whenPaysMore": "<hi>When the next maturity pays more</hi> than you earn now, after the round trip's fees. The banner says so when it does.",
     "whenMatures": "<hi>Right when it matures</hi>, if you want to keep farming. If you do not roll, your perps stay unhedged on floating funding.",
     "notRolling": "Not rolling is fine: closing both perps ends the position. If you do neither, the perps stay open with no fixed rate."
+  },
+  "spreadReturn": {
+    "simulate": "Simulate returns",
+    "simulateTitle": "See what the locked spread earns on capital under each way of running the perps, and try other spreads, leverage and fee tiers.",
+    "modalTitle": "Simulate returns · {{base}}",
+    "modalSub": "Long {{long}} · Short {{short}} · {{date}}",
+    "intro": "What the locked Boros spread earns on capital, for each way of running the perps. Drag the spread line or type a spread to try another lock.",
+    "capitalTitle": "The capital this pair is sized to: its notional is solved so the trade posts this much. Starts at the list's capital; perp slippage is re-priced at the new size.",
+    "leverage": "Perp leverage",
+    "leverageTitle": "The perp margin in capital is sized at this share of each venue's max leverage. Lower leverage posts more capital and lowers the APR. Open this strategy still opens at max leverage.",
+    "leverageMax": "Max",
+    "leverageShare": "{{pct}}% of max",
+    "fees": "Perp fee tier",
+    "feesTitle": "The CrossEx fee tier the perp costs use. My account reads your own fee schedule (VIP 0 without a Gate key). A VIP tier is a what-if.",
+    "feesAccount": "My account",
+    "notPriced": "This pair can't be priced at these settings.",
+    "noChart": "No returns to chart at these settings.",
+    "lockedOnBoros": "Spread locked on Boros",
+    "reset": "Back to the live spread",
+    "spreadAria": "Spread locked on Boros, {{basis}}, in percent",
+    "midVsSpot": "Mid {{mid}} · Spot {{spot}}",
+    "showSpread": "Show spread",
+    "basisTip": "Which Boros fees the spread is shown after. The returns always take every fee off.",
+    "basis": {
+      "all": "After all fees",
+      "trade": "After trade fees",
+      "before": "Before all fees"
+    },
+    "basisTitle": {
+      "all": "The spread after Boros trade and settlement fees.",
+      "trade": "The spread after Boros trade fees only. Settlement fees are not taken off.",
+      "before": "The spread before any Boros fee."
+    },
+    "basisWords": {
+      "all": "after all fees",
+      "trade": "after trade fees",
+      "before": "before all fees"
+    },
+    "source": "Spread",
+    "sourceMid": "Mid",
+    "sourceMidTitle": "The Boros mid spread, before the books' price impact.",
+    "sourceSpot": "Spot",
+    "sourceSpotTitle": "The spread this size locks now, after walking both Boros books. The card's APR uses this one.",
+    "sourceCustom": "Custom",
+    "sourceCustomTitle": "A spread you type or drag on the chart.",
+    "thinBook": "Too large for the books. Contact the team for an OTC rate.",
+    "position": {
+      "notional": "Notional per leg",
+      "boros": "Boros margin",
+      "long": "{{venue}} long margin",
+      "short": "{{venue}} short margin"
+    },
+    "capitalHeld": "Changing the spread keeps this pair's capital and costs.",
+    "yAxis": "Spread {{basis}} (%)",
+    "xAxis": "Return on capital (APR %)",
+    "atSpread": "At {{spread}}% {{basis}}",
+    "aria": "Spread locked on Boros {{spread}}% {{basis}}. Return on capital: {{returns}}.",
+    "cardApr": "Card APR",
+    "cardAprTitle": "The card's headline APR uses this case, set by Perps at maturity and I already hold the perps.",
+    "scenario": {
+      "openClose": {
+        "name": "Open + close",
+        "desc": "Pay perp fees to open and to close",
+        "tip": "Open the perps now and close them at maturity. You pay perp fees and slippage twice. This is the worst case."
+      },
+      "rollOnce": {
+        "name": "Roll once",
+        "desc": "Roll at maturity, skip closing the perps",
+        "tip": "Open the perps now and roll into the next maturity, keeping them open. This maturity pays only the opening cost; a later one pays the close."
+      },
+      "keepRolling": {
+        "name": "Keep it rolling",
+        "desc": "Perps already open, no perp fees",
+        "tip": "The perps came in from an earlier maturity and roll on. This maturity pays no perp fees or slippage."
+      }
+    },
+    "repriceFailed": "Could not price these settings. Change one to try again."
   }
 }

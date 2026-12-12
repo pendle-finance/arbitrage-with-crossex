@@ -35,6 +35,19 @@ const WORDS: Record<string, Word> = {
 };
 
 const RULES: readonly Rule[] = [
+  [/^Turn on data sharing first\.$/, 'sharingTurnOnFirst'],
+  [/^Data sharing is not set up on this server\.$/, 'sharingNotSetUp'],
+  [/^Log in to Boros first\.$/, 'sharingLoginFirst'],
+  [/^Set up Telegram alerts for the logged-in wallet first\.$/, 'sharingTelegramFirst'],
+  [/^Checking Telegram alerts for this wallet\. Try again in a moment\.$/, 'sharingTelegramChecking'],
+  [/^Data sharing is off, so the answer stopped\.$/, 'chatStoppedOff'],
+  [/^The Boros login changed, so the answer stopped\.$/, 'chatStoppedLogin'],
+  [/^The answer took too long\. Ask again\.$/, 'chatTooLong'],
+  [/^Could not reach the chat service\. Ask again\.$/, 'chatUnreachable'],
+  [/^Too many questions in a minute\. Wait, then ask again\.$/, 'chatTooMany'],
+  [/^The chat service answered (\d+)\. Ask again\.$/, 'chatAnswered', ['status']],
+  [/^The answer stopped coming\. Ask again\.$/, 'chatStoppedComing'],
+  [/^The answer ended early\. Ask again\.$/, 'chatEndedEarly'],
   [/^(Exit|Re-entry): (.+)$/, 'rollStep', ['stepWord', 'inner']],
   [/^Gate refused the API key\.$/, 'keyRefused'],
   [/^Gate refused the API key$/, 'keyRefusedBare'],
@@ -260,7 +273,7 @@ const RULES: readonly Rule[] = [
   [/^Only a sliced run can pause\.$/, 'notSliced'],
   [/^Pick Clear debt, All or Custom before you realize\.$/, 'realizeTargetNeeded'],
   [/^Enter the Custom amount before you realize\.$/, 'realizeCustomNeeded'],
-  [/^This wallet has no uPnL to realize now\. Pick another wallet\.$/, 'walletNoUpnl'],
+  [/^This exchange has no winning leg to realize now\. Pick another\.$/, 'exchangeNoUpnl'],
   [/^A Delever needs perps, Boros legs and an order mode\.$/, 'deleverNeeds'],
   [/^A TWAP needs a client id, a deal, a duration and a slice count\.$/, 'twapNeeds'],
   [/^A Delever closes two perps\.$/, 'deleverTwoPerps'],

@@ -238,7 +238,7 @@ export function ClosePopover({
   const twapWait = useTwapDefault(twapState, preview.data && preview.data.twapDefault, 'maker', preview.data !== undefined && !preview.isPlaceholderData);
   const twapPlan = twapOn ? (twapPreview?.plan ?? null) : null;
 
-  const takerAfterBad = useTwapTakerAfter(taker, twapOn, twapPlan?.takerAfterSec ?? null);
+  const takerAfterBad = useTwapTakerAfter(taker, twapOn, twapPlan?.takerAfterSec ?? null, twapState.input);
   const dealOpts = twapOn
     ? { makerLeg: 'auto' as const, repegBehindBp, timeoutSec: taker.sec }
     : undefined;

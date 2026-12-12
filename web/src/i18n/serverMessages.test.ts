@@ -454,7 +454,7 @@ const ENGLISH = [
   "Only a sliced run can pause.",
   "Pick Clear debt, All or Custom before you realize.",
   "Enter the Custom amount before you realize.",
-  "This wallet has no uPnL to realize now. Pick another wallet.",
+  "This exchange has no winning leg to realize now. Pick another.",
   "A Delever needs perps, Boros legs and an order mode.",
   "A TWAP needs a client id, a deal, a duration and a slice count.",
   "A Delever closes two perps.",
@@ -514,6 +514,10 @@ const ENGLISH = [
 ];
 
 const CHINESE: ReadonlyArray<readonly [string, string]> = [
+  ["The Boros login changed, so the answer stopped.", "Boros 登录已变更，回答已停止。"],
+  ["The chat service answered 502. Ask again.", "聊天服务返回 502，请重新提问。"],
+  ["Set up Telegram alerts for the logged-in wallet first.", "请先为已登录的钱包设置 Telegram 提醒。"],
+  ["Turn on data sharing first.", "请先开启数据共享。"],
   ["Nothing matched inside the rate bound.", "利率上限内没有成交。"],
   ["Only 0.2 of 0.5 matched inside the rate bound.", "利率上限内只成交了 0.5 中的 0.2。"],
   ["Boros could not send the batch, so nothing traded. Try again.", "Boros 无法发送这批订单，因此没有成交。请重试。"],
@@ -682,7 +686,7 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["Only a sliced run can pause.", "只有分片执行的任务可以暂停。"],
   ["Pick Clear debt, All or Custom before you realize.", "兑现前请先选择还清借款、全部或自定义。"],
   ["Enter the Custom amount before you realize.", "兑现前请先输入自定义金额。"],
-  ["This wallet has no uPnL to realize now. Pick another wallet.", "这个钱包现在没有可兑现的未实现盈亏。请选择其他钱包。"],
+  ["This exchange has no winning leg to realize now. Pick another.", "这个交易所现在没有可兑现的盈利仓位。请选择其他交易所。"],
   ["A Delever needs perps, Boros legs and an order mode.", "降规模需要永续合约、Boros 腿和下单方式。"],
   ["A TWAP needs a client id, a deal, a duration and a slice count.", "TWAP 需要客户端 ID、交易任务、时长和分片数。"],
   ["A Delever closes two perps.", "降规模会平掉两条永续合约。"],

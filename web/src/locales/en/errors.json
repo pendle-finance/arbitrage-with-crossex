@@ -519,7 +519,7 @@
   "notSliced": "Only a sliced run can pause.",
   "realizeTargetNeeded": "Pick Clear debt, All or Custom before you realize.",
   "realizeCustomNeeded": "Enter the Custom amount before you realize.",
-  "walletNoUpnl": "This wallet has no uPnL to realize now. Pick another wallet.",
+  "exchangeNoUpnl": "This exchange has no winning leg to realize now. Pick another.",
   "deleverNeeds": "A Delever needs perps, Boros legs and an order mode.",
   "twapNeeds": "A TWAP needs a client id, a deal, a duration and a slice count.",
   "deleverTwoPerps": "A Delever closes two perps.",
@@ -574,5 +574,18 @@
   "routeChanged": "The route changed.",
   "twapRestBelowLotBoth": "{{qty}} {{coin}} left: below one lot of both markets",
   "twapRestBelowLotOne": "{{qty}} {{coin}} left: below one lot of the market",
-  "capUnderLot": "The size cap is under one lot ({{lot}} {{coin}}). Nothing was sent."
+  "capUnderLot": "The size cap is under one lot ({{lot}} {{coin}}). Nothing was sent.",
+  "sharingTurnOnFirst": "Turn on data sharing first.",
+  "sharingNotSetUp": "Data sharing is not set up on this server.",
+  "sharingLoginFirst": "Log in to Boros first.",
+  "sharingTelegramFirst": "Set up Telegram alerts for the logged-in wallet first.",
+  "sharingTelegramChecking": "Checking Telegram alerts for this wallet. Try again in a moment.",
+  "chatStoppedOff": "Data sharing is off, so the answer stopped.",
+  "chatStoppedLogin": "The Boros login changed, so the answer stopped.",
+  "chatTooLong": "The answer took too long. Ask again.",
+  "chatUnreachable": "Could not reach the chat service. Ask again.",
+  "chatTooMany": "Too many questions in a minute. Wait, then ask again.",
+  "chatAnswered": "The chat service answered {{status}}. Ask again.",
+  "chatStoppedComing": "The answer stopped coming. Ask again.",
+  "chatEndedEarly": "The answer ended early. Ask again."
 }

@@ -40,6 +40,9 @@ import { createTelegramSync, readTriggerCoins } from './telegram/sync';
 import { assetViewBuilderFor } from './routes/assetView';
 import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
+import { readAgentApproval } from './borosAgentApproval';
+import { createSharingService } from './sharing/service';
+import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
 
 const port = Number(process.env.PORT ?? 6688);
 // Loopback only, always: this server exposes a credentialed trading API and
@@ -150,6 +153,7 @@ const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { curre
     clock: { now: () => Date.now() },
     onFinish: () => {
       telegramSync.requestSync('deal');
+      sharing.nudge();
       keepAwake.current?.update();
     },
     onSleep: (gap) => {
@@ -223,6 +227,20 @@ const telegramBot = createBotClient({
 });
 const telegramStatus = new TelegramStatus();
 let pairPricer: ReturnType<typeof createPairPricer> | null = null;
+const loadRebate = async () => {
+  const client = currentRebateClient(appDeps);
+  if (!client) return null;
+  try {
+    const { value } = await cache.get(
+      `boros:rebate:${process.env.BOROS_ROOT_ADDRESS?.toLowerCase() ?? ''}`,
+      TTL.boros,
+      async () => (await client.status()).rebate,
+    );
+    return value;
+  } catch {
+    return null;
+  }
+};
 const telegramSync = createTelegramSync({
   dataDir,
   bot: telegramBot,
@@ -233,20 +251,7 @@ const telegramSync = createTelegramSync({
     buildAssetView: (params) => assetViewBuilderFor(appDeps)(params),
     loadMarkets: (fresh) => (pairPricer ??= createPairPricer(appDeps)).loadMarkets(fresh),
     price: (body, fresh) => (pairPricer ??= createPairPricer(appDeps)).priceRequest(body, fresh),
-    loadRebate: async () => {
-      const client = currentRebateClient(appDeps);
-      if (!client) return null;
-      try {
-        const { value } = await cache.get(
-          `boros:rebate:${process.env.BOROS_ROOT_ADDRESS?.toLowerCase() ?? ''}`,
-          TTL.boros,
-          async () => (await client.status()).rebate,
-        );
-        return value;
-      } catch {
-        return null;
-      }
-    },
+    loadRebate,
     now: Date.now,
   }),
   port,
@@ -268,6 +273,22 @@ const telegramLink = createTelegramLink({
   onRestored: () => telegramSync.requestSync('restored'),
 });
 
+const transferJobs = new TransferFile(dataDir);
+let readSnapshot: SnapshotReader | null = null;
+const sharing = createSharingService({
+  dataDir,
+  status: telegramStatus,
+  readSnapshot: (wallet, viewTimeoutMs) => (readSnapshot ??= snapshotReaderFor(appDeps, loadRebate))(wallet, viewTimeoutMs),
+  records: { store: engine?.store, rebalance: rebalanceJobs, transfer: transferJobs, twaps: twapJobs },
+  fetchImpl: resolveBorosFetch(),
+  // Boros must still accept the agent key: a stored key it never approved, or
+  // one that expired, is not a login. "Unknown" (Boros unreachable) keeps it.
+  checkLogin: async (login) => {
+    const approval = await readAgentApproval(resolveBorosFetch(), { root: login.root, accountId: 0, agentPrivateKey: login.agentPrivateKey });
+    return approval.state !== 'not-approved' && approval.state !== 'expired';
+  },
+});
+
 const webDist = path.join(repoRoot, 'web', 'dist');
 
 const appDeps = {
@@ -285,11 +306,28 @@ const appDeps = {
   rebalance: {
     jobs: rebalanceJobs,
     interest: new InterestFile(dataDir),
-    onDone: () => telegramSync.requestSync('rebalance'),
+    onDone: () => {
+      telegramSync.requestSync('rebalance');
+      sharing.nudge();
+    },
   },
-  twaps: { jobs: twapJobs, watch: twapWatch, onDone: () => telegramSync.requestSync('rebalance') },
-  transfer: { jobs: new TransferFile(dataDir), onDone: () => telegramSync.requestSync('transfer') },
+  twaps: {
+    jobs: twapJobs,
+    watch: twapWatch,
+    onDone: () => {
+      telegramSync.requestSync('rebalance');
+      sharing.nudge();
+    },
+  },
+  transfer: {
+    jobs: transferJobs,
+    onDone: () => {
+      telegramSync.requestSync('transfer');
+      sharing.nudge();
+    },
+  },
   telegram: { link: telegramLink, sync: telegramSync, status: telegramStatus, bot: telegramBot, wallet: configuredRoot },
+  sharing: { service: sharing },
   getBorosOrders: () => borosOrdersRef.current,
   borosAgent: {
     envPath,
@@ -299,7 +337,11 @@ const appDeps = {
     },
     // A new login syncs Telegram alerts for this wallet now, not at the next
     // 5-minute sync.
-    onApproved: () => telegramSync.requestSync('login'),
+    onApproved: () => {
+      telegramSync.requestSync('login');
+      sharing.loginChanged();
+    },
+    onLoginChanged: () => sharing.loginChanged(),
   },
   credentials: {
     envPath,
@@ -338,6 +380,7 @@ app
     // conflict (second instance) can never run venue mutations first.
     if (loopDeps && engine) engine.wake = startLoop(loopDeps).wake;
     void telegramLink.settled().then(() => telegramSync.start());
+    sharing.start();
     const shown = host === '127.0.0.1' ? 'localhost' : host;
     console.log(`arb-tools server listening on http://${shown}:${port}`);
   })

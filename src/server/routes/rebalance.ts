@@ -128,7 +128,7 @@ export const FIX_RUNNING = 'A fix is still running. Wait for it to finish.';
 const NOT_SLICED = 'Only a sliced run can pause.';
 const REALIZE_TARGET_NEEDED = 'Pick Clear debt, All or Custom before you realize.';
 const CUSTOM_NEEDS_USD = 'Enter the Custom amount before you realize.';
-const WALLET_HAS_NO_UPNL = 'This wallet has no uPnL to realize now. Pick another wallet.';
+const EXCHANGE_HAS_NO_UPNL = 'This exchange has no winning leg to realize now. Pick another.';
 const DELEVER_NEEDS = 'A Delever needs perps, Boros legs and an order mode.';
 const NO_BOROS_WALLET = 'The app has no Boros wallet to close the Boros share with.';
 const DELEVER_ISOLATED = (market: string): string =>
@@ -216,9 +216,9 @@ function positiveQueryOf(raw: unknown, name: string): number | undefined {
   return value;
 }
 
-function poolQueryOf(raw: unknown): Pool | undefined {
+function exchangeQueryOf(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
-  if (!isPool(raw)) throw new CoreError(`realizePool must be one of ${POOLS.join(', ')}`);
+  if (typeof raw !== 'string' || !/^[A-Z]+$/.test(raw)) throw new CoreError('realizeExchange must be an exchange name such as GATE');
   return raw;
 }
 
@@ -632,7 +632,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       return { memo: twapMemo, frozen: moneyLock(deps) !== null, user: userId ?? '', panel, jobs: twapJobs };
     };
 
-    const loadView = async (fresh: boolean, custom: Goal | null, realizeUsd: number | null = null, realizePool?: Pool, twap?: TwapInput | null, close: CloseTime = {}) => {
+    const loadView = async (fresh: boolean, custom: Goal | null, realizeUsd: number | null = null, realizeExchange?: string, twap?: TwapInput | null, close: CloseTime = {}) => {
       const account = await readAccount(fresh);
       const userId = account.value.userId ? String(account.value.userId) : null;
       const [positions, rates, paid, coins, rules, fees, tickers, depth] = await Promise.all([
@@ -686,9 +686,10 @@ export function rebalanceRoutes(deps: AppDeps) {
       };
       const closeInputs = { ...inputs, realizeExec: close.exec, realizeTakerAfterSec: close.takerAfterSec };
       const search = twapSearchNow(userId, close.exec !== undefined);
-      const realize = realizeTabOf(buckets, account.value, twap?.slices === undefined ? closeInputs : { ...closeInputs, twapSlices: twap.slices, twapSliceSec: twapSliceSecOf(twap) }, realizeUsd, realizePool, search);
-      // The plan prices the realize form's own best run, so the form opens on what the plan shows.
-      const fullPlan = fullPlanOf(buckets, account.value, inputs, search, realize?.clearDebtSlices);
+      const realize = realizeTabOf(buckets, account.value, twap?.slices === undefined ? closeInputs : { ...closeInputs, twapSlices: twap.slices, twapSliceSec: twapSliceSecOf(twap) }, realizeUsd, realizeExchange, search);
+      // The plan prices the realize form's own best run, on the form's exchange,
+      // so the form opens on what the plan shows.
+      const fullPlan = fullPlanOf(buckets, account.value, realize ? { ...inputs, realizeExchange: realize.exchange } : inputs, search, realize?.clearDebtSlices);
       const imUsed = imUsedOf(account.value);
       const stale = [account, positions, rates, paid, coins, rules, fees, tickers].some((r) => r.stale);
       return { buckets, plans, realize, fullPlan, imUsed, stale, userId, perpRules, perps, books };
@@ -819,13 +820,13 @@ export function rebalanceRoutes(deps: AppDeps) {
     };
 
     app.get('/rebalance', async (req, reply) => {
-      const query = (req.query ?? {}) as { from?: unknown; to?: unknown; amount?: unknown; realizeUsd?: unknown; realizePool?: unknown; twapDurationSec?: unknown; twapSlices?: unknown; realizeExec?: unknown; realizeTakerAfterSec?: unknown };
+      const query = (req.query ?? {}) as { from?: unknown; to?: unknown; amount?: unknown; realizeUsd?: unknown; realizeExchange?: unknown; twapDurationSec?: unknown; twapSlices?: unknown; realizeExec?: unknown; realizeTakerAfterSec?: unknown };
       const custom = customGoalOf(query);
       const realizeUsd = positiveQueryOf(query.realizeUsd, 'realizeUsd') ?? null;
-      const realizePool = poolQueryOf(query.realizePool);
+      const realizeExchange = exchangeQueryOf(query.realizeExchange);
       const twapInput = realizeTwapQueryOf(query.twapDurationSec, query.twapSlices);
       const close = realizeCloseQueryOf(query.realizeExec, query.realizeTakerAfterSec);
-      const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books } = await loadView(false, custom, realizeUsd, realizePool, twapInput, close);
+      const { buckets, plans, realize, fullPlan, imUsed, stale, perps, books } = await loadView(false, custom, realizeUsd, realizeExchange, twapInput, close);
       const twapOf = (plan: RealizePlan | null) => (twapInput ? realizeTwapOf(plan, perps, books, twapInput, false).catch(() => null) : null);
       const realizeTwap = twapInput && realize ? { clearDebt: await twapOf(realize.clearDebt), all: await twapOf(realize.all), custom: await twapOf(realize.custom) } : null;
       const impactOf = (key: 'clearDebt' | 'all' | 'custom', exec: RealizeExec, view: NonNullable<typeof realize>): Promise<RealizeTwap | null> => {
@@ -835,7 +836,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       };
       const exec = close.exec;
       const realizeImpact =
-        !twapInput && realizePool !== undefined && exec !== undefined && realize
+        !twapInput && realizeExchange !== undefined && exec !== undefined && realize
           ? await Promise.all([impactOf('clearDebt', exec, realize), impactOf('all', exec, realize), impactOf('custom', exec, realize)]).then(
               ([clearDebt, all, custom]) => ({ clearDebt, all, custom }),
             )
@@ -940,7 +941,7 @@ export function rebalanceRoutes(deps: AppDeps) {
       exec?: unknown;
       realizeUsd?: unknown;
       realizeTarget?: unknown;
-      realizePool?: unknown;
+      realizeExchange?: unknown;
       realizeShown?: unknown;
       delever?: unknown;
       clientId?: unknown;
@@ -974,17 +975,17 @@ export function rebalanceRoutes(deps: AppDeps) {
       // showed for it, which the run checks the fresh route against.
       if (body.route !== undefined && body.route !== null && !isRouteName(body.route)) throw new CoreError(`unknown route ${String(body.route)}`);
       if (isRouteName(body.route) && !isShownCost(body.thenCostUsd)) return conflict(reply, RELOAD_TEXT, PLAN_CHANGED_LABEL);
-      const realizePool = poolQueryOf(body.realizePool);
+      const realizeExchange = exchangeQueryOf(body.realizeExchange);
       const askedTwap = body.twap as { takerAfterSec?: number | null; repegBehindBp?: 2 | 5 | 10 | null } | null | undefined;
       const twapInput = twapInputOf(askedTwap);
       const maker = exec === 'maker' && twapInput === null ? makerOf(body.maker) : null;
       const store = requireJobs();
       const locked = findLock('realize');
       if (locked) return conflict(reply, locked);
-      const view = await catchRateLimit(loadView(true, null, realizeUsd, realizePool, twapInput, { exec, takerAfterSec: twapInput ? askedTwap?.takerAfterSec : maker?.takerAfterSec }));
+      const view = await catchRateLimit(loadView(true, null, realizeUsd, realizeExchange, twapInput, { exec, takerAfterSec: twapInput ? askedTwap?.takerAfterSec : maker?.takerAfterSec }));
       if (!view) return conflict(reply, STALE_TEXT);
       const tab = view.realize;
-      if (tab && realizePool !== undefined && tab.pool !== realizePool) return conflict(reply, WALLET_HAS_NO_UPNL, PLAN_CHANGED_LABEL);
+      if (tab && realizeExchange !== undefined && tab.exchange !== realizeExchange) return conflict(reply, EXCHANGE_HAS_NO_UPNL, PLAN_CHANGED_LABEL);
       const key = REALIZE_TARGETS[target];
       const plan = tab ? tab[key] : null;
       if (!tab || !plan) return conflict(reply, NOTHING_TO_REALIZE);

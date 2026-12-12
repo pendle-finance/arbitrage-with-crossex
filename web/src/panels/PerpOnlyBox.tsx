@@ -141,7 +141,7 @@ export function ClosePairForm({
   });
   const plan = preview.data?.twap?.plan ?? null;
   const twapWait = useTwapDefault(twap, preview.data && preview.data.twapDefault, mode, allowTwap && maker && preview.data !== undefined && !preview.isPlaceholderData);
-  const takerBlocked = useTwapTakerAfter(taker, twapOn, plan?.takerAfterSec ?? null);
+  const takerBlocked = useTwapTakerAfter(taker, twapOn, plan?.takerAfterSec ?? null, twap.input);
   if (!flow || legs.length !== 2) return null;
 
   /** The uPnL a leg's close realises: its slice of the position's uPnL,

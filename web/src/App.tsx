@@ -1,7 +1,9 @@
 import { useTranslation } from 'react-i18next';
-import { BookOpen } from 'lucide-react';
+import { BookOpen, Sparkles } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
+import { useBorosAgent, useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
+import { AskAiUnlock } from './chat/AskAiUnlock';
+import { useSharing } from './chat/sharingApi';
 import { AccountStatusStrip } from './panels/accounts/AccountsUi';
 import { ActiveWalletChip } from './components/ActiveWalletChip';
 import { BorrowChip } from './components/BorrowChip';
@@ -41,6 +43,8 @@ import { TradeRail, TradeRailTabs, type Venue } from './trade/TradeRail';
 const UserGuideModal = lazy(() =>
   import('./components/UserGuideModal').then((m) => ({ default: m.UserGuideModal })),
 );
+// The chat renders markdown too, and only traders who share data open it.
+const ChatPanel = lazy(() => import('./chat/ChatPanel').then((m) => ({ default: m.ChatPanel })));
 
 
 export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMount?: boolean } = {}) {
@@ -53,6 +57,19 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
     setGuideSection(section);
     setGuideOpen(true);
   }, []);
+  const headerRef = useRef<HTMLElement>(null);
+  const sharingOn = useSharing().data?.on === true;
+  // A new login starts a new chat: the old answers describe the other wallet's book.
+  const chatWallet = useBorosAgent().data?.root ?? 'none';
+  const [chatOpen, setChatOpen] = useState(false);
+  // Ask AI before sharing is on: what it unlocks and the steps left.
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  // Off closes the chat for good: turning sharing back on must not reopen it by itself.
+  const [wasSharingOn, setWasSharingOn] = useState(sharingOn);
+  if (wasSharingOn !== sharingOn) {
+    setWasSharingOn(sharingOn);
+    if (!sharingOn) setChatOpen(false);
+  }
   // null = the user has never picked a tab, so the landing tab is still up for
   // grabs: it resolves to Positions once we know they hold some, else
   // Opportunities. An explicit pick (persisted) always wins.
@@ -147,7 +164,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
         <div className="flex min-h-full flex-col">
           {/* The tabs live INSIDE the sticky header so they can never hide
               under it. */}
-          <header className="sticky top-0 z-40 border-b border-ink-700 bg-ink-950/[0.88] backdrop-blur-xl">
+          <header ref={headerRef} className="sticky top-0 z-40 border-b border-ink-700 bg-ink-950/[0.88] backdrop-blur-xl">
             <HeaderBar
               isTrading={isTrading}
               showsChecklist={showsChecklist}
@@ -157,6 +174,8 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
               onOpenSettings={openSettings}
               onOpenSettingsAt={openSettingsAt}
               onGuide={openGuideFromHeader}
+              chatOpen={chatOpen}
+              onAskAi={sharingOn ? () => setChatOpen((v) => !v) : () => setUnlockOpen(true)}
             />
             {/* INSIDE the sticky header: a hedge about to mature must stay on
                 screen while the trader scrolls a long tab, and it is news for
@@ -208,10 +227,37 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
             </>
           )}
           <RebalanceModalHost />
+          {unlockOpen && !sharingOn && (
+            <AskAiUnlock
+              onClose={() => setUnlockOpen(false)}
+              onOpenLogin={() => {
+                setUnlockOpen(false);
+                openLogin();
+              }}
+              onOpenTelegram={() => {
+                setUnlockOpen(false);
+                openSettingsAt('telegram');
+              }}
+              onTurnedOn={() => {
+                setUnlockOpen(false);
+                setChatOpen(true);
+              }}
+            />
+          )}
+          {/* Mounted only while sharing is on: unmounting clears the chat and stops an answer. */}
+          {sharingOn && (
+            <Suspense fallback={null}>
+              <ChatPanel key={chatWallet} open={chatOpen} onClose={() => setChatOpen(false)} headerRef={headerRef} />
+            </Suspense>
+          )}
           <SettingsDrawer
             open={settingsOpen}
             focusStep={settingsFocus}
             onClose={() => setSettingsOpen(false)}
+            onSharingOn={() => {
+              setSettingsOpen(false);
+              setChatOpen(true);
+            }}
           />
           {/* Mounted only while open, so the guide is fetched on first request. */}
           {guideOpen && (
@@ -250,6 +296,8 @@ function HeaderBar({
   onOpenSettings,
   onOpenSettingsAt,
   onGuide,
+  chatOpen,
+  onAskAi,
 }: {
   isTrading: boolean;
   /** First run: no keys yet, so no tabs and no account to show. */
@@ -260,6 +308,9 @@ function HeaderBar({
   onOpenSettings: () => void;
   onOpenSettingsAt: (step: SetupStep) => void;
   onGuide: () => void;
+  chatOpen: boolean;
+  /** Null while data sharing is off: there is no chat then. */
+  onAskAi: () => void;
 }) {
   const { t } = useTranslation();
   // The guide is where traders learn the strategy, so it is named, not just
@@ -323,6 +374,17 @@ function HeaderBar({
             ]}
           />
           <span className="ml-auto flex shrink-0 items-center gap-2">
+            {/* Always here: before sharing is on it opens what sharing unlocks. */}
+            <button
+              type="button"
+              title={t('chat.askAiTitle')}
+              aria-expanded={chatOpen}
+              onClick={onAskAi}
+              className="inline-flex h-[35px] shrink-0 items-center gap-2 rounded-[4px] bg-wash/10 px-3 text-[13px] font-medium text-ink-50 transition-colors hover:bg-wash/[0.15]"
+            >
+              <Sparkles size={16} strokeWidth={1.6} aria-hidden />
+              {t('chat.askAi')}
+            </button>
             {guide}
             <OrderTicketButton />
           </span>

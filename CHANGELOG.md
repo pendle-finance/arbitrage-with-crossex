@@ -3,6 +3,42 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
+## 1.8.1 — 2026-12-09
+
+TLDR: Simulate returns shows what an opportunity earns on capital, Clear debt realizes profit
+one exchange at a time, on any exchange, in two steps, and an opt-in Ask AI chat can see your
+positions.
+
+- **Simulate returns.** Each opportunity card has a Simulate returns button. The pop-up charts the
+  return on capital against the locked Boros spread for three ways of running the perps: open and
+  close, roll once, keep rolling. Drag the spread line or type a spread to try another lock. Try
+  another capital, perp leverage (max, 90% or 80% of max) or fee tier. The readout shows the
+  spread before fees, as the list does, with Mid and Spot under it. A box shows the notional per
+  leg in coins and dollars, and the Boros and perp margin at the chosen leverage. A size the
+  books cannot fill says so and points to OTC.
+- **Realize on any exchange.** Realize uPnL now closes a winning leg on Lighter, and on any
+  exchange that settles in USDT · CrossEx: Gate, Binance, OKX, Bybit and Aster. Before, only
+  Hyperliquid and Gate legs could be realized, so profit on other exchanges was counted in the
+  wallet but could not be taken.
+- **Clear debt in two steps.** Pick the method first; Realize uPnL, then a route, opens its own
+  screen. Step 1 realizes on one exchange at a time, with its uPnL shown per exchange, and a tally
+  of the debt, the cash available for it and what is left. Realize again on another exchange, or
+  Continue to step 2 to move the cash. Continue is open once the route clears any of the debt,
+  and says how much when it is not all. The realize no longer starts the transfer by itself.
+- **Realize preview.** After shows the paying wallet's uPnL and cash before and after, in place of
+  one "Realized, after cost" figure.
+- **Clear debt lists every way at first,** with the recommended one on top.
+- **Share data with Pendle and Ask AI.** A new switch in Settings, Off by default, needs Telegram
+  alerts and a Boros login. Turning it On shows what is sent and what is never sent. The switch
+  belongs to this terminal: once On, it covers every Boros wallet you log in with here, until you
+  turn it Off. While logged out, sending pauses. While On,
+  the terminal sends Pendle your Gate and Boros positions, margin, balances and PnL every 5
+  minutes and after each action, plus your actions and their results. API keys, the Boros agent
+  key and Gate account IDs are never sent. **Ask AI** in the header then opens a chat that sees
+  your positions and answers in text only: it cannot trade, move money or change a setting.
+  **Contact Boros** in the chat opens the Boros app's ticket page. Off stops sending at once and
+  closes the chat. The README's privacy section and the user guide say the same.
+
 ## 1.8.0 — 2026-12-07
 
 TLDR: Rebalance can turn a perp's open profit into cash, and Delever makes a pair smaller. Large

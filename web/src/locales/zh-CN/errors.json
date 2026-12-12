@@ -519,7 +519,7 @@
   "notSliced": "只有分片执行的任务可以暂停。",
   "realizeTargetNeeded": "兑现前请先选择还清借款、全部或自定义。",
   "realizeCustomNeeded": "兑现前请先输入自定义金额。",
-  "walletNoUpnl": "这个钱包现在没有可兑现的未实现盈亏。请选择其他钱包。",
+  "exchangeNoUpnl": "这个交易所现在没有可兑现的盈利仓位。请选择其他交易所。",
   "deleverNeeds": "降规模需要永续合约、Boros 腿和下单方式。",
   "twapNeeds": "TWAP 需要客户端 ID、交易任务、时长和分片数。",
   "deleverTwoPerps": "降规模会平掉两条永续合约。",
@@ -574,5 +574,18 @@
   "routeChanged": "路线已变化。",
   "twapRestBelowLotBoth": "剩余 {{qty}} {{coin}}：不足两个市场共同的一个下单单位",
   "twapRestBelowLotOne": "剩余 {{qty}} {{coin}}：不足该市场的一个下单单位",
-  "capUnderLot": "规模上限低于一个下单单位（{{lot}} {{coin}}）。未发送任何订单。"
+  "capUnderLot": "规模上限低于一个下单单位（{{lot}} {{coin}}）。未发送任何订单。",
+  "sharingTurnOnFirst": "请先开启数据共享。",
+  "sharingNotSetUp": "此服务器未设置数据共享。",
+  "sharingLoginFirst": "请先登录 Boros。",
+  "sharingTelegramFirst": "请先为已登录的钱包设置 Telegram 提醒。",
+  "sharingTelegramChecking": "正在检查此钱包的 Telegram 提醒，请稍后再试。",
+  "chatStoppedOff": "数据共享已关闭，回答已停止。",
+  "chatStoppedLogin": "Boros 登录已变更，回答已停止。",
+  "chatTooLong": "回答耗时过长，请重新提问。",
+  "chatUnreachable": "无法连接聊天服务，请重新提问。",
+  "chatTooMany": "一分钟内提问过多，请稍后再问。",
+  "chatAnswered": "聊天服务返回 {{status}}，请重新提问。",
+  "chatStoppedComing": "回答中断，请重新提问。",
+  "chatEndedEarly": "回答提前结束，请重新提问。"
 }

@@ -1,0 +1,381 @@
+/**
+ * Opt-in data sharing: the switch, the 5-minute sender and the event queue.
+ *
+ * The switch belongs to the terminal: once On, it covers every Boros wallet
+ * logged in here, and each send is signed by the wallet logged in at the time
+ * and carries the terminal ID. Turning it On needs the logged-in wallet's
+ * Telegram alerts to sync; a lost Telegram link later does not turn it Off.
+ * While On with no login nothing is sent. Nothing is read, queued or sent
+ * while it is Off, and turning it Off needs no network or login. Off, a logout
+ * and a login change abort every send and chat answer in flight.
+ */
+import { createHash } from 'node:crypto';
+import type { Hex } from 'viem';
+import type { SharingLock, SharingState } from '../../../web/src/api/sharing';
+import { BOROS_NETWORK } from '../../../web/src/lib/borosNetwork';
+import type { FetchLike } from '../../core/boros/client';
+import { signAgentAuth } from '../../core/boros/rebateApi';
+import { CoreError } from '../../core/errors';
+import { readBorosAgentConfig } from '../borosAgent';
+import { readTelegramKey } from '../telegram/keyFile';
+import type { TelegramStatus } from '../telegram/status';
+import { baselineCursor, diffRecords, type RecordSources } from './events';
+import { maskFreeText } from './mask';
+import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
+import { SharingQueue, SharingSwitch } from './store';
+import type { SharingEvent, Snapshot } from './types';
+
+const SEND_EVERY_MS = 300_000;
+const AFTER_ACTION_MS = 10_000;
+const SEND_TIMEOUT_MS = 15_000;
+const LOGIN_CHECK_MS = 30_000;
+const BATCH_MAX = 50;
+/** How the backend's agent guard refuses a revoked key or a stale signature. */
+const LOGIN_REFUSED = /invalid agent|request expired/i;
+
+export const SHARING_BASE_URL = `${BOROS_NETWORK.apiBase}/v1/crossex-sharing`;
+export const LOCKED_MESSAGE: Record<SharingLock, string> = {
+  login: 'Log in to Boros first.',
+  telegram: 'Set up Telegram alerts for the logged-in wallet first.',
+  checking: 'Checking Telegram alerts for this wallet. Try again in a moment.',
+};
+
+export type AbortReason = 'off' | 'login';
+
+export interface SharingLogin {
+  wallet: string;
+  root: Hex;
+  agentPrivateKey: Hex;
+}
+
+export function currentBorosLogin(): SharingLogin | null {
+  try {
+    const config = readBorosAgentConfig();
+    return config ? { wallet: config.root.toLowerCase(), root: config.root, agentPrivateKey: config.agentPrivateKey } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Who a chat answer or a send is for. A change in either ends it. */
+export interface SharingContext {
+  wallet: string;
+  loginKey: string;
+  terminalId: string;
+  userId: string;
+  login: SharingLogin;
+}
+
+export interface SharingServiceOptions {
+  dataDir: string;
+  status: TelegramStatus | undefined;
+  readSnapshot: (wallet: string, viewTimeoutMs?: number) => Promise<Snapshot>;
+  records: RecordSources;
+  fetchImpl: FetchLike;
+  login?: () => SharingLogin | null;
+  baseUrl?: string;
+  now?: () => number;
+  everyMs?: number;
+  afterActionMs?: number;
+  /** Whether Boros accepts the login's agent key: false when it was never
+   * approved or has expired. Absent, every stored key counts. */
+  checkLogin?: (login: SharingLogin) => Promise<boolean>;
+}
+
+export interface SharingService {
+  state(): SharingState;
+  /** Throws a validation error when turning On while locked. */
+  setOn(on: boolean): SharingState;
+  /** Queues an event while On; drops it while Off. */
+  record(event: SharingEvent): void;
+  /** Sends soon after an action. */
+  nudge(): void;
+  /** Called after the Boros login was saved or removed. */
+  loginChanged(): void;
+  /** Null while Off or logged out. */
+  context(): SharingContext | null;
+  isLive(ctx: SharingContext): boolean;
+  /** Ends `ctrl` on Off or a login change, until the returned call. */
+  watch(ctrl: AbortController): () => void;
+  /** The snapshot for a chat question, with the shorter Positions wait. */
+  snapshot(ctx: SharingContext): Promise<Snapshot>;
+  tick(): Promise<void>;
+  /** Asks Boros whether the stored agent key works; a refused one locks to login. */
+  checkLogin(): Promise<void>;
+  start(): void;
+  stop(): void;
+}
+
+type PostResult = 'sent' | 'bad' | 'stop' | 'error' | 'aborted';
+
+function messageOf(body: unknown): string {
+  const message = (body as { message?: unknown } | null)?.message;
+  if (typeof message === 'string') return message;
+  if (Array.isArray(message)) return message.filter((m) => typeof m === 'string').join('; ');
+  return '';
+}
+
+export function createSharingService(opts: SharingServiceOptions): SharingService {
+  const now = opts.now ?? Date.now;
+  const loginOf = opts.login ?? currentBorosLogin;
+  const baseUrl = (opts.baseUrl ?? SHARING_BASE_URL).replace(/\/+$/, '');
+  const toggle = new SharingSwitch(opts.dataDir);
+  const queue = new SharingQueue(opts.dataDir);
+  const running = new Set<AbortController>();
+  let lastSentAt: number | null = null;
+  let lastError: SharingState['lastError'] = null;
+  let haltedFor: string | null = null;
+  // Set on every read that cannot send (Off or no login), also right after a
+  // restart, since the saved cursor outlives the process. When it can send
+  // again the record cursor restarts from then, so records made while nothing
+  // could be sent are never sent.
+  let rebase = false;
+  let refusedLogin: string | null = null;
+  let loginChecked: { key: string; at: number } | null = null;
+  let seenLoginKey: string | null | undefined;
+  let ticking: Promise<void> | null = null;
+  let again = false;
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  let every: ReturnType<typeof setInterval> | null = null;
+
+  const abortAll = (reason: AbortReason): void => {
+    for (const ctrl of running) ctrl.abort(reason);
+    running.clear();
+  };
+
+  const loginKeyOf = (login: SharingLogin | null): string | null =>
+    login ? createHash('sha256').update(`${login.wallet}|${login.agentPrivateKey}`).digest('hex') : null;
+
+  const noticeLogin = (key: string | null): void => {
+    if (seenLoginKey !== undefined && key !== seenLoginKey) abortAll('login');
+    seenLoginKey = key;
+  };
+
+  const telegramSyncs = (wallet: string): boolean => {
+    const s = opts.status;
+    return s !== undefined && s.auth === 'ok' && s.unlinkedWallet !== wallet && s.alertWallet === wallet;
+  };
+
+  // Telegram is linked on this machine, but no sync has answered since the app
+  // started: the first one runs at start, so this is a wait, not a missing link.
+  const telegramChecking = (): boolean => {
+    const s = opts.status;
+    if (s === undefined || s.auth !== null || s.lastSyncAt !== null) return false;
+    try {
+      return readTelegramKey(opts.dataDir) !== null;
+    } catch {
+      return false;
+    }
+  };
+
+  // `login` is null for no login and for a key Boros refuses. Telegram gates
+  // only Turn on: once saved On, a wallet without Telegram still sends.
+  const lockOf = (login: SharingLogin | null, saved: boolean): SharingLock | null => {
+    if (!login) return 'login';
+    if (saved || telegramSyncs(login.wallet)) return null;
+    return telegramChecking() ? 'checking' : 'telegram';
+  };
+
+  const read = (): { login: SharingLogin | null; ctx: SharingContext | null } => {
+    const login = loginOf();
+    const loginKey = loginKeyOf(login);
+    noticeLogin(loginKey);
+    // A key Boros refuses (never approved, expired) is not a login.
+    if (!login || !loginKey || refusedLogin === loginKey) {
+      rebase = true;
+      return { login: null, ctx: null };
+    }
+    const terminalId = toggle.terminalId();
+    const ctx = toggle.isOn() ? { wallet: login.wallet, loginKey, terminalId, userId: terminalId, login } : null;
+    if (!ctx) rebase = true;
+    else if (rebase) {
+      rebase = false;
+      try {
+        queue.push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));
+      } catch {
+        // The next send's read sets the cursor if this one could not.
+      }
+    }
+    return { login, ctx };
+  };
+
+  // The login key hashes the wallet too, so a new wallet or agent ends the context.
+  const isLive = (ctx: SharingContext): boolean => read().ctx?.loginKey === ctx.loginKey;
+
+  const state = (): SharingState => {
+    const { login } = read();
+    const saved = toggle.isOn();
+    const locked = lockOf(login, saved);
+    // Saved On but paused by a lock (no login): the page shows it On, and Off still works.
+    return { on: saved && locked === null, saved, locked, lastSentAt, lastError };
+  };
+
+  const post = async (route: string, ctx: SharingContext, payload: object, signal: AbortSignal): Promise<PostResult> => {
+    const auth = await signAgentAuth({ root: ctx.login.root, accountId: 0, agentPrivateKey: ctx.login.agentPrivateKey });
+    let res: Awaited<ReturnType<FetchLike>>;
+    try {
+      res = await opts.fetchImpl(`${baseUrl}${route}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...auth, terminalId: ctx.terminalId, ...payload }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]),
+      });
+    } catch {
+      if (signal.aborted) return 'aborted';
+      lastError = { at: now(), message: 'Could not reach the Boros backend.' };
+      return 'error';
+    }
+    if (signal.aborted || !isLive(ctx)) return 'aborted';
+    if (res.ok) {
+      lastSentAt = now();
+      lastError = null;
+      return 'sent';
+    }
+    const message = messageOf(await res.json().catch(() => null));
+    if (LOGIN_REFUSED.test(message)) {
+      haltedFor = ctx.loginKey;
+      lastError = { at: now(), message: 'Boros refused this login. Sharing stops until you log in again.' };
+      return 'stop';
+    }
+    lastError = { at: now(), message: maskFreeText(`The Boros backend answered ${res.status}${message ? `: ${message}` : '.'}`) };
+    return res.status === 400 ? 'bad' : 'error';
+  };
+
+  const readRecords = (ctx: SharingContext): void => {
+    const owner = queue.for(ctx.wallet);
+    try {
+      if (!owner.cursor) {
+        queue.push(owner, [], baselineCursor(opts.records, now()));
+        return;
+      }
+      const { events, cursor } = diffRecords(opts.records, owner.cursor, now());
+      queue.push(owner, events, cursor);
+    } catch (err) {
+      console.warn(`Data sharing could not read the terminal's records: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const sendOnce = async (): Promise<void> => {
+    const ctx = read().ctx;
+    if (!ctx) return;
+    readRecords(ctx);
+    if (haltedFor === ctx.loginKey) return;
+    const ctrl = new AbortController();
+    running.add(ctrl);
+    try {
+      const snapshot = await opts.readSnapshot(ctx.wallet);
+      if (ctrl.signal.aborted || !isLive(ctx)) return;
+      const sent = await post('/snapshots', ctx, { snapshot }, ctrl.signal);
+      if (sent !== 'sent' && sent !== 'bad') return;
+      const owner = queue.for(ctx.wallet);
+      while (owner.events.length > 0) {
+        const batch = owner.events.slice(0, BATCH_MAX);
+        const result = await post('/events', ctx, { events: batch }, ctrl.signal);
+        if (result !== 'sent' && result !== 'bad') return;
+        // A batch the backend refuses as malformed would block every later
+        // event, so it is dropped; the error stays on the status line.
+        queue.drop(owner, new Set(batch.map((e) => e.id)));
+      }
+    } finally {
+      running.delete(ctrl);
+    }
+  };
+
+  const checkLogin = async (): Promise<void> => {
+    const login = loginOf();
+    if (!login || !opts.checkLogin) return;
+    const key = loginKeyOf(login);
+    // The page polls every 30 s; one answer serves them all.
+    if (key !== null && loginChecked?.key === key && now() - loginChecked.at < LOGIN_CHECK_MS) return;
+    const ok = await opts.checkLogin(login).catch(() => true);
+    refusedLogin = ok ? null : key;
+    loginChecked = key === null ? null : { key, at: now() };
+  };
+
+  const tick = (): Promise<void> => {
+    if (ticking) {
+      again = true;
+      return ticking;
+    }
+    ticking = checkLogin()
+      .then(sendOnce)
+      .catch((err: unknown) => {
+        lastError = { at: now(), message: maskFreeText(err instanceof Error ? err.message : String(err)) };
+      })
+      .finally(() => {
+        ticking = null;
+        if (again) {
+          again = false;
+          void tick();
+        }
+      });
+    return ticking;
+  };
+
+  const nudge = (): void => {
+    if (soon !== null || read().ctx === null) return;
+    soon = setTimeout(() => {
+      soon = null;
+      void tick();
+    }, opts.afterActionMs ?? AFTER_ACTION_MS);
+    soon.unref?.();
+  };
+
+  return {
+    state,
+    checkLogin,
+    setOn(on) {
+      if (on) {
+        const { login } = read();
+        const locked = lockOf(login, toggle.isOn());
+        if (locked) throw new CoreError(LOCKED_MESSAGE[locked], 'validation');
+        // A queue left from before this Turn on holds records made while Off.
+        if (!toggle.isOn()) queue.clear();
+        toggle.set(true);
+        nudge();
+        return state();
+      }
+      toggle.set(false);
+      abortAll('off');
+      if (soon !== null) clearTimeout(soon);
+      soon = null;
+      queue.clear();
+      lastError = null;
+      return state();
+    },
+    record(event) {
+      const ctx = read().ctx;
+      if (!ctx) return;
+      queue.push(queue.for(ctx.wallet), [event]);
+    },
+    nudge,
+    loginChanged() {
+      lastError = null;
+      // A new or newly approved key is checked again on the next read.
+      loginChecked = null;
+      refusedLogin = null;
+      read();
+    },
+    context: () => read().ctx,
+    isLive,
+    watch(ctrl) {
+      running.add(ctrl);
+      return () => running.delete(ctrl);
+    },
+    snapshot: (ctx) => opts.readSnapshot(ctx.wallet, CHAT_VIEW_TIMEOUT_MS),
+    tick,
+    start() {
+      if (every !== null) return;
+      every = setInterval(() => void tick(), opts.everyMs ?? SEND_EVERY_MS);
+      every.unref?.();
+      nudge();
+    },
+    stop() {
+      if (every !== null) clearInterval(every);
+      if (soon !== null) clearTimeout(soon);
+      every = null;
+      soon = null;
+      abortAll('off');
+    },
+  };
+}
