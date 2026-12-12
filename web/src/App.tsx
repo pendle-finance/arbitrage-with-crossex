@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Sparkles } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
+import { useBorosAgent, useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
 import { useSharing } from './chat/sharingApi';
 import { AccountStatusStrip } from './panels/accounts/AccountsUi';
 import { ActiveWalletChip } from './components/ActiveWalletChip';
@@ -60,6 +60,8 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
   // Paused (On but logged out) counts as off here: the chat route refuses without a login.
   const sharing = useSharing().data;
   const sharingOn = sharing?.on === true && sharing.locked === null;
+  // A new login starts a new chat: the old answers describe the other wallet's book.
+  const chatWallet = useBorosAgent().data?.root ?? 'none';
   const [chatOpen, setChatOpen] = useState(false);
   // Off closes the chat for good: turning sharing back on must not reopen it by itself.
   const [wasSharingOn, setWasSharingOn] = useState(sharingOn);
@@ -227,7 +229,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
           {/* Mounted only while sharing is on: unmounting clears the chat and stops an answer. */}
           {sharingOn && (
             <Suspense fallback={null}>
-              <ChatPanel open={chatOpen} onClose={() => setChatOpen(false)} headerRef={headerRef} />
+              <ChatPanel key={chatWallet} open={chatOpen} onClose={() => setChatOpen(false)} headerRef={headerRef} />
             </Suspense>
           )}
           <SettingsDrawer

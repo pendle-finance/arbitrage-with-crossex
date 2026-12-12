@@ -117,11 +117,11 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   let lastSentAt: number | null = null;
   let lastError: SharingState['lastError'] = null;
   let haltedFor: string | null = null;
-  // Set when sharing stops being live (Off or a logout). When it is live again
-  // the record cursor restarts from then, so records made while nothing could
-  // be sent are never sent.
+  // Set on every read that cannot send (Off or no login), also right after a
+  // restart, since the saved cursor outlives the process. When it can send
+  // again the record cursor restarts from then, so records made while nothing
+  // could be sent are never sent.
   let rebase = false;
-  let wasLive = false;
   let seenLoginKey: string | null | undefined;
   let ticking: Promise<void> | null = null;
   let again = false;
@@ -154,15 +154,13 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     const loginKey = loginKeyOf(login);
     noticeLogin(loginKey);
     if (!login || !loginKey) {
-      if (wasLive) rebase = true;
-      wasLive = false;
+      rebase = true;
       return { login: null, ctx: null };
     }
     const terminalId = toggle.terminalId();
     const ctx = toggle.isOn() ? { wallet: login.wallet, loginKey, terminalId, userId: terminalId, login } : null;
-    if (!ctx && wasLive) rebase = true;
-    wasLive = ctx !== null;
-    if (ctx && rebase) {
+    if (!ctx) rebase = true;
+    else if (rebase) {
       rebase = false;
       try {
         queue.push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));

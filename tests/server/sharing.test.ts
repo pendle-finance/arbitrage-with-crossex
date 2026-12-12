@@ -216,7 +216,7 @@ describe('switch and locks', () => {
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.map((e: { id: string }) => e.id)).toEqual(['pg-1']);
-    expect(queued.cursor).toBeNull();
+    expect(queued.cursor).not.toEqual(stale.cursor);
   });
 
   it('drops page events while Off and queues them while On', async () => {
@@ -369,6 +369,40 @@ describe('sender', () => {
     await service.tick();
     const sent = api.calls.filter((c) => c.url.endsWith('/events')).flatMap((c) => c.body.events as Array<Record<string, unknown>>);
     expect(sent.map((e) => e.runId)).toEqual(['p2']);
+  });
+
+  it('never sends records made while logged out across a restart', async () => {
+    const store = new Store(':memory:');
+    const api = backend();
+    const first = makeService({ store, fetchImpl: api.fetchImpl });
+    first.setOn(true);
+    await first.tick();
+    first.stop();
+    const saved = login;
+    login = null;
+    const restarted = makeService({ store, fetchImpl: api.fetchImpl });
+    expect(restarted.state()).toMatchObject({ on: true, locked: 'login' });
+    store.alert('error', 'p1', 'while logged out', Date.now() + 1);
+    login = saved;
+    expect(restarted.state()).toMatchObject({ on: true, locked: null });
+    store.alert('error', 'p2', 'after login', Date.now() + 5);
+    await restarted.tick();
+    const sent = api.calls.filter((c) => c.url.endsWith('/events')).flatMap((c) => c.body.events as Array<Record<string, unknown>>);
+    expect(sent.map((e) => e.runId)).toEqual(['p2']);
+  });
+
+  it('drops the first wallet\'s unsent events when another wallet logs in, so none go out signed by it', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    service.record({ id: 'pg-a', at: new Date().toISOString(), type: 'contact-clicked' });
+    login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
+    service.loginChanged();
+    service.record({ id: 'pg-b', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.tick();
+    const events = api.calls.filter((c) => c.url.endsWith('/events'));
+    expect(events.every((c) => String(c.body.account).toLowerCase().startsWith(OTHER_WALLET))).toBe(true);
+    expect(events.flatMap((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id))).toEqual(['pg-b']);
   });
 
   it('reads alerts past the cursor and masks their text', () => {
@@ -635,6 +669,22 @@ describe('chat route', () => {
     expect(res.json().error).toMatchObject({ category: 'validation', message: 'Turn on data sharing first.' });
     const vote = await app.inject({ method: 'POST', url: '/api/chat/vote', headers: HOST, payload: { requestId: 'r1', kind: 'upvote' } });
     expect(vote.statusCode).toBe(403);
+    expect(upstream.calls).toHaveLength(0);
+  });
+
+  it('asks for a login while On and logged out', async () => {
+    const upstream = chatUpstream();
+    const service = makeService();
+    service.setOn(true);
+    login = null;
+    const res = await chatApp(service, upstream.chatFetch).inject({
+      method: 'POST',
+      url: '/api/chat',
+      headers: HOST,
+      payload: { question: 'hi', history: [] },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toMatchObject({ category: 'validation', message: 'Log in to Boros first.' });
     expect(upstream.calls).toHaveLength(0);
   });
 

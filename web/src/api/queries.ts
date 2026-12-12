@@ -10,6 +10,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
+import { sharingKey } from '../chat/sharingApi';
 import { t } from '../i18n';
 import { del, fetchJson, patchJson, postJson, putJson } from './client';
 import { useTabActive } from '../components/TabBar';
@@ -1136,7 +1137,9 @@ export function useProvisionBorosAgent() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: BorosAgentInput) => putJson<BorosAgentStatus>('/boros/agent', body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.borosAgent }),
+    // The sharing state follows the login (paused while logged out), so it refreshes with it.
+    onSuccess: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: qk.borosAgent }), qc.invalidateQueries({ queryKey: sharingKey })]),
   });
 }
 
@@ -1146,7 +1149,8 @@ export function useForgetBorosAgent() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => del<{ configured: boolean; note: string }>('/boros/agent'),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.borosAgent }),
+    onSuccess: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: qk.borosAgent }), qc.invalidateQueries({ queryKey: sharingKey })]),
   });
 }
 
