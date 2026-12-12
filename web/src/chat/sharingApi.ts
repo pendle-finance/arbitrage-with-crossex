@@ -49,5 +49,6 @@ export function postChatVote(vote: ChatVote): void {
 
 /** Reads the cached switch, so a caller outside the chat never adds a request of its own. */
 export function isSharingOn(qc: QueryClient): boolean {
-  return qc.getQueryData<SharingState>(sharingKey)?.on === true;
+  const state = qc.getQueryData<SharingState>(sharingKey);
+  return state?.on === true && state.locked === null;
 }

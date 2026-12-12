@@ -47,8 +47,10 @@ export class SharingSwitch {
 
   set(on: boolean): void {
     if (this.data.on === on) return;
-    this.data = { ...this.data, on };
-    writeOwnerOnlyJson(this.file, this.data);
+    // File first: a failed write must not show Off while the file still says On.
+    const next = { ...this.data, on };
+    writeOwnerOnlyJson(this.file, next);
+    this.data = next;
   }
 
   /** Stable for this data dir across wallets, restarts and updates, and not

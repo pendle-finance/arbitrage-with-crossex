@@ -198,6 +198,19 @@ describe('switch and locks', () => {
     expect(() => service.setOn(true)).toThrow('Log in to Boros first.');
   });
 
+  it('stays On, in memory as on disk, when saving Off fails', () => {
+    const service = makeService();
+    service.setOn(true);
+    fs.chmodSync(dataDir, 0o500);
+    try {
+      expect(() => service.setOn(false)).toThrow();
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+    expect(service.state().on).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing.json'), 'utf8')).on).toBe(true);
+  });
+
   it('turns Off while logged out, and Off is saved across a restart', () => {
     const service = makeService();
     service.setOn(true);

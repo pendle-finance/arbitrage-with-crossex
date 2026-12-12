@@ -205,9 +205,11 @@ trade journal out from under a live process that is still placing orders.
   Settings (it needs Telegram alerts and a Boros login), the app sends
   `api-boros.pendle.finance` a snapshot of your Gate and Boros positions, margin,
   balances and PnL every 5 minutes and after each action, plus each action and its
-  result. Your Boros agent key signs each request, and the data is linked to your
-  wallet. The Pendle team can message you through the Telegram account that gets
-  that wallet's alerts. The snapshot is built field by field from a fixed
+  result. The switch belongs to this terminal: once on, it covers every Boros wallet
+  you log in with here, and sending pauses while you are logged out. The agent key of
+  the logged-in wallet signs each request, and the data is linked to that wallet and
+  to an ID made once for this terminal. The Pendle team can message you through the
+  Telegram account of the wallet you turned sharing on with. The snapshot is built field by field from a fixed
   list, so it never contains your Gate API key or secret, your Boros agent key, the
   Telegram link key, the local API token or Gate account IDs. Like any web request,
   each one shows your IP address to the server. While sharing is on, each **Ask AI**
