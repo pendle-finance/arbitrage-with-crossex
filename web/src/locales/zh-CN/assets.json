@@ -35,6 +35,7 @@
     "interestPaid": "借款利息",
     "breakdown": "盈亏明细",
     "total": "合计",
+    "others": "其他（{{count}}）",
     "convertLossCount_other": "兑换损耗（{{count}} 次兑换）",
     "convertGainCount_other": "兑换收益（{{count}} 次兑换）",
     "aprTitle": "至今盈亏 ÷（本金 × 时间），年化。为估算值：本金按当前所需计算。",
