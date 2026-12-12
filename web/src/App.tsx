@@ -57,7 +57,9 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
     setGuideOpen(true);
   }, []);
   const headerRef = useRef<HTMLElement>(null);
-  const sharingOn = useSharing().data?.on === true;
+  // Paused (On but logged out) counts as off here: the chat route refuses without a login.
+  const sharing = useSharing().data;
+  const sharingOn = sharing?.on === true && sharing.locked === null;
   const [chatOpen, setChatOpen] = useState(false);
   // Off closes the chat for good: turning sharing back on must not reopen it by itself.
   const [wasSharingOn, setWasSharingOn] = useState(sharingOn);
