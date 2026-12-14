@@ -2064,9 +2064,11 @@ describe('RebalanceModal Move cash tab', () => {
       const repay = owner.plans.repay;
       const base = repay.routes.loop ?? { ...repay.routes.convert };
       const full = owner.fullPlan!;
+      // The server leaves a closed route out of the realize plan.
+      const { loop: _, ...open } = full.routes ?? {};
       return {
         ...owner,
-        fullPlan: { ...full, routes: { ...full.routes, loop: full.routes?.loop ?? full.routes?.convert } },
+        fullPlan: { ...full, route: 'convert', routes: loop.available ? { ...open, loop: full.routes?.loop ?? full.routes?.convert } : open },
         plans: { ...owner.plans, repay: { ...repay, routes: { ...repay.routes, loop: { ...base, ...loop } } } },
       };
     };
@@ -2076,12 +2078,16 @@ describe('RebalanceModal Move cash tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Start: realize uPnL, then Spot loop' }));
     await userEvent.click(screen.getByRole('button', { name: /^Continue to Spot loop/ }));
     expect(screen.getByRole('button', { name: HOLD })).toBeInTheDocument();
+    expect(screen.queryAllByText('After').length).toBeGreaterThan(0);
     await next();
     expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
+    expect(screen.queryAllByText('After')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: /Refresh/ })).toBeNull();
     expect(screen.getByText('Spot loop is not available now: USDC deposits are paused on Gate.')).toBeInTheDocument();
     await userEvent.click(screen.getAllByRole('button', { name: 'Change method' }).at(-1)!);
     expect(screen.getByRole('radiogroup', { name: 'Method' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start: realize uPnL, then Spot loop' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Start: realize uPnL, then / })).toBeEnabled();
   });
 
   it('move blocked by IM links delever', async () => {

@@ -247,7 +247,8 @@ export function MoveCashTab({
               </div>
             </>
           )}
-          {route.steps.length > 0 && (
+          {/* While the picked method is gone, the plan's numbers are another method's. */}
+          {route.steps.length > 0 && !methodGone && (
             <StepsFold
               hover={stepsHoverOf(route.rounds, receivingHeld(buckets, planSteps(plan)))}
               rows={planRows(route)}
@@ -256,12 +257,14 @@ export function MoveCashTab({
         </div>
         {/* No separate Cost box: the picked route's row already reads its total,
             fee and price impact. */}
-        <RebalanceBeforeAfter
-          rows={walletChanges(view, plan, route)}
-          mode="after"
-          footer={days !== null && days > 0 ? { label: t('accounts.moveCash.paysBackLabel'), value: daysText(days), hover: PAYS_BACK(daysText(days)) } : null}
-        />
-        {cashShort && (
+        {!methodGone && (
+          <RebalanceBeforeAfter
+            rows={walletChanges(view, plan, route)}
+            mode="after"
+            footer={days !== null && days > 0 ? { label: t('accounts.moveCash.paysBackLabel'), value: daysText(days), hover: PAYS_BACK(daysText(days)) } : null}
+          />
+        )}
+        {cashShort && !methodGone && (
           <p className="num text-xs text-ink-300">
             {t('accounts.moveCash.cashShort', { left: num(flow.left), coin: flow.borrowCoin, wallet: fromPools.map(walletOf).join(' + ') })}
           </p>
@@ -277,7 +280,14 @@ export function MoveCashTab({
           <VerdictAlert
             tone="warn"
             text={t('accounts.clearSteps.methodGone', { route: ROUTE_LABEL[realizeRoute], reason: goneReason ? localizeServerText(goneReason) : t('accounts.clearSteps.methodGoneNoReason') })}
-            action={{ label: t('accounts.clearSteps.changeMethod'), onClick: () => setRealizeStage(0) }}
+            action={{
+              label: t('accounts.clearSteps.changeMethod'),
+              // Back on the list, the best method still open is picked, not the gone one.
+              onClick: () => {
+                setRealizeRoute(bestRealizeRoute(view));
+                setRealizeStage(0);
+              },
+            }}
           />
         ) : (
           <RebalanceModalFooter
