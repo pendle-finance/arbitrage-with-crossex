@@ -20,7 +20,7 @@ export function renderWithClient(ui: ReactElement, opts: { sharingOn?: boolean }
   });
   // The cached switch is what a press reads before it records a submit event.
   if (opts.sharingOn) {
-    queryClient.setQueryData<SharingState>(sharingKey, { on: true, saved: true, locked: null, lastSentAt: null, lastError: null });
+    queryClient.setQueryData<SharingState>(sharingKey, { on: true, saved: true, locked: null, asked: true, lastSentAt: null, lastError: null });
   }
   return render(
     <QueryClientProvider client={queryClient}>
