@@ -66,7 +66,8 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
             {t('chat.settings.whatIsSent')}
           </button>
         </div>
-        {state?.on !== true && (
+        {/* Saved On but paused already has what Ask AI needs; its caption says how to resume. */}
+        {state?.on !== true && state?.saved !== true && (
           <p className="flex items-center gap-1.5 text-xs font-medium text-info">
             <Sparkles size={13} strokeWidth={1.8} aria-hidden className="shrink-0" />
             {t('chat.settings.unlockLine')}

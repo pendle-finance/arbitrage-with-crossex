@@ -36,7 +36,7 @@ export function useSetSharing() {
     onMutate: (on) => {
       if (on) return;
       void qc.cancelQueries({ queryKey: sharingKey });
-      qc.setQueryData<SharingState>(sharingKey, (old) => (old ? { ...old, on: false } : old));
+      qc.setQueryData<SharingState>(sharingKey, (old) => (old ? { ...old, on: false, saved: false } : old));
     },
     onSuccess: (state) => qc.setQueryData(sharingKey, state),
     onError: () => qc.invalidateQueries({ queryKey: sharingKey }),
