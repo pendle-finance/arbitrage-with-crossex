@@ -34,6 +34,7 @@ import type {
 } from '../../api/types';
 import { SpreadIcon, TokenIcon, VenueIcon } from '../../components/AssetIcon';
 import { spreadName, venueLegsOf } from '../../lib/spread';
+import { borosSimLegs, borosSimShown, fundingShown, useTrackSubmit } from '../../lib/track';
 import { SpreadName } from '../../components/SpreadName';
 import { Chip } from '../../components/Chip';
 import { HoverCard } from '../../components/HoverCard';
@@ -2433,6 +2434,7 @@ function RollReview({
   const agent = useBorosAgent();
   const { canTrade, loginLabel } = useActiveWallet();
   const executeRoll = useExecuteBorosRoll();
+  const track = useTrackSubmit();
   // ---- tolerance --------------------------------------------------------
   /**
    * One tolerance PER BATCH, in % APR as the ticket takes it: the old legs'
@@ -2580,6 +2582,42 @@ function RollReview({
 
   const run = async () => {
     if (!rollReq) return;
+    track(() => ({
+      action: 'roll',
+      button: 'boros-roll',
+      coin: entrySim?.legs[0]?.base ?? exitSim?.legs[0]?.base ?? null,
+      legs: [...borosSimLegs(exitSim, yuLegs[0]?.maturity), ...borosSimLegs(entrySim, target.maturity)],
+      shown: {
+        size: [size, 'coin'],
+        netApr: [figures.netRate, 'apr'],
+        spreadApr: [figures.spreadApr, 'apr'],
+        netByMaturityUsd: [figures.netByMaturityUsd, 'usd'],
+        grossByMaturityUsd: [figures.grossByMaturityUsd, 'usd'],
+        totalCostUsd: [figures.totalCostUsd, 'usd'],
+        allCostUsd: [figures.allCostUsd, 'usd'],
+        exitCostUsd: [figures.exitCostUsd, 'usd'],
+        entryCostUsd: [figures.entryCostUsd, 'usd'],
+        exitPnlUsd: [figures.exitPnlUsd, 'usd'],
+        capitalUsd: [figures.capitalUsd, 'usd'],
+        newBorosImUsd: [figures.newBorosImUsd, 'usd'],
+        exitSlippageApr: [exitSim?.slippageApr, 'apr'],
+        entrySlippageApr: [entrySim?.slippageApr, 'apr'],
+        // The Max each batch shows: the per-leg bound times the legs it sends.
+        exitToleranceApr: [exitSlip.apr * Math.max(1, rollExitLegs?.length ?? 0), 'apr'],
+        entryToleranceApr: [entrySlip.apr * Math.max(1, rollEntryLegs.length), 'apr'],
+        marginFreed: [exitSim?.marginReleasedTotal, 'coin'],
+        entryLiquidationApr: [entrySim?.legs.find((l) => l.sizing.deltaSize !== 0)?.liquidationApr, 'apr'],
+        marginNeed: [marginNeed, 'coin'],
+        availableBefore: [availableBefore, 'coin'],
+        availableAfterExit: [availableAfterExit, 'coin'],
+        availableAfter: [availableAfter, 'coin'],
+        marginShort: [marginShort, 'coin'],
+        suggestedTopUp: [suggestedTopUp, 'coin'],
+        collateralPriceUsd: [price.usdPerCoin, 'usd'],
+      },
+      options: { acknowledged: ackShown ? acked.checked : undefined },
+      warnings: (roll.data?.gate.warnings ?? []).map(localizeServerText),
+    }));
     setBusy(true);
     setOut(null);
     try {
@@ -2921,6 +2959,7 @@ function OpenOnlyReview({
   const flow = useTradeFlowOptional();
   const { canTrade, loginLabel } = useActiveWallet();
   const execute = useExecuteBorosPair();
+  const track = useTrackSubmit();
   // One tolerance for the two entry legs — seeded as the pick page settled it,
   // editable here. Invalid (empty, zero, over the cap) blocks the confirm.
   const seedPct = entrySeedPct ?? seedSlipPctFor(markets, targetMarketIds(target));
@@ -2988,9 +3027,31 @@ function OpenOnlyReview({
   // from the server's memo, a refusal executes again (as the pair ticket does).
   const ids = useRef<string[]>([]);
   const canConfirm = req !== null && blockers.length === 0 && !busy && out === null && canTrade;
+  // Before `run`: a retry press runs it from the result screen, which returns early.
+  const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
+  const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
 
   const run = async () => {
     if (!req) return;
+    track(() => ({
+      action: 'open',
+      button: 'boros-open',
+      coin: simulation?.legs[0]?.base ?? null,
+      legs: borosSimLegs(simulation, target.maturity),
+      shown: {
+        ...borosSimShown(simulation),
+        size: [size, 'coin'],
+        netApr: [figures.netRate, 'apr'],
+        netByMaturityUsd: [figures.netByMaturityUsd, 'usd'],
+        totalCostUsd: [figures.totalCostUsd, 'usd'],
+        capitalUsd: [figures.capitalUsd, 'usd'],
+        toleranceApr: [slipApr * Math.max(1, openLegs.length), 'apr'],
+        openFees: [openFees, 'coin'],
+        ...fundingShown(openFunding),
+      },
+      options: { acknowledged: ackShown ? acked.checked : undefined },
+      warnings: (sim.data?.gate.warnings ?? []).map(localizeServerText),
+    }));
     setBusy(true);
     setOut(null);
     try {
@@ -3096,11 +3157,9 @@ function OpenOnlyReview({
     slipHint: t('assetCard.openOnly.slipHint'),
   };
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
-  const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
   const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || stale;
   const canFund = pairFundVerdict(openFunding, sim.data?.gate.blockers ?? [], fundWaiting);
   const price = coinPrice(collateral, simulation?.collateralPriceUsd);
-  const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
   /** The one shortfall sentence: each account short, named unless it is the
    * one cross account; none known (a margin blocker alone) says it plainly. */
   const shorts = simulation && openFunding ? borosFundShort(simulation, openFunding, nameOfAccount) : [];

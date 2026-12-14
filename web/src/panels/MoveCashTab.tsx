@@ -14,6 +14,7 @@ import { apiErrorText } from '../lib/apiErrorText';
 import { num } from '../lib/fmt';
 import { floorCents } from '../lib/ticks';
 import { useDebounced } from '../lib/useDebounced';
+import { useTrackSubmit } from '../lib/track';
 import { RebalanceBeforeAfter, walletChanges } from './RebalanceBeforeAfter';
 import { VerdictAlert } from './RebalanceBits';
 import { bucketOf, flowOf, unique } from './moveCashPlan';
@@ -78,6 +79,7 @@ export function MoveCashTab({
   const { t } = useTranslation();
   const transfer = useTransfer().data;
   const start = useStartRebalance();
+  const track = useTrackSubmit();
   const toast = useToast();
   const { job, buckets } = view;
   const [goal, setGoal] = useState<GoalKind>(() => initialGoal(view));
@@ -301,6 +303,13 @@ export function MoveCashTab({
             onRefresh={() => setAccepted(acceptedOf(plan, chosen))}
             onConfirm={() => {
               if (!chosen) return;
+              track(() => ({
+                action: goal === 'repay' ? 'clear-debt' : 'rebalance',
+                button: goal === 'repay' ? 'clear-debt' : 'move-cash',
+                shown: { amount: [customMove?.amount, 'usd'], tradingFee: [parts.feeUsd, 'usd'], priceImpact: [parts.impactUsd, 'usd'], totalCost: [parts.totalUsd, 'usd'] },
+                options: { goal, route: chosen, from: customMove?.from, to: customMove?.to },
+                warnings: [worth?.tone === 'warn' && worth.text],
+              }));
               start.mutate(
                 { kind: 'move', goal, route: chosen, costUsd: parts.totalUsd, ...(goal === 'custom' && customMove ? customMove : {}) },
                 { onSuccess: onStarted, onError: onStartError },

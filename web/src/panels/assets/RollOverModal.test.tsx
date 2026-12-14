@@ -332,8 +332,8 @@ function install(
   );
 }
 
-async function armAndHold(user: ReturnType<typeof userEvent.setup>) {
-  renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+async function armAndHold(user: ReturnType<typeof userEvent.setup>, opts: { sharingOn?: boolean } = {}) {
+  renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />, opts);
   const dialog = await screen.findByRole('dialog');
   // REVIEW: the hold unlocks once the roll is quoted and the agent is live.
   await toReview(dialog);
@@ -630,6 +630,32 @@ describe('RollOverModal — collateral', () => {
 });
 
 describe('RollOverModal — the atomic roll', () => {
+  it('with data sharing on, records the press with both quotes, and the roll send names it', async () => {
+    const user = userEvent.setup();
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    install();
+    server.use(
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/boros/roll/execute', async ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        return okRoll((await request.json()) as RollBody);
+      }),
+    );
+    await armAndHold(user, { sharingOn: true });
+    await waitFor(() => expect(sends).toHaveLength(1), { timeout: 4_000 });
+    await waitFor(() => expect(events).toHaveLength(1));
+    const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string; value: number | null }> };
+    expect(event).toMatchObject({ type: 'submit', action: 'roll', button: 'boros-roll' });
+    expect(event.legs.map((l) => l.marketId).sort()).toEqual([GATE_OLD, HL_OLD, GATE_NEW, HL_NEW].sort());
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'size', value: 100 }));
+    expect(event.shown.map((r) => r.key)).toEqual(expect.arrayContaining(['netApr', 'exitToleranceApr', 'entryToleranceApr']));
+    expect(sends).toEqual([event.id]);
+  });
+
   it('sends ONE roll carrying both steps, the size and four distinct ids, then shows the rolled line', async () => {
     const user = userEvent.setup();
     const sent: RollBody[] = [];

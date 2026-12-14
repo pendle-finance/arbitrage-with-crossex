@@ -103,4 +103,35 @@ describe('cancel feedback', () => {
     expect(await screen.findByText(/belongs to a running deal/)).toBeInTheDocument();
     expect(screen.getByText(/clears once the venue confirms/)).toBeInTheDocument();
   });
+
+  it('with data sharing on, Cancel records the press with the order it showed, and the DELETE names it', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    server.use(
+      http.get('/api/orders/open', () => HttpResponse.json(env([order]))),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.delete('/api/orders/:id', ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        return HttpResponse.json(env({ orderId: '424242', canceled: true }));
+      }),
+    );
+    renderWithClient(<OpenOrdersPanel />, { sharingOn: true });
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(sends).toHaveLength(1));
+    await waitFor(() => expect(events).toHaveLength(1));
+    const event = events[0] as { id: string };
+    expect(event).toMatchObject({
+      type: 'submit',
+      action: 'cancel',
+      button: 'order-cancel',
+      coin: 'ETH',
+      legs: [{ kind: 'perp', symbol: 'GATE_FUTURE_ETH_USDT', positionSide: 'long', orderSide: 'buy', size: 1, price: 2500, avgPrice: null, reduceOnly: false }],
+    });
+    expect(sends).toEqual([event.id]);
+  });
 });

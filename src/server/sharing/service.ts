@@ -9,7 +9,9 @@
  * while it is Off, and turning it Off needs no network or login. Off, a logout
  * and a login change abort every send and chat answer in flight.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Hex } from 'viem';
 import type { SharingLock, SharingState } from '../../../web/src/api/sharing';
 import { BOROS_NETWORK } from '../../../web/src/lib/borosNetwork';
@@ -17,20 +19,43 @@ import type { FetchLike } from '../../core/boros/client';
 import { signAgentAuth } from '../../core/boros/rebateApi';
 import { CoreError } from '../../core/errors';
 import { readBorosAgentConfig } from '../borosAgent';
+import { writePrivateJson } from '../recordFile';
 import { readTelegramKey } from '../telegram/keyFile';
 import type { TelegramStatus } from '../telegram/status';
-import { baselineCursor, diffRecords, wireId, type RecordSources } from './events';
+import { baselineCursor, diffRecords, wireId, type LinkKind, type RecordSources } from './events';
 import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from './fit';
 import { maskFreeText } from './mask';
 import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
-import { SharingQueue, SharingSwitch } from './store';
-import type { SharingEvent, Snapshot } from './types';
+import { SharingQueue, SharingSwitch, type QueueData } from './store';
+import { SCHEMA_VERSION, type SharingEvent, type Snapshot } from './types';
 
 const SEND_EVERY_MS = 300_000;
 const AFTER_ACTION_MS = 10_000;
 const SEND_TIMEOUT_MS = 15_000;
 const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
+/** The events array's share of the backend's 100 KB body limit, like a snapshot's. */
+export const EVENTS_BUDGET_BYTES = SNAPSHOT_BUDGET_BYTES;
+
+/**
+ * The next `/events` batch from the front of the queue: at most `BATCH_MAX`
+ * events and `EVENTS_BUDGET_BYTES` of JSON. An event that alone is over the
+ * budget can never be sent, so it comes back as `oversized` instead.
+ */
+export function nextBatch(events: readonly SharingEvent[]): { batch: SharingEvent[]; oversized: { event: SharingEvent; bytes: number } | null } {
+  const batch: SharingEvent[] = [];
+  let bytes = 2;
+  for (const event of events.slice(0, BATCH_MAX)) {
+    const size = Buffer.byteLength(JSON.stringify(event)) + (batch.length > 0 ? 1 : 0);
+    if (bytes + size > EVENTS_BUDGET_BYTES) {
+      if (batch.length === 0) return { batch, oversized: { event, bytes: size } };
+      break;
+    }
+    batch.push(event);
+    bytes += size;
+  }
+  return { batch, oversized: null };
+}
 const TRIM_REPORT_MS = 86_400_000;
 /** How the backend's agent guard refuses a revoked key or a stale signature. */
 const LOGIN_REFUSED = /invalid agent|request expired/i;
@@ -82,6 +107,42 @@ export interface SharingServiceOptions {
   /** Whether Boros accepts the login's agent key: false when it was never
    * approved or has expired. Absent, every stored key counts. */
   checkLogin?: (login: SharingLogin) => Promise<boolean>;
+  /** The installed version, stamped on every event. */
+  appVersion?: string | null;
+  /** Sees each event as it is queued, e.g. to reconcile an outcome's fills later. */
+  onOutcome?: (event: SharingEvent) => void;
+  platform?: string;
+}
+
+const APP_FILE = 'sharing-app.json';
+
+/** The `app` events of this start: `started`, and `updated` when the version
+ * differs from the last start's. Notes this start for the next one. */
+export function appStartEvents(dataDir: string, version: string | null, platform: string, at: number): SharingEvent[] {
+  const file = path.join(dataDir, APP_FILE);
+  let last: { version: string | null; startedAt: number | null } = { version: null, startedAt: null };
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw !== null && typeof raw === 'object') {
+      const r = raw as Record<string, unknown>;
+      last = {
+        version: typeof r.version === 'string' ? r.version : null,
+        startedAt: typeof r.startedAt === 'number' && Number.isFinite(r.startedAt) ? r.startedAt : null,
+      };
+    }
+  } catch {}
+  try {
+    writePrivateJson(file, { version, startedAt: at });
+  } catch {}
+  const gapSec = last.startedAt !== null && last.startedAt <= at ? Math.round((at - last.startedAt) / 1000) : null;
+  const iso = new Date(at).toISOString();
+  // Two terminals on one wallet may start in the same millisecond.
+  const tag = `${at}-${randomUUID().slice(0, 8)}`;
+  const events: SharingEvent[] = [{ id: `ap-${tag}-started`, at: iso, type: 'app', change: 'started', version, platform, gapSec }];
+  if (last.version !== null && version !== null && last.version !== version) {
+    events.push({ id: `ap-${tag}-updated`, at: iso, type: 'app', change: 'updated', version, fromVersion: last.version, gapSec });
+  }
+  return events;
 }
 
 export interface SharingService {
@@ -94,6 +155,8 @@ export interface SharingService {
   record(event: SharingEvent): void;
   /** Sends soon after an action. */
   nudge(): void;
+  /** Links a run to the press whose send reached the server at `sentAt`; dropped while Off. */
+  link(runId: string, submitId: string, sentAt: number, kind: LinkKind): void;
   /** Called after the Boros login was saved or removed. */
   loginChanged(): void;
   /** Null while Off or logged out. */
@@ -107,7 +170,10 @@ export interface SharingService {
   /** Asks Boros whether the stored agent key works; a refused one locks to login. */
   checkLogin(): Promise<void>;
   start(): void;
+  /** Stops the timers and saves the queue file now. */
   stop(): void;
+  /** Waits until the queue file holds every change so far. */
+  flush(): Promise<void>;
 }
 
 type PostResult = 'sent' | 'bad' | 'stop' | 'error' | 'aborted';
@@ -125,6 +191,22 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   const baseUrl = (opts.baseUrl ?? SHARING_BASE_URL).replace(/\/+$/, '');
   const toggle = new SharingSwitch(opts.dataDir);
   const queue = new SharingQueue(opts.dataDir);
+  // A new id at each server start: events of one run of the app share it.
+  const sessionId = `ss-${randomUUID()}`;
+  const appVersion = opts.appVersion ?? null;
+  const push = (owner: QueueData, events: SharingEvent[], cursor?: Parameters<SharingQueue['push']>[2]): void => {
+    const stamped = events.map((e) => ({ ...e, appVersion, sessionId, schemaVersion: SCHEMA_VERSION }));
+    queue.push(owner, stamped, cursor);
+    for (const e of stamped) {
+      try {
+        opts.onOutcome?.(e);
+      } catch {
+        // A follow-up read never stops the queue.
+      }
+    }
+  };
+  // This start's `app` events wait for the first read that can queue them.
+  let pendingApp: SharingEvent[] = [];
   const running = new Set<AbortController>();
   let lastSentAt: number | null = null;
   let lastError: SharingState['lastError'] = null;
@@ -199,7 +281,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     else if (rebase) {
       rebase = false;
       try {
-        queue.push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));
+        push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));
       } catch {
         // The next send's read sets the cursor if this one could not.
       }
@@ -253,13 +335,17 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   const readRecords = (ctx: SharingContext): void => {
     const owner = queue.for(ctx.wallet);
+    if (pendingApp.length > 0) {
+      push(owner, pendingApp);
+      pendingApp = [];
+    }
     try {
       if (!owner.cursor) {
-        queue.push(owner, [], baselineCursor(opts.records, now()));
+        push(owner, [], baselineCursor(opts.records, now()));
         return;
       }
-      const { events, cursor } = diffRecords(opts.records, owner.cursor, now());
-      queue.push(owner, events, cursor);
+      const { events, cursor } = diffRecords(opts.records, owner.cursor, now(), owner.links);
+      push(owner, events, cursor);
     } catch (err) {
       console.warn(`Data sharing could not read the terminal's records: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -270,7 +356,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     if (lastTrim && lastTrim.total === fitted.total && at - lastTrim.at < TRIM_REPORT_MS) return;
     lastTrim = { kept: fitted.kept, total: fitted.total, at };
     const kb = (n: number) => Math.round(n / 1000);
-    queue.push(queue.for(ctx.wallet), [
+    push(queue.for(ctx.wallet), [
       {
         id: wireId(`st-${at}`),
         at: new Date(at).toISOString(),
@@ -299,14 +385,34 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       const sent = await post('/snapshots', ctx, { snapshot: fitted.snapshot }, ctrl.signal);
       if (sent !== 'sent' && sent !== 'bad') return;
       const owner = queue.for(ctx.wallet);
-      while (owner.events.length > 0) {
-        const batch = owner.events.slice(0, BATCH_MAX);
+      let dropped: SharingState['lastError'] = null;
+      // A refused batch is split in halves down to single events, so one bad
+      // event costs only itself; a refused single event would block every
+      // later one, so it is dropped.
+      const sendBatch = async (batch: SharingEvent[]): Promise<boolean> => {
         const result = await post('/events', ctx, { events: batch }, ctrl.signal);
-        if (result !== 'sent' && result !== 'bad') return;
-        // A batch the backend refuses as malformed would block every later
-        // event, so it is dropped; the error stays on the status line.
+        if (result === 'bad' && batch.length > 1) {
+          const half = Math.ceil(batch.length / 2);
+          return (await sendBatch(batch.slice(0, half))) && sendBatch(batch.slice(half));
+        }
+        if (result !== 'sent' && result !== 'bad') return false;
+        if (result === 'bad') dropped = lastError;
         queue.drop(owner, new Set(batch.map((e) => e.id)));
+        return true;
+      };
+      while (owner.events.length > 0) {
+        // Off empties the queue but not `owner`, so a drop no longer changes it.
+        if (ctrl.signal.aborted) return;
+        const { batch, oversized } = nextBatch(owner.events);
+        if (oversized) {
+          dropped = { at: now(), message: `Dropped a ${Math.round(oversized.bytes / 1000)} KB event over the ${Math.round(EVENTS_BUDGET_BYTES / 1000)} KB budget.` };
+          queue.drop(owner, new Set([oversized.event.id]));
+          continue;
+        }
+        if (!(await sendBatch(batch))) return;
       }
+      // A later batch that went out clears the status line; a drop stays on it.
+      if (dropped) lastError = dropped;
     } finally {
       running.delete(ctrl);
     }
@@ -372,6 +478,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       if (soon !== null) clearTimeout(soon);
       soon = null;
       queue.clear();
+      pendingApp = [];
       lastError = null;
       return state();
     },
@@ -382,9 +489,14 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     record(event) {
       const ctx = read().ctx;
       if (!ctx) return;
-      queue.push(queue.for(ctx.wallet), [event]);
+      push(queue.for(ctx.wallet), [event]);
     },
     nudge,
+    link(runId, submitId, sentAt, kind) {
+      const ctx = read().ctx;
+      if (!ctx) return;
+      queue.link(queue.for(ctx.wallet), runId, submitId, sentAt, kind);
+    },
     loginChanged() {
       lastError = null;
       // A new or newly approved key is checked again on the next read.
@@ -402,6 +514,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     tick,
     start() {
       if (every !== null) return;
+      const started = appStartEvents(opts.dataDir, appVersion, opts.platform ?? process.platform, now());
+      // Saved Off at start: this start is never reported.
+      pendingApp = toggle.isOn() ? started : [];
       every = setInterval(() => void tick(), opts.everyMs ?? SEND_EVERY_MS);
       every.unref?.();
       nudge();
@@ -412,6 +527,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       every = null;
       soon = null;
       abortAll('off');
+      queue.flushSync();
     },
+    flush: () => queue.flush(),
   };
 }

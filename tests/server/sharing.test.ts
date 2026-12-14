@@ -9,10 +9,12 @@ import type { FetchLike } from '../../src/core/boros/client';
 import { Store } from '../../src/engine/db';
 import type { AssetViewOut } from '../../src/server/routes/assetView';
 import { CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
-import { baselineCursor, borosEvent, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
+import { borosEvent } from '../../src/server/sharing/borosEvents';
+import { baselineCursor, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
 import { sharingHook } from '../../src/server/routes/sharing';
 import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from '../../src/server/sharing/fit';
 import { maskFreeText } from '../../src/server/sharing/mask';
+import type { SharingEvent } from '../../src/server/sharing/types';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
 import { SharingSwitch } from '../../src/server/sharing/store';
@@ -275,12 +277,13 @@ describe('switch and locks', () => {
     expect(makeService().state()).toMatchObject({ on: false, locked: null });
   });
 
-  it('starts a fresh queue on Turn on, so a leftover queue file is not sent', () => {
+  it('starts a fresh queue on Turn on, so a leftover queue file is not sent', async () => {
     const stale = { wallet: WALLET, cursor: { at: '2026-01-01T00:00:00.000Z' }, events: [{ id: 'old', at: '2026-01-01T00:00:00.000Z', type: 'contact-clicked' }] };
     fs.writeFileSync(path.join(dataDir, 'sharing-queue.json'), JSON.stringify(stale));
     const service = makeService();
     service.setOn(true);
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.map((e: { id: string }) => e.id)).toEqual(['pg-1']);
     expect(queued.cursor).not.toEqual(stale.cursor);
@@ -297,6 +300,7 @@ describe('switch and locks', () => {
     service.setOn(true);
     const on = await app.inject({ method: 'POST', url: '/api/sharing/events', headers: HOST, payload: event });
     expect(on.statusCode).toBe(204);
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events).toHaveLength(1);
     expect(queued.events[0]).toMatchObject({ type: 'opportunity-viewed', coin: 'ETH', capitalUsd: null });
@@ -393,7 +397,66 @@ describe('sender', () => {
     expect(Object.keys(snap.body.snapshot as object).sort()).toEqual(
       ['takenAt', 'app', 'deals', 'perps', 'boros', 'liquidation', 'account', 'balances', 'borosAccounts', 'pnl'].sort(),
     );
-    expect(events.body.events).toEqual([{ id: 'pg-1', at: expect.any(String), type: 'contact-clicked' }]);
+    expect(events.body.events).toEqual([
+      {
+        id: 'pg-1',
+        at: expect.any(String),
+        type: 'contact-clicked',
+        appVersion: null,
+        sessionId: expect.stringMatching(/^ss-[0-9a-f-]{36}$/),
+        schemaVersion: 2,
+      },
+    ]);
+  });
+
+  const padded = (id: string, bytes: number): SharingEvent =>
+    ({ id, at: new Date().toISOString(), type: 'contact-clicked', pad: 'x'.repeat(bytes) }) as unknown as SharingEvent;
+  const sentIds = (calls: Sent[]) => calls.filter((c) => c.url.endsWith('/events')).map((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id));
+
+  it('a queue over the byte budget goes out in two posts, each under the backend body limit', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    for (let i = 1; i <= 5; i++) service.record(padded(`pg-${i}`, 20_000));
+    await service.tick();
+    expect(sentIds(api.calls)).toEqual([['pg-1', 'pg-2', 'pg-3', 'pg-4'], ['pg-5']]);
+    for (const c of api.calls) expect(JSON.stringify(c.body).length).toBeLessThan(102_400);
+    expect(service.state().lastError).toBeNull();
+  });
+
+  it('one bad event among 10 is the only one dropped', async () => {
+    const api = backend((call) =>
+      call.url.endsWith('/events') && (call.body.events as Array<{ id: string }>).some((e) => e.id === 'pg-7')
+        ? { status: 400, body: { message: 'bad event' } }
+        : { status: 201, body: { ok: true } },
+    );
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    for (let i = 1; i <= 10; i++) service.record(padded(`pg-${i}`, 10));
+    await service.tick();
+    const accepted = api.calls
+      .filter((c) => c.url.endsWith('/events') && !(c.body.events as Array<{ id: string }>).some((e) => e.id === 'pg-7'))
+      .flatMap((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id));
+    expect(accepted.sort()).toEqual(['pg-1', 'pg-10', 'pg-2', 'pg-3', 'pg-4', 'pg-5', 'pg-6', 'pg-8', 'pg-9']);
+    expect(sentIds(api.calls).at(-1)).not.toContain('pg-7');
+    expect(service.state().lastError?.message).toMatch(/400: bad event/);
+    // Halving 10 → 5 → 3 → 2 → 1 tries pg-7 five times, then drops it for good.
+    const tries = () => sentIds(api.calls).flat().filter((id) => id === 'pg-7').length;
+    expect(tries()).toBe(5);
+    await service.tick();
+    expect(tries()).toBe(5);
+  });
+
+  it('a single event over the budget is dropped without blocking the rest', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    service.record(padded('pg-1', 10));
+    service.record(padded('pg-big', 95_000));
+    service.record(padded('pg-3', 10));
+    await service.tick();
+    expect(sentIds(api.calls)).toEqual([['pg-1'], ['pg-3']]);
+    expect(service.state().lastError?.message).toMatch(/Dropped a 95 KB event over the 90 KB budget/);
   });
 
   it('stops sending on "Invalid agent" until the next login', async () => {
@@ -527,6 +590,7 @@ describe('preview events', () => {
     };
     for (let i = 0; i < 5; i++) await preview('2');
     await preview('3');
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(2);
   });
@@ -542,6 +606,7 @@ describe('preview events', () => {
       return hook(req as never, { statusCode: 200 } as never, payload);
     };
     for (let i = 0; i < 20; i++) await preview(String(3000 + i * 0.1));
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(1);
   });
@@ -580,7 +645,7 @@ describe('snapshot over the budget', () => {
     expect(fitted.bytes).toBeGreaterThan(SNAPSHOT_BUDGET_BYTES);
     expect(fitted.kept).toBeLessThan(400);
     expect(Buffer.byteLength(JSON.stringify(fitted.snapshot))).toBeLessThanOrEqual(SNAPSHOT_BUDGET_BYTES);
-    const kept = fitted.snapshot.perps!.map((p) => p.notionalUsd);
+    const kept = fitted.snapshot.perps!.map((p) => p.notionalUsd ?? 0);
     expect(Math.min(...kept)).toBe((400 - fitted.kept + 1) * 1_000);
     expect(fitted.snapshot.perps).toHaveLength(fitted.kept);
   });
@@ -634,11 +699,11 @@ describe('backend formats', () => {
     expect(() => parsePageEvent({ type: 'opportunity-viewed', coin: 'ETH', longVenue: 'HL-GATE', shortVenue: 'OKX' })).toThrow(/longVenue/);
   });
 
-  it('names a Boros leg by venue key, and a spread leg by market only', () => {
+  it('names a Boros leg by venue key, and a spread leg by its venue pair', () => {
     const estimate = { legs: [{ marketId: 101, venue: 'Hyperliquid', base: 'ETH' }, { marketId: 205, venue: 'HL-GATE', base: 'ETH' }] };
     const body = { intent: 'open', legs: [{ marketId: 101, direction: 'short' }, { marketId: 205, direction: 'long' }] };
     const event = borosEvent('pair', body, {}, 200, { data: { estimate, result: {} } }, 0);
-    expect(event).toMatchObject({ status: 'done', legs: [{ venue: 'HYPERLIQUID', marketId: 101 }, { venue: null, marketId: 205 }] });
+    expect(event).toMatchObject({ status: 'done', legs: [{ venue: 'HYPERLIQUID', marketId: 101 }, { venue: 'HL-GATE', marketId: 205 }] });
   });
 
   it('hashes an id the backend would refuse, the same way each time', () => {
@@ -1016,5 +1081,51 @@ describe('chat route', () => {
     const without = chatApp(service, chatUpstream(() => new Response('', { status: 429 })).chatFetch);
     const b = await without.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
     expect(errorFrames(b.body)).toEqual([expect.objectContaining({ category: 'rate_limited', retryAfterSec: 60 })]);
+  });
+});
+
+describe('queue file', () => {
+  const queueFile = () => path.join(dataDir, 'sharing-queue.json');
+  const queuedIds = (): string[] =>
+    fs.existsSync(queueFile()) ? (JSON.parse(fs.readFileSync(queueFile(), 'utf8')).events as Array<{ id: string }>).map((e) => e.id) : [];
+  const event = (id: string) => ({ id, at: new Date().toISOString(), type: 'contact-clicked' as const });
+
+  it('records in memory and writes the file later, so a route never waits on the disk; stop writes what is left', async () => {
+    const service = makeService();
+    service.setOn(true);
+    service.record(event('pg-1'));
+    expect(queuedIds()).not.toContain('pg-1');
+    await service.flush();
+    expect(queuedIds()).toContain('pg-1');
+    service.record(event('pg-2'));
+    service.stop();
+    expect(queuedIds()).toEqual(expect.arrayContaining(['pg-1', 'pg-2']));
+  });
+
+  it('sends nothing more once Off lands while a refused events batch is read', async () => {
+    let service: SharingService | null = null;
+    const routes: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      routes.push(url.slice(url.lastIndexOf('/')));
+      if (url.endsWith('/snapshots')) return { ok: true, status: 201, json: async () => ({ ok: true }) };
+      return {
+        ok: false,
+        status: 400,
+        json: async () => {
+          service?.setOn(false);
+          return { message: 'bad event' };
+        },
+      };
+    };
+    service = makeService({ fetchImpl });
+    service.setOn(true);
+    await service.tick();
+    service.record(event('pg-1'));
+    service.record({ ...event('pg-big'), pad: 'x'.repeat(120_000) } as never);
+    routes.length = 0;
+    await service.tick();
+    expect(routes).toEqual(['/snapshots', '/events']);
+    expect(service.state().on).toBe(false);
+    expect(fs.existsSync(queueFile())).toBe(false);
   });
 });

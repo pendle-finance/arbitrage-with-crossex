@@ -7,12 +7,13 @@ import { useToast } from '../components/Toast';
 import { apiErrorText } from '../lib/apiErrorText';
 import { readJson, writeJson } from '../lib/storage';
 import { useNow } from '../lib/useNow';
+import { useTrackSubmit } from '../lib/track';
 import type { ClearDebtStage } from './ClearDebtSteps';
 import { DeleverTab } from './DeleverTab';
 import { MoveCashTab } from './MoveCashTab';
 import { RealizeTab } from './RealizeTab';
 import { isTwapRun, JobChip, RebalanceJobView } from './RebalanceJobView';
-import { profitStopped, showsNext } from './RebalanceSliceJobView';
+import { jobAction, profitStopped, showsNext } from './RebalanceSliceJobView';
 import { RunDoneActions, RunDoneHead } from '../trade/RunPanel';
 import { useRebalanceOpenState, useTransferPick, type RebalanceTab } from './rebalanceOpener';
 import { twapHoldsClearDebt } from './rebalanceCopy';
@@ -51,6 +52,7 @@ export function RebalanceModal({
   const resume = useRebalanceCommand('resume');
   const abandon = useRebalanceCommand('abandon');
   const toast = useToast();
+  const track = useTrackSubmit();
   const now = useNow();
   const job = view.job;
   const live = isLive(job);
@@ -100,8 +102,14 @@ export function RebalanceModal({
       }}
       busy={resume.isPending || abandon.isPending}
       resuming={resume.isPending}
-      onResume={() => resume.mutate(job.id, { onError })}
-      onAbandon={() => abandon.mutate(job.id, { onError })}
+      onResume={() => {
+        track(() => ({ action: 'resume', button: 'job-resume', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } }));
+        resume.mutate(job.id, { onError });
+      }}
+      onAbandon={() => {
+        track(() => ({ action: 'abandon', button: 'job-abandon', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } }));
+        abandon.mutate(job.id, { onError });
+      }}
     />
   ) : null;
   let body: ReactNode;

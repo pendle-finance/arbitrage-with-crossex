@@ -89,13 +89,14 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
   });
 }
 
-export const del = <T>(path: string): Promise<T> => fetchJson<T>(path, { method: 'DELETE' });
+export const del = <T>(path: string, headers?: Record<string, string>): Promise<T> =>
+  fetchJson<T>(path, { method: 'DELETE', ...(headers ? { headers } : {}) });
 
 export const putJson = <T>(path: string, body: unknown): Promise<T> =>
   fetchJson<T>(path, { method: 'PUT', body: JSON.stringify(body) });
 
-export const postJson = <T>(path: string, body: unknown): Promise<T> =>
-  fetchJson<T>(path, { method: 'POST', body: JSON.stringify(body) });
+export const postJson = <T>(path: string, body: unknown, headers?: Record<string, string>): Promise<T> =>
+  fetchJson<T>(path, { method: 'POST', body: JSON.stringify(body), ...(headers ? { headers } : {}) });
 
 export const patchJson = <T>(path: string, body: unknown): Promise<T> =>
   fetchJson<T>(path, { method: 'PATCH', body: JSON.stringify(body) });

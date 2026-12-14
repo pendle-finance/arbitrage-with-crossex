@@ -6,14 +6,19 @@
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { readOwnerJson, writeOwnerOnlyJson } from '../secretFile';
-import type { Cursor } from './events';
+import { readOwnerJson, writeOwnerOnlyJson, writeOwnerOnlyJsonAsync } from '../secretFile';
+import { isCommandLink, type Cursor, type LinkKind, type RunLink, type RunLinks } from './events';
 import type { SharingEvent } from './types';
 
 const SWITCH_FILE = 'sharing.json';
 const QUEUE_FILE = 'sharing-queue.json';
 /** Past this many unsent events the oldest are dropped. */
 export const QUEUE_CAP = 2_000;
+/** A press links to its run's records for this long, as long as finished deals stay in the cursor. */
+export const LINK_KEEP_MS = 3 * 86_400_000;
+const LINKS_PER_RUN = 10;
+/** The queue file is written at most this often. */
+export const FLUSH_MS = 1_000;
 
 const WALLET = /^0x[0-9a-f]{40}$/;
 /** Lowercase wallets only, as `currentBorosLogin` gives them. */
@@ -80,18 +85,33 @@ export interface QueueData {
   wallet: string;
   cursor: Cursor | null;
   events: SharingEvent[];
+  /** The presses behind each run, so its record events name them after a restart too. */
+  links: RunLinks;
 }
 
+/**
+ * The queue lives in memory; a change marks it dirty and one writer saves it
+ * at most once per `FLUSH_MS`, so a route that records an event never waits
+ * on the disk. A crash loses at most the last `FLUSH_MS` of changes: record
+ * events come back from the records on the next read, page and send events
+ * from that window are lost. `flushSync` saves before the process exits.
+ */
 export class SharingQueue {
   private readonly file: string;
   private data: QueueData | null;
+  private dirty = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private writing: Promise<void> | null = null;
+  /** Counts clears, so a write that started before one never outlives it. */
+  private cleared = 0;
 
   constructor(dataDir: string) {
     this.file = path.join(dataDir, QUEUE_FILE);
     this.data = readOwnerJson(this.file, (raw): QueueData | null => {
       const r = raw as Partial<QueueData> | null;
       if (!r || !isWallet(r.wallet) || !Array.isArray(r.events)) return null;
-      return { wallet: r.wallet, cursor: r.cursor ?? null, events: r.events };
+      const links = r.links !== null && typeof r.links === 'object' && !Array.isArray(r.links) ? r.links : {};
+      return { wallet: r.wallet, cursor: r.cursor ?? null, events: r.events, links };
     });
   }
 
@@ -99,7 +119,7 @@ export class SharingQueue {
    * events belong to that wallet's switch. */
   for(wallet: string): QueueData {
     if (this.data?.wallet !== wallet) {
-      this.data = { wallet, cursor: null, events: [] };
+      this.data = { wallet, cursor: null, events: [], links: {} };
       this.save();
     }
     return this.data;
@@ -112,18 +132,86 @@ export class SharingQueue {
     this.save();
   }
 
+  /** Notes that the press `submitId` started or commanded `runId`, at `at`. */
+  link(owner: QueueData, runId: string, submitId: string, at: number, kind: LinkKind): void {
+    if (this.data !== owner) return;
+    const links: RunLinks = {};
+    for (const [run, rows] of Object.entries(owner.links)) {
+      const kept = rows.filter(([t]) => at - t < LINK_KEEP_MS);
+      if (kept.length > 0) links[run] = kept;
+    }
+    // The press that started the run stays however many commands follow it.
+    const rows: RunLink[] = [...(links[runId] ?? []), [at, submitId, kind]];
+    const start = rows.find((l) => !isCommandLink(l));
+    const commands = rows.filter((l) => l !== start).slice(-(LINKS_PER_RUN - 1));
+    links[runId] = start ? [start, ...commands] : commands;
+    owner.links = links;
+    this.save();
+  }
+
   drop(owner: QueueData, ids: ReadonlySet<string>): void {
     if (this.data !== owner) return;
     owner.events = owner.events.filter((e) => !ids.has(e.id));
     this.save();
   }
 
+  /** Forgets the queue and removes its file now: Off must not leave events on disk. */
   clear(): void {
     this.data = null;
+    this.cleared += 1;
+    this.dirty = false;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
     fs.rmSync(this.file, { force: true });
   }
 
-  private save(): void {
+  /** Waits for every change so far to be on disk. */
+  async flush(): Promise<void> {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    while (this.writing) await this.writing;
+    if (!this.dirty) return;
+    this.dirty = false;
+    const data = this.data;
+    const cleared = this.cleared;
+    this.writing = (async () => {
+      try {
+        if (data) await writeOwnerOnlyJsonAsync(this.file, data);
+        // A clear while the write ran: the file it wrote must not stay. A
+        // queue made after the clear is dirty and is written next.
+        if (this.cleared !== cleared) await fs.promises.rm(this.file, { force: true });
+      } catch (err) {
+        console.warn(`Data sharing could not save its queue: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+    try {
+      await this.writing;
+    } finally {
+      this.writing = null;
+      if (this.dirty) this.schedule();
+    }
+  }
+
+  /** Saves now, blocking: for process exit only. */
+  flushSync(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.dirty) return;
+    this.dirty = false;
     if (this.data) writeOwnerOnlyJson(this.file, this.data);
+  }
+
+  private save(): void {
+    this.dirty = true;
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.timer !== null || this.writing) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.flush();
+    }, FLUSH_MS);
+    this.timer.unref?.();
   }
 }

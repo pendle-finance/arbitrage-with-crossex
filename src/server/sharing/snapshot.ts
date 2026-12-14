@@ -74,7 +74,7 @@ function perpsOf(positions: CrossexPosition[], view: AssetViewOut | null): Snaps
       venue: exchange,
       side: lower(direction(p.positionSide, qty)),
       qty: Math.abs(qty),
-      notionalUsd: value !== null && value !== 0 ? Math.abs(value) : Math.abs(qty) * (mark ?? 0),
+      notionalUsd: value !== null && value !== 0 ? Math.abs(value) : mark !== null ? Math.abs(qty) * mark : null,
       entryPrice: gateNumber(p.entryPrice),
       markPrice: mark,
       leverage: gateNumber(p.leverage),
@@ -248,7 +248,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     balances: account ? balancesOf(account) : null,
     borosAccounts: view ? borosAccountsOf(view) : null,
     pnl: {
-      unrealisedUsd: perps ? perps.reduce((sum, p) => sum + (p.upnlUsd ?? 0), 0) : null,
+      unrealisedUsd: perps && perps.every((p) => p.upnlUsd !== null) ? perps.reduce((sum, p) => sum + (p.upnlUsd ?? 0), 0) : null,
       realisedUsd: null,
       since: null,
     },
@@ -367,8 +367,8 @@ const CHAT_TRIMMED = 'The book is too large to send whole: some sections are lef
 
 type Trimmable = { -readonly [K in keyof Snapshot]: Snapshot[K] | undefined };
 
-const largest = <T extends { notionalUsd: number }>(rows: T[] | null | undefined, keep: number): T[] | null | undefined =>
-  rows && [...rows].sort((a, b) => Math.abs(b.notionalUsd) - Math.abs(a.notionalUsd)).slice(0, keep);
+const largest = <T extends { notionalUsd: number | null }>(rows: T[] | null | undefined, keep: number): T[] | null | undefined =>
+  rows && [...rows].sort((a, b) => Math.abs(b.notionalUsd ?? 0) - Math.abs(a.notionalUsd ?? 0)).slice(0, keep);
 
 /** The snapshot as one chat message, cut section by section to fit. */
 export function renderSnapshotForChat(snapshot: Snapshot, max = CHAT_CONTEXT_MAX): string {

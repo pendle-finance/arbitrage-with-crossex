@@ -14,6 +14,7 @@ import { apiErrorText } from '../lib/apiErrorText';
 import { num, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { spanText } from '../lib/span';
 import { useDebounced } from '../lib/useDebounced';
+import { closingSides, useTrackSubmit } from '../lib/track';
 import { borrowRows, RebalanceBeforeAfter, type WalletChange } from './RebalanceBeforeAfter';
 import { VerdictAlert } from './RebalanceBits';
 import { keyOf, SLICE_HOVER } from './RebalanceHovers';
@@ -98,6 +99,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const { t } = useTranslation();
   const toast = useToast();
   const start = useStartRebalance();
+  const track = useTrackSubmit();
   const clearDebt = hasPlan(tab?.clearDebt ?? null) ? (tab?.clearDebt ?? null) : null;
   const all = hasPlan(tab?.all ?? null) ? (tab?.all ?? null) : null;
   const [amount, setAmount] = useState<AmountPick>(() => (clearDebt ? 'clear' : 'all'));
@@ -213,6 +215,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   // and any Convert sent on to the other wallet's debt.
   const payer = view.buckets.find((b) => keyOf(b) === poolKey(tab.pool));
   const realized = active ? active.legs.reduce((total, leg) => total + leg.realizedUsd, 0) : 0;
+  const cashAfter = payer ? payer.cash + net - landed : null;
   const after: WalletChange[] = active && payer
     ? [
         {
@@ -220,7 +223,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
           label: wallet,
           rows: [
             { label: t('accounts.balances.upnl'), before: payer.upnl, after: payer.upnl - realized, unit: 'coin' },
-            { label: t('accounts.realizeTab.cash'), before: payer.cash, after: payer.cash + net - landed, unit: 'coin' },
+            { label: t('accounts.realizeTab.cash'), before: payer.cash, after: cashAfter ?? payer.cash, unit: 'coin' },
           ],
         },
         ...(target ? [{ key: targetKey, label: WALLET_LABEL[targetKey] ?? targetKey, rows: borrowRows(target, Math.max(0, target.borrow - landed), null) }] : []),
@@ -245,6 +248,18 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
 
   const confirm = () => {
     if (!active || !cost) return;
+    track(() => ({
+      action: 'realize',
+      button: 'realize',
+      coin: active.legs[0]?.base,
+      legs: active.legs.map((leg) => ({ kind: 'perp', venue: leg.exchange, symbol: leg.symbol, ...closingSides(leg.side), size: leg.qty, reduceOnly: true })),
+      shown: {
+        netCash: [net, 'usd'], realizedUpnl: [realized, 'usd'], cashAfter: [cashAfter, 'usd'], tradingFee: [cost.feeUsd, 'usd'],
+        convertFee: [cost.convertUsd, 'usd'], priceImpact: [cost.impactUsd, 'usd'], totalCost: [cost.totalUsd, 'usd'], twapDuration: [twapPlan?.durationSec, 'sec'],
+      },
+      options: { target: TARGET[amount], exchange: tab.exchange, exec, twap: twapPlan !== null, slices: twapPlan?.slices ?? slice?.count },
+      warnings: [sentence],
+    }));
     start.mutate(
       {
         kind: 'realize',

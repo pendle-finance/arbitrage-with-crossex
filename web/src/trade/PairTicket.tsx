@@ -669,6 +669,17 @@ export function PairTicket({
       <ExecuteControl
         scope="ticket-pair"
         actions={actions}
+        trackShown={{
+          leverageLong: [levLong, 'x'],
+          leverageShort: [levShort, 'x'],
+          marginGateRequired: [margin && margin.confident && quoted ? margin.gateRequired : null, 'usd'],
+          // The cost the Orders choice shows for the picked mode. `feesUsd` is
+          // the taker estimate per leg, which a maker deal does not pay.
+          costFeeUsd: [modeParts[mode]?.fee, 'usd'],
+          costSlipUsd: [modeParts[mode]?.slip, 'usd'],
+          costTotalUsd: [modeCost[mode], 'usd'],
+          makerSavingUsd: [makerSaving, 'usd'],
+        }}
         // The same quote as the estimate above: one timer, not two.
         previewOpts={{ refetchInterval: QUOTE_POLL_MS }}
         // A maker price that tracks the book moves every preview; within 5 bps

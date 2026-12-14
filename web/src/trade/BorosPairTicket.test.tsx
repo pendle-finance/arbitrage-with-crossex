@@ -17,6 +17,7 @@ import { fmtDateLocal, fmtDateShort } from '../lib/fmt';
 import { optionLabels, pickOption, waitForOptions } from '../test/picker';
 import { renderWithClient } from '../test/utils';
 import { SPREAD_OPP_MARKET_ID, SPREAD_OPP_MATURITY } from '../test/fixtures';
+import { resetBlockedSeen } from '../lib/track';
 import { BorosPairTicket } from './BorosPairTicket';
 import { useTradeFlow, type BorosOpenPrefill } from './TradeFlow';
 
@@ -1491,6 +1492,83 @@ describe('BorosPairTicket', () => {
     expect(body.legs[0].clientOrderId).toBeTruthy();
     expect(body.legs[1].clientOrderId).toBeTruthy();
     expect(body.legs[0].clientOrderId).not.toBe(body.legs[1].clientOrderId);
+  });
+});
+
+describe('BorosPairTicket — data sharing', () => {
+  it('records the press with the quote it showed, and the send names it', async () => {
+    const user = userEvent.setup();
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    server.use(
+      ...handlers({ onExecute: () => undefined }),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    server.use(
+      http.post('/api/boros/pair/execute', ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        return HttpResponse.json(env({ result: { legs: [], hedgedSize: 0, unhedgedSize: 0, unhedgedLeg: null, realisedSpreadApr: null, partial: false, filledNothing: false, allLegsSubmitted: true }, estimate: simulation(), warnings: [] }));
+      }),
+    );
+    renderWithClient(<BorosPairTicket />, { sharingOn: true });
+    await fillTicket(user);
+
+    const confirm = await screen.findByRole('button', { name: /2 Boros market orders/i });
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+    await waitFor(() => expect(sends).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(events).toHaveLength(1));
+
+    const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string; unit: string }>; options: unknown[] };
+    expect(event).toMatchObject({ type: 'submit', action: 'open', button: 'boros-pair', coin: 'ETH' });
+    expect(event.legs.map((l) => l.marketId)).toEqual([HL, BN]);
+    expect(event.legs[0]).toMatchObject({ kind: 'boros', maturity: expect.any(Number), size: 100_000 });
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'estSpreadApr', unit: 'apr' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'feesUsd', unit: 'usd' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'availableBefore', unit: 'coin' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'availableAfter', unit: 'coin' }));
+    expect(event.options).toContainEqual({ key: 'intent', value: 'open' });
+    expect(sends).toEqual([event.id]);
+  });
+});
+
+describe('BorosPairTicket — blocked presses', () => {
+  beforeEach(() => resetBlockedSeen());
+
+  it('records a press on a margin-blocked button once, with the margin it needs and has', async () => {
+    const user = userEvent.setup();
+    const events: Array<Record<string, unknown>> = [];
+    server.use(
+      ...handlers({
+        gate: {
+          blockers: [{ code: 'cross-short-margin', message: 'Cross margin is short 320.00 USDT for both legs together.', shortfall: 320, maxSize: 10 }],
+        },
+      }),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderWithClient(<BorosPairTicket />, { sharingOn: true });
+    await fillTicket(user);
+    await screen.findByText(/Cross margin is short 320.00 USDT/);
+    const held = screen.getAllByRole('button').find((b) => b.hasAttribute('disabled') && /margin/i.test(b.textContent ?? ''));
+    expect(held).toBeTruthy();
+    fireEvent.pointerDown(held!);
+    fireEvent.pointerDown(held!);
+    await waitFor(() => expect(events.filter((e) => e.type === 'blocked')).toHaveLength(1));
+    expect(events.find((e) => e.type === 'blocked')).toMatchObject({
+      button: 'boros-pair',
+      stage: 'press',
+      code: 'cross-short-margin',
+      coin: 'ETH',
+      marginRequired: expect.any(Number),
+      pressedAt: expect.any(String),
+    });
+    expect(events.filter((e) => e.type === 'submit')).toEqual([]);
   });
 });
 

@@ -16,9 +16,10 @@
  * Every call is best-effort and never throws: this hardens a file, it must never
  * be the reason the server refuses to start or a credential save fails.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 
 /**
  * The current user's SID. Names are not safe to grant against: USERNAME can fail
@@ -125,6 +126,45 @@ export function writeOwnerOnlyJson(filePath: string, data: unknown): void {
   fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
   restrictToOwner(tmp);
   fs.renameSync(tmp, filePath);
+}
+
+let windowsSid: Promise<string | null> | null = null;
+
+/** `restrictToOwner` for a file, without blocking the event loop: the icacls
+ * calls run as child processes the caller awaits. Same order: grant, then
+ * drop inheritance, then prove the file still opens or reset it. */
+async function restrictFileToOwnerAsync(file: string): Promise<void> {
+  try {
+    if (process.platform !== 'win32') {
+      await fs.promises.chmod(file, 0o600);
+      return;
+    }
+    const run = promisify(execFile);
+    windowsSid ??= run('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true })
+      .then(({ stdout }) => stdout.match(/"(S-1-[\d-]+)"/)?.[1] ?? null)
+      .catch(() => null);
+    const sid = await windowsSid;
+    if (!sid) return;
+    await run('icacls', [file, '/grant:r', `*${sid}:(F)`], { windowsHide: true });
+    await run('icacls', [file, '/inheritance:r'], { windowsHide: true });
+    try {
+      await (await fs.promises.open(file, 'r+')).close();
+    } catch (err) {
+      console.warn(`[secretFile] ${file} is not usable after tightening its permissions — restoring inherited access for it (${(err as Error).message})`);
+      await run('icacls', [file, '/reset'], { windowsHide: true });
+    }
+  } catch (err) {
+    console.warn(`[secretFile] could not make ${file} owner-only (${(err as Error).message}) — other accounts on this machine may be able to read it`);
+  }
+}
+
+/** `writeOwnerOnlyJson` that never blocks the event loop on the disk or icacls. */
+export async function writeOwnerOnlyJsonAsync(filePath: string, data: unknown): Promise<void> {
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.tmp`;
+  await fs.promises.writeFile(tmp, JSON.stringify(data), { mode: 0o600 });
+  await restrictFileToOwnerAsync(tmp);
+  await fs.promises.rename(tmp, filePath);
 }
 
 export function readOwnerJson<T>(filePath: string, validate: (raw: unknown) => T | null): T | null {

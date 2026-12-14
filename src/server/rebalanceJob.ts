@@ -9,7 +9,7 @@ import type { Bucket, GateAccount, GoalKind, PlannedStep, Pool, RouteName, Trans
 import type { PerpSide, RealizeEstimate, RealizeExec, RealizeLeg, RealizeMargin, RealizePlan } from '../core/rebalance/realize';
 import type { TwapLegRule } from '../core/twap';
 import type { DealRequest } from '../engine/create';
-import { RecordFile, writePrivateJson } from './recordFile';
+import { SwappedRecordFile, writePrivateJson } from './recordFile';
 
 export type { Pool, RouteName };
 export type JobStatus = 'running' | 'halted' | 'done' | 'abandoned';
@@ -1192,7 +1192,7 @@ function parseTransfer(value: unknown): TransferJob | null {
 export const CONVERT_QUOTES_PER_DAY = 100;
 export const DAY_MS = 86_400_000;
 
-export class JobFile extends RecordFile<Job> {
+export class JobFile extends SwappedRecordFile<Job> {
   private readonly quotesFile: string;
 
   constructor(dataDir: string, now: () => number = Date.now) {
@@ -1252,7 +1252,7 @@ export class JobFile extends RecordFile<Job> {
   }
 }
 
-export class TransferFile extends RecordFile<TransferJob> {
+export class TransferFile extends SwappedRecordFile<TransferJob> {
   constructor(dataDir: string, now: () => number = Date.now) {
     super(path.join(dataDir, 'transfer.json'), parseTransfer, now);
   }

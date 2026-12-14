@@ -42,6 +42,8 @@ import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
 import { readAgentApproval } from './borosAgentApproval';
 import { createSharingService } from './sharing/service';
+import { createReconciler, type Reconciler } from './sharing/reconcile';
+import { reconcileSources } from './sharing/reconcileSources';
 import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
 
 const port = Number(process.env.PORT ?? 6688);
@@ -275,12 +277,15 @@ const telegramLink = createTelegramLink({
 
 const transferJobs = new TransferFile(dataDir);
 let readSnapshot: SnapshotReader | null = null;
+let reconciler: Reconciler | null = null;
 const sharing = createSharingService({
   dataDir,
   status: telegramStatus,
   readSnapshot: (wallet, viewTimeoutMs) => (readSnapshot ??= snapshotReaderFor(appDeps, loadRebate))(wallet, viewTimeoutMs),
   records: { store: engine?.store, rebalance: rebalanceJobs, transfer: transferJobs, twaps: twapJobs },
   fetchImpl: resolveBorosFetch(),
+  appVersion: readLocalVersion(repoRoot),
+  onOutcome: (event) => reconciler?.outcome(event),
   // Boros must still accept the agent key: a stored key it never approved, or
   // one that expired, is not a login. "Unknown" (Boros unreachable) keeps it.
   checkLogin: async (login) => {
@@ -288,6 +293,31 @@ const sharing = createSharingService({
     return approval.state !== 'not-approved' && approval.state !== 'expired';
   },
 });
+reconciler = createReconciler({
+  now: Date.now,
+  context: () => {
+    const ctx = sharing.context();
+    return ctx ? { key: ctx.loginKey, root: ctx.login.root } : null;
+  },
+  watch: (ctrl) => void sharing.watch(ctrl),
+  record: (event) => sharing.record(event),
+  schedule: (run, ms) => {
+    const timer = setTimeout(run, ms);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
+  ...reconcileSources({
+    cache,
+    borosFetch: resolveBorosFetch(),
+    getClients,
+    store: engine?.store,
+    rebalance: rebalanceJobs,
+    twaps: twapJobs,
+  }),
+});
+// The queue is saved about once a second; this saves the last second too on
+// a normal exit. A kill by signal loses it, like a crash.
+process.once('exit', () => sharing.stop());
 
 const webDist = path.join(repoRoot, 'web', 'dist');
 

@@ -24,7 +24,7 @@ export function fitSnapshot(snapshot: Snapshot, budget = SNAPSHOT_BUDGET_BYTES):
   const bytes = sizeOf(snapshot);
   const rows: Array<{ row: object; usd: number }> = [
     ...(snapshot.deals ?? []).map((row) => ({ row, usd: Math.abs(row.notionalUsd) })),
-    ...(snapshot.perps ?? []).map((row) => ({ row, usd: Math.abs(row.notionalUsd) })),
+    ...(snapshot.perps ?? []).map((row) => ({ row, usd: Math.abs(row.notionalUsd ?? 0) })),
     ...(snapshot.boros ?? []).map((row) => ({ row, usd: Math.abs(row.notionalUsd) })),
   ];
   const total = rows.length;

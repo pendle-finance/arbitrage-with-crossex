@@ -11,7 +11,8 @@ import { TableSkeleton } from '../components/Skeleton';
 import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { SideChip, SymbolCell } from '../components/VenueChip';
-import { fmtAge, orderTypeLabel, sig, toDate } from '../lib/fmt';
+import { fmtAge, orderTypeLabel, parseSymbol, sig, toDate } from '../lib/fmt';
+import { numberOrNull, orderSideOf, positionSideOf, useTrackSubmit } from '../lib/track';
 import { Hourglass } from 'lucide-react';
 
 /** DEFENSIVE state → tone map. Gate's order-state enum is undocumented: match
@@ -48,6 +49,7 @@ export function OpenOrdersPanel() {
   const { t } = useTranslation();
   const { data, isPending, isError, error } = useOpenOrders();
   const cancel = useCancelOrder();
+  const trackSubmit = useTrackSubmit();
   const toast = useToast();
   const qc = useQueryClient();
   // A cancel is ACCEPTED long before the order leaves the venue: the request
@@ -144,6 +146,29 @@ export function OpenOrdersPanel() {
           disabled={isCancelling(o)}
           onClick={() => {
             setCancelling((prev) => new Set(prev).add(o.orderId));
+            trackSubmit(() => {
+              const { exchange, base } = parseSymbol(o.symbol);
+              return {
+                action: 'cancel',
+                button: 'order-cancel',
+                coin: base || null,
+                legs: [
+                  {
+                    kind: 'perp',
+                    venue: exchange || null,
+                    symbol: o.symbol,
+                    positionSide: positionSideOf(o.side, o.reduceOnly),
+                    orderSide: orderSideOf(o.side),
+                    size: numberOrNull(o.qty),
+                    filledSize: numberOrNull(o.executedQty),
+                    price: numberOrNull(o.price),
+                    avgPrice: numberOrNull(o.executedAvgPrice),
+                    reduceOnly: o.reduceOnly,
+                  },
+                ],
+                options: { orderType: o.type, timeInForce: o.timeInForce },
+              };
+            });
             cancel.mutate(o.orderId, {
               onSuccess: (res) => {
                 // An engine-owned order is cancelled BY THE LOOP (the route only
