@@ -46,6 +46,9 @@ positions.
   interval, so Taker after is 4 minutes. A pick holds until the next change; a preset picked
   before TWAP is turned on that is longer than that moves down to it. Slices are at most one a
   minute.
+- **TWAP Resume waits for the next slice's planned time.** With one slice every 5 minutes, a
+  Pause and Resume 20 seconds after slice 2 sends slice 3 five minutes after slice 2, not at
+  once. Resumed later than that, the slice goes at once.
 - **PnL breakdown names the 3 coins that moved the total most,** gain or loss, and sums the
   rest into one Others row.
 - **An order Gate's risk control refuses says so:** "Gate's risk control blocks this account
