@@ -389,6 +389,8 @@
   "clearSteps": {
     "start": "开始：先兑现未实现盈亏，再{{route}}",
     "changeMethod": "更换方式",
+    "methodGone": "{{route}}当前不可用：{{reason}}",
+    "methodGoneNoReason": "交易所暂停了该方式",
     "realize": "兑现未实现盈亏",
     "tallyTitle": "用于还款的现金",
     "debt": "借款",

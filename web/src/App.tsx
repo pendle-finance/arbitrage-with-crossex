@@ -359,7 +359,10 @@ function HeaderBar({
       </div>
       {isTrading && (
         <div className="border-t border-ink-700/60">
-        <div className={`${column} flex h-12 items-stretch gap-5`}>
+        {/* Below about 940 px the six tabs do not fit beside the buttons: there the
+            buttons take their own line above, so the tabs keep the full width. */}
+        <div className={`${column} flex items-stretch gap-5 max-lg:flex-col max-lg:gap-0 lg:h-12`}>
+          <div className="flex min-w-0 items-stretch max-lg:order-last max-lg:h-12">
           <TabBar
             active={activeTab}
             onSelect={onSelectTab}
@@ -373,7 +376,8 @@ function HeaderBar({
               { id: 'fees', label: t('app.tabs.fees') },
             ]}
           />
-          <span className="ml-auto flex shrink-0 items-center gap-2">
+          </div>
+          <span className="ml-auto flex shrink-0 items-center gap-2 max-lg:justify-end max-lg:py-2">
             {/* Always here: before sharing is on it opens what sharing unlocks. */}
             <button
               type="button"

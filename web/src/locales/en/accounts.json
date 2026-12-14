@@ -395,6 +395,8 @@
   "clearSteps": {
     "start": "Start: realize uPnL, then {{route}}",
     "changeMethod": "Change method",
+    "methodGone": "{{route}} is not available now: {{reason}}",
+    "methodGoneNoReason": "the exchange stopped offering it",
     "realize": "Realize uPnL",
     "tallyTitle": "Cash for the debt",
     "debt": "Debt",
