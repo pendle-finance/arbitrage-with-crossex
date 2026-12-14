@@ -50,7 +50,7 @@ positions.
   Pause and Resume 20 seconds after slice 2 sends slice 3 five minutes after slice 2, not at
   once. Resumed later than that, the slice goes at once.
 - **PnL breakdown names the 3 coins that moved the total most,** gain or loss, and sums the
-  rest into one Others row.
+  rest into one Others row. With 4 coins or fewer, every coin keeps its own row.
 - **An order Gate's risk control refuses says so:** "Gate's risk control blocks this account
   from trading this market. Ask Gate support why, or use another venue."
 
