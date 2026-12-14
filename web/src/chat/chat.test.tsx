@@ -185,6 +185,7 @@ describe('Settings section', () => {
     const toggle = await screen.findByRole('switch', { name: 'On · paused' });
     expect(toggle).toBeEnabled();
     expect(screen.getByText('Paused: log in to Boros to resume.')).toBeInTheDocument();
+    expect(screen.queryByText('Unlocks Ask AI and personal service')).toBeNull();
     await userEvent.click(toggle);
     await waitFor(() => expect(world.puts).toEqual([{ on: false }]));
   });
