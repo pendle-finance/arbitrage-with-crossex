@@ -436,7 +436,9 @@ describe('PairTicket execution modes', () => {
     expect(event).toMatchObject({ type: 'submit', action: 'open', button: 'pair-ticket', coin: 'ETH' });
     expect(event.legs).toHaveLength(2);
     expect(event.legs[0]).toMatchObject({ kind: 'perp', side: 'long', reduceOnly: false });
-    expect(event.shown.map((r) => r.key)).toEqual(expect.arrayContaining(['sizeUsd', 'feesUsd', 'slippageBp', 'marginRequired', 'leverageLong']));
+    expect(event.shown.map((r) => r.key)).toEqual(
+      expect.arrayContaining(['sizeUsd', 'feesUsd', 'slippageBp', 'marginRequired', 'leverageLong', 'costFeeUsd', 'costSlipUsd', 'costTotalUsd', 'makerSavingUsd']),
+    );
     expect(event.options).toContainEqual({ key: 'execution', value: deals[0]!.execution });
     expect(sends).toEqual([event.id]);
   });

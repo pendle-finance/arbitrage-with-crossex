@@ -128,11 +128,13 @@ export interface Snapshot {
 }
 
 /** A leg as a screen showed it or a send reported it. Perp sizes are in the
- * coin; Boros sizes in the market's own size units, and Boros APRs are
- * fractions (0.05 is 5%). */
+ * coin; Boros sizes in the market's own size units. Every APR and percent in
+ * an event is a fraction: 0.05 is 5%. */
 export interface EventLeg {
   kind: 'perp' | 'boros';
   venue: string | null;
+  /** A perp leg: the side of the position it opens or closes. A Boros leg:
+   * the side of the order, so a close of a long is `short`. */
   side: LegSide | null;
   notionalUsd: number | null;
   marketId: number | null;
@@ -221,6 +223,8 @@ export type SharingEvent =
       execution: EventExecution | null;
       /** The `submit` event of the press that led here. */
       submitId?: string | null;
+      /** A Boros send answered from an earlier send with the same key: its fills are already counted there. */
+      replayed?: true;
     })
   | (EventBase & {
       type: 'error';
@@ -239,7 +243,8 @@ export type SharingEvent =
       button: string;
       coin: string | null;
       legs: EventLeg[];
-      /** Every number the confirm screen showed at the press. */
+      /** Every number the confirm screen showed at the press. A `pct` or
+       * `apr` value is a fraction: 0.05 is 5%. */
       shown: Array<{ key: string; value: number | null; unit: ShownUnit | null }>;
       /** The choices in force at the press. */
       options: Array<{ key: string; value: string | number }>;

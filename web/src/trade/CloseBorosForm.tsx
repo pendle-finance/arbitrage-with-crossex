@@ -419,6 +419,9 @@ export function CloseBorosForm({
         maxCloseSize: [maxCloseSize, 'coin'],
         estSlippageApr: [estSlippageApr, 'apr'],
         toleranceApr: [slipPct / 100, 'apr'],
+        estPnl: [totalPnl, 'coin'],
+        // Shown in USD when the collateral has a price, else in the coin.
+        slipCostUsd: [inUsd ? slipCost : null, 'usd'],
       },
       options: { legs: pending.length, closesAll },
       warnings: notices.map((n) => n.text),

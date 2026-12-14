@@ -451,7 +451,7 @@ export function useFees() {
 export function useCancelOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (orderId: string) => del<unknown>(`/orders/${encodeURIComponent(orderId)}`),
+    mutationFn: (orderId: string) => del<unknown>(`/orders/${encodeURIComponent(orderId)}`, submitHeader()),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.openOrders }),
   });
 }
@@ -904,7 +904,9 @@ export function useStartTransfer() {
         held.body.from === body.from &&
         held.body.to === body.to &&
         held.body.amount === body.amount;
-      const id = sameHold ? held.id : uuid().replace(/-/g, '').slice(0, 16);
+      // Dashes kept: 16 hex digits in a row read as a key to the data-sharing
+      // mask, which would hide the run id that links a transfer to its press.
+      const id = sameHold ? held.id : uuid().slice(0, 18);
       heldRef.current = { id, body };
       return postJson<{ id: string }>('/transfer', { ...body, id }, submitHeader());
     },

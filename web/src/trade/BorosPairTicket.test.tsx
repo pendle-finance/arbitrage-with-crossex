@@ -1527,6 +1527,8 @@ describe('BorosPairTicket — data sharing', () => {
     expect(event.legs[0]).toMatchObject({ kind: 'boros', maturity: expect.any(Number), size: 100_000 });
     expect(event.shown).toContainEqual(expect.objectContaining({ key: 'estSpreadApr', unit: 'apr' }));
     expect(event.shown).toContainEqual(expect.objectContaining({ key: 'feesUsd', unit: 'usd' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'availableBefore', unit: 'coin' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'availableAfter', unit: 'coin' }));
     expect(event.options).toContainEqual({ key: 'intent', value: 'open' });
     expect(sends).toEqual([event.id]);
   });

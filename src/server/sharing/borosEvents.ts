@@ -103,13 +103,15 @@ function sentLegs(raw: unknown, quote: Quote | null, market?: BorosMarketLookup)
 const priceOfLeg = (leg: EventLeg): number | null =>
   leg.size && leg.notionalUsd !== null ? leg.notionalUsd / leg.size : null;
 
-/** Adds what the venue filled to a leg. */
+/** Adds what the venue filled to a leg. A leg whose outcome the venue never
+ * told ("may have filled") has an unknown fill, not a zero one. */
 function withFill(leg: EventLeg, fill: Rec | undefined, priceUsd: number | null): EventLeg {
   if (!fill) return leg;
   const price = priceUsd ?? priceOfLeg(leg);
+  const unknown = isRecord(fill.failure) && fill.failure.code === 'unknown';
   return {
     ...leg,
-    filledSize: finite(fill.filledSize),
+    filledSize: unknown ? null : finite(fill.filledSize),
     avgApr: finite(fill.execApr),
     feesUsd: times(finite(fill.feeSize), price),
   };
@@ -126,10 +128,13 @@ function aprSlippageBp(legs: EventLeg[]): number | null {
   );
 }
 
+/** Legs that went to the venue. The rest keep their quote, such as a Single's untraded partner. */
+const sentOnly = (legs: EventLeg[]): EventLeg[] => legs.filter((l) => l.filledSize !== undefined);
+
 function borosExecution(legs: EventLeg[]): EventExecution {
   return {
     slippageBp: aprSlippageBp(legs),
-    feesUsd: sumOf(legs.map((l) => l.feesUsd)),
+    feesUsd: sumOf(sentOnly(legs).map((l) => l.feesUsd)),
     makerFillRate: null,
     makerRejects: 0,
     hedgeRejectStreak: 0,
@@ -138,8 +143,12 @@ function borosExecution(legs: EventLeg[]): EventExecution {
   };
 }
 
-const filledUsdOf = (legs: EventLeg[]): number | null =>
-  maxOf(legs.map((l) => (l.filledSize === null || l.filledSize === undefined ? null : times(l.filledSize, priceOfLeg(l)))));
+/** Null when a sent leg's fill is unknown: a part of the size may have traded. */
+const filledUsdOf = (legs: EventLeg[]): number | null => {
+  const sent = sentOnly(legs);
+  if (sent.some((l) => l.filledSize === null)) return null;
+  return maxOf(sent.map((l) => times(l.filledSize ?? null, priceOfLeg(l))));
+};
 
 const failureOf = (fills: Rec[]): { code: string | null; message: string | null } => {
   const failed = fills.map((f) => (isRecord(f.failure) ? f.failure : null)).find((f) => f !== null);
@@ -220,6 +229,11 @@ export function borosEvent(
       const filled = finite(fill.filledSize) ?? 0;
       status = filled === 0 ? 'failed' : (finite(fill.shortfallSize) ?? 0) > 0 ? 'partial' : 'done';
       if (status !== 'done') reason = failureOf([fill]);
+    } else if (statusCode < 300 && data.closed === false) {
+      // The orders were cancelled and no position was left to close; the
+      // ticket shows this as a failure.
+      status = 'failed';
+      reason = { code: 'nothing-to-close', message: 'No position was left to close after the orders were cancelled.' };
     }
   } else {
     action = req.intent === 'close' ? 'close' : 'open';
@@ -259,6 +273,8 @@ export function borosEvent(
     reason: maskOrNull(statusCode < 300 ? reason.message : typeof error.message === 'string' ? error.message : null),
     execution: filled ? borosExecution(legs) : null,
     submitId,
+    // The answer of an earlier send with the same key; its fills are counted there.
+    ...(data.replayed === true ? { replayed: true } : {}),
   };
 }
 
@@ -296,7 +312,7 @@ export function borosPreviewEvent(route: 'pair' | 'roll', body: unknown, answer:
 }
 
 /** A send route a press can name, other than the Boros sends. */
-export type JobRoute = 'deals' | 'deal-command' | 'rebalance' | 'rebalance-command' | 'twap' | 'twap-command' | 'transfer';
+export type JobRoute = 'deals' | 'deal-command' | 'rebalance' | 'rebalance-command' | 'twap' | 'twap-command' | 'transfer' | 'order-cancel';
 
 const commandOf = (route: string): string | null => /\/:id\/(\w+)$/.exec(route)?.[1] ?? null;
 
@@ -305,6 +321,7 @@ function jobActionOf(kind: JobRoute, route: string, body: Rec): SubmitAction {
   if (kind === 'deals') return isRecord(body.a) && body.a.reduceOnly === true ? 'close' : 'open';
   if (kind === 'twap') return 'twap';
   if (kind === 'transfer') return 'transfer';
+  if (kind === 'order-cancel') return 'cancel';
   if (kind === 'rebalance') {
     if (body.kind === 'delever') return 'delever';
     if (body.kind === 'twap') return 'twap';
@@ -316,8 +333,14 @@ function jobActionOf(kind: JobRoute, route: string, body: Rec): SubmitAction {
   return kind === 'twap-command' ? 'twap' : kind === 'deal-command' ? 'open' : 'rebalance';
 }
 
-/** The run a send names: its route id, or the client id a create carried. */
+/** The run a send names: its route id, or the client id a create carried. An
+ * Open Orders cancel names the venue's order id, never a run: its run is the
+ * deal that owns the order, when the answer names one. */
 export function jobRunOf(kind: JobRoute, params: unknown, body: unknown, answer: unknown): string | null {
+  if (kind === 'order-cancel') {
+    const deal = text(dataOf(answer).dealId, 200);
+    return deal === null ? null : runIdOf(deal);
+  }
   const id = isRecord(params) ? text(params.id, 200) : null;
   const created = text(dataOf(answer).id, 200) ?? (isRecord(body) ? text(body.id, 200) : null);
   const raw = id ?? created;
@@ -355,6 +378,30 @@ export function refusedSendEvent(
     filledUsd: null,
     reasonCode: text(error.category, 40) ?? `http-${statusCode}`,
     reason: maskOrNull(typeof error.message === 'string' ? error.message : null),
+    execution: null,
+    submitId,
+  };
+}
+
+/** An Open Orders cancel the route took. A deal's order is stopped through
+ * its deal, which then reports its own end. */
+export function orderCancelEvent(answer: unknown, submitId: string, now: number): SharingEvent {
+  return {
+    id: `oc-${randomUUID()}`,
+    at: iso(now),
+    type: 'action',
+    action: 'cancel',
+    status: 'done',
+    runId: jobRunOf('order-cancel', null, null, answer),
+    mode: null,
+    coin: null,
+    legs: [],
+    from: null,
+    to: null,
+    sizeUsd: null,
+    filledUsd: null,
+    reasonCode: null,
+    reason: null,
     execution: null,
     submitId,
   };

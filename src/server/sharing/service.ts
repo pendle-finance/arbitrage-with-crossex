@@ -114,8 +114,8 @@ export interface SharingService {
   record(event: SharingEvent): void;
   /** Sends soon after an action. */
   nudge(): void;
-  /** Links a run to the press that started or commanded it; dropped while Off. */
-  link(runId: string, submitId: string): void;
+  /** Links a run to the press whose send reached its route at `sentAt`; dropped while Off. */
+  link(runId: string, submitId: string, sentAt: number): void;
   /** Called after the Boros login was saved or removed. */
   loginChanged(): void;
   /** Null while Off or logged out. */
@@ -129,7 +129,10 @@ export interface SharingService {
   /** Asks Boros whether the stored agent key works; a refused one locks to login. */
   checkLogin(): Promise<void>;
   start(): void;
+  /** Stops the timers and saves the queue file now. */
   stop(): void;
+  /** Waits until the queue file holds every change so far. */
+  flush(): Promise<void>;
 }
 
 type PostResult = 'sent' | 'bad' | 'stop' | 'error' | 'aborted';
@@ -337,6 +340,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
         return true;
       };
       while (owner.events.length > 0) {
+        // Off empties the queue but not `owner`, so a drop no longer changes it.
+        if (ctrl.signal.aborted) return;
         const { batch, oversized } = nextBatch(owner.events);
         if (oversized) {
           dropped = { at: now(), message: `Dropped a ${Math.round(oversized.bytes / 1000)} KB event over the ${Math.round(EVENTS_BUDGET_BYTES / 1000)} KB budget.` };
@@ -421,10 +426,10 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       queue.push(queue.for(ctx.wallet), [event]);
     },
     nudge,
-    link(runId, submitId) {
+    link(runId, submitId, sentAt) {
       const ctx = read().ctx;
       if (!ctx) return;
-      queue.link(queue.for(ctx.wallet), runId, submitId, now());
+      queue.link(queue.for(ctx.wallet), runId, submitId, sentAt);
     },
     loginChanged() {
       lastError = null;
@@ -453,6 +458,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       every = null;
       soon = null;
       abortAll('off');
+      queue.flushSync();
     },
+    flush: () => queue.flush(),
   };
 }

@@ -49,29 +49,49 @@ function optionsOf(map: SubmitPress['options']): SubmitOption[] {
   return out;
 }
 
-/** Records the press and returns its id, or null while sharing is off. */
+/** Records the press and returns its id, or null while sharing is off. Never
+ * throws: a press goes ahead even when its event cannot be built. */
 export function trackSubmit(qc: QueryClient, press: SubmitPress): string | null {
-  armSubmit(null);
-  if (!isSharingOn(qc)) return null;
-  const id = `sb-${uuid()}`;
-  armSubmit(id);
-  postSharingEvent({
-    type: 'submit',
-    id,
-    action: press.action,
-    button: press.button,
-    coin: press.coin ?? null,
-    legs: press.legs ?? [],
-    shown: shownOf(press.shown),
-    options: optionsOf(press.options),
-    warnings: (press.warnings ?? []).filter((w): w is string => typeof w === 'string' && w.trim() !== ''),
-  });
-  return id;
+  try {
+    armSubmit(null);
+    if (!isSharingOn(qc)) return null;
+    const id = `sb-${uuid()}`;
+    const event = {
+      type: 'submit' as const,
+      id,
+      action: press.action,
+      button: press.button,
+      coin: press.coin ?? null,
+      legs: press.legs ?? [],
+      shown: shownOf(press.shown),
+      options: optionsOf(press.options),
+      warnings: (press.warnings ?? []).filter((w): w is string => typeof w === 'string' && w.trim() !== ''),
+    };
+    armSubmit(id);
+    postSharingEvent(event);
+    return id;
+  } catch {
+    armSubmit(null);
+    return null;
+  }
 }
 
 export function useTrackSubmit(): (press: SubmitPress) => string | null {
   const qc = useQueryClient();
   return useCallback((press: SubmitPress) => trackSubmit(qc, press), [qc]);
+}
+
+/** A number a venue sent as text, or null. */
+export const numberOrNull = (v: string | number | null | undefined): number | null => {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+
+/** The side of the position an order opens or closes: a reduce-only buy closes a short. */
+export function positionSideOf(orderSide: string, reduceOnly: boolean): 'long' | 'short' | null {
+  const side = orderSide.toUpperCase();
+  if (side !== 'BUY' && side !== 'SELL') return null;
+  return (side === 'BUY') !== reduceOnly ? 'long' : 'short';
 }
 
 const usdOf = (size: number | null | undefined, priceUsd: number | null | undefined): number | null =>

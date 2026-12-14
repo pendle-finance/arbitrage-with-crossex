@@ -204,6 +204,36 @@ describe('ClosePopover', () => {
     expect(dealCalls[0].b ?? null).toBeNull();
   });
 
+  it('with data sharing on, "Close now" records the uPnL to realise and the trade cost it showed', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    server.use(
+      ...baseHandlers(),
+      closePreviewHandler(),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/deals', async ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        const deal = (await request.json()) as DealRequest;
+        return HttpResponse.json(env({ id: deal.id }), { status: 202 });
+      }),
+    );
+    renderWithClient(<ClosePopover position={ethPosition} onDismiss={() => {}} />, { sharingOn: true });
+
+    const btn = await screen.findByRole('button', { name: 'Close now' });
+    await waitFor(() => expect(btn).toBeEnabled());
+    fireEvent.pointerDown(btn);
+    await waitFor(() => expect(sends).toHaveLength(1), { timeout: 2_000 });
+    await waitFor(() => expect(events).toHaveLength(1));
+    const event = events[0] as { id: string; shown: Array<{ key: string; value: number | null; unit: string }> };
+    expect(event).toMatchObject({ type: 'submit', action: 'close', button: 'close-perp' });
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'upnlToRealizeUsd', value: expect.any(Number), unit: 'usd' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'tradeCostUsd', unit: 'usd' }));
+    expect(sends).toEqual([event.id]);
+  });
+
   /**
    * A venue position NETS, so a card that states an absolute share of a shared
    * leg has to hear about its own close — otherwise the row goes on claiming

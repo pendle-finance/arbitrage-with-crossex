@@ -31,6 +31,7 @@ import {
   borosEvent,
   borosPreviewEvent,
   jobRunOf,
+  orderCancelEvent,
   refusedSendEvent,
   type BorosMarketLookup,
   type BorosRoute,
@@ -83,6 +84,9 @@ export function borosMarketLookup(cache: TtlCache): BorosMarketLookup {
 
 const submitIdOf = (header: unknown): string | null => (typeof header === 'string' && SUBMIT_ID.test(header) ? header : null);
 
+/** Open Orders' cancel: the only send a press names that is not a POST. */
+const ORDER_CANCEL_ROUTE = '/api/orders/:id';
+
 /** Routes that start or change a trade, a job or a transfer: a send follows soon after. */
 const ACTION_ROUTES =
   /^\/api\/(deals|deals\/:id\/\w+|rebalance|rebalance\/:id\/\w+|twap|twap\/:id\/\w+|transfer|boros\/(pair|roll)\/execute|boros\/pair\/market\/:marketId\/cancel-and-close)$/;
@@ -93,7 +97,8 @@ const PREVIEW_REPEAT_MS = 300_000;
 /**
  * Records the preview and send events from the routes' own answers, so those
  * routes stay as they are, and links a send to the press named in its
- * `x-sharing-submit` header. Never changes or delays the answer.
+ * `x-sharing-submit` header. Never changes or delays the answer: recording
+ * only changes the queue in memory, and the queue file is written later.
  */
 export function sharingHook(sharing: SharingService, opts: { borosMarket?: BorosMarketLookup } = {}) {
   const previewsSeen = new Map<string, number>();
@@ -109,8 +114,9 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
   return async (req: FastifyRequest, reply: FastifyReply, payload: unknown): Promise<unknown> => {
     try {
       const route = req.routeOptions.url ?? '';
-      if (req.method !== 'POST' || !route.startsWith('/api/')) return payload;
-      if (ACTION_ROUTES.test(route)) sharing.nudge();
+      const orderCancel = req.method === 'DELETE' && route === ORDER_CANCEL_ROUTE;
+      if ((req.method !== 'POST' && !orderCancel) || !route.startsWith('/api/')) return payload;
+      if (orderCancel || ACTION_ROUTES.test(route)) sharing.nudge();
       if (typeof payload !== 'string' || sharing.context() === null) return payload;
       const now = Date.now();
       const status = reply.statusCode;
@@ -125,13 +131,16 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
       }
       const boros = BOROS_ROUTES[route];
       if (boros) event = borosEvent(boros, req.body, req.params, status, JSON.parse(payload), now, { submitId, market: opts.borosMarket });
-      const job = submitId === null ? undefined : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
+      const job = submitId === null ? undefined : orderCancel ? 'order-cancel' : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
       if (job && submitId !== null) {
         const answer: unknown = JSON.parse(payload);
         if (status >= 400) event = refusedSendEvent(job, route, req.body, req.params, status, answer, submitId, now);
         else {
+          if (job === 'order-cancel') event = orderCancelEvent(answer, submitId, now);
           const runId = jobRunOf(job, req.params, req.body, answer);
-          if (runId !== null) sharing.link(runId, submitId);
+          // When the send reached the route, which is before any record it changed.
+          const sentAt = now - (Number.isFinite(reply.elapsedTime) ? reply.elapsedTime : 0);
+          if (runId !== null) sharing.link(runId, submitId, sentAt);
         }
       }
       if (event) sharing.record(event);

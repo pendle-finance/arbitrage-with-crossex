@@ -26,14 +26,14 @@ import type { TwapJob } from '../twap/twapJob';
 import { maskOrNull } from './mask';
 import type { ActionKind, ActionStatus, EventExecution, EventLeg, SharingEvent } from './types';
 
-/** runId -> the presses that started or commanded that run: `[time the send was answered, submit id]`. */
+/** runId -> the presses that started or commanded that run: `[time the send reached the route, submit id]`. */
 export type RunLinks = Record<string, Array<[number, string]>>;
 
-/** A run's record changes after its send is answered, never long before:
- * a link counts for events up to this long before it was made. */
-const LINK_SLACK_MS = 60_000;
+/** A send reaches its route before the record it changes, so a link counts
+ * only for events after it; this covers clock steps inside one request. */
+const LINK_SLACK_MS = 2_000;
 
-/** The submit id of the latest press on `runId` made before the event at `atMs`. */
+/** The submit id of the latest send on `runId` that reached its route by the event at `atMs`. */
 export function submitFor(links: RunLinks | undefined, runId: string | null, atMs: number): string | null {
   if (!links || runId === null) return null;
   let best: [number, string] | null = null;
@@ -63,7 +63,8 @@ export interface Cursor {
 export interface RecordSources {
   store?: Pick<Store, 'listPairs' | 'listOrders' | 'listAlerts'>;
   rebalance?: { read(): Job | null };
-  transfer?: { read(): TransferJob | null };
+  /** `replaced` is the transfer the current one replaced, as it last was. */
+  transfer?: { read(): TransferJob | null; replaced?(): TransferJob | null };
   twaps?: { list(): TwapJob[] };
 }
 
@@ -96,6 +97,10 @@ export const finite = (v: unknown): number | null => {
   const n = typeof v === 'string' ? Number(v) : v;
   return typeof n === 'number' && Number.isFinite(n) ? n : null;
 };
+const maxKnown = (values: Array<number | null | undefined>): number | null => {
+  const known = values.filter((v): v is number => typeof v === 'number');
+  return known.length > 0 ? Math.max(...known) : null;
+};
 
 const pairStatus = (mode: PairRow['mode']): RunStatus => (mode === 'DONE' ? 'done' : mode === 'HALTED' ? 'halted' : 'running');
 
@@ -123,22 +128,50 @@ export function baselineCursor(src: RecordSources, now: number): Cursor {
   };
 }
 
-/** What a leg filled and at what average price, from its recorded orders. */
-function legFill(orders: OrderRow[], leg: 'A' | 'B'): { qty: number; avgPrice: number | null } {
-  let qty = 0;
-  let priced = 0;
-  let usd = 0;
+interface FillSums {
+  qty: number;
+  /** The part of `qty` with a known fill price, and its USD value. */
+  priced: number;
+  usd: number;
+}
+
+function legSums(orders: OrderRow[], leg: 'A' | 'B', into: FillSums = { qty: 0, priced: 0, usd: 0 }): FillSums {
   for (const o of orders) {
     if (o.leg !== leg) continue;
     const q = finite(o.cumQty) ?? 0;
     const px = finite(o.avgFillPrice) ?? 0;
-    if (q > 0) qty += q;
+    if (q > 0) into.qty += q;
     if (q > 0 && px > 0) {
-      priced += q;
-      usd += q * px;
+      into.priced += q;
+      into.usd += q * px;
     }
   }
-  return { qty, avgPrice: priced > 0 ? usd / priced : null };
+  return into;
+}
+
+const avgOf = (sums: FillSums): number | null => (sums.priced > 0 ? sums.usd / sums.priced : null);
+
+/** What a leg filled and at what average price, from its recorded orders. */
+function legFill(orders: OrderRow[], leg: 'A' | 'B'): { qty: number; avgPrice: number | null } {
+  const sums = legSums(orders, leg);
+  return { qty: sums.qty, avgPrice: avgOf(sums) };
+}
+
+/** A run's slice deals, `<job>-s<n>-<k>`. Fix deals (`-f`) unwind or re-send a
+ * slice's leg and gap deals (`-g`) belong to an earlier gap, so neither counts
+ * as what the run's slices filled. */
+const isSliceChildOf = (jobId: string, dealId: string): boolean => jobIdOf(dealId) === jobId && /-s[1-9]\d*-[1-9]\d*$/.test(dealId);
+
+/** What a run's slice deals filled on `symbol`, from their recorded orders. */
+function sliceSums(store: RecordSources['store'], jobId: string, symbol: string): FillSums | null {
+  if (!store) return null;
+  const sums: FillSums = { qty: 0, priced: 0, usd: 0 };
+  for (const pair of store.listPairs()) {
+    if (!isSliceChildOf(jobId, pair.id)) continue;
+    const leg = pair.a.contract === symbol ? 'A' : pair.b?.contract === symbol ? 'B' : null;
+    if (leg) legSums(store.listOrders(pair.id), leg, sums);
+  }
+  return sums;
 }
 
 function pairLegs(pair: PairRow, orders: OrderRow[]): EventLeg[] {
@@ -254,6 +287,8 @@ interface JobExtra {
   filledUsd?: number | null;
   reasonCode?: string | null;
   reason?: string | null;
+  /** A run's `started` event takes the press that created it, not a later command. */
+  createdAt?: number;
 }
 
 function jobEvent(
@@ -283,30 +318,42 @@ function jobEvent(
     reasonCode: extra.reasonCode ?? null,
     reason: extra.reason ?? null,
     execution: null,
-    submitId: submitFor(links, run, at),
+    submitId: submitFor(links, run, status === 'started' && extra.createdAt !== undefined ? extra.createdAt : at),
   };
 }
 
 const sideOf = (side: string): 'long' | 'short' | null => (side === 'LONG' ? 'long' : side === 'SHORT' ? 'short' : null);
 
-/** The perps a Realize or Delever closes, and the Boros markets a Delever closes. */
-function jobLegs(job: Job): EventLeg[] {
-  const perps = (job.realize?.legs ?? []).map(
-    (leg): EventLeg => ({
+/**
+ * A Delever's two perps. The job records only the lead's credited fill, so
+ * the other leg's fill, and both legs' prices, come from the run's slice deals.
+ */
+function deleverPerps(job: Job, store: RecordSources['store']): EventLeg[] {
+  const lead = job.realize?.legs[0];
+  return (job.delever?.legs ?? []).map((row): EventLeg => {
+    const isLead = lead?.symbol === row.symbol;
+    const sums = sliceSums(store, job.id, row.symbol);
+    const avgPrice = (sums ? avgOf(sums) : null) ?? (isLead ? finite(lead.closePrice) : null);
+    const size = isLead ? finite(lead.qty) : finite(Math.abs(row.before - row.after));
+    return {
       kind: 'perp',
-      venue: wireVenue(leg.exchange),
-      side: sideOf(leg.side),
-      notionalUsd: leg.closePrice !== undefined && leg.closePrice > 0 ? leg.qty * leg.closePrice : null,
+      venue: wireVenue(row.exchange),
+      side: sideOf(row.side),
+      notionalUsd: size !== null && avgPrice !== null ? size * avgPrice : null,
       marketId: null,
       maturity: null,
-      symbol: wireSymbol(leg.symbol),
-      size: finite(leg.qty),
-      filledSize: finite(leg.filledQty),
-      avgPrice: finite(leg.closePrice),
-      feesUsd: finite(leg.closeFeeUsd),
+      symbol: wireSymbol(row.symbol),
+      size,
+      filledSize: isLead ? finite(lead.filledQty) : (sums?.qty ?? null),
+      avgPrice,
       reduceOnly: true,
-    }),
-  );
+    };
+  });
+}
+
+/** The perps a Realize or Delever closes, and the Boros markets a Delever closes. */
+function jobLegs(job: Job, store: RecordSources['store']): EventLeg[] {
+  const perps = job.kind === 'delever' ? deleverPerps(job, store) : realizePerps(job);
   const boros = (job.delever?.boros ?? []).map(
     (row): EventLeg => ({
       kind: 'boros',
@@ -323,8 +370,36 @@ function jobLegs(job: Job): EventLeg[] {
   return [...perps, ...boros].slice(0, 10);
 }
 
-/** What a Realize or Delever has closed, in USD, at the recorded close prices. */
-function jobFilledUsd(job: Job): number | null {
+function realizePerps(job: Job): EventLeg[] {
+  return (job.realize?.legs ?? []).map(
+    (leg): EventLeg => ({
+      kind: 'perp',
+      venue: wireVenue(leg.exchange),
+      side: sideOf(leg.side),
+      notionalUsd: leg.closePrice !== undefined && leg.closePrice > 0 ? leg.qty * leg.closePrice : null,
+      marketId: null,
+      maturity: null,
+      symbol: wireSymbol(leg.symbol),
+      size: finite(leg.qty),
+      filledSize: finite(leg.filledQty),
+      avgPrice: finite(leg.closePrice),
+      feesUsd: finite(leg.closeFeeUsd),
+      reduceOnly: true,
+    }),
+  );
+}
+
+/** What a Realize or Delever has closed, in USD. A Delever counts its lead
+ * leg at the slice deals' average price; a Realize its recorded close prices. */
+function jobFilledUsd(job: Job, eventLegs: EventLeg[]): number | null {
+  if (job.kind === 'delever') {
+    const lead = eventLegs.find((l) => l.kind === 'perp' && l.symbol === wireSymbol(job.realize?.legs[0]?.symbol));
+    const filled = lead?.filledSize ?? null;
+    if (filled === null) return null;
+    if (filled === 0) return 0;
+    const price = lead?.avgPrice ?? null;
+    return price === null ? null : filled * price;
+  }
   const legs = job.realize?.legs ?? [];
   if (legs.length === 0 || legs.some((l) => !(l.closePrice !== undefined && l.closePrice > 0) && l.filledQty > 0)) return null;
   return legs.reduce((sum, l) => sum + l.filledQty * (l.closePrice ?? 0), 0);
@@ -347,12 +422,12 @@ function twapLegs(twap: TwapJob): EventLeg[] {
   return deal.b ? [legOf(deal.a), legOf(deal.b)] : [legOf(deal.a)];
 }
 
-/** Leg A's fills over a TWAP's slices, in USD. */
+/** Leg A's fills over a TWAP's slice deals, in USD. */
 function twapFilledUsd(twap: TwapJob, store: RecordSources['store']): number | null {
   if (!store) return null;
   let usd = 0;
   for (const pair of store.listPairs()) {
-    if (jobIdOf(pair.id) !== twap.id) continue;
+    if (!isSliceChildOf(twap.id, pair.id)) continue;
     for (const o of store.listOrders(pair.id)) {
       if (o.leg === 'A') usd += (finite(o.cumQty) ?? 0) * (finite(o.avgFillPrice) ?? 0);
     }
@@ -409,7 +484,8 @@ export function diffRecords(
         const spec = o.leg === 'A' ? pair.a : (pair.b ?? pair.a);
         const { exchange, base } = parseSymbol(spec.contract);
         events.push({
-          id: wireId(`er-${o.clientId}`),
+          // Hashed: the client id names the order on Gate and must not leave the machine.
+          id: `er-${createHash('sha256').update(o.clientId).digest('hex').slice(0, 32)}`,
           at: iso(o.resolvedAt),
           type: 'error',
           source: 'gate',
@@ -450,15 +526,20 @@ export function diffRecords(
 
   const job = src.rebalance?.read() ?? null;
   if (job) {
-    for (const change of statusChanges(cursor.rebalance, job.id, job.status, job.createdAt, cursor.at)) {
+    const changes = statusChanges(cursor.rebalance, job.id, job.status, job.createdAt, cursor.at);
+    const legs = changes.length > 0 ? jobLegs(job, store) : [];
+    // A Delever's amount is 0: its size is the perps it closes.
+    const sizeUsd = job.kind === 'delever' ? maxKnown(legs.filter((l) => l.kind === 'perp').map((l) => l.notionalUsd)) : finite(job.amount);
+    for (const change of changes) {
       events.push(
         jobEvent(`rb-${job.id}-${change.status}-${job.updatedAt}`, job.id, jobAction(job), change.status, job.updatedAt, links, {
           coin: wireCoin(job.realize?.legs[0]?.base),
-          legs: jobLegs(job),
-          sizeUsd: finite(job.amount),
-          filledUsd: jobFilledUsd(job),
+          legs,
+          sizeUsd,
+          filledUsd: jobFilledUsd(job, legs),
           reasonCode: job.haltKind ?? null,
           reason: maskOrNull(job.haltReason),
+          createdAt: job.createdAt,
         }),
       );
     }
@@ -466,20 +547,28 @@ export function diffRecords(
   }
 
   const transfer = src.transfer?.read() ?? null;
-  if (transfer) {
-    for (const change of statusChanges(cursor.transfer, transfer.id, transfer.status, transfer.createdAt, cursor.at)) {
+  const transferEvents = (record: TransferJob, prev: Cursor['transfer']): void => {
+    for (const change of statusChanges(prev, record.id, record.status, record.createdAt, cursor.at)) {
       events.push(
-        jobEvent(`tf-${transfer.id}-${change.status}`, transfer.id, 'transfer', change.status, transfer.updatedAt, links, {
-          coin: transfer.coin,
-          from: transfer.from,
-          to: transfer.to,
-          sizeUsd: finite(transfer.amount),
+        jobEvent(`tf-${record.id}-${change.status}`, record.id, 'transfer', change.status, record.updatedAt, links, {
+          coin: record.coin,
+          from: record.from,
+          to: record.to,
+          sizeUsd: finite(record.amount),
           // USDT and USDC only: a coin amount is a USD amount.
-          filledUsd: transfer.status === 'done' ? finite(transfer.received) : null,
-          reason: maskOrNull(transfer.failText),
+          filledUsd: record.status === 'done' ? finite(record.received) : null,
+          reason: maskOrNull(record.failText),
+          createdAt: record.createdAt,
         }),
       );
     }
+  };
+  // The file holds one transfer. One that ended and was replaced since the
+  // last read still reports its end, from the copy the file kept of it.
+  const replaced = src.transfer?.replaced?.() ?? null;
+  if (transfer && replaced && replaced.id !== transfer.id && cursor.transfer?.id !== transfer.id) transferEvents(replaced, cursor.transfer);
+  if (transfer) {
+    transferEvents(transfer, cursor.transfer);
     next.transfer = { id: transfer.id, status: transfer.status };
   }
 
@@ -494,6 +583,7 @@ export function diffRecords(
           filledUsd: twapFilledUsd(twap, store),
           reasonCode: twap.haltKind,
           reason: maskOrNull(twap.haltReason ?? twap.endNote),
+          createdAt: twap.createdAt,
         }),
       );
     }

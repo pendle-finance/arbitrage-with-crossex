@@ -1006,7 +1006,14 @@ export function BorosPairTicket({
       button: 'boros-pair',
       coin: rowA?.base ?? null,
       legs: borosSimLegs(simulation, rowA?.maturity),
-      shown: { ...borosSimShown(simulation), estSlippageApr: [estSlippageApr, 'apr'], toleranceA: [aprA, 'apr'], toleranceB: [aprB, 'apr'] },
+      shown: {
+        ...borosSimShown(simulation),
+        estSlippageApr: [estSlippageApr, 'apr'],
+        toleranceA: [aprA, 'apr'],
+        toleranceB: [aprB, 'apr'],
+        availableBefore: [gate?.funding?.[0]?.availableBefore, 'coin'],
+        availableAfter: [gate?.funding?.[0]?.availableAfter, 'coin'],
+      },
       options: { mode, intent, onlyLeg: onlyLeg ?? undefined, acknowledged },
       warnings: warningLines,
     });

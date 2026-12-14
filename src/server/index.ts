@@ -288,6 +288,9 @@ const sharing = createSharingService({
     return approval.state !== 'not-approved' && approval.state !== 'expired';
   },
 });
+// The queue is saved about once a second; this saves the last second too on
+// a normal exit. A kill by signal loses it, like a crash.
+process.once('exit', () => sharing.stop());
 
 const webDist = path.join(repoRoot, 'web', 'dist');
 

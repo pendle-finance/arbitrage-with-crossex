@@ -302,6 +302,7 @@ export function ClosePairForm({
         <ExecuteControl
           scope={`close-both-${base}`}
           actions={actions}
+          trackShown={{ realizedUsdA: [realized[0]?.pnl, 'usd'], realizedUsdB: [realized[1]?.pnl, 'usd'] }}
           tone="red"
           label={
             <>

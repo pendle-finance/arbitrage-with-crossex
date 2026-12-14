@@ -268,12 +268,13 @@ describe('switch and locks', () => {
     expect(makeService().state()).toMatchObject({ on: false, locked: null });
   });
 
-  it('starts a fresh queue on Turn on, so a leftover queue file is not sent', () => {
+  it('starts a fresh queue on Turn on, so a leftover queue file is not sent', async () => {
     const stale = { wallet: WALLET, cursor: { at: '2026-01-01T00:00:00.000Z' }, events: [{ id: 'old', at: '2026-01-01T00:00:00.000Z', type: 'contact-clicked' }] };
     fs.writeFileSync(path.join(dataDir, 'sharing-queue.json'), JSON.stringify(stale));
     const service = makeService();
     service.setOn(true);
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.map((e: { id: string }) => e.id)).toEqual(['pg-1']);
     expect(queued.cursor).not.toEqual(stale.cursor);
@@ -290,6 +291,7 @@ describe('switch and locks', () => {
     service.setOn(true);
     const on = await app.inject({ method: 'POST', url: '/api/sharing/events', headers: HOST, payload: event });
     expect(on.statusCode).toBe(204);
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events).toHaveLength(1);
     expect(queued.events[0]).toMatchObject({ type: 'opportunity-viewed', coin: 'ETH', capitalUsd: null });
@@ -554,6 +556,7 @@ describe('preview events', () => {
     };
     for (let i = 0; i < 5; i++) await preview('2');
     await preview('3');
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(2);
   });
@@ -569,6 +572,7 @@ describe('preview events', () => {
       return hook(req as never, { statusCode: 200 } as never, payload);
     };
     for (let i = 0; i < 20; i++) await preview(String(3000 + i * 0.1));
+    await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(1);
   });
@@ -1043,5 +1047,51 @@ describe('chat route', () => {
     const without = chatApp(service, chatUpstream(() => new Response('', { status: 429 })).chatFetch);
     const b = await without.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
     expect(errorFrames(b.body)).toEqual([expect.objectContaining({ category: 'rate_limited', retryAfterSec: 60 })]);
+  });
+});
+
+describe('queue file', () => {
+  const queueFile = () => path.join(dataDir, 'sharing-queue.json');
+  const queuedIds = (): string[] =>
+    fs.existsSync(queueFile()) ? (JSON.parse(fs.readFileSync(queueFile(), 'utf8')).events as Array<{ id: string }>).map((e) => e.id) : [];
+  const event = (id: string) => ({ id, at: new Date().toISOString(), type: 'contact-clicked' as const });
+
+  it('records in memory and writes the file later, so a route never waits on the disk; stop writes what is left', async () => {
+    const service = makeService();
+    service.setOn(true);
+    service.record(event('pg-1'));
+    expect(queuedIds()).not.toContain('pg-1');
+    await service.flush();
+    expect(queuedIds()).toContain('pg-1');
+    service.record(event('pg-2'));
+    service.stop();
+    expect(queuedIds()).toEqual(expect.arrayContaining(['pg-1', 'pg-2']));
+  });
+
+  it('sends nothing more once Off lands while a refused events batch is read', async () => {
+    let service: SharingService | null = null;
+    const routes: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      routes.push(url.slice(url.lastIndexOf('/')));
+      if (url.endsWith('/snapshots')) return { ok: true, status: 201, json: async () => ({ ok: true }) };
+      return {
+        ok: false,
+        status: 400,
+        json: async () => {
+          service?.setOn(false);
+          return { message: 'bad event' };
+        },
+      };
+    };
+    service = makeService({ fetchImpl });
+    service.setOn(true);
+    await service.tick();
+    service.record(event('pg-1'));
+    service.record({ ...event('pg-big'), pad: 'x'.repeat(120_000) } as never);
+    routes.length = 0;
+    await service.tick();
+    expect(routes).toEqual(['/snapshots', '/events']);
+    expect(service.state().on).toBe(false);
+    expect(fs.existsSync(queueFile())).toBe(false);
   });
 });

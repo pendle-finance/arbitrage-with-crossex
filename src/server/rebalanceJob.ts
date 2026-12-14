@@ -1253,7 +1253,22 @@ export class JobFile extends RecordFile<Job> {
 }
 
 export class TransferFile extends RecordFile<TransferJob> {
+  private replacedRecord: TransferJob | null = null;
+
   constructor(dataDir: string, now: () => number = Date.now) {
     super(path.join(dataDir, 'transfer.json'), parseTransfer, now);
+  }
+
+  override write(record: TransferJob): void {
+    const prev = this.read();
+    if (prev && prev.id !== record.id) this.replacedRecord = { ...prev };
+    super.write(record);
+  }
+
+  /** The transfer the current one replaced, as it was then; in memory only.
+   * Data sharing reads it to report how a transfer ended when a new one
+   * replaced it before the next read. */
+  replaced(): TransferJob | null {
+    return this.replacedRecord;
   }
 }

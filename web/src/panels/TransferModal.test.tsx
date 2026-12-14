@@ -353,6 +353,8 @@ describe('TransferModal hold', () => {
     await waitFor(() => expect(posts).toHaveLength(2));
     expect(posts[0].id).toEqual(expect.any(String));
     expect(posts[1].id).not.toBe(posts[0].id);
+    // No 16 hex digits in a row: the data-sharing mask would hide the run id.
+    for (const post of posts) expect(post.id).not.toMatch(/[0-9a-f]{16}/i);
   });
 
   it('a refused POST shows under the hold', async () => {
