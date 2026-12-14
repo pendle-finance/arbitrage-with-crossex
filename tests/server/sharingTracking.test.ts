@@ -273,6 +273,7 @@ describe('submit page events', () => {
     const event = pageEvent(parsePageEvent(press), 0);
     expect(event).toEqual({
       id: SUBMIT,
+      submitId: SUBMIT,
       at: new Date(0).toISOString(),
       type: 'submit',
       action: 'open',
