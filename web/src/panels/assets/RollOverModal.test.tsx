@@ -1662,6 +1662,9 @@ describe('RollOverModal — per-venue exposure', () => {
     ['coin-sized', 0.3598764, 0.3598764],
     ['dollar-sized', 1261.2500004, 1261.2500004],
     ['uneven', 0.3598764, 0.5000004],
+    // Under $20 apart: the grouper rides Hyperliquid's extra onto this card,
+    // and the roll still moves the smaller leg (report 2026-12-14).
+    ['dust-uneven', 0.3598764, 0.3638764],
   ] as const) {
     it(`${label} hold: the default whole roll sends the pair's size exactly on each venue`, async () => {
       const p = bookOf({ gate, hl }, 0);
