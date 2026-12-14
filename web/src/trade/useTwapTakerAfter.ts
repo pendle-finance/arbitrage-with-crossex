@@ -53,7 +53,7 @@ export function useTwapTakerAfter(taker: TakerAfterState, twapOn: boolean, planT
   const typedCap = twapTakerCapSec(input);
   const capSec = typedCap === null ? planTakerSec : planTakerSec === null ? typedCap : Math.min(typedCap, planTakerSec);
   // A new duration or slice count resets Taker after, a pick included; a plan
-  // answer only moves a value the trader did not pick.
+  // answer only moves a value the trader did not pick, or a preset over the cap.
   const typed = useRef(typedCap);
   useEffect(() => {
     const retyped = typed.current !== typedCap;
@@ -62,7 +62,9 @@ export function useTwapTakerAfter(taker: TakerAfterState, twapOn: boolean, planT
       if (!picked) follow(TAKER_AFTER_DEFAULT);
       return;
     }
-    if (capSec !== null && (retyped || !picked)) follow({ kind: 'custom', sec: capSec });
+    if (capSec === null) return;
+    const presetOver = takerAfter.kind !== 'custom' && sec !== null && sec > capSec;
+    if (retyped || !picked || presetOver) follow({ kind: 'custom', sec: capSec });
   }, [twapOn, typedCap, capSec]);
   const cap = twapOn ? capSec : null;
   return (takerAfter.kind === 'custom' && takerAfter.sec === null) || (cap !== null && sec !== null && sec > cap);

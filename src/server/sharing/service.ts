@@ -238,7 +238,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       return 'stop';
     }
     lastError = { at: now(), message: maskFreeText(`The Boros backend answered ${res.status}${message ? `: ${message}` : '.'}`) };
-    return res.status === 400 ? 'bad' : 'error';
+    // 413: a snapshot over the backend's body limit (a very large book). It is
+    // dropped like a malformed one, so the events behind it still go out.
+    return res.status === 400 || res.status === 413 ? 'bad' : 'error';
   };
 
   const readRecords = (ctx: SharingContext): void => {
@@ -297,7 +299,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       again = true;
       return ticking;
     }
-    ticking = checkLogin()
+    // Off: no Boros approval lookup either, since nothing will be sent.
+    ticking = (toggle.isOn() ? checkLogin() : Promise.resolve())
       .then(sendOnce)
       .catch((err: unknown) => {
         lastError = { at: now(), message: maskFreeText(err instanceof Error ? err.message : String(err)) };
