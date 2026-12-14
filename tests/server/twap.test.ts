@@ -1345,7 +1345,7 @@ describe('TWAP money paths at size', { timeout: 60_000 }, () => {
     const sent = w.store.listOrders(first).length;
     expect(sent).toBeGreaterThan(0);
     const calls = w.venue.createCalls.length;
-    w.twaps.write({ ...job(w), twap: { ...job(w).twap!, sliceIndex: 0, nextAt: null, lastSliceAt: undefined } });
+    w.twaps.write({ ...job(w), twap: { ...job(w).twap!, sliceIndex: 0, nextAt: null } });
     await bootHaltTwap(twapDeps(w, async () => undefined), job(w));
     await w.app.close();
     const again = boot(w);

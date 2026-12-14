@@ -9,12 +9,12 @@ import { TTL } from '../cache';
 import { autoMakerLeg, createChildFor, fxOrZero, repegOf, runViewFor, sliceEngineOf, takerAfterOf, twapPlanFor } from '../childDeals';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { catchRateLimit, refuse, sendError } from '../errorReply';
-import { haltReasonFor, isChildOf, jobIdOf, resumeNextAt } from '../rebalanceJob';
+import { haltReasonFor, isChildOf, jobIdOf } from '../rebalanceJob';
 import { resumeLock, startLock } from '../runLocks';
 import { isDealLegInput, newTwapJob, type TwapJob, type TwapStore } from '../twap/twapJob';
 import { fixTwap, runTwapLoop, SleepWatch, type TwapEngineDeps, type TwapFixAction, type TwapFixDeps } from '../twap/twapRunner';
 import { ENGINE_MISSING, stopLiveChild } from '../slices/child';
-import { haltTwap } from '../twap/twapPlugin';
+import { haltTwap, resumeNextAt } from '../twap/twapPlugin';
 import type { DealBody } from './deals';
 import { conflict, FIX_RUNNING, NOTHING_TO_FIX, PLAN_CHANGED_LABEL, sleep, STALE_TEXT } from './rebalance';
 
@@ -313,7 +313,7 @@ export function twapRoutes(deps: AppDeps) {
       current.pauseRequested = false;
       current.haltKind = null;
       current.sizeRefusal = null;
-      current.twap.nextAt = deps.engine ? resumeNextAt(current.twap, deps.engine.clock.now()) : null;
+      current.twap.nextAt = deps.engine ? resumeNextAt(deps.engine.store, current, deps.engine.clock.now()) : null;
       store.write(current);
       start(id);
       return reply.ok(current);

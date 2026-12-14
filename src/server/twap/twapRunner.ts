@@ -3,7 +3,7 @@ import { parseSymbol } from '../../core/numbers';
 import type { Store } from '../../engine/db';
 import { commands } from '../../engine/loop';
 import type { PairMode, PairRow } from '../../engine/types';
-import { FIX_UNCONFIRMED, HALT_TEXT, type JobFollow, REOPEN_HALT, resumeNextAt } from '../rebalanceJob';
+import { FIX_UNCONFIRMED, HALT_TEXT, type JobFollow, REOPEN_HALT } from '../rebalanceJob';
 import { addQty, ENGINE_MISSING, type FixDeps, filledOf, heldSettled, stopLiveChild, waitEnded } from '../slices/child';
 import { closeInParts, holdOrPause, opposite } from '../slices/gap';
 import { SLEEP_TEXT } from '../slices/halt';
@@ -11,7 +11,7 @@ import { passSlices } from '../slices/pass';
 import { POLL_MS } from '../slices/schedule';
 import { sliceRule } from '../slices/size';
 import type { TwapJob, TwapStore } from './twapJob';
-import { childOf, haltTwap, type TwapEngineDeps, twapPluginOf } from './twapPlugin';
+import { childOf, haltTwap, resumeNextAt, type TwapEngineDeps, twapPluginOf } from './twapPlugin';
 
 export { SleepWatch } from '../slices/schedule';
 export type { TwapEngineDeps } from './twapPlugin';
@@ -91,9 +91,9 @@ export async function runTwapLoop(deps: TwapEngineDeps & { sleep: (ms: number) =
 
 export type TwapFixDeps = FixDeps & { jobs: TwapStore };
 
-function resumeTwap(job: TwapJob, now: number): void {
+function resumeTwap(job: TwapJob, nextAt: number | null): void {
   job.status = 'running';
-  job.twap.nextAt = resumeNextAt(job.twap, now);
+  job.twap.nextAt = nextAt;
   job.paused = false;
   job.haltReason = null;
   job.haltKind = null;
@@ -141,7 +141,7 @@ export async function fixTwap(deps: TwapFixDeps, job: TwapJob, action: TwapFixAc
   if (!halted) {
     // Nothing is left open (the slice ended hedged): the TWAP goes on.
     if (!(job.notHedgedQty > 0)) {
-      resumeTwap(job, deps.now());
+      resumeTwap(job, resumeNextAt(engine.store, job, deps.now()));
       deps.jobs.write(job);
       return job;
     }
@@ -156,7 +156,7 @@ export async function fixTwap(deps: TwapFixDeps, job: TwapJob, action: TwapFixAc
     deps.jobs.write(job);
     throw new CoreError(ended.haltKind === 'hedge-margin' ? REOPEN_HALT.hedgeRefusedAgain : FIX_UNCONFIRMED, 'validation');
   }
-  resumeTwap(job, deps.now());
+  resumeTwap(job, resumeNextAt(engine.store, job, deps.now()));
   deps.jobs.write(job);
   return job;
 }
