@@ -158,7 +158,7 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
   const breach = breachOf(qty, twap.deal.rules, markOf(deps.store, job), slice);
   const at = { slice, qty, rest, coin: twap.deal.coin };
   if (breach !== null) return haltSize(deps, job, breach, at);
-  const before = { behindQty: twap.behindQty, carryQty: twap.carryQty, sliceIndex: twap.sliceIndex, nextAt: twap.nextAt };
+  const before = { behindQty: twap.behindQty, carryQty: twap.carryQty, sliceIndex: twap.sliceIndex, nextAt: twap.nextAt, lastSliceAt: twap.lastSliceAt };
   try {
     // A missed send is taken back below, on the TWAP's own count of misses.
     const intent = {
@@ -166,6 +166,7 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
         twap.behindQty = twap.carryQty;
         twap.carryQty = '0';
         twap.sliceIndex = slice;
+        twap.lastSliceAt = now;
         twap.nextAt = slice >= twap.slices ? null : now + twap.intervalSec * 1000;
       },
       rollback: () => undefined,
