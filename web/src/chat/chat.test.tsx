@@ -162,6 +162,11 @@ describe('unlock steps', () => {
     expect(unlockSteps(ready, { canTrade: true, telegramDone: false })).toEqual({ login: 'done', telegram: 'next', share: 'later' });
     expect(unlockSteps(sharingState({ locked: 'checking' }), { canTrade: true, telegramDone: false }).telegram).toBe('checking');
   });
+  it('saved On but logged out: log in is next and Share data already reads done', () => {
+    expect(unlockSteps(sharingState({ saved: true, locked: 'login' }), { canTrade: false, telegramDone: true })).toEqual({ login: 'next', telegram: 'later', share: 'done' });
+    expect(unlockSteps(sharingState({ saved: true, locked: 'login' }), { canTrade: true, telegramDone: true })).toEqual({ login: 'next', telegram: 'later', share: 'done' });
+  });
+
   it('all set: Turn on is next, and before the state is read no step acts', () => {
     expect(unlockSteps(ready, { canTrade: true, telegramDone: true }).share).toBe('next');
     expect(unlockSteps(undefined, { canTrade: true, telegramDone: true })).toEqual({ login: 'later', telegram: 'later', share: 'later' });
