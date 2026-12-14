@@ -292,7 +292,7 @@ describe('switch and locks', () => {
   it('drops page events while Off and queues them while On', async () => {
     const service = makeService();
     const app = chatApp(service, chatUpstream().chatFetch);
-    const event = { type: 'opportunity-viewed', coin: 'ETH', longVenue: 'HYPERLIQUID', shortVenue: 'BINANCE', maturity: 1798156800 };
+    const event = { type: 'opportunity-viewed', coin: 'ETH', longVenue: 'HYPERLIQUID', shortVenue: 'BINANCE', maturity: 1798156800, capitalUsd: 100, fixedApr: 0.57 };
     const off = await app.inject({ method: 'POST', url: '/api/sharing/events', headers: HOST, payload: event });
     expect(off.statusCode).toBe(204);
     expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);
@@ -303,7 +303,7 @@ describe('switch and locks', () => {
     await service.flush();
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events).toHaveLength(1);
-    expect(queued.events[0]).toMatchObject({ type: 'opportunity-viewed', coin: 'ETH', capitalUsd: null });
+    expect(queued.events[0]).toMatchObject({ type: 'opportunity-viewed', coin: 'ETH', capitalUsd: 100, fixedApr: 0.57 });
 
     service.setOn(false);
     expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);

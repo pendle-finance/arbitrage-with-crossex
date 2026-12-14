@@ -522,13 +522,19 @@ describe('opportunity viewed', () => {
   it('is posted once when a row opens its ticket while sharing is on', async () => {
     const world = await openStrategy(true);
     await waitFor(() => expect(world.events).toHaveLength(1));
+    const pair = makeOpportunitiesResult().groups[0].pairs[0];
     expect(world.events[0]).toEqual({
       type: 'opportunity-viewed',
       coin: 'ETH',
       longVenue: expect.any(String),
       shortVenue: expect.any(String),
       maturity: OPP_MATURITY,
+      // The card's "Capital ~$…" and its APR on capital.
+      capitalUsd: pair.capitalUsd,
+      fixedApr: pair.netFixedAprOnCapital,
     });
+    expect(pair.capitalUsd).toBeGreaterThan(0);
+    expect(pair.netFixedAprOnCapital).not.toBeNull();
   });
 
   it('is not posted while sharing is off', async () => {

@@ -26,7 +26,7 @@ import { createPortal } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { ApiError, postJson } from '../api/client';
 import { submitHeader } from '../api/submitHeader';
-import { perpPreviewLegs, useTrackBlocked, useTrackSubmit, type BlockedPress, type ShownMap } from '../lib/track';
+import { perpPreviewLegs, useTrackBlocked, useTrackSimulationError, useTrackSubmit, type BlockedPress, type ShownMap } from '../lib/track';
 import { liveTwapsOf, useAccount, usePositions, useRebalance, useStartTwap, useTwaps } from '../api/queries';
 import type { ActionInput, DealRequest, DealResponse, PreviewResult, RebalanceJob, TwapPlanView, TwapRunView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
@@ -428,14 +428,11 @@ export function ExecuteControl({
     else if (extraDisabled) blocked('press', 'ticket-blocked');
   };
 
-  // A quote that fails on an open ticket.
-  const previewError = preview.isError ? preview.error : null;
-  useEffect(() => {
-    if (!previewError || !actions) return;
-    blocked('simulate', previewError instanceof ApiError ? previewError.category : 'preview-failed', previewError.message);
-    // Once per error; `blocked` dedupes the rest.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewError]);
+  useTrackSimulationError(buttonOf(scope), preview.isError ? preview.error : null, {
+    coin: previews?.[0] ? parseSymbol(previews[0].symbol).base || null : null,
+    active: Boolean(actions),
+    fallbackCode: 'preview-failed',
+  });
 
   const onConfirm = () => {
     if (!actions || !previews || preview.estimating) {

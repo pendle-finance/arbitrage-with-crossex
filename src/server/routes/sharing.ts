@@ -30,11 +30,9 @@ import type { TtlCache } from '../cache';
 import {
   borosEvent,
   borosPreviewEvent,
-  commandAcceptedEvent,
   isCommandRoute,
+  jobAnswerEvent,
   jobRunOf,
-  orderCancelEvent,
-  refusedSendEvent,
   type BorosMarketLookup,
   type BorosRoute,
   type JobRoute,
@@ -89,10 +87,6 @@ const submitIdOf = (header: unknown): string | null => (typeof header === 'strin
 /** Open Orders' cancel: the only send a press names that is not a POST. */
 const ORDER_CANCEL_ROUTE = '/api/orders/:id';
 
-/** Routes that start or change a trade, a job or a transfer: a send follows soon after. */
-const ACTION_ROUTES =
-  /^\/api\/(deals|deals\/:id\/\w+|rebalance|rebalance\/:id\/\w+|twap|twap\/:id\/\w+|transfer|boros\/(pair|roll)\/execute|boros\/pair\/market\/:marketId\/cancel-and-close)$/;
-
 /** An open ticket posts the same preview every 3 s; one is recorded per window. */
 const PREVIEW_REPEAT_MS = 300_000;
 
@@ -130,7 +124,10 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
       const route = req.routeOptions.url ?? '';
       const orderCancel = req.method === 'DELETE' && route === ORDER_CANCEL_ROUTE;
       if ((req.method !== 'POST' && !orderCancel) || !route.startsWith('/api/')) return payload;
-      if (orderCancel || ACTION_ROUTES.test(route)) sharing.nudge();
+      const boros = BOROS_ROUTES[route];
+      const job = orderCancel ? 'order-cancel' : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
+      // A send soon changes a record: read the records sooner.
+      if (boros || job) sharing.nudge();
       if (typeof payload !== 'string' || sharing.context() === null) return payload;
       const now = Date.now();
       const status = reply.statusCode;
@@ -145,18 +142,12 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
       }
       // When the send reached the server, which is before any record it changed.
       const sentAt = Math.min(now, startedAt.get(req) ?? now);
-      const boros = BOROS_ROUTES[route];
       if (boros) event = borosEvent(boros, req.body, req.params, status, JSON.parse(payload), now, { submitId, market: opts.borosMarket, sentAt });
-      const job = submitId === null ? undefined : orderCancel ? 'order-cancel' : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
       if (job && submitId !== null) {
         const answer: unknown = JSON.parse(payload);
-        if (status >= 400) event = refusedSendEvent(job, route, req.body, req.params, status, answer, submitId, now);
-        else {
-          if (job === 'order-cancel') event = orderCancelEvent(answer, submitId, now);
-          else event = commandAcceptedEvent(job, route, req.body, req.params, status, answer, submitId, now);
-          const runId = jobRunOf(job, req.params, req.body, answer);
-          if (runId !== null) sharing.link(runId, submitId, sentAt, job === 'order-cancel' || isCommandRoute(job) ? 'command' : 'start');
-        }
+        const runId = jobRunOf(job, req.params, req.body, answer);
+        event = jobAnswerEvent({ kind: job, route, body: req.body, statusCode: status, answer, runId, submitId, now });
+        if (status < 400 && runId !== null) sharing.link(runId, submitId, sentAt, job === 'order-cancel' || isCommandRoute(job) ? 'command' : 'start');
       }
       if (event) sharing.record(event);
     } catch {

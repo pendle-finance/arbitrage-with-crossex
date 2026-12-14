@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Store } from '../../src/engine/db';
-import { borosEvent, borosPreviewEvent, commandAcceptedEvent, orderCancelEvent, refusedSendEvent, type BorosMarketLookup } from '../../src/server/sharing/borosEvents';
+import { borosEvent, borosPreviewEvent, jobAnswerEvent, jobRunOf, type BorosMarketLookup, type JobRoute } from '../../src/server/sharing/borosEvents';
 import { baselineCursor, diffRecords, pageEvent, parsePageEvent } from '../../src/server/sharing/events';
 import { createReconciler, type BorosFill } from '../../src/server/sharing/reconcile';
 import type { SharingEvent } from '../../src/server/sharing/types';
@@ -41,6 +41,10 @@ const rollFill = (marketId: number, direction: 'long' | 'short') => ({ marketId,
 /** Random ids become their prefix, so the snapshot holds only what the builders decide. */
 const stable = (events: Array<SharingEvent | null>) =>
   JSON.parse(JSON.stringify(events).replace(/"(?!sb-)([a-z]{2})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/g, '"$1-*"').replace(/"rc-[0-9a-f]{32}"/g, '"rc-*"'));
+
+/** A pressed job route's answer, as the send hook reads it. */
+const jobAnswer = (kind: JobRoute, route: string, body: unknown, params: unknown, statusCode: number, answer: unknown) =>
+  jobAnswerEvent({ kind, route, body, statusCode, answer, runId: jobRunOf(kind, params, body, answer), submitId: SUBMIT, now: T0 });
 
 async function reconciled(outcome: SharingEvent): Promise<SharingEvent[]> {
   const recorded: SharingEvent[] = [];
@@ -140,13 +144,13 @@ describe('the events a roll press sends', () => {
       store.updateOrder('deal-g1', legName, order.seq, { state: 'CLOSED', cumQty: '2', avgFillPrice: price, resolvedAt: T0 + 1_000 });
     }
     const events = [
-      refusedSendEvent('deals', '/api/deals', deal, {}, 403, { ok: false, error: { category: 'validation', message: 'Accept the disclaimer first' } }, SUBMIT, T0),
-      refusedSendEvent('transfer', '/api/transfer', { coin: 'USDT', amount: '5' }, {}, 409, { ok: false, error: { category: 'busy', message: 'A transfer is running' } }, SUBMIT, T0),
-      commandAcceptedEvent('deal-command', '/api/deals/:id/pause', {}, { id: 'deal-1' }, 200, {}, SUBMIT, T0),
-      commandAcceptedEvent('twap-command', '/api/twap/:id/resume', {}, { id: 'tw-1' }, 200, {}, SUBMIT, T0),
-      orderCancelEvent({ ok: true, data: { dealId: 'deal-1' } }, SUBMIT, T0),
+      jobAnswer('deals', '/api/deals', deal, {}, 403, { ok: false, error: { category: 'validation', message: 'Accept the disclaimer first' } }),
+      jobAnswer('transfer', '/api/transfer', { coin: 'USDT', amount: '5' }, {}, 409, { ok: false, error: { category: 'busy', message: 'A transfer is running' } }),
+      jobAnswer('deal-command', '/api/deals/:id/pause', {}, { id: 'deal-1' }, 200, {}),
+      jobAnswer('twap-command', '/api/twap/:id/resume', {}, { id: 'tw-1' }, 200, {}),
+      jobAnswer('order-cancel', '/api/orders/:id', null, { id: '123' }, 200, { ok: true, data: { dealId: 'deal-1' } }),
       pageEvent(parsePageEvent({ type: 'blocked', button: 'boros-pair', stage: 'press', code: 'cross-short-margin', message: 'Need 40 more on account 12345678', coin: 'ETH', marginRequired: 40, availableMargin: 27.5, acknowledged: false, pressedAt: new Date(T0).toISOString() }), T0),
-      pageEvent(parsePageEvent({ type: 'opportunity-viewed', coin: 'ETH', longVenue: 'gate', shortVenue: 'HYPERLIQUID', maturity: MATURITY }), T0),
+      pageEvent(parsePageEvent({ type: 'opportunity-viewed', coin: 'ETH', longVenue: 'gate', shortVenue: 'HYPERLIQUID', maturity: MATURITY, capitalUsd: 100, fixedApr: 0.57 }), T0),
       pageEvent(parsePageEvent({ type: 'contact-clicked' }), T0),
       ...diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000).events,
     ];

@@ -12,13 +12,13 @@ import {
   type ReconcileDeps,
   type RunOrder,
 } from '../../src/server/sharing/reconcile';
-import type { EventLeg, SharingEvent } from '../../src/server/sharing/types';
+import type { ActionEvent, EventLeg, ReconciledLeg, SharingEvent } from '../../src/server/sharing/types';
 
 const T0 = Date.parse('2026-12-14T08:00:00.000Z');
 const SUBMIT = 'sb-0b6f9a4e-2c1d-4f3a-9e8b-7a6c5d4e3f21';
 
-type Action = Extract<SharingEvent, { type: 'action' }>;
-type Reconciled = Extract<SharingEvent, { type: 'execution-reconciled' }>;
+type Action = ActionEvent;
+type Reconciled = SharingEvent & { status: 'matched' | 'unmatched'; reason: string | null; outcomeId: string; legs: ReconciledLeg[]; actualFeesUsd: number | null; tries: number };
 
 const borosLeg = (marketId: number, filledSize: number, orderSide: 'buy' | 'sell'): EventLeg => ({
   kind: 'boros',

@@ -1161,6 +1161,8 @@ export function OpportunitiesPanel() {
           longVenue: pair.longLeg.venue,
           shortVenue: pair.shortLeg.venue,
           maturity: maturitySec,
+          capitalUsd: finite(pair.capitalUsd),
+          fixedApr: finite(pair.netFixedAprOnCapital),
         });
       return flow?.openWizard({
         base: pair.base,

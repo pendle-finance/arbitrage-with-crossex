@@ -24,7 +24,6 @@
  */
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
 import { useTranslation } from 'react-i18next';
 import { sigFigsDirectional } from '../lib/ticks';
 import { useTradeFlowOptional, type BorosOpenPrefill } from './TradeFlow';
@@ -85,7 +84,7 @@ import {
   TradeFeeRow,
 } from './BorosPairBits';
 import { localizeServerText } from '../i18n/serverMessages';
-import { borosSimLegs, borosSimShown, fundingShown, useTrackBlocked, useTrackSubmit } from '../lib/track';
+import { borosSimLegs, borosSimShown, fundingShown, useTrackBlocked, useTrackSimulationError, useTrackSubmit } from '../lib/track';
 
 /**
  * Mirrors SIMULATION_MAX_AGE_MS in src/core/boros/pair.ts. The server cannot
@@ -1020,20 +1019,7 @@ export function BorosPairTicket({
     });
   };
 
-  // A quote that fails on an open ticket.
-  const simError = sim.isError ? sim.error : null;
-  useEffect(() => {
-    if (!simError || !request) return;
-    trackBlocked(() => ({
-      button: 'boros-pair',
-      stage: 'simulate',
-      code: simError instanceof ApiError ? simError.category : 'simulation-failed',
-      message: simError.message,
-      coin: rowA?.base ?? null,
-    }));
-    // Once per error; trackBlocked dedupes the rest.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [simError]);
+  useTrackSimulationError('boros-pair', sim.isError ? sim.error : null, { coin: rowA?.base, active: request !== null, fallbackCode: 'simulation-failed' });
 
   const onConfirm = () => {
     if (!request) return;

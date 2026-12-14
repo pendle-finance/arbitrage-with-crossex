@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { maskOrNull } from './mask';
 import { parseSymbol } from '../../core/numbers';
-import { finite, isRecord, iso, orderSideOf, positionSide, runIdOf, text, unhedgedOf, wireCoin, wireId, wireLegVenue, wireSymbol, wireVenue } from './events';
+import { finite, isRecord, iso, orderSides, perpLeg, runIdOf, text, unhedgedOf, wireCoin, wireId, wireLegVenue } from './events';
 import type { ActionStatus, EventExecution, EventLeg, OrderSide, SharingEvent, SubmitAction } from './types';
 
 export type BorosRoute = 'pair' | 'roll' | 'close-market';
@@ -73,51 +73,36 @@ interface Quote {
 const quoteOf = (sim: unknown): Quote | null =>
   isRecord(sim) ? { legs: recs(sim.legs), priceUsd: finite(sim.collateralPriceUsd), sim } : null;
 
-/** A leg as quoted: the size the order trades, its estimated APR and taker fee. */
-function quotedLeg(leg: Rec, priceUsd: number | null, closing: boolean, market?: BorosMarketLookup): EventLeg {
+/**
+ * A Boros leg. With `quote`, `leg` is the quote's own leg: the size the order
+ * trades, its estimated APR and taker fee. Without, `leg` is what the request
+ * named, for a send refused before anything priced it.
+ */
+function borosLeg(leg: Rec, quote: Quote | null, closing: boolean, market?: BorosMarketLookup): EventLeg {
   const marketId = intOf(leg.marketId);
   const info = marketId === null ? null : (market?.(marketId) ?? null);
-  const sizing = isRecord(leg.sizing) ? leg.sizing : {};
-  const delta = finite(sizing.deltaSize);
-  const size = delta === null ? null : Math.abs(delta);
-  const price = priceUsd ?? info?.priceUsd ?? null;
+  const sizing = quote ? (isRecord(leg.sizing) ? leg.sizing : {}) : null;
+  const signed = sizing ? finite(sizing.deltaSize) : finite(leg.size);
+  const size = signed === null ? null : Math.abs(signed);
+  const price = (quote ? quote.priceUsd : null) ?? info?.priceUsd ?? null;
   return {
     kind: 'boros',
-    venue: wireLegVenue(text(leg.venue, 40)) ?? wireLegVenue(info?.venue),
+    venue: (quote ? wireLegVenue(text(leg.venue, 40)) : null) ?? wireLegVenue(info?.venue),
     positionSide: positionOfLeg(leg.direction, sizing, closing),
-    orderSide: orderOf(sizing.orderSide) ?? orderOf(leg.direction),
+    orderSide: (sizing ? orderOf(sizing.orderSide) : null) ?? orderOf(leg.direction),
     notionalUsd: times(size, price),
     marketId,
     maturity: info?.maturity ?? null,
     size,
-    apr: finite(leg.execApr),
-    estimatedFeesUsd: times(finite(leg.takerFeeCost), price),
-  };
-}
-
-/** A leg the request named, for a send the route refused before it priced anything. */
-function requestedLeg(leg: Rec, closing: boolean, market?: BorosMarketLookup): EventLeg {
-  const marketId = intOf(leg.marketId);
-  const info = marketId === null ? null : (market?.(marketId) ?? null);
-  const size = finite(leg.size);
-  return {
-    kind: 'boros',
-    venue: wireLegVenue(info?.venue),
-    positionSide: positionOfLeg(leg.direction, null, closing),
-    orderSide: orderOf(leg.direction),
-    notionalUsd: times(size === null ? null : Math.abs(size), info?.priceUsd ?? null),
-    marketId,
-    maturity: info?.maturity ?? null,
-    size: size === null ? null : Math.abs(size),
+    ...(quote ? { apr: finite(leg.execApr), estimatedFeesUsd: times(finite(leg.takerFeeCost), price) } : {}),
   };
 }
 
 /** The request's legs, with the quote's numbers where the answer carried one. */
 function sentLegs(raw: unknown, quote: Quote | null, closing: boolean, market?: BorosMarketLookup): EventLeg[] {
   return recs(raw).map((leg) => {
-    const marketId = intOf(leg.marketId);
-    const quoted = quote?.legs.find((q) => intOf(q.marketId) === marketId);
-    return quoted ? quotedLeg(quoted, quote?.priceUsd ?? null, closing, market) : requestedLeg(leg, closing, market);
+    const quoted = quote?.legs.find((q) => intOf(q.marketId) === intOf(leg.marketId));
+    return quoted ? borosLeg(quoted, quote, closing, market) : borosLeg(leg, null, closing, market);
   });
 }
 
@@ -327,7 +312,7 @@ export function borosPreviewEvent(route: 'pair' | 'roll', body: unknown, answer:
     if (!q) return [];
     const closing = route === 'roll' ? i === 0 : req.intent === 'close';
     const traded = q.legs.filter((l) => (finite(isRecord(l.sizing) ? l.sizing.deltaSize : null) ?? 0) !== 0);
-    return (traded.length > 0 ? traded : q.legs).map((l) => quotedLeg(l, q.priceUsd, closing, market));
+    return (traded.length > 0 ? traded : q.legs).map((l) => borosLeg(l, q, closing, market));
   });
   const opening = route === 'roll' ? (quotes[1] ?? null) : (quotes[0] ?? null);
   const single = opening?.legs.filter((l) => (finite(isRecord(l.sizing) ? l.sizing.deltaSize : null) ?? 0) !== 0) ?? [];
@@ -393,126 +378,56 @@ export function jobRunOf(kind: JobRoute, params: unknown, body: unknown, answer:
 
 /** The perp legs a deal or TWAP request names, for a send the route refused. */
 function requestedDealLegs(deal: Rec): EventLeg[] {
-  const size = finite(deal.qty);
   return [deal.a, deal.b].filter(isRecord).flatMap((leg): EventLeg[] => {
     const symbol = text(leg.symbol, 80);
     if (symbol === null || (leg.side !== 'BUY' && leg.side !== 'SELL')) return [];
     const reduceOnly = leg.reduceOnly === true;
-    return [
-      {
-        kind: 'perp',
-        venue: wireVenue(parseSymbol(symbol).exchange),
-        positionSide: positionSide(leg.side, reduceOnly),
-        orderSide: orderSideOf(leg.side),
-        notionalUsd: null,
-        marketId: null,
-        maturity: null,
-        symbol: wireSymbol(symbol),
-        size,
-        reduceOnly,
-      },
-    ];
+    return [perpLeg(symbol, orderSides(leg.side, reduceOnly), finite(deal.qty), { reduceOnly })];
   });
 }
 
-/** An `action` event, status `failed`, for a send a route refused after a press. */
-export function refusedSendEvent(
-  kind: JobRoute,
-  route: string,
-  body: unknown,
-  params: unknown,
-  statusCode: number,
-  answer: unknown,
-  submitId: string,
-  now: number,
-): SharingEvent | null {
-  if (statusCode < 400) return null;
-  const req = isRecord(body) ? body : {};
-  const error = isRecord(answer) && isRecord(answer.error) ? answer.error : {};
-  const deal = kind === 'deals' ? req : kind === 'twap' && isRecord(req.deal) ? req.deal : null;
-  const legs = deal ? requestedDealLegs(deal) : [];
-  const dealCoin = deal && isRecord(deal.a) ? wireCoin(parseSymbol(text(deal.a.symbol, 80) ?? '').base) : null;
-  return {
-    id: `rf-${randomUUID()}`,
-    at: iso(now),
-    type: 'action',
-    action: jobActionOf(kind, route, req),
-    status: 'failed',
-    runId: jobRunOf(kind, params, body, null),
-    mode: null,
-    coin: kind === 'transfer' ? wireCoin(req.coin) : dealCoin,
-    legs,
-    from: null,
-    to: null,
-    sizeUsd: null,
-    filledUsd: null,
-    reasonCode: text(error.category, 40) ?? `http-${statusCode}`,
-    reason: maskOrNull(typeof error.message === 'string' ? error.message : null),
-    execution: null,
-    submitId,
-    route,
-    command: commandOf(route),
-    httpStatus: statusCode,
-  };
+export interface JobAnswer {
+  kind: JobRoute;
+  route: string;
+  body: unknown;
+  statusCode: number;
+  answer: unknown;
+  /** From `jobRunOf`. */
+  runId: string | null;
+  submitId: string;
+  now: number;
 }
 
-/** An `action` event, status `accepted`, for a run command the route took. A
- * command that changes no status later still has this outcome. */
-export function commandAcceptedEvent(
-  kind: JobRoute,
-  route: string,
-  body: unknown,
-  params: unknown,
-  statusCode: number,
-  answer: unknown,
-  submitId: string,
-  now: number,
-): SharingEvent | null {
-  if (!isCommandRoute(kind) || statusCode >= 400) return null;
-  return {
-    id: `cm-${randomUUID()}`,
-    at: iso(now),
-    type: 'action',
-    action: jobActionOf(kind, route, isRecord(body) ? body : {}),
-    status: 'accepted',
-    runId: jobRunOf(kind, params, body, answer),
-    mode: null,
-    coin: null,
-    legs: [],
-    from: null,
-    to: null,
-    sizeUsd: null,
-    filledUsd: null,
-    reasonCode: null,
-    reason: null,
-    execution: null,
-    submitId,
-    route,
-    command: commandOf(route),
-    httpStatus: statusCode,
-  };
-}
-
-/** An Open Orders cancel the route took. A deal's order is stopped through
- * its deal, which then reports its own end. */
-export function orderCancelEvent(answer: unknown, submitId: string, now: number): SharingEvent {
-  return {
-    id: `oc-${randomUUID()}`,
-    at: iso(now),
-    type: 'action',
-    action: 'cancel',
-    status: 'done',
-    runId: jobRunOf('order-cancel', null, null, answer),
-    mode: null,
-    coin: null,
-    legs: [],
-    from: null,
-    to: null,
-    sizeUsd: null,
-    filledUsd: null,
-    reasonCode: null,
-    reason: null,
-    execution: null,
-    submitId,
-  };
+/**
+ * The `action` event a pressed job route's own answer makes:
+ * - `failed`: the route refused the send. A refused deal or TWAP names its
+ *   coin and legs from the request; a transfer its coin.
+ * - `accepted`: the route took a run command. A command that changes no
+ *   status later still has this outcome.
+ * - `done`: an Open Orders cancel. A deal's order is stopped through its deal,
+ *   which then reports its own end.
+ * A create the route took makes none: its record reports it.
+ */
+export function jobAnswerEvent(a: JobAnswer): SharingEvent | null {
+  const req = isRecord(a.body) ? a.body : {};
+  const base = { at: iso(a.now), type: 'action', action: jobActionOf(a.kind, a.route, req), runId: a.runId, legs: [] as EventLeg[], submitId: a.submitId };
+  const routeOf = { route: a.route, command: commandOf(a.route), httpStatus: a.statusCode };
+  if (a.statusCode >= 400) {
+    const error = isRecord(a.answer) && isRecord(a.answer.error) ? a.answer.error : {};
+    const deal = a.kind === 'deals' ? req : a.kind === 'twap' && isRecord(req.deal) ? req.deal : null;
+    const dealCoin = deal && isRecord(deal.a) ? wireCoin(parseSymbol(text(deal.a.symbol, 80) ?? '').base) : null;
+    return {
+      id: `rf-${randomUUID()}`,
+      ...base,
+      status: 'failed',
+      coin: a.kind === 'transfer' ? wireCoin(req.coin) : dealCoin,
+      legs: deal ? requestedDealLegs(deal) : [],
+      reasonCode: text(error.category, 40) ?? `http-${a.statusCode}`,
+      reason: maskOrNull(typeof error.message === 'string' ? error.message : null),
+      ...routeOf,
+    };
+  }
+  if (a.kind === 'order-cancel') return { id: `oc-${randomUUID()}`, ...base, status: 'done' };
+  if (!isCommandRoute(a.kind)) return null;
+  return { id: `cm-${randomUUID()}`, ...base, status: 'accepted', ...routeOf };
 }

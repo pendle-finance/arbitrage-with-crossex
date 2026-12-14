@@ -27,7 +27,7 @@ import type { AlertRow, LegSpec, OrderRow, PairRow } from '../../engine/types';
 import { jobIdOf, type Job, type TransferJob } from '../rebalanceJob';
 import type { TwapJob } from '../twap/twapJob';
 import { maskOrNull } from './mask';
-import type { ActionKind, ActionStatus, BlockedStage, EventExecution, EventLeg, OrderSide, SharingEvent } from './types';
+import type { ActionKind, ActionStatus, BlockedStage, EventExecution, EventLeg, OrderAttemptEvent, OrderSide, SharingEvent } from './types';
 
 export type LinkKind = 'start' | 'command';
 /** One press on a run: `[time the send reached the server, submit id, kind]`.
@@ -136,6 +136,31 @@ export const orderSideOf = (side: 'BUY' | 'SELL'): OrderSide => (side === 'BUY' 
 /** The order that closes a position of `side`. */
 export const closingOrder = (side: 'long' | 'short' | null): OrderSide | null => (side === 'long' ? 'sell' : side === 'short' ? 'buy' : null);
 
+type Sides = Pick<EventLeg, 'positionSide' | 'orderSide'>;
+
+/** The sides of a perp order: `BUY` or `SELL`, opening or reducing. */
+export const orderSides = (side: unknown, reduceOnly: boolean): Sides =>
+  side === 'BUY' || side === 'SELL' ? { positionSide: positionSide(side, reduceOnly), orderSide: orderSideOf(side) } : { positionSide: null, orderSide: null };
+
+/** The sides of a close of a position. */
+export const closingSides = (position: 'long' | 'short' | null): Sides => ({ positionSide: position, orderSide: closingOrder(position) });
+
+/** A perp leg: venue and symbol from the contract, then the sides and size,
+ * then any quote or fill numbers. */
+export function perpLeg(symbol: string, sides: Sides, size: number | null, more: Partial<EventLeg> = {}): EventLeg {
+  return {
+    kind: 'perp',
+    venue: wireVenue(parseSymbol(symbol).exchange),
+    ...sides,
+    notionalUsd: null,
+    marketId: null,
+    maturity: null,
+    symbol: wireSymbol(symbol),
+    size,
+    ...more,
+  };
+}
+
 export function baselineCursor(src: RecordSources, now: number): Cursor {
   const pairs: Cursor['pairs'] = {};
   for (const p of src.store?.listPairs() ?? []) {
@@ -208,23 +233,15 @@ function pairLegs(pair: PairRow, orders: OrderRow[]): EventLeg[] {
     const fill = legFill(orders, leg);
     const limit = leg === 'A' ? finite(pair.limitPrice) : null;
     const px = fill.avgPrice ?? limit;
-    return {
-      kind: 'perp',
-      venue: wireVenue(parseSymbol(spec.contract).exchange),
-      positionSide: positionSide(spec.side, spec.reduceOnly === true),
-      orderSide: orderSideOf(spec.side),
+    return perpLeg(spec.contract, orderSides(spec.side, spec.reduceOnly === true), target, {
       notionalUsd: target !== null && px !== null ? target * px : null,
-      marketId: null,
-      maturity: null,
-      symbol: wireSymbol(spec.contract),
-      size: target,
       filledSize: fill.qty,
       price: limit,
       avgPrice: fill.avgPrice,
       // The order store keeps no fees.
       actualFeesUsd: null,
       reduceOnly: spec.reduceOnly === true,
-    };
+    });
   };
   return pair.b ? [legOf(pair.a, 'A'), legOf(pair.b, 'B')] : [legOf(pair.a, 'A')];
 }
@@ -275,12 +292,12 @@ export const ATTEMPTS_PER_RUN = 25;
  * times: an order still working then with a fill now (a resting maker that part
  * filled) had an unknown fill then, so the gap is null, not a wrong number.
  */
-function orderAttempts(pair: PairRow, orders: OrderRow[], since: number, left: Map<string, { left: number; skipped: number }>): Array<Extract<SharingEvent, { type: 'order-attempt' }>> {
+function orderAttempts(pair: PairRow, orders: OrderRow[], since: number, left: Map<string, { left: number; skipped: number }>): OrderAttemptEvent[] {
   const runId = runIdOf(pair.id);
   const resolved = orders
     .filter((o): o is OrderRow & { resolvedAt: number } => o.resolvedAt !== null)
     .sort((x, y) => x.resolvedAt - y.resolvedAt || x.seq - y.seq);
-  const out: Array<Extract<SharingEvent, { type: 'order-attempt' }>> = [];
+  const out: OrderAttemptEvent[] = [];
   const gapAt = (at: number): number | null => {
     let gap = 0;
     for (const o of orders) {
@@ -462,22 +479,14 @@ function deleverPerps(job: Job, store: RecordSources['store']): EventLeg[] {
     const sums = sliceSums(store, job.id, row.symbol);
     const avgPrice = (sums ? avgOf(sums) : null) ?? (isLead ? finite(lead.closePrice) : null);
     const size = isLead ? finite(lead.qty) : finite(Math.abs(row.before - row.after));
-    const position = sideOf(row.side);
-    return {
-      kind: 'perp',
+    return perpLeg(row.symbol, closingSides(sideOf(row.side)), size, {
       venue: wireVenue(row.exchange),
-      positionSide: position,
-      orderSide: closingOrder(position),
       notionalUsd: size !== null && avgPrice !== null ? size * avgPrice : null,
-      marketId: null,
-      maturity: null,
-      symbol: wireSymbol(row.symbol),
-      size,
       filledSize: isLead ? finite(lead.filledQty) : (sums?.qty ?? null),
       avgPrice,
       actualFeesUsd: null,
       reduceOnly: true,
-    };
+    });
   });
 }
 
@@ -485,12 +494,10 @@ function deleverPerps(job: Job, store: RecordSources['store']): EventLeg[] {
 function jobLegs(job: Job, store: RecordSources['store']): EventLeg[] {
   const perps = job.kind === 'delever' ? deleverPerps(job, store) : realizePerps(job, store);
   const boros = (job.delever?.boros ?? []).map((row): EventLeg => {
-    const position = row.before > 0 ? 'long' : row.before < 0 ? 'short' : null;
     return {
       kind: 'boros',
       venue: null,
-      positionSide: position,
-      orderSide: closingOrder(position),
+      ...closingSides(row.before > 0 ? 'long' : row.before < 0 ? 'short' : null),
       notionalUsd: null,
       marketId: Number.isInteger(row.marketId) ? row.marketId : null,
       maturity: null,
@@ -506,26 +513,18 @@ function jobLegs(job: Job, store: RecordSources['store']): EventLeg[] {
  * of the same contract, so the close price is leg A's average over the slices. */
 function realizePerps(job: Job, store: RecordSources['store']): EventLeg[] {
   return (job.realize?.legs ?? []).map((leg): EventLeg => {
-    const position = sideOf(leg.side);
     const sums = sliceSums(store, job.id, leg.symbol);
     const avgPrice = (sums ? avgOf(sums) : null) ?? finite(leg.closePrice);
-    return {
-      kind: 'perp',
+    return perpLeg(leg.symbol, closingSides(sideOf(leg.side)), finite(leg.qty), {
       venue: wireVenue(leg.exchange),
-      positionSide: position,
-      orderSide: closingOrder(position),
       notionalUsd: avgPrice !== null ? leg.qty * avgPrice : null,
-      marketId: null,
-      maturity: null,
-      symbol: wireSymbol(leg.symbol),
-      size: finite(leg.qty),
       filledSize: finite(leg.filledQty),
       avgPrice,
       // The plan's close fee, not a fill's.
       estimatedFeesUsd: finite(leg.closeFeeUsd),
       actualFeesUsd: null,
       reduceOnly: true,
-    };
+    });
   });
 }
 
@@ -555,21 +554,12 @@ function twapLegs(twap: TwapJob, store: RecordSources['store']): EventLeg[] {
   const total = finite(deal.totalQty);
   const legOf = (leg: { symbol: string; side: 'BUY' | 'SELL'; reduceOnly?: boolean }): EventLeg => {
     const sums = sliceSums(store, twap.id, leg.symbol);
-    return {
-      kind: 'perp',
-      venue: wireVenue(parseSymbol(leg.symbol).exchange),
-      positionSide: positionSide(leg.side, leg.reduceOnly === true),
-      orderSide: orderSideOf(leg.side),
-      notionalUsd: null,
-      marketId: null,
-      maturity: null,
-      symbol: wireSymbol(leg.symbol),
-      size: total,
+    return perpLeg(leg.symbol, orderSides(leg.side, leg.reduceOnly === true), total, {
       filledSize: sums?.qty ?? null,
       avgPrice: sums ? avgOf(sums) : null,
       actualFeesUsd: null,
       reduceOnly: leg.reduceOnly === true,
-    };
+    });
   };
   return deal.b ? [legOf(deal.a), legOf(deal.b)] : [legOf(deal.a)];
 }
@@ -601,7 +591,7 @@ export function diffRecords(
 
   if (store) {
     let resolvedMax = cursor.orderResolvedAt;
-    const attempts: Array<Extract<SharingEvent, { type: 'order-attempt' }>> = [];
+    const attempts: OrderAttemptEvent[] = [];
     // Orders a run may still report in this read, and those past the cap, by run id.
     const attemptsLeft = new Map<string, { left: number; skipped: number }>();
     for (const pair of store.listPairs()) {
@@ -774,26 +764,19 @@ export function previewEvent(body: unknown, answer: unknown, now: number): Shari
     const reduceOnly = p.reduceOnly === true;
     const input = isRecord(p.input) ? p.input : {};
     closes ||= reduceOnly || input.kind === 'close-position';
-    legs.push({
-      kind: 'perp',
-      venue: wireVenue(parseSymbol(symbol).exchange),
-      positionSide: p.side === 'BUY' || p.side === 'SELL' ? positionSide(p.side, reduceOnly) : null,
-      orderSide: p.side === 'BUY' || p.side === 'SELL' ? orderSideOf(p.side) : null,
-      notionalUsd: finite(p.estNotional),
-      marketId: null,
-      maturity: null,
-    });
     const slip = isRecord(p.fillEstimate) ? finite(p.fillEstimate.slippagePct) : null;
     if (slip !== null) priceSlippageBp = Math.max(priceSlippageBp ?? -Infinity, slip * 100);
     const est = isRecord(p.fees) && isRecord(p.fees.est) ? p.fees.est : null;
     const fee = est ? (finite(est.taker) ?? finite(est.maker)) : null;
     if (fee !== null) estimatedFeesUsd = (estimatedFeesUsd ?? 0) + fee;
-    const leg = legs[legs.length - 1];
-    leg.symbol = wireSymbol(symbol);
-    leg.size = finite(p.qty);
-    leg.price = (isRecord(p.fillEstimate) ? finite(p.fillEstimate.avgPrice) : null) ?? finite(p.price);
-    leg.estimatedFeesUsd = fee;
-    leg.reduceOnly = reduceOnly;
+    legs.push(
+      perpLeg(symbol, orderSides(p.side, reduceOnly), finite(p.qty), {
+        notionalUsd: finite(p.estNotional),
+        price: (isRecord(p.fillEstimate) ? finite(p.fillEstimate.avgPrice) : null) ?? finite(p.price),
+        estimatedFeesUsd: fee,
+        reduceOnly,
+      }),
+    );
   }
   const notionals = legs.map((l) => l.notionalUsd).filter((n): n is number => n !== null);
   const first = isRecord(actions[0]) ? actions[0] : {};
@@ -833,7 +816,15 @@ export function parsePageEvent(body: unknown): SharingPageEvent {
   if (maturity !== null && maturity !== undefined && !(typeof maturity === 'number' && Number.isInteger(maturity) && maturity > 0)) {
     throw new CoreError('maturity must be Unix seconds or null', 'validation');
   }
-  return { type: 'opportunity-viewed', coin, longVenue, shortVenue, maturity: typeof maturity === 'number' ? maturity : null };
+  return {
+    type: 'opportunity-viewed',
+    coin,
+    longVenue,
+    shortVenue,
+    maturity: typeof maturity === 'number' ? maturity : null,
+    capitalUsd: finite(body.capitalUsd),
+    fixedApr: finite(body.fixedApr),
+  };
 }
 
 const CODE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
@@ -945,39 +936,16 @@ function parseBlocked(body: Record<string, unknown>): BlockedPageEvent {
   };
 }
 
+/** A page event `parsePageEvent` already built field by field, stamped with
+ * its id and the server's time. A press keeps the page's id, which its send
+ * names; a blocker gets one id per ticket and five minutes, the page's own
+ * dedupe made safe against a reload or a second tab. */
 export function pageEvent(event: SharingPageEvent, now: number): SharingEvent {
-  const base = { id: `pg-${randomUUID()}`, at: iso(now) };
-  if (event.type === 'contact-clicked') return { ...base, type: 'contact-clicked' };
-  if (event.type === 'submit') {
-    return {
-      id: event.id,
-      at: iso(now),
-      type: 'submit',
-      action: event.action,
-      button: event.button,
-      coin: event.coin,
-      legs: event.legs.map(pageLeg).filter((l): l is EventLeg => l !== null),
-      shown: event.shown,
-      options: event.options,
-      warnings: event.warnings,
-      pressedAt: event.pressedAt,
-    };
-  }
+  const at = iso(now);
+  if (event.type === 'submit') return { ...event, at };
   if (event.type === 'blocked') {
-    // One id per blocker, ticket and five minutes: the page's own dedupe, made
-    // safe against a reload or a second tab.
-    const slot = Math.floor(now / BLOCKED_DEDUPE_MS);
-    const key = `${event.button}|${event.stage}|${event.code ?? ''}|${event.coin ?? ''}|${slot}`;
-    return { ...event, id: `bk-${createHash('sha256').update(key).digest('hex').slice(0, 32)}`, at: iso(now) };
+    const key = `${event.button}|${event.stage}|${event.code ?? ''}|${event.coin ?? ''}|${Math.floor(now / BLOCKED_DEDUPE_MS)}`;
+    return { ...event, id: `bk-${createHash('sha256').update(key).digest('hex').slice(0, 32)}`, at };
   }
-  return {
-    ...base,
-    type: 'opportunity-viewed',
-    coin: event.coin,
-    longVenue: event.longVenue,
-    shortVenue: event.shortVenue,
-    maturity: event.maturity,
-    capitalUsd: null,
-    fixedApr: null,
-  };
+  return { ...event, id: `pg-${randomUUID()}`, at };
 }

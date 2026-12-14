@@ -18,26 +18,7 @@ export interface SharingState {
 }
 
 /** What a hold or submit press does. */
-export type SubmitAction =
-  | 'open'
-  | 'close'
-  | 'roll'
-  | 'twap'
-  | 'rebalance'
-  | 'realize'
-  | 'clear-debt'
-  | 'delever'
-  | 'transfer'
-  | 'cancel'
-  | 'resume'
-  | 'abandon'
-  | 'unwind'
-  | 'stop'
-  | 'pause'
-  | 'convert'
-  | 'repeg';
-
-export const SUBMIT_ACTIONS: readonly SubmitAction[] = [
+export const SUBMIT_ACTIONS = [
   'open',
   'close',
   'roll',
@@ -55,10 +36,11 @@ export const SUBMIT_ACTIONS: readonly SubmitAction[] = [
   'pause',
   'convert',
   'repeg',
-];
+] as const;
+export type SubmitAction = (typeof SUBMIT_ACTIONS)[number];
 
-export type ShownUnit = 'usd' | 'pct' | 'bp' | 'apr' | 'coin' | 'sec' | 'x';
-export const SHOWN_UNITS: readonly ShownUnit[] = ['usd', 'pct', 'bp', 'apr', 'coin', 'sec', 'x'];
+export const SHOWN_UNITS = ['usd', 'pct', 'bp', 'apr', 'coin', 'sec', 'x'] as const;
+export type ShownUnit = (typeof SHOWN_UNITS)[number];
 
 /** A leg as a screen shows it or a send reports it. Boros APRs are fractions
  * (0.05 is 5%); Boros sizes are in the market's own size units. */
@@ -119,10 +101,10 @@ export const SUBMIT_ID = /^sb-[0-9a-f-]{36}$/;
 
 /** `press`: a press on a control a blocker held off. `send`: the page
  * refused the send before any request. `simulate`: a quote failed on an open ticket. */
-export type BlockedStage = 'press' | 'send' | 'simulate';
+export const BLOCKED_STAGES = ['press', 'send', 'simulate'] as const;
+export type BlockedStage = (typeof BLOCKED_STAGES)[number];
 /** One `blocked` event per blocker and ticket in this window. */
 export const BLOCKED_DEDUPE_MS = 5 * 60_000;
-export const BLOCKED_STAGES: readonly BlockedStage[] = ['press', 'send', 'simulate'];
 
 /** A blocker or an error a trader met on a ticket, from the ticket's own blocker objects. */
 export interface BlockedPageEvent {
@@ -139,7 +121,16 @@ export interface BlockedPageEvent {
 }
 
 export type SharingPageEvent =
-  | { type: 'opportunity-viewed'; coin: string; longVenue: string; shortVenue: string; maturity: number | null }
+  | {
+      type: 'opportunity-viewed';
+      coin: string;
+      longVenue: string;
+      shortVenue: string;
+      maturity: number | null;
+      /** The card's "Capital ~$…" and its APR on capital, a fraction (0.57 is 57%). */
+      capitalUsd: number | null;
+      fixedApr: number | null;
+    }
   | { type: 'contact-clicked' }
   | SubmitPageEvent
   | BlockedPageEvent;

@@ -5,7 +5,8 @@
  * a header, which is how the server links the outcome back to it.
  */
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
+import { ApiError } from '../api/client';
 import {
   BLOCKED_DEDUPE_MS,
   type BlockedStage,
@@ -141,6 +142,23 @@ export function useTrackBlocked(): (b: Lazy<BlockedPress | null>) => void {
   return useCallback((b: Lazy<BlockedPress | null>) => trackBlocked(qc, b), [qc]);
 }
 
+/** Records a quote that failed on an open ticket, once per error; `trackBlocked`
+ * dedupes repeats of the same code. */
+export function useTrackSimulationError(button: string, error: Error | null, opts: { coin: string | null | undefined; active: boolean; fallbackCode: string }): void {
+  const trackBlocked = useTrackBlocked();
+  useEffect(() => {
+    if (!error || !opts.active) return;
+    trackBlocked(() => ({
+      button,
+      stage: 'simulate',
+      code: error instanceof ApiError ? error.category : opts.fallbackCode,
+      message: error.message,
+      coin: opts.coin ?? null,
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error]);
+}
+
 /** A number a venue sent as text, or null. */
 export const numberOrNull = (v: string | number | null | undefined): number | null => {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
@@ -196,32 +214,31 @@ export function borosSimLegs(sim: BorosPairSimulation | null | undefined, maturi
     }));
 }
 
-/** The pair-level numbers a Boros quote puts on screen. `prefix` keeps a roll's two quotes apart. */
-export function borosSimShown(sim: BorosPairSimulation | null | undefined, prefix = ''): ShownMap {
+/** The pair-level numbers a Boros quote puts on screen. */
+export function borosSimShown(sim: BorosPairSimulation | null | undefined): ShownMap {
   if (!sim) return {};
-  const k = (name: string) => (prefix ? `${prefix}${name[0].toUpperCase()}${name.slice(1)}` : name);
   const traded = sim.legs.filter((leg) => leg.sizing.deltaSize !== 0);
   const out: Record<string, readonly [number | null | undefined, ShownUnit]> = {
-    [k('estSpreadApr')]: [sim.estSpreadApr, 'apr'],
-    [k('worstSpreadApr')]: [sim.worstSpreadApr, 'apr'],
-    [k('slippageApr')]: [sim.slippageApr, 'apr'],
-    [k('feeDragApr')]: [sim.feeDragApr, 'apr'],
-    [k('takerDragApr')]: [sim.takerDragApr, 'apr'],
-    [k('feesUsd')]: [usdOf(sim.costToCrossSize, sim.collateralPriceUsd), 'usd'],
-    [k('feesCoin')]: [sim.costToCrossSize, 'coin'],
-    [k('marginRequired')]: [sim.marginRequiredTotal, 'coin'],
-    [k('marginReleased')]: [sim.marginReleasedTotal, 'coin'],
-    [k('suggestedMargin')]: [sim.suggestedMarginTotal, 'coin'],
-    [k('unhedgedSize')]: [sim.unhedgedSize, 'coin'],
-    [k('collateralPriceUsd')]: [sim.collateralPriceUsd, 'usd'],
+    estSpreadApr: [sim.estSpreadApr, 'apr'],
+    worstSpreadApr: [sim.worstSpreadApr, 'apr'],
+    slippageApr: [sim.slippageApr, 'apr'],
+    feeDragApr: [sim.feeDragApr, 'apr'],
+    takerDragApr: [sim.takerDragApr, 'apr'],
+    feesUsd: [usdOf(sim.costToCrossSize, sim.collateralPriceUsd), 'usd'],
+    feesCoin: [sim.costToCrossSize, 'coin'],
+    marginRequired: [sim.marginRequiredTotal, 'coin'],
+    marginReleased: [sim.marginReleasedTotal, 'coin'],
+    suggestedMargin: [sim.suggestedMarginTotal, 'coin'],
+    unhedgedSize: [sim.unhedgedSize, 'coin'],
+    collateralPriceUsd: [sim.collateralPriceUsd, 'usd'],
   };
   traded.forEach((leg, i) => {
     const n = traded.length > 1 ? String(i + 1) : '';
-    out[k(`liquidationApr${n}`)] = [leg.liquidationApr, 'apr'];
-    out[k(`worstApr${n}`)] = [leg.worstApr, 'apr'];
+    out[`liquidationApr${n}`] = [leg.liquidationApr, 'apr'];
+    out[`worstApr${n}`] = [leg.worstApr, 'apr'];
     // The "Position before → after" line, in size, as the screen prints it.
-    out[k(`positionBefore${n}`)] = [Math.abs(leg.sizing.currentSize), 'coin'];
-    out[k(`positionAfter${n}`)] = [Math.abs(leg.sizing.resultingSize), 'coin'];
+    out[`positionBefore${n}`] = [Math.abs(leg.sizing.currentSize), 'coin'];
+    out[`positionAfter${n}`] = [Math.abs(leg.sizing.resultingSize), 'coin'];
   });
   return out;
 }
