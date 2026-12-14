@@ -199,7 +199,7 @@ export type SharingEvent =
     })
   | (EventBase & {
       type: 'error';
-      source: 'gate' | 'boros';
+      source: 'gate' | 'boros' | 'terminal';
       venue: string | null;
       coin: string | null;
       runId: string | null;
