@@ -103,11 +103,11 @@ export function RebalanceModal({
       busy={resume.isPending || abandon.isPending}
       resuming={resume.isPending}
       onResume={() => {
-        track({ action: 'resume', button: 'job-resume', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } });
+        track(() => ({ action: 'resume', button: 'job-resume', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } }));
         resume.mutate(job.id, { onError });
       }}
       onAbandon={() => {
-        track({ action: 'abandon', button: 'job-abandon', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } });
+        track(() => ({ action: 'abandon', button: 'job-abandon', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } }));
         abandon.mutate(job.id, { onError });
       }}
     />

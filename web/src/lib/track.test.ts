@@ -18,6 +18,26 @@ describe('trackSubmit', () => {
     expect(trackSubmit(qc, { action: 'open', button: 'pair-ticket', shown })).toBeNull();
     expect(submitHeader()).toBeUndefined();
   });
+
+  it('builds the event inside its own guard: a builder that throws cannot stop the send', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(sharingKey, { on: true, saved: true, locked: null, lastSentAt: null, lastError: null });
+    // A quote whose leg lacks `sizing.orderSide`.
+    const sim = { collateralPriceUsd: 1, legs: [{ direction: 'long', sizing: { currentSize: 0, deltaSize: 5 } }] } as unknown as BorosPairSimulation;
+    expect(() => trackSubmit(qc, () => ({ action: 'open', button: 'boros-pair', legs: borosSimLegs(sim, null) }))).not.toThrow();
+    expect(() =>
+      trackSubmit(qc, () => {
+        throw new Error('odd quote');
+      }),
+    ).not.toThrow();
+    expect(submitHeader()).toBeUndefined();
+  });
+
+  it('never builds the event while sharing is off', () => {
+    const build = vi.fn(() => ({ action: 'open' as const, button: 'boros-pair' }));
+    expect(trackSubmit(new QueryClient(), build)).toBeNull();
+    expect(build).not.toHaveBeenCalled();
+  });
 });
 
 describe('trackBlocked', () => {

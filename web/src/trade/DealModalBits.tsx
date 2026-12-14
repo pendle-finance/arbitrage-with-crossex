@@ -60,7 +60,7 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
     best !== null && best > 0 && Number.isFinite(rest) && rest > 0 ? (Math.max(0, buy ? best - rest : rest - best) / best) * 100 : null;
   const toAuto = () => {
     setTyped(null);
-    track({ action: 'repeg', button: 'deal-repeg', shown: { restPrice: [rest, 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'best' } });
+    track(() => ({ action: 'repeg', button: 'deal-repeg', shown: { restPrice: [rest, 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'best' } }));
     repeg.mutate({ id: pair.id });
   };
   const submit = (e: FormEvent) => {
@@ -69,7 +69,7 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
     if (typed === null || !Number.isFinite(n) || n <= 0) return;
     const price = formatRestPrice(n, pair.a.side, pair.a.contract, pair.a.tick);
     if (!(Number(price) > 0)) return;
-    track({ action: 'repeg', button: 'deal-repeg', shown: { price: [Number(price), 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'typed' } });
+    track(() => ({ action: 'repeg', button: 'deal-repeg', shown: { price: [Number(price), 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'typed' } }));
     repeg.mutate({ id: pair.id, body: { price } }, { onSuccess: () => setTyped(null) });
   };
   const error = repeg.error as { message: string } | null;
@@ -104,7 +104,7 @@ function DealActs({ dealId, mode, nothingRests }: { dealId: string; mode: DealPa
   const resume = useDealCommand('resume');
   const track = useTrackSubmit();
   const press = (action: 'stop' | 'resume' | 'convert', go: () => void) => {
-    track({ action, button: `deal-${action}`, options: { mode } });
+    track(() => ({ action, button: `deal-${action}`, options: { mode } }));
     go();
   };
   const pending = convert.isPending || stop.isPending || resume.isPending;

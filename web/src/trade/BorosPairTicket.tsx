@@ -1003,18 +1003,20 @@ export function BorosPairTicket({
   /** The first blocker the ticket shows under the held button. */
   const onBlockedPress = () => {
     if (execute.isPending) return;
-    const first = blockers[0];
-    const margin = first !== undefined && (first.code === 'cross-short-margin' || first.code === 'isolated-short-margin');
-    const code = !canTrade ? 'view-only' : first ? first.code : closeOnlyLeg !== null ? 'close-only' : simulation === null ? 'estimating' : request === null ? 'no-order' : null;
-    if (code === null) return;
-    trackBlocked({
-      button: 'boros-pair',
-      stage: 'press',
-      code,
-      message: first?.message ?? null,
-      coin: rowA?.base ?? null,
-      ...(margin ? { marginRequired: simulation?.marginRequiredTotal ?? null, availableMargin: gate?.funding?.[0]?.availableBefore ?? null } : {}),
-      acknowledged,
+    trackBlocked(() => {
+      const first = blockers[0];
+      const margin = first !== undefined && (first.code === 'cross-short-margin' || first.code === 'isolated-short-margin');
+      const code = !canTrade ? 'view-only' : first ? first.code : closeOnlyLeg !== null ? 'close-only' : simulation === null ? 'estimating' : request === null ? 'no-order' : null;
+      if (code === null) return null;
+      return {
+        button: 'boros-pair',
+        stage: 'press',
+        code,
+        message: first?.message ?? null,
+        coin: rowA?.base ?? null,
+        ...(margin ? { marginRequired: simulation?.marginRequiredTotal ?? null, availableMargin: gate?.funding?.[0]?.availableBefore ?? null } : {}),
+        acknowledged,
+      };
     });
   };
 
@@ -1022,13 +1024,13 @@ export function BorosPairTicket({
   const simError = sim.isError ? sim.error : null;
   useEffect(() => {
     if (!simError || !request) return;
-    trackBlocked({
+    trackBlocked(() => ({
       button: 'boros-pair',
       stage: 'simulate',
       code: simError instanceof ApiError ? simError.category : 'simulation-failed',
       message: simError.message,
       coin: rowA?.base ?? null,
-    });
+    }));
     // Once per error; trackBlocked dedupes the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [simError]);
@@ -1036,7 +1038,7 @@ export function BorosPairTicket({
   const onConfirm = () => {
     if (!request) return;
     const sentKey = formKey;
-    track({
+    track(() => ({
       action: intent === 'close' ? 'close' : 'open',
       button: 'boros-pair',
       coin: rowA?.base ?? null,
@@ -1050,7 +1052,7 @@ export function BorosPairTicket({
       },
       options: { mode, intent, onlyLeg: onlyLeg ?? undefined, acknowledged },
       warnings: warningLines,
-    });
+    }));
     execute.mutate(
       { ...request, legs: request.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[i] })) },
       {

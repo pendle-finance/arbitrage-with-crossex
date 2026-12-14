@@ -146,26 +146,28 @@ export function OpenOrdersPanel() {
           disabled={isCancelling(o)}
           onClick={() => {
             setCancelling((prev) => new Set(prev).add(o.orderId));
-            const { exchange, base } = parseSymbol(o.symbol);
-            trackSubmit({
-              action: 'cancel',
-              button: 'order-cancel',
-              coin: base || null,
-              legs: [
-                {
-                  kind: 'perp',
-                  venue: exchange || null,
-                  symbol: o.symbol,
-                  positionSide: positionSideOf(o.side, o.reduceOnly),
-                  orderSide: orderSideOf(o.side),
-                  size: numberOrNull(o.qty),
-                  filledSize: numberOrNull(o.executedQty),
-                  price: numberOrNull(o.price),
-                  avgPrice: numberOrNull(o.executedAvgPrice),
-                  reduceOnly: o.reduceOnly,
-                },
-              ],
-              options: { orderType: o.type, timeInForce: o.timeInForce },
+            trackSubmit(() => {
+              const { exchange, base } = parseSymbol(o.symbol);
+              return {
+                action: 'cancel',
+                button: 'order-cancel',
+                coin: base || null,
+                legs: [
+                  {
+                    kind: 'perp',
+                    venue: exchange || null,
+                    symbol: o.symbol,
+                    positionSide: positionSideOf(o.side, o.reduceOnly),
+                    orderSide: orderSideOf(o.side),
+                    size: numberOrNull(o.qty),
+                    filledSize: numberOrNull(o.executedQty),
+                    price: numberOrNull(o.price),
+                    avgPrice: numberOrNull(o.executedAvgPrice),
+                    reduceOnly: o.reduceOnly,
+                  },
+                ],
+                options: { orderType: o.type, timeInForce: o.timeInForce },
+              };
             });
             cancel.mutate(o.orderId, {
               onSuccess: (res) => {

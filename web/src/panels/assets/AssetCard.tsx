@@ -2582,7 +2582,7 @@ function RollReview({
 
   const run = async () => {
     if (!rollReq) return;
-    track({
+    track(() => ({
       action: 'roll',
       button: 'boros-roll',
       coin: entrySim?.legs[0]?.base ?? exitSim?.legs[0]?.base ?? null,
@@ -2617,7 +2617,7 @@ function RollReview({
       },
       options: { acknowledged: ackShown ? acked.checked : undefined },
       warnings: (roll.data?.gate.warnings ?? []).map(localizeServerText),
-    });
+    }));
     setBusy(true);
     setOut(null);
     try {
@@ -3033,7 +3033,7 @@ function OpenOnlyReview({
 
   const run = async () => {
     if (!req) return;
-    track({
+    track(() => ({
       action: 'open',
       button: 'boros-open',
       coin: simulation?.legs[0]?.base ?? null,
@@ -3051,7 +3051,7 @@ function OpenOnlyReview({
       },
       options: { acknowledged: ackShown ? acked.checked : undefined },
       warnings: (sim.data?.gate.warnings ?? []).map(localizeServerText),
-    });
+    }));
     setBusy(true);
     setOut(null);
     try {

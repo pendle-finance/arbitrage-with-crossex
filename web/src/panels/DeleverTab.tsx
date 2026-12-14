@@ -288,24 +288,26 @@ export function DeleverTab({
 
   const confirm = () => {
     if (request === null || estimate === null) return;
-    const legs = plan
-      ? [
-          ...plan.legs.map((leg) => ({ kind: 'perp' as const, venue: leg.exchange, symbol: leg.symbol, ...closingSides(leg.side), size: leg.closeQty, reduceOnly: true })),
-          ...plan.boros.map((b) => ({ kind: 'boros' as const, marketId: b.marketId, ...(b.before === 0 ? {} : closingSides(b.before > 0 ? 'long' : 'short')), size: b.closeSize, reduceOnly: true })),
-        ]
-      : [];
-    const imAfter = (plan?.imUsed ?? []).map((row) => [`imUsedAfter${row.account[0]}${row.account.slice(1).toLowerCase()}`, [row.after, 'pct'] as const]);
-    track({
-      action: 'delever',
-      button: 'delever',
-      coin: pair.base,
-      legs,
-      shown: {
-        closeQty: [holdQty, 'coin'], imUsedTarget: [target, 'pct'], tradingFeePerps: [estimate.feePerpsUsd, 'usd'], tradingFeeBoros: [estimate.feeBorosUsd, 'usd'],
-        borosGas: [gasUsd, 'usd'], priceImpact: [estimate.impactUsd, 'usd'], totalCost: [estimate.totalUsd + gasUsd, 'usd'], twapDuration: [twapPlan?.durationSec, 'sec'],
-        ...Object.fromEntries(imAfter),
-      },
-      options: { exec, twap: twapPlan !== null, slices: twapPlan?.slices ?? option?.count },
+    track(() => {
+      const legs = plan
+        ? [
+            ...plan.legs.map((leg) => ({ kind: 'perp' as const, venue: leg.exchange, symbol: leg.symbol, ...closingSides(leg.side), size: leg.closeQty, reduceOnly: true })),
+            ...plan.boros.map((b) => ({ kind: 'boros' as const, marketId: b.marketId, ...(b.before === 0 ? {} : closingSides(b.before > 0 ? 'long' : 'short')), size: b.closeSize, reduceOnly: true })),
+          ]
+        : [];
+      const imAfter = (plan?.imUsed ?? []).map((row) => [`imUsedAfter${row.account[0]}${row.account.slice(1).toLowerCase()}`, [row.after, 'pct'] as const]);
+      return {
+        action: 'delever',
+        button: 'delever',
+        coin: pair.base,
+        legs,
+        shown: {
+          closeQty: [holdQty, 'coin'], imUsedTarget: [target, 'pct'], tradingFeePerps: [estimate.feePerpsUsd, 'usd'], tradingFeeBoros: [estimate.feeBorosUsd, 'usd'],
+          borosGas: [gasUsd, 'usd'], priceImpact: [estimate.impactUsd, 'usd'], totalCost: [estimate.totalUsd + gasUsd, 'usd'], twapDuration: [twapPlan?.durationSec, 'sec'],
+          ...Object.fromEntries(imAfter),
+        },
+        options: { exec, twap: twapPlan !== null, slices: twapPlan?.slices ?? option?.count },
+      };
     });
     start.mutate(
       { kind: 'delever', exec, delever: request, costUsd: estimate.totalUsd, ...(exec === 'maker' && !request.twap ? { maker: makerOpts } : {}) },

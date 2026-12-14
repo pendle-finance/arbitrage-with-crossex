@@ -303,13 +303,13 @@ export function MoveCashTab({
             onRefresh={() => setAccepted(acceptedOf(plan, chosen))}
             onConfirm={() => {
               if (!chosen) return;
-              track({
+              track(() => ({
                 action: goal === 'repay' ? 'clear-debt' : 'rebalance',
                 button: goal === 'repay' ? 'clear-debt' : 'move-cash',
                 shown: { amount: [customMove?.amount, 'usd'], tradingFee: [parts.feeUsd, 'usd'], priceImpact: [parts.impactUsd, 'usd'], totalCost: [parts.totalUsd, 'usd'] },
                 options: { goal, route: chosen, from: customMove?.from, to: customMove?.to },
                 warnings: [worth?.tone === 'warn' && worth.text],
-              });
+              }));
               start.mutate(
                 { kind: 'move', goal, route: chosen, costUsd: parts.totalUsd, ...(goal === 'custom' && customMove ? customMove : {}) },
                 { onSuccess: onStarted, onError: onStartError },

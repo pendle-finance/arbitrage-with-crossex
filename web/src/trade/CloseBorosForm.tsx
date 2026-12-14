@@ -263,13 +263,13 @@ export function CloseBorosForm({
   const simError = sim.isError ? sim.error : null;
   useEffect(() => {
     if (!simError) return;
-    trackBlocked({
+    trackBlocked(() => ({
       button: 'boros-close',
       stage: 'simulate',
       code: simError instanceof ApiError ? simError.category : 'simulation-failed',
       message: simError.message,
       coin: pending[0]?.base ?? null,
-    });
+    }));
     // Once per error; trackBlocked dedupes the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [simError]);
@@ -423,7 +423,7 @@ export function CloseBorosForm({
     setUnsure(false);
     if (legsBlocked) return;
     const pressed = closable[0];
-    const submitId = track({
+    const submitId = track(() => ({
       action: 'close',
       button: atomic ? 'close-boros-form' : 'close-boros-market',
       coin: pressed?.base ?? null,
@@ -441,7 +441,7 @@ export function CloseBorosForm({
       },
       options: { legs: pending.length, closesAll },
       warnings: notices.map((n) => n.text),
-    });
+    }));
     setSentLegs((prev) => [...prev.filter((p) => !closable.some((l) => l.marketId === p.marketId)), ...closable]);
     onSent?.();
 
@@ -674,21 +674,23 @@ export function CloseBorosForm({
   /** The first blocking notice under the held button. */
   const onBlockedPress = () => {
     if (busy) return;
-    const block = notices.find((n) => n.tone === 'block');
-    const code = block
-      ? block.key.replace(/-\d*$/, '')
-      : agentBlocked
-        ? 'agent'
-        : legsBlocked
-          ? 'legs'
-          : slipInvalid
-            ? 'slippage-out-of-range'
-            : anySizeInvalid
-              ? 'size-invalid'
-              : pairGone
-                ? 'pair-gone'
-                : 'estimating';
-    trackBlocked({ button: 'boros-close', stage: 'press', code, message: block?.text ?? null, coin: pending[0]?.base ?? null });
+    trackBlocked(() => {
+      const block = notices.find((n) => n.tone === 'block');
+      const code = block
+        ? block.key.replace(/-\d*$/, '')
+        : agentBlocked
+          ? 'agent'
+          : legsBlocked
+            ? 'legs'
+            : slipInvalid
+              ? 'slippage-out-of-range'
+              : anySizeInvalid
+                ? 'size-invalid'
+                : pairGone
+                  ? 'pair-gone'
+                  : 'estimating';
+      return { button: 'boros-close', stage: 'press', code, message: block?.text ?? null, coin: pending[0]?.base ?? null };
+    });
   };
 
   const beforeAfter = (before: number, after: number) => `${sigGrouped(before)} ${unit0} → ${sigGrouped(after)} ${unit0}`;

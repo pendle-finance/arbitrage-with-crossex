@@ -269,13 +269,13 @@ export function TransferModal({
 
   const send = () => {
     if (!path || amount === null) return;
-    track({
+    track(() => ({
       action: 'transfer',
       button: 'transfer',
       coin: path.coin,
       shown: { amount: [amount, 'coin'], max: [max, 'coin'] },
       options: { coin: path.coin, from: path.from, to: path.to },
-    });
+    }));
     start.mutate({ coin: path.coin, from: path.from, to: path.to, amount: typed.trim() });
   };
 

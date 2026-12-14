@@ -404,9 +404,15 @@ export function ExecuteControl({
     marginBlocked ||
     !mappable;
 
-  const blockedCoin = previews?.[0] ? parseSymbol(previews[0].symbol).base || null : null;
   const blocked = (stage: BlockedPress['stage'], code: string, message?: string | null, more?: Partial<BlockedPress>) =>
-    trackBlocked({ button: buttonOf(scope), stage, code, message, coin: blockedCoin, ...more });
+    trackBlocked(() => ({
+      button: buttonOf(scope),
+      stage,
+      code,
+      message,
+      coin: previews?.[0] ? parseSymbol(previews[0].symbol).base || null : null,
+      ...more,
+    }));
 
   /** The first gate that holds the button, as the ticket shows it. */
   const onBlockedPress = () => {
@@ -448,7 +454,7 @@ export function ExecuteControl({
     const decorated = decorate ? decorate(base) : base;
     const deal = dealFromActions(basketIdRef.current, decorated, previews, dealOpts);
     const press = (sent: DealRequest) =>
-      track({
+      track(() => ({
         action: twap ? 'twap' : sent.a.reduceOnly ? 'close' : 'open',
         button: buttonOf(scope),
         coin: parseSymbol(sent.a.symbol).base || null,
@@ -472,7 +478,7 @@ export function ExecuteControl({
           durationSec: twap?.plan.durationSec,
         },
         warnings: previews.flatMap((p) => p.warnings),
-      });
+      }));
     if (twap) {
       if (!deal) {
         blocked('send', 'unmappable');

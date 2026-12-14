@@ -248,7 +248,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
 
   const confirm = () => {
     if (!active || !cost) return;
-    track({
+    track(() => ({
       action: 'realize',
       button: 'realize',
       coin: active.legs[0]?.base,
@@ -259,7 +259,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
       },
       options: { target: TARGET[amount], exchange: tab.exchange, exec, twap: twapPlan !== null, slices: twapPlan?.slices ?? slice?.count },
       warnings: [sentence],
-    });
+    }));
     start.mutate(
       {
         kind: 'realize',

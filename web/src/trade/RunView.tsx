@@ -165,7 +165,7 @@ function BorosGapHold({ jobId, amount }: { jobId: string; amount: number }) {
   const fix = useRebalanceFix();
   const track = useTrackSubmit();
   const press = () => {
-    track({ action: 'rebalance', button: 'job-fix-close-boros', shown: { borosGap: [amount, 'coin'] } });
+    track(() => ({ action: 'rebalance', button: 'job-fix-close-boros', shown: { borosGap: [amount, 'coin'] } }));
     fix.mutate({ id: jobId, action: 'boros-retry' });
   };
   return (

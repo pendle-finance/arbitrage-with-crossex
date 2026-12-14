@@ -107,7 +107,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const fixError = fix.error instanceof Error ? <Line tone="text-guava">{localizeServerText(fix.error.message)}</Line> : null;
   const track = useTrackSubmit();
   const press = (action: RebalanceFixAction, button: string, shown: ShownMap) => {
-    track({ action: action === 'unwind' ? 'unwind' : jobAction(job), button, coin, shown, options: { fix: action, kind: jobAction(job), slice: index, slices: count } });
+    track(() => ({ action: action === 'unwind' ? 'unwind' : jobAction(job), button, coin, shown, options: { fix: action, kind: jobAction(job), slice: index, slices: count } }));
     fix.mutate({ id: job.id, action });
   };
 
@@ -376,7 +376,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
       ) : count > 1 ? (
         <>
           <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => {
-            track({ action: 'pause', button: 'job-pause', coin, options: { kind: jobAction(job), slice: index, slices: count } });
+            track(() => ({ action: 'pause', button: 'job-pause', coin, options: { kind: jobAction(job), slice: index, slices: count } }));
             pause.mutate(job.id);
           }}>
             {sk(byStep(job) ? 'holdPauseStep' : 'holdPause')}

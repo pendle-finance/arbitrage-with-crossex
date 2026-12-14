@@ -51,12 +51,18 @@ function optionsOf(map: SubmitPress['options']): SubmitOption[] {
   return out;
 }
 
+/** A value, or a function that builds it. Callers on a send path pass the
+ * function: it runs inside the try, so a builder that throws on odd data
+ * cannot stop the send, and it never runs while sharing is off. */
+export type Lazy<T> = T | (() => T);
+
 /** Records the press and returns its id, or null while sharing is off. Never
  * throws: a press goes ahead even when its event cannot be built. */
-export function trackSubmit(qc: QueryClient, press: SubmitPress): string | null {
+export function trackSubmit(qc: QueryClient, pressed: Lazy<SubmitPress>): string | null {
   try {
     armSubmit(null);
     if (!isSharingOn(qc)) return null;
+    const press = typeof pressed === 'function' ? pressed() : pressed;
     const id = `sb-${uuid()}`;
     const event = {
       type: 'submit' as const,
@@ -79,9 +85,9 @@ export function trackSubmit(qc: QueryClient, press: SubmitPress): string | null 
   }
 }
 
-export function useTrackSubmit(): (press: SubmitPress) => string | null {
+export function useTrackSubmit(): (press: Lazy<SubmitPress>) => string | null {
   const qc = useQueryClient();
-  return useCallback((press: SubmitPress) => trackSubmit(qc, press), [qc]);
+  return useCallback((press: Lazy<SubmitPress>) => trackSubmit(qc, press), [qc]);
 }
 
 /** A blocker the trader met, read from the ticket's own blocker objects. */
@@ -100,9 +106,11 @@ const blockedSeen = new Map<string, number>();
 
 /** Records a blocker once per button, stage and code in five minutes, while
  * sharing is on. Never throws. */
-export function trackBlocked(qc: QueryClient, b: BlockedPress, now = Date.now()): void {
+export function trackBlocked(qc: QueryClient, blocked: Lazy<BlockedPress | null>, now = Date.now()): void {
   try {
     if (!isSharingOn(qc)) return;
+    const b = typeof blocked === 'function' ? blocked() : blocked;
+    if (b === null) return;
     const key = `${b.button}|${b.stage}|${b.code ?? ''}|${b.coin ?? ''}`;
     const last = blockedSeen.get(key);
     if (last !== undefined && now - last < BLOCKED_DEDUPE_MS) return;
@@ -128,9 +136,9 @@ export function trackBlocked(qc: QueryClient, b: BlockedPress, now = Date.now())
 /** Forgets the dedupe window; for tests. */
 export const resetBlockedSeen = (): void => blockedSeen.clear();
 
-export function useTrackBlocked(): (b: BlockedPress) => void {
+export function useTrackBlocked(): (b: Lazy<BlockedPress | null>) => void {
   const qc = useQueryClient();
-  return useCallback((b: BlockedPress) => trackBlocked(qc, b), [qc]);
+  return useCallback((b: Lazy<BlockedPress | null>) => trackBlocked(qc, b), [qc]);
 }
 
 /** A number a venue sent as text, or null. */
@@ -140,15 +148,15 @@ export const numberOrNull = (v: string | number | null | undefined): number | nu
 };
 
 /** The side of the position an order opens or closes: a reduce-only buy closes a short. */
-export function positionSideOf(orderSide: string, reduceOnly: boolean): 'long' | 'short' | null {
-  const side = orderSide.toUpperCase();
+export function positionSideOf(orderSide: string | null | undefined, reduceOnly: boolean): 'long' | 'short' | null {
+  const side = typeof orderSide === 'string' ? orderSide.toUpperCase() : '';
   if (side !== 'BUY' && side !== 'SELL') return null;
   return (side === 'BUY') !== reduceOnly ? 'long' : 'short';
 }
 
 /** A venue's order side, `BUY` or a Boros `long`, as `buy` or `sell`. */
-export function orderSideOf(side: string): 'buy' | 'sell' | null {
-  const s = side.toUpperCase();
+export function orderSideOf(side: string | null | undefined): 'buy' | 'sell' | null {
+  const s = typeof side === 'string' ? side.toUpperCase() : '';
   return s === 'BUY' || s === 'LONG' ? 'buy' : s === 'SELL' || s === 'SHORT' ? 'sell' : null;
 }
 
