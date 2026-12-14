@@ -24,10 +24,12 @@ export function unlockSteps(
   wallet: { canTrade: boolean; telegramDone: boolean },
 ): { login: StepState; telegram: StepState; share: StepState } {
   if (state === undefined) return { login: 'later', telegram: 'later', share: 'later' };
-  if (!wallet.canTrade) return { login: 'next', telegram: 'later', share: 'later' };
+  // Saved On but paused (logged out): the switch is already on, only the login is missing.
+  const share: StepState = state.saved ? 'done' : 'later';
+  if (!wallet.canTrade) return { login: 'next', telegram: 'later', share };
   if (state.locked === 'checking') return { login: 'done', telegram: 'checking', share: 'later' };
   if (!wallet.telegramDone || state.locked === 'telegram') return { login: 'done', telegram: 'next', share: 'later' };
-  if (state.locked === 'login') return { login: 'next', telegram: 'later', share: 'later' };
+  if (state.locked === 'login') return { login: 'next', telegram: 'later', share };
   return { login: 'done', telegram: 'done', share: state.on ? 'done' : 'next' };
 }
 
@@ -108,6 +110,7 @@ export function AskAiUnlock({
           <p className="text-[14px] font-semibold text-ink-50">{t('chat.unlock.headline')}</p>
           <SharingBenefits />
         </div>
+        {sharing.isError && <p className="text-xs text-guava">{t('chat.settings.unavailable')}</p>}
         <ol aria-label={t('chat.unlock.stepsLabel')} className="flex flex-col gap-3">
           <Step n={1} state={steps.login} label={t('chat.unlock.stepLogin')} action={t('chat.unlock.doLogin')} onAction={onOpenLogin} />
           <Step n={2} state={steps.telegram} label={t('chat.unlock.stepTelegram')} action={t('chat.unlock.doTelegram')} onAction={onOpenTelegram} />
