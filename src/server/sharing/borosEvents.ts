@@ -5,8 +5,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { maskOrNull } from './mask';
-import { finite, isRecord, iso, runIdOf, text, wireCoin, wireId, wireVenue } from './events';
-import type { ActionStatus, EventExecution, EventLeg, SharingEvent, SubmitAction } from './types';
+import { finite, isRecord, iso, runIdOf, text, unhedgedOf, wireCoin, wireId, wireVenue } from './events';
+import type { ActionStatus, EventExecution, EventLeg, OrderSide, SharingEvent, SubmitAction } from './types';
 
 export type BorosRoute = 'pair' | 'roll' | 'close-market';
 
@@ -34,6 +34,9 @@ const intOf = (v: unknown): number | null => {
   return n !== null && Number.isInteger(n) ? n : null;
 };
 const sideOf = (v: unknown): 'long' | 'short' | null => (v === 'long' || v === 'short' ? v : null);
+/** A Boros order's direction as an order side: a long order buys the rate. */
+const orderOf = (v: unknown): OrderSide | null => (v === 'long' ? 'buy' : v === 'short' ? 'sell' : null);
+const opposite = (v: 'long' | 'short' | null): 'long' | 'short' | null => (v === 'long' ? 'short' : v === 'short' ? 'long' : null);
 const times = (a: number | null, b: number | null): number | null => (a === null || b === null ? null : a * b);
 const maxOf = (values: Array<number | null | undefined>): number | null => {
   const known = values.filter((v): v is number => typeof v === 'number');
@@ -65,13 +68,14 @@ function quotedLeg(leg: Rec, priceUsd: number | null, market?: BorosMarketLookup
   return {
     kind: 'boros',
     venue: wireVenue(text(leg.venue, 40)) ?? wireVenue(info?.venue),
-    side: sideOf(sizing.orderSide) ?? sideOf(leg.direction),
+    positionSide: sideOf(leg.direction),
+    orderSide: orderOf(sizing.orderSide),
     notionalUsd: times(size, price),
     marketId,
     maturity: info?.maturity ?? null,
     size,
     apr: finite(leg.execApr),
-    feesUsd: times(finite(leg.takerFeeCost), price),
+    estimatedFeesUsd: times(finite(leg.takerFeeCost), price),
   };
 }
 
@@ -83,7 +87,10 @@ function requestedLeg(leg: Rec, market?: BorosMarketLookup): EventLeg {
   return {
     kind: 'boros',
     venue: wireVenue(info?.venue),
-    side: sideOf(leg.direction),
+    // The ticket's direction is the position's; the order's side needs the
+    // size held, which a refused send never read.
+    positionSide: sideOf(leg.direction),
+    orderSide: null,
     notionalUsd: times(size === null ? null : Math.abs(size), info?.priceUsd ?? null),
     marketId,
     maturity: info?.maturity ?? null,
@@ -113,7 +120,7 @@ function withFill(leg: EventLeg, fill: Rec | undefined, priceUsd: number | null)
     ...leg,
     filledSize: unknown ? null : finite(fill.filledSize),
     avgApr: finite(fill.execApr),
-    feesUsd: times(finite(fill.feeSize), price),
+    actualFeesUsd: times(finite(fill.feeSize), price),
   };
 }
 
@@ -122,7 +129,8 @@ function aprSlippageBp(legs: EventLeg[]): number | null {
   return maxOf(
     legs.map((l) => {
       if (l.apr === null || l.apr === undefined || l.avgApr === null || l.avgApr === undefined || !l.filledSize) return null;
-      const worse = l.side === 'short' ? l.apr - l.avgApr : l.avgApr - l.apr;
+      if (!l.orderSide) return null;
+      const worse = l.orderSide === 'sell' ? l.apr - l.avgApr : l.avgApr - l.apr;
       return worse * 10_000;
     }),
   );
@@ -131,10 +139,16 @@ function aprSlippageBp(legs: EventLeg[]): number | null {
 /** Legs that went to the venue. The rest keep their quote, such as a Single's untraded partner. */
 const sentOnly = (legs: EventLeg[]): EventLeg[] => legs.filter((l) => l.filledSize !== undefined);
 
+/** Null unless every sent leg reports its fee. */
+const actualFeesOf = (legs: EventLeg[]): number | null => {
+  const fees = sentOnly(legs).map((l) => l.actualFeesUsd);
+  return fees.length > 0 && fees.every((f) => typeof f === 'number') ? sumOf(fees) : null;
+};
+
 function borosExecution(legs: EventLeg[]): EventExecution {
   return {
-    slippageBp: aprSlippageBp(legs),
-    feesUsd: sumOf(sentOnly(legs).map((l) => l.feesUsd)),
+    aprSlippageBp: aprSlippageBp(legs),
+    actualFeesUsd: actualFeesOf(legs),
     makerFillRate: null,
     makerRejects: 0,
     hedgeRejectStreak: 0,
@@ -181,7 +195,8 @@ export function borosEvent(
   let legs: EventLeg[];
   let quotes: Quote[];
   let reason: { code: string | null; message: string | null } = { code: null, message: null };
-  let status: ActionStatus = statusCode < 300 ? 'done' : 'failed';
+  // A 2xx answer that carries no result says nothing of the fill.
+  let status: ActionStatus = statusCode < 300 ? 'unknown' : 'failed';
 
   if (route === 'roll') {
     action = 'roll';
@@ -194,7 +209,8 @@ export function borosEvent(
         withFill(leg, isRecord(fills[`${name}:${leg.marketId}`]) ? (fills[`${name}:${leg.marketId}`] as Rec) : undefined, quote?.priceUsd ?? null),
       );
     legs = [...step('exit', exit), ...step('entry', entry)];
-    if (result && statusCode < 300 && result.status !== 'rolled') {
+    if (result && statusCode < 300 && result.status === 'rolled') status = 'done';
+    else if (result && statusCode < 300) {
       status = 'failed';
       const why = isRecord(result.reason) ? result.reason : {};
       reason = { code: text(why.code, 40), message: typeof why.message === 'string' ? why.message : null };
@@ -214,7 +230,9 @@ export function borosEvent(
               {
                 kind: 'boros',
                 venue: wireVenue(info?.venue),
-                side: fill ? sideOf(fill.direction) : null,
+                // The fill's direction is the order's: closing a long sells.
+                positionSide: fill ? opposite(sideOf(fill.direction)) : null,
+                orderSide: fill ? orderOf(fill.direction) : null,
                 notionalUsd: times(size, info?.priceUsd ?? null),
                 marketId,
                 maturity: info?.maturity ?? null,
@@ -255,6 +273,7 @@ export function borosEvent(
     legs.map((l) => (l.marketId === null ? null : wireCoin(market?.(l.marketId)?.base))).find((c) => c) ??
     null;
   const filled = legs.some((l) => l.filledSize !== undefined);
+  const sent = sentOnly(legs);
   return {
     id: `bo-${randomUUID()}`,
     at: iso(now),
@@ -269,6 +288,7 @@ export function borosEvent(
     to: null,
     sizeUsd: maxOf(legs.map((l) => l.notionalUsd)),
     filledUsd: filled ? filledUsdOf(legs) : null,
+    ...(route === 'pair' && sent.length === 2 ? { unhedgedSize: unhedgedOf(sent) } : {}),
     reasonCode: statusCode < 300 ? reason.code : text(error.category, 40),
     reason: maskOrNull(statusCode < 300 ? reason.message : typeof error.message === 'string' ? error.message : null),
     execution: filled ? borosExecution(legs) : null,
@@ -295,7 +315,10 @@ export function borosPreviewEvent(route: 'pair' | 'roll', body: unknown, answer:
   const opening = route === 'roll' ? (quotes[1] ?? null) : (quotes[0] ?? null);
   const single = opening?.legs.filter((l) => (finite(isRecord(l.sizing) ? l.sizing.deltaSize : null) ?? 0) !== 0) ?? [];
   const fixedApr = opening ? (finite(opening.sim.estSpreadApr) ?? (single.length === 1 ? finite(single[0].execApr) : null)) : null;
-  const slippage = sumOf(known.map((q) => finite(q.sim.slippageApr)));
+  // The worst traded leg's estimated fill against its mid.
+  const slippage = maxOf(
+    known.flatMap((q) => q.legs.filter((l) => (finite(isRecord(l.sizing) ? l.sizing.deltaSize : null) ?? 0) !== 0).map((l) => finite(l.estSlippageApr))),
+  );
   return {
     id: `pv-${randomUUID()}`,
     at: iso(now),
@@ -305,8 +328,8 @@ export function borosPreviewEvent(route: 'pair' | 'roll', body: unknown, answer:
     coin: known.flatMap((q) => q.legs.map((l) => wireCoin(l.base))).find((c) => c !== null) ?? null,
     legs: legs.slice(0, 10),
     sizeUsd: maxOf(legs.map((l) => l.notionalUsd)),
-    slippageBp: slippage === null ? null : slippage * 10_000,
-    feesUsd: sumOf(known.map((q) => times(finite(q.sim.costToCrossSize), q.priceUsd))),
+    aprSlippageBp: slippage === null ? null : slippage * 10_000,
+    estimatedFeesUsd: sumOf(known.map((q) => times(finite(q.sim.costToCrossSize), q.priceUsd))),
     fixedApr,
   };
 }
@@ -315,6 +338,9 @@ export function borosPreviewEvent(route: 'pair' | 'roll', body: unknown, answer:
 export type JobRoute = 'deals' | 'deal-command' | 'rebalance' | 'rebalance-command' | 'twap' | 'twap-command' | 'transfer' | 'order-cancel';
 
 const commandOf = (route: string): string | null => /\/:id\/(\w+)$/.exec(route)?.[1] ?? null;
+
+const COMMAND_ROUTES = new Set<JobRoute>(['deal-command', 'rebalance-command', 'twap-command']);
+export const isCommandRoute = (kind: JobRoute): boolean => COMMAND_ROUTES.has(kind);
 
 function jobActionOf(kind: JobRoute, route: string, body: Rec): SubmitAction {
   const command = commandOf(route);
@@ -380,6 +406,46 @@ export function refusedSendEvent(
     reason: maskOrNull(typeof error.message === 'string' ? error.message : null),
     execution: null,
     submitId,
+    route,
+    command: commandOf(route),
+    httpStatus: statusCode,
+  };
+}
+
+/** An `action` event, status `accepted`, for a run command the route took. A
+ * command that changes no status later still has this outcome. */
+export function commandAcceptedEvent(
+  kind: JobRoute,
+  route: string,
+  body: unknown,
+  params: unknown,
+  statusCode: number,
+  answer: unknown,
+  submitId: string,
+  now: number,
+): SharingEvent | null {
+  if (!isCommandRoute(kind) || statusCode >= 400) return null;
+  return {
+    id: `cm-${randomUUID()}`,
+    at: iso(now),
+    type: 'action',
+    action: jobActionOf(kind, route, isRecord(body) ? body : {}),
+    status: 'accepted',
+    runId: jobRunOf(kind, params, body, answer),
+    mode: null,
+    coin: null,
+    legs: [],
+    from: null,
+    to: null,
+    sizeUsd: null,
+    filledUsd: null,
+    reasonCode: null,
+    reason: null,
+    execution: null,
+    submitId,
+    route,
+    command: commandOf(route),
+    httpStatus: statusCode,
   };
 }
 

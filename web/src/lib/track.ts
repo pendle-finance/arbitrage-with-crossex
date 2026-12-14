@@ -7,6 +7,8 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import {
+  BLOCKED_DEDUPE_MS,
+  type BlockedStage,
   type SharingLeg,
   type ShownUnit,
   type SubmitAction,
@@ -66,6 +68,7 @@ export function trackSubmit(qc: QueryClient, press: SubmitPress): string | null 
       shown: shownOf(press.shown),
       options: optionsOf(press.options),
       warnings: (press.warnings ?? []).filter((w): w is string => typeof w === 'string' && w.trim() !== ''),
+      pressedAt: new Date().toISOString(),
     };
     armSubmit(id);
     postSharingEvent(event);
@@ -81,6 +84,55 @@ export function useTrackSubmit(): (press: SubmitPress) => string | null {
   return useCallback((press: SubmitPress) => trackSubmit(qc, press), [qc]);
 }
 
+/** A blocker the trader met, read from the ticket's own blocker objects. */
+export interface BlockedPress {
+  button: string;
+  stage: BlockedStage;
+  code: string | null | undefined;
+  message?: string | null;
+  coin?: string | null;
+  marginRequired?: number | null;
+  availableMargin?: number | null;
+  acknowledged?: boolean | null;
+}
+
+const blockedSeen = new Map<string, number>();
+
+/** Records a blocker once per button, stage and code in five minutes, while
+ * sharing is on. Never throws. */
+export function trackBlocked(qc: QueryClient, b: BlockedPress, now = Date.now()): void {
+  try {
+    if (!isSharingOn(qc)) return;
+    const key = `${b.button}|${b.stage}|${b.code ?? ''}|${b.coin ?? ''}`;
+    const last = blockedSeen.get(key);
+    if (last !== undefined && now - last < BLOCKED_DEDUPE_MS) return;
+    for (const [k, at] of blockedSeen) if (now - at >= BLOCKED_DEDUPE_MS) blockedSeen.delete(k);
+    blockedSeen.set(key, now);
+    postSharingEvent({
+      type: 'blocked',
+      button: b.button,
+      stage: b.stage,
+      code: b.code ?? null,
+      message: b.message ?? null,
+      coin: b.coin ?? null,
+      marginRequired: finiteOrNull(b.marginRequired),
+      availableMargin: finiteOrNull(b.availableMargin),
+      acknowledged: b.acknowledged ?? null,
+      pressedAt: new Date(now).toISOString(),
+    });
+  } catch {
+    // A blocked press is recorded best effort.
+  }
+}
+
+/** Forgets the dedupe window; for tests. */
+export const resetBlockedSeen = (): void => blockedSeen.clear();
+
+export function useTrackBlocked(): (b: BlockedPress) => void {
+  const qc = useQueryClient();
+  return useCallback((b: BlockedPress) => trackBlocked(qc, b), [qc]);
+}
+
 /** A number a venue sent as text, or null. */
 export const numberOrNull = (v: string | number | null | undefined): number | null => {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
@@ -94,6 +146,18 @@ export function positionSideOf(orderSide: string, reduceOnly: boolean): 'long' |
   return (side === 'BUY') !== reduceOnly ? 'long' : 'short';
 }
 
+/** A venue's order side, `BUY` or a Boros `long`, as `buy` or `sell`. */
+export function orderSideOf(side: string): 'buy' | 'sell' | null {
+  const s = side.toUpperCase();
+  return s === 'BUY' || s === 'LONG' ? 'buy' : s === 'SELL' || s === 'SHORT' ? 'sell' : null;
+}
+
+/** The legs a close shows: the position each closes, and the order that closes it. */
+export const closingSides = (position: 'LONG' | 'SHORT' | 'long' | 'short'): Pick<SharingLeg, 'positionSide' | 'orderSide'> => {
+  const long = position.toUpperCase() === 'LONG';
+  return { positionSide: long ? 'long' : 'short', orderSide: long ? 'sell' : 'buy' };
+};
+
 const usdOf = (size: number | null | undefined, priceUsd: number | null | undefined): number | null =>
   typeof size === 'number' && typeof priceUsd === 'number' && Number.isFinite(size) && priceUsd > 0 ? Math.abs(size) * priceUsd : null;
 
@@ -105,13 +169,14 @@ export function borosSimLegs(sim: BorosPairSimulation | null | undefined, maturi
     .map((leg) => ({
       kind: 'boros',
       venue: leg.venue,
-      side: leg.sizing.orderSide,
+      positionSide: leg.direction,
+      orderSide: orderSideOf(leg.sizing.orderSide),
       marketId: leg.marketId,
       maturity: maturity ?? null,
       size: Math.abs(leg.sizing.deltaSize),
       notionalUsd: usdOf(leg.sizing.deltaSize, sim.collateralPriceUsd),
       apr: leg.execApr,
-      feesUsd: usdOf(leg.takerFeeCost, sim.collateralPriceUsd),
+      estimatedFeesUsd: usdOf(leg.takerFeeCost, sim.collateralPriceUsd),
     }));
 }
 
@@ -145,16 +210,16 @@ export function borosSimShown(sim: BorosPairSimulation | null | undefined, prefi
 /** The perp legs a ticket shows, from its preview. */
 export function perpPreviewLegs(previews: PreviewResult[] | null | undefined): SharingLeg[] {
   return (previews ?? []).map((p) => {
-    const opens = p.side === 'BUY';
     return {
       kind: 'perp',
       venue: parseSymbol(p.symbol).exchange || null,
       symbol: p.symbol,
-      side: opens !== p.reduceOnly ? 'long' : 'short',
+      positionSide: positionSideOf(p.side, p.reduceOnly),
+      orderSide: orderSideOf(p.side),
       size: finiteOrNull(Number(p.qty)),
       price: finiteOrNull(p.fillEstimate?.avgPrice ?? (p.price !== undefined ? Number(p.price) : p.refPrice?.value)),
       notionalUsd: finiteOrNull(p.estNotional),
-      feesUsd: finiteOrNull(p.fees?.est.taker ?? p.fees?.est.maker),
+      estimatedFeesUsd: finiteOrNull(p.fees?.est.taker ?? p.fees?.est.maker),
       reduceOnly: p.reduceOnly,
     };
   });

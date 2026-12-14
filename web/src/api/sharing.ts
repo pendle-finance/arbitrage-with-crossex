@@ -63,7 +63,10 @@ export const SHOWN_UNITS: readonly ShownUnit[] = ['usd', 'pct', 'bp', 'apr', 'co
 export interface SharingLeg {
   kind: 'perp' | 'boros';
   venue?: string | null;
-  side?: 'long' | 'short' | null;
+  /** The position the leg opens or closes: closing a long is `long`. */
+  positionSide?: 'long' | 'short' | null;
+  /** The side the order takes: closing a long is `sell`. A Boros long order is a buy. */
+  orderSide?: 'buy' | 'sell' | null;
   notionalUsd?: number | null;
   marketId?: number | null;
   maturity?: number | null;
@@ -74,7 +77,8 @@ export interface SharingLeg {
   avgPrice?: number | null;
   apr?: number | null;
   avgApr?: number | null;
-  feesUsd?: number | null;
+  /** The quote's fee estimate. A page leg never carries a fill's fee. */
+  estimatedFeesUsd?: number | null;
   reduceOnly?: boolean | null;
 }
 
@@ -101,6 +105,8 @@ export interface SubmitPageEvent {
   shown: SubmitShown[];
   options: SubmitOption[];
   warnings: string[];
+  /** The page's clock at the press, ISO. */
+  pressedAt: string | null;
 }
 
 export const SUBMIT_LIMITS = { legs: 10, shown: 40, options: 20, warnings: 10 } as const;
@@ -109,10 +115,32 @@ export const SUBMIT_LIMITS = { legs: 10, shown: 40, options: 20, warnings: 10 } 
 export const SUBMIT_HEADER = 'x-sharing-submit';
 export const SUBMIT_ID = /^sb-[0-9a-f-]{36}$/;
 
+/** `press`: a press on a control a blocker held off. `send`: the page
+ * refused the send before any request. `simulate`: a quote failed on an open ticket. */
+export type BlockedStage = 'press' | 'send' | 'simulate';
+/** One `blocked` event per blocker and ticket in this window. */
+export const BLOCKED_DEDUPE_MS = 5 * 60_000;
+export const BLOCKED_STAGES: readonly BlockedStage[] = ['press', 'send', 'simulate'];
+
+/** A blocker or an error a trader met on a ticket, from the ticket's own blocker objects. */
+export interface BlockedPageEvent {
+  type: 'blocked';
+  button: string;
+  stage: BlockedStage;
+  code: string | null;
+  message: string | null;
+  coin: string | null;
+  marginRequired: number | null;
+  availableMargin: number | null;
+  acknowledged: boolean | null;
+  pressedAt: string | null;
+}
+
 export type SharingPageEvent =
   | { type: 'opportunity-viewed'; coin: string; longVenue: string; shortVenue: string; maturity: number | null }
   | { type: 'contact-clicked' }
-  | SubmitPageEvent;
+  | SubmitPageEvent
+  | BlockedPageEvent;
 
 export interface ChatTurn {
   author: 'user' | 'bot';

@@ -14,7 +14,7 @@ import { apiErrorText } from '../lib/apiErrorText';
 import { num, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { spanText } from '../lib/span';
 import { useDebounced } from '../lib/useDebounced';
-import { useTrackSubmit } from '../lib/track';
+import { closingSides, useTrackSubmit } from '../lib/track';
 import { borrowRows, RebalanceBeforeAfter, type WalletChange } from './RebalanceBeforeAfter';
 import { VerdictAlert } from './RebalanceBits';
 import { keyOf, SLICE_HOVER } from './RebalanceHovers';
@@ -252,7 +252,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
       action: 'realize',
       button: 'realize',
       coin: active.legs[0]?.base,
-      legs: active.legs.map((leg) => ({ kind: 'perp', venue: leg.exchange, symbol: leg.symbol, side: leg.side === 'LONG' ? 'long' : 'short', size: leg.qty, reduceOnly: true })),
+      legs: active.legs.map((leg) => ({ kind: 'perp', venue: leg.exchange, symbol: leg.symbol, ...closingSides(leg.side), size: leg.qty, reduceOnly: true })),
       shown: {
         netCash: [net, 'usd'], realizedUpnl: [realized, 'usd'], cashAfter: [cashAfter, 'usd'], tradingFee: [cost.feeUsd, 'usd'],
         convertFee: [cost.convertUsd, 'usd'], priceImpact: [cost.impactUsd, 'usd'], totalCost: [cost.totalUsd, 'usd'], twapDuration: [twapPlan?.durationSec, 'sec'],

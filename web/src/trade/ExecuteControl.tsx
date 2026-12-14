@@ -26,7 +26,7 @@ import { createPortal } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { ApiError, postJson } from '../api/client';
 import { submitHeader } from '../api/submitHeader';
-import { perpPreviewLegs, useTrackSubmit, type ShownMap } from '../lib/track';
+import { perpPreviewLegs, useTrackBlocked, useTrackSubmit, type BlockedPress, type ShownMap } from '../lib/track';
 import { liveTwapsOf, useAccount, usePositions, useRebalance, useStartTwap, useTwaps } from '../api/queries';
 import type { ActionInput, DealRequest, DealResponse, PreviewResult, RebalanceJob, TwapPlanView, TwapRunView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
@@ -217,6 +217,7 @@ export function ExecuteControl({
   const showRun = (run: RunRef) => (onRun ? onRun(run) : flow.openRun(run));
   const startTwap = useStartTwap();
   const track = useTrackSubmit();
+  const trackBlocked = useTrackBlocked();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hovering, setHovering] = useState(false);
   const basketIdRef = useRef<string | null>(null);
@@ -403,8 +404,39 @@ export function ExecuteControl({
     marginBlocked ||
     !mappable;
 
+  const blockedCoin = previews?.[0] ? parseSymbol(previews[0].symbol).base || null : null;
+  const blocked = (stage: BlockedPress['stage'], code: string, message?: string | null, more?: Partial<BlockedPress>) =>
+    trackBlocked({ button: buttonOf(scope), stage, code, message, coin: blockedCoin, ...more });
+
+  /** The first gate that holds the button, as the ticket shows it. */
+  const onBlockedPress = () => {
+    if (sending) return;
+    const violation = previews?.flatMap((p) => p.violations)[0];
+    if (!actions) blocked('press', 'no-order');
+    else if (viewOnly) blocked('press', 'view-only');
+    else if (twap?.blocked) blocked('press', 'twap-blocked');
+    else if (previewMissing) blocked('press', preview.isError ? 'preview-failed' : stale ? 'stale-preview' : 'estimating');
+    else if (violation) blocked('press', violation.code, violation.message);
+    else if (marginBlocked) blocked('press', 'margin', null, { marginRequired: margin.gateRequired, availableMargin: available });
+    else if (!mappable) blocked('press', 'unmappable');
+    else if (extraDisabled) blocked('press', 'ticket-blocked');
+  };
+
+  // A quote that fails on an open ticket.
+  const previewError = preview.isError ? preview.error : null;
+  useEffect(() => {
+    if (!previewError || !actions) return;
+    blocked('simulate', previewError instanceof ApiError ? previewError.category : 'preview-failed', previewError.message);
+    // Once per error; `blocked` dedupes the rest.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewError]);
+
   const onConfirm = () => {
-    if (!actions || !previews || preview.estimating) return; // deal mapping needs the CURRENT preview
+    if (!actions || !previews || preview.estimating) {
+      // Deal mapping needs the CURRENT preview.
+      blocked('send', 'estimating');
+      return;
+    }
     if (!basketIdRef.current) basketIdRef.current = uuid();
     // Persist BEFORE the request leaves: the response is exactly what can go
     // missing, so the id has to survive independently of it.
@@ -442,7 +474,10 @@ export function ExecuteControl({
         warnings: previews.flatMap((p) => p.warnings),
       });
     if (twap) {
-      if (!deal) return;
+      if (!deal) {
+        blocked('send', 'unmappable');
+        return;
+      }
       press(deal);
       const clientId = basketIdRef.current;
       setPlacedResting(null);
@@ -465,7 +500,10 @@ export function ExecuteControl({
       // have landed (see executeSplit.onSuccess).
       const a = dealFromActions(`${basketIdRef.current}-a`, [decorated[0]], [previews[0]]);
       const b = dealFromActions(`${basketIdRef.current}-b`, [decorated[1]], [previews[1]]);
-      if (!a || !b) return;
+      if (!a || !b) {
+        blocked('send', 'unmappable');
+        return;
+      }
       press(a);
       restingOnlyRef.current = false;
       placedSummaryRef.current = null;
@@ -475,7 +513,11 @@ export function ExecuteControl({
       executeSplit.mutate([a, b]);
       return;
     }
-    if (!deal) return; // unmappable shape — the button was disabled anyway
+    if (!deal) {
+      // Unmappable shape: the button was disabled anyway.
+      blocked('send', 'unmappable');
+      return;
+    }
     // `b` is OMITTED for a single leg, not set to null — hence ?? null.
     restingOnlyRef.current = (deal.b ?? null) === null && deal.execution === 'maker';
     placedSummaryRef.current = restingOnlyRef.current
@@ -519,7 +561,7 @@ export function ExecuteControl({
           </button>
         </p>
       ) : (
-        <HoldToConfirmButton tone={tone} disabled={disabled} holdMs={holdMs} onConfirm={onConfirm} className={buttonClassName}>
+        <HoldToConfirmButton tone={tone} disabled={disabled} holdMs={holdMs} onConfirm={onConfirm} onBlockedPress={onBlockedPress} className={buttonClassName}>
           {sending ? (
             <span className="inline-flex items-center gap-1.5">
               <Spinner className="h-3.5 w-3.5" /> {t('trade.execute.executing')}

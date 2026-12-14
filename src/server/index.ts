@@ -281,6 +281,7 @@ const sharing = createSharingService({
   readSnapshot: (wallet, viewTimeoutMs) => (readSnapshot ??= snapshotReaderFor(appDeps, loadRebate))(wallet, viewTimeoutMs),
   records: { store: engine?.store, rebalance: rebalanceJobs, transfer: transferJobs, twaps: twapJobs },
   fetchImpl: resolveBorosFetch(),
+  appVersion: readLocalVersion(repoRoot),
   // Boros must still accept the agent key: a stored key it never approved, or
   // one that expired, is not a login. "Unknown" (Boros unreachable) keeps it.
   checkLogin: async (login) => {

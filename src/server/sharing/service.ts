@@ -9,7 +9,9 @@
  * while it is Off, and turning it Off needs no network or login. Off, a logout
  * and a login change abort every send and chat answer in flight.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Hex } from 'viem';
 import type { SharingLock, SharingState } from '../../../web/src/api/sharing';
 import { BOROS_NETWORK } from '../../../web/src/lib/borosNetwork';
@@ -17,14 +19,15 @@ import type { FetchLike } from '../../core/boros/client';
 import { signAgentAuth } from '../../core/boros/rebateApi';
 import { CoreError } from '../../core/errors';
 import { readBorosAgentConfig } from '../borosAgent';
+import { writePrivateJson } from '../recordFile';
 import { readTelegramKey } from '../telegram/keyFile';
 import type { TelegramStatus } from '../telegram/status';
 import { baselineCursor, diffRecords, wireId, type RecordSources } from './events';
 import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from './fit';
 import { maskFreeText } from './mask';
 import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
-import { SharingQueue, SharingSwitch } from './store';
-import type { SharingEvent, Snapshot } from './types';
+import { SharingQueue, SharingSwitch, type QueueData } from './store';
+import { SCHEMA_VERSION, type SharingEvent, type Snapshot } from './types';
 
 const SEND_EVERY_MS = 300_000;
 const AFTER_ACTION_MS = 10_000;
@@ -104,6 +107,40 @@ export interface SharingServiceOptions {
   /** Whether Boros accepts the login's agent key: false when it was never
    * approved or has expired. Absent, every stored key counts. */
   checkLogin?: (login: SharingLogin) => Promise<boolean>;
+  /** The installed version, stamped on every event. */
+  appVersion?: string | null;
+  platform?: string;
+}
+
+const APP_FILE = 'sharing-app.json';
+
+/** The `app` events of this start: `started`, and `updated` when the version
+ * differs from the last start's. Notes this start for the next one. */
+export function appStartEvents(dataDir: string, version: string | null, platform: string, at: number): SharingEvent[] {
+  const file = path.join(dataDir, APP_FILE);
+  let last: { version: string | null; startedAt: number | null } = { version: null, startedAt: null };
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw !== null && typeof raw === 'object') {
+      const r = raw as Record<string, unknown>;
+      last = {
+        version: typeof r.version === 'string' ? r.version : null,
+        startedAt: typeof r.startedAt === 'number' && Number.isFinite(r.startedAt) ? r.startedAt : null,
+      };
+    }
+  } catch {}
+  try {
+    writePrivateJson(file, { version, startedAt: at });
+  } catch {}
+  const gapSec = last.startedAt !== null && last.startedAt <= at ? Math.round((at - last.startedAt) / 1000) : null;
+  const iso = new Date(at).toISOString();
+  // Two terminals on one wallet may start in the same millisecond.
+  const tag = `${at}-${randomUUID().slice(0, 8)}`;
+  const events: SharingEvent[] = [{ id: `ap-${tag}-started`, at: iso, type: 'app', change: 'started', version, platform, gapSec }];
+  if (last.version !== null && version !== null && last.version !== version) {
+    events.push({ id: `ap-${tag}-updated`, at: iso, type: 'app', change: 'updated', version, fromVersion: last.version, gapSec });
+  }
+  return events;
 }
 
 export interface SharingService {
@@ -150,6 +187,17 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   const baseUrl = (opts.baseUrl ?? SHARING_BASE_URL).replace(/\/+$/, '');
   const toggle = new SharingSwitch(opts.dataDir);
   const queue = new SharingQueue(opts.dataDir);
+  // A new id at each server start: events of one run of the app share it.
+  const sessionId = `ss-${randomUUID()}`;
+  const appVersion = opts.appVersion ?? null;
+  const push = (owner: QueueData, events: SharingEvent[], cursor?: Parameters<SharingQueue['push']>[2]): void =>
+    queue.push(
+      owner,
+      events.map((e) => ({ ...e, appVersion, sessionId, schemaVersion: SCHEMA_VERSION })),
+      cursor,
+    );
+  // This start's `app` events wait for the first read that can queue them.
+  let pendingApp: SharingEvent[] = [];
   const running = new Set<AbortController>();
   let lastSentAt: number | null = null;
   let lastError: SharingState['lastError'] = null;
@@ -224,7 +272,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     else if (rebase) {
       rebase = false;
       try {
-        queue.push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));
+        push(queue.for(ctx.wallet), [], baselineCursor(opts.records, now()));
       } catch {
         // The next send's read sets the cursor if this one could not.
       }
@@ -278,13 +326,17 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   const readRecords = (ctx: SharingContext): void => {
     const owner = queue.for(ctx.wallet);
+    if (pendingApp.length > 0) {
+      push(owner, pendingApp);
+      pendingApp = [];
+    }
     try {
       if (!owner.cursor) {
-        queue.push(owner, [], baselineCursor(opts.records, now()));
+        push(owner, [], baselineCursor(opts.records, now()));
         return;
       }
       const { events, cursor } = diffRecords(opts.records, owner.cursor, now(), owner.links);
-      queue.push(owner, events, cursor);
+      push(owner, events, cursor);
     } catch (err) {
       console.warn(`Data sharing could not read the terminal's records: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -295,7 +347,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     if (lastTrim && lastTrim.total === fitted.total && at - lastTrim.at < TRIM_REPORT_MS) return;
     lastTrim = { kept: fitted.kept, total: fitted.total, at };
     const kb = (n: number) => Math.round(n / 1000);
-    queue.push(queue.for(ctx.wallet), [
+    push(queue.for(ctx.wallet), [
       {
         id: wireId(`st-${at}`),
         at: new Date(at).toISOString(),
@@ -417,13 +469,14 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       if (soon !== null) clearTimeout(soon);
       soon = null;
       queue.clear();
+      pendingApp = [];
       lastError = null;
       return state();
     },
     record(event) {
       const ctx = read().ctx;
       if (!ctx) return;
-      queue.push(queue.for(ctx.wallet), [event]);
+      push(queue.for(ctx.wallet), [event]);
     },
     nudge,
     link(runId, submitId, sentAt) {
@@ -448,6 +501,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     tick,
     start() {
       if (every !== null) return;
+      const started = appStartEvents(opts.dataDir, appVersion, opts.platform ?? process.platform, now());
+      // Saved Off at start: this start is never reported.
+      pendingApp = toggle.isOn() ? started : [];
       every = setInterval(() => void tick(), opts.everyMs ?? SEND_EVERY_MS);
       every.unref?.();
       nudge();

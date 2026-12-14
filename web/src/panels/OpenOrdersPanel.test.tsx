@@ -130,7 +130,7 @@ describe('cancel feedback', () => {
       action: 'cancel',
       button: 'order-cancel',
       coin: 'ETH',
-      legs: [{ kind: 'perp', symbol: 'GATE_FUTURE_ETH_USDT', side: 'long', size: 1, price: 2500, avgPrice: null, reduceOnly: false }],
+      legs: [{ kind: 'perp', symbol: 'GATE_FUTURE_ETH_USDT', positionSide: 'long', orderSide: 'buy', size: 1, price: 2500, avgPrice: null, reduceOnly: false }],
     });
     expect(sends).toEqual([event.id]);
   });

@@ -372,7 +372,16 @@ describe('sender', () => {
     expect(Object.keys(snap.body.snapshot as object).sort()).toEqual(
       ['takenAt', 'app', 'deals', 'perps', 'boros', 'liquidation', 'account', 'balances', 'borosAccounts', 'pnl'].sort(),
     );
-    expect(events.body.events).toEqual([{ id: 'pg-1', at: expect.any(String), type: 'contact-clicked' }]);
+    expect(events.body.events).toEqual([
+      {
+        id: 'pg-1',
+        at: expect.any(String),
+        type: 'contact-clicked',
+        appVersion: null,
+        sessionId: expect.stringMatching(/^ss-[0-9a-f-]{36}$/),
+        schemaVersion: 2,
+      },
+    ]);
   });
 
   const padded = (id: string, bytes: number): SharingEvent =>
@@ -611,7 +620,7 @@ describe('snapshot over the budget', () => {
     expect(fitted.bytes).toBeGreaterThan(SNAPSHOT_BUDGET_BYTES);
     expect(fitted.kept).toBeLessThan(400);
     expect(Buffer.byteLength(JSON.stringify(fitted.snapshot))).toBeLessThanOrEqual(SNAPSHOT_BUDGET_BYTES);
-    const kept = fitted.snapshot.perps!.map((p) => p.notionalUsd);
+    const kept = fitted.snapshot.perps!.map((p) => p.notionalUsd ?? 0);
     expect(Math.min(...kept)).toBe((400 - fitted.kept + 1) * 1_000);
     expect(fitted.snapshot.perps).toHaveLength(fitted.kept);
   });

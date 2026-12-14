@@ -30,6 +30,7 @@ import type { TtlCache } from '../cache';
 import {
   borosEvent,
   borosPreviewEvent,
+  commandAcceptedEvent,
   jobRunOf,
   orderCancelEvent,
   refusedSendEvent,
@@ -137,6 +138,7 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
         if (status >= 400) event = refusedSendEvent(job, route, req.body, req.params, status, answer, submitId, now);
         else {
           if (job === 'order-cancel') event = orderCancelEvent(answer, submitId, now);
+          else event = commandAcceptedEvent(job, route, req.body, req.params, status, answer, submitId, now);
           const runId = jobRunOf(job, req.params, req.body, answer);
           // When the send reached the route, which is before any record it changed.
           const sentAt = now - (Number.isFinite(reply.elapsedTime) ? reply.elapsedTime : 0);

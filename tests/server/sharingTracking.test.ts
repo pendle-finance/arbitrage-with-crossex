@@ -5,13 +5,13 @@ import { generatePrivateKey } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Store } from '../../src/engine/db';
 import type { PairRow } from '../../src/engine/types';
-import { newTransferJob, TransferFile, type Job, type TransferJob } from '../../src/server/rebalanceJob';
+import { JobFile, newTransferJob, TransferFile, type Job, type TransferJob } from '../../src/server/rebalanceJob';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import type { TwapJob } from '../../src/server/twap/twapJob';
 import { sharingHook } from '../../src/server/routes/sharing';
-import { borosEvent, borosPreviewEvent, type BorosMarketLookup } from '../../src/server/sharing/borosEvents';
-import { baselineCursor, diffRecords, pageEvent, parsePageEvent } from '../../src/server/sharing/events';
-import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
+import { borosEvent, borosPreviewEvent, commandAcceptedEvent, type BorosMarketLookup } from '../../src/server/sharing/borosEvents';
+import { ATTEMPTS_PER_RUN, baselineCursor, diffRecords, pageEvent, parsePageEvent } from '../../src/server/sharing/events';
+import { appStartEvents, createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot } from '../../src/server/sharing/snapshot';
 import type { SharingEvent } from '../../src/server/sharing/types';
 import { TelegramStatus } from '../../src/server/telegram/status';
@@ -81,6 +81,7 @@ const simLeg = (marketId: number, direction: 'long' | 'short', execApr: number) 
   direction,
   execApr,
   takerFeeCost: 0.01,
+  estSlippageApr: 0.002,
   sizing: { deltaSize: direction === 'long' ? 2 : -2, orderSide: direction },
 });
 const sim = (legs: ReturnType<typeof simLeg>[]) => ({
@@ -111,12 +112,23 @@ describe('Boros preview events', () => {
       action: 'open',
       coin: 'ETH',
       sizeUsd: 6000,
-      feesUsd: 60,
-      slippageBp: 20,
+      estimatedFeesUsd: 60,
+      aprSlippageBp: 20,
       fixedApr: 0.03,
       legs: [
-        { kind: 'boros', marketId: 101, maturity: MATURITY, venue: 'HYPERLIQUID', side: 'short', size: 2, notionalUsd: 6000, apr: 0.1, feesUsd: 30 },
-        { kind: 'boros', marketId: 160, venue: 'BINANCE', side: 'long', apr: 0.07 },
+        {
+          kind: 'boros',
+          marketId: 101,
+          maturity: MATURITY,
+          venue: 'HYPERLIQUID',
+          positionSide: 'short',
+          orderSide: 'sell',
+          size: 2,
+          notionalUsd: 6000,
+          apr: 0.1,
+          estimatedFeesUsd: 30,
+        },
+        { kind: 'boros', marketId: 160, venue: 'BINANCE', positionSide: 'long', orderSide: 'buy', apr: 0.07 },
       ],
     });
   });
@@ -135,7 +147,7 @@ describe('Boros preview events', () => {
     await service.flush();
     const previews = queued().filter((e) => e.type === 'preview');
     expect(previews).toHaveLength(1);
-    expect(previews[0]).toMatchObject({ action: 'roll', sizeUsd: 6000, feesUsd: 120, fixedApr: 0.03 });
+    expect(previews[0]).toMatchObject({ action: 'roll', sizeUsd: 6000, estimatedFeesUsd: 120, fixedApr: 0.03 });
     expect((previews[0] as { legs: unknown[] }).legs).toHaveLength(4);
     expect((previews[0] as { legs: Array<{ maturity: number }> }).legs[2].maturity).toBe(MATURITY + 30 * 86_400);
   });
@@ -151,13 +163,14 @@ describe('Boros send outcomes', () => {
       filledUsd: 6000,
       submitId: SUBMIT,
       legs: [
-        { marketId: 101, maturity: MATURITY, size: 2, filledSize: 2, apr: 0.1, avgApr: 0.099, feesUsd: 30 },
-        { marketId: 160, size: 2, filledSize: 2, apr: 0.07, avgApr: 0.0705, feesUsd: 30 },
+        { marketId: 101, maturity: MATURITY, size: 2, filledSize: 2, apr: 0.1, avgApr: 0.099, estimatedFeesUsd: 30, actualFeesUsd: 30 },
+        { marketId: 160, size: 2, filledSize: 2, apr: 0.07, avgApr: 0.0705, estimatedFeesUsd: 30, actualFeesUsd: 30 },
       ],
-      execution: { feesUsd: 60 },
+      unhedgedSize: 0,
+      execution: { actualFeesUsd: 60 },
     });
     // Short leg filled 0.1 bp... worse: 0.1 - 0.099 = 10 bp; long leg 0.0705 - 0.07 = 5 bp.
-    expect((event as { execution: { slippageBp: number } }).execution.slippageBp).toBeCloseTo(10, 6);
+    expect((event as unknown as { execution: { aprSlippageBp: number } }).execution.aprSlippageBp).toBeCloseTo(10, 6);
   });
 
   it('names a part fill and a pair that filled nothing, with the venue reason', () => {
@@ -187,7 +200,7 @@ describe('Boros send outcomes', () => {
     );
     expect(roll).toMatchObject({ action: 'roll', status: 'failed', reasonCode: 'rejected', legs: [{ marketId: 101 }, { marketId: 160 }, { marketId: 301, maturity: MATURITY + 30 * 86_400 }] });
     const close = borosEvent('close-market', {}, { marketId: '101' }, 200, { ok: true, data: { fill: fill(101, 'long', 1.5, 0.08), openSize: 2 } }, 0, { market });
-    expect(close).toMatchObject({ action: 'close', status: 'partial', coin: 'ETH', sizeUsd: 6000, filledUsd: 4500, legs: [{ marketId: 101, size: 2, filledSize: 1.5, avgApr: 0.08, feesUsd: 30 }] });
+    expect(close).toMatchObject({ action: 'close', status: 'partial', coin: 'ETH', sizeUsd: 6000, filledUsd: 4500, legs: [{ marketId: 101, positionSide: 'short', orderSide: 'buy', size: 2, filledSize: 1.5, avgApr: 0.08, actualFeesUsd: 30 }] });
   });
 
   it('records a refused send only when a press named it', () => {
@@ -217,7 +230,17 @@ describe('Boros send outcomes', () => {
     await service.flush();
     const actions = queued().filter((e) => e.type === 'action');
     expect(actions).toEqual([
-      expect.objectContaining({ action: 'resume', status: 'failed', runId: 'rb-123', reasonCode: 'validation', reason: 'rebalance rb-123 is done', submitId: SUBMIT }),
+      expect.objectContaining({
+        action: 'resume',
+        status: 'failed',
+        runId: 'rb-123',
+        reasonCode: 'validation',
+        reason: 'rebalance rb-123 is done',
+        submitId: SUBMIT,
+        route: '/api/rebalance/:id/resume',
+        command: 'resume',
+        httpStatus: 409,
+      }),
     ]);
   });
 });
@@ -229,7 +252,7 @@ describe('submit page events', () => {
     action: 'open',
     button: 'boros-pair',
     coin: 'ETH',
-    legs: [{ kind: 'boros', venue: 'Hyperliquid', side: 'short', marketId: 101, maturity: MATURITY, size: 2, apr: 0.1, extra: 'x' }],
+    legs: [{ kind: 'boros', venue: 'Hyperliquid', positionSide: 'short', orderSide: 'sell', marketId: 101, maturity: MATURITY, size: 2, apr: 0.1, feesUsd: 9, extra: 'x' }],
     shown: [
       { key: 'feesUsd', value: 60, unit: 'usd' },
       { key: 'bad key', value: 1, unit: 'usd' },
@@ -241,6 +264,7 @@ describe('submit page events', () => {
       { key: 'note', value: 'a sentence with spaces' },
     ],
     warnings: ['Key 0xabcdef0123456789abcdef0123 in the reply', ''],
+    pressedAt: '2026-12-14T03:00:00.250+07:00',
   };
 
   it('keeps the named fields in the backend formats and masks warnings', () => {
@@ -256,7 +280,8 @@ describe('submit page events', () => {
         {
           kind: 'boros',
           venue: 'HYPERLIQUID',
-          side: 'short',
+          positionSide: 'short',
+          orderSide: 'sell',
           notionalUsd: null,
           marketId: 101,
           maturity: MATURITY,
@@ -267,7 +292,8 @@ describe('submit page events', () => {
           avgPrice: null,
           apr: 0.1,
           avgApr: null,
-          feesUsd: null,
+          // A page leg's fee is an estimate; a bare `feesUsd` is dropped.
+          estimatedFeesUsd: null,
           reduceOnly: null,
         },
       ],
@@ -280,6 +306,7 @@ describe('submit page events', () => {
         { key: 'slices', value: 6 },
       ],
       warnings: ['Key [masked] in the reply'],
+      pressedAt: '2026-12-13T20:00:00.250Z',
     });
   });
 
@@ -387,14 +414,16 @@ describe('run links', () => {
     const done = diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000).events.find((e) => e.type === 'action' && e.status === 'done');
     expect(done).toMatchObject({
       legs: [
-        { symbol: 'GATE_FUTURE_ETH_USDT', size: 2, filledSize: 2, price: 3000, avgPrice: 3003, reduceOnly: false },
-        { symbol: 'HYPERLIQUID_PERP_ETH_USDC', size: 2, filledSize: 2, avgPrice: 2995, side: 'short' },
+        { symbol: 'GATE_FUTURE_ETH_USDT', size: 2, filledSize: 2, price: 3000, avgPrice: 3003, reduceOnly: false, positionSide: 'long', orderSide: 'buy', actualFeesUsd: null },
+        { symbol: 'HYPERLIQUID_PERP_ETH_USDC', size: 2, filledSize: 2, avgPrice: 2995, positionSide: 'short', orderSide: 'sell' },
       ],
+      // The larger leg fill: 2 at 3003.
       filledUsd: 6006,
-      execution: { feesUsd: null },
+      unhedgedSize: 0,
+      execution: { actualFeesUsd: null },
     });
     // Bought at 3003 on average against a 3000 rest: 10 bp worse.
-    expect((done as { execution: { slippageBp: number } }).execution.slippageBp).toBeCloseTo(10, 6);
+    expect((done as unknown as { execution: { priceSlippageBp: number } }).execution.priceSlippageBp).toBeCloseTo(10, 6);
   });
 });
 
@@ -423,6 +452,15 @@ describe('loose wire format', () => {
       borosPreviewEvent('pair', pairBody, { ok: true, data: { simulation: pairEstimate } }, 0, market),
       borosEvent('pair', { ...pairBody, address: WALLET }, {}, 200, { ok: true, data: { estimate: pairEstimate, result: { legs: [fill(101, 'short', 2, 0.1)], partial: true } } }, 0, { submitId: SUBMIT, market }),
       pageEvent(parsePageEvent({ type: 'submit', id: SUBMIT, action: 'open', button: 'pair-ticket', legs: [{ kind: 'perp', address: WALLET }], shown: [], options: [], warnings: [] }), 0),
+      pageEvent(parsePageEvent({ type: 'blocked', button: 'boros-pair', stage: 'press', code: 'cross-short-margin', message: 'm', address: WALLET }), 0),
+      commandAcceptedEvent('deal-command', '/api/deals/:id/pause', {}, { id: 'deal-1' }, 200, {}, SUBMIT, 0),
+      ...appStartEvents(dataDir, '1.8.1', 'darwin', 0),
+      ...(() => {
+        const store = new Store(':memory:');
+        makePair(store, 'deal-wire', { mode: 'DONE' });
+        fillOrder(store, 'deal-wire', 'A', 'maker', '3000', '1', '3000');
+        return diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000).events;
+      })(),
     ];
     for (const event of events) {
       expect(event).not.toBeNull();
@@ -505,9 +543,10 @@ describe('review round fixes', () => {
       sizeUsd: 6000,
       filledUsd: 6000,
       legs: [
-        { symbol: 'GATE_FUTURE_ETH_USDT', side: 'long', size: 2, filledSize: 2, avgPrice: 3000 },
-        { symbol: 'HYPERLIQUID_PERP_ETH_USDC', side: 'short', size: 2, filledSize: 2, avgPrice: 2995 },
+        { symbol: 'GATE_FUTURE_ETH_USDT', positionSide: 'long', orderSide: 'sell', size: 2, filledSize: 2, avgPrice: 3000 },
+        { symbol: 'HYPERLIQUID_PERP_ETH_USDC', positionSide: 'short', orderSide: 'buy', size: 2, filledSize: 2, avgPrice: 2995 },
       ],
+      unhedgedSize: 0,
     });
   });
 
@@ -531,6 +570,8 @@ describe('review round fixes', () => {
       (e) => e.action === 'twap' && e.status === 'done',
     );
     expect(done?.filledUsd).toBe(3000);
+    // Leg A filled 1 ETH; leg B nothing yet.
+    expect(done).toMatchObject({ unhedgedSize: 1, legs: [{ filledSize: 1, avgPrice: 3000 }, { filledSize: 0 }] });
   });
 
   it('reports how a transfer ended when a new one replaced it before the next read', () => {
@@ -552,7 +593,7 @@ describe('review round fixes', () => {
   it('reports a Boros send\'s fees only over the legs it sent: a live Single with no fee reads null', () => {
     const single = { intent: 'open', legs: [{ marketId: 101, direction: 'short' }] };
     const event = borosEvent('pair', single, {}, 200, { ok: true, data: { estimate: pairEstimate, result: { legs: [{ ...fill(101, 'short', 2, null), feeSize: null }] } } }, 0, { market });
-    expect(event).toMatchObject({ status: 'done', execution: { feesUsd: null } });
+    expect(event).toMatchObject({ status: 'done', execution: { actualFeesUsd: null } });
   });
 
   it('records a Boros close that found nothing left after the cancel as failed', () => {
@@ -594,5 +635,239 @@ describe('review round fixes', () => {
       expect.objectContaining({ action: 'cancel', status: 'done', runId: 'deal-abc123', submitId: SUBMIT }),
       expect.objectContaining({ action: 'cancel', status: 'failed', runId: null, reasonCode: 'validation', reason: 'Order 424242 belongs to a running deal.', submitId: SUBMIT }),
     ]);
+  });
+});
+
+describe('data round', () => {
+  const actionsOf = (events: SharingEvent[]) => events.filter((e): e is Extract<SharingEvent, { type: 'action' }> => e.type === 'action');
+  const attemptsOf = (events: SharingEvent[]) => events.filter((e): e is Extract<SharingEvent, { type: 'order-attempt' }> => e.type === 'order-attempt');
+
+  it('reads a 2xx Boros answer that carries no result as unknown, not done', () => {
+    expect(borosEvent('pair', pairBody, {}, 200, { ok: true, data: { estimate: pairEstimate } }, 0, { market })).toMatchObject({ status: 'unknown', filledUsd: null });
+    expect(borosEvent('roll', { exit: { legs: pairBody.legs } }, {}, 200, { ok: true, data: {} }, 0, { market })).toMatchObject({ status: 'unknown' });
+    expect(borosEvent('close-market', {}, { marketId: '101' }, 200, { ok: true, data: { marketId: 101, closed: true } }, 0, { market })).toMatchObject({ status: 'unknown' });
+    const rolled = { ok: true, data: { exit: { simulation: pairEstimate }, result: { status: 'rolled', legs: {} } } };
+    expect(borosEvent('roll', { exit: { legs: pairBody.legs } }, {}, 200, rolled, 0, { market })).toMatchObject({ status: 'done' });
+  });
+
+  it('names the unhedged size of a Boros pair whose hedge filled less', () => {
+    const answer = { ok: true, data: { estimate: pairEstimate, result: { legs: [fill(101, 'short', 2, 0.1), fill(160, 'long', 1.25, 0.07)], partial: true } } };
+    const event = borosEvent('pair', pairBody, {}, 200, answer, 0, { market });
+    // The larger fill sets filled USD; the gap shows the hedge it lacks.
+    expect(event).toMatchObject({ status: 'partial', filledUsd: 6000, unhedgedSize: 0.75 });
+  });
+
+  it('names the unhedged size of a perp deal whose hedge filled less', () => {
+    const store = new Store(':memory:');
+    makePair(store, 'deal-gap1', { mode: 'HALTED' });
+    fillOrder(store, 'deal-gap1', 'A', 'taker', '3000', '2', '3000');
+    fillOrder(store, 'deal-gap1', 'B', 'taker', '2990', '0.5', '2995');
+    const halted = actionsOf(diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000).events).find((e) => e.status === 'halted');
+    expect(halted).toMatchObject({ filledUsd: 6000, unhedgedSize: 1.5, legs: [{ filledSize: 2 }, { filledSize: 0.5 }] });
+  });
+
+  it('reports a run first read after it ended as started with no fills, then as it ended', () => {
+    const twap = {
+      id: 'twjob2',
+      status: 'done',
+      createdAt: T0,
+      updatedAt: T0 + 60_000,
+      twap: { deal: { coin: 'ETH', totalQty: '2', a: { symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY' }, b: { symbol: 'HYPERLIQUID_PERP_ETH_USDC', side: 'SELL' } } },
+      haltKind: null,
+      haltReason: null,
+      endNote: null,
+    };
+    const store = new Store(':memory:');
+    makePair(store, 'twjob2-s1-1', { mode: 'DONE' });
+    fillOrder(store, 'twjob2-s1-1', 'A', 'taker', '3000', '2', '3000');
+    fillOrder(store, 'twjob2-s1-1', 'B', 'taker', '2990', '2', '2995');
+    const events = actionsOf(diffRecords({ store, twaps: { list: () => [twap as unknown as TwapJob] } }, baselineCursor({}, T0 - 1), T0 + 70_000).events).filter(
+      (e) => e.action === 'twap',
+    );
+    expect(events.map((e) => [e.status, e.at, e.filledUsd])).toEqual([
+      ['started', new Date(T0).toISOString(), null],
+      ['done', new Date(T0 + 60_000).toISOString(), 6000],
+    ]);
+    expect(events[0].legs[0]).not.toHaveProperty('filledSize');
+  });
+
+  it('gives a missing mark a null notional and a partly unknown uPnL a null total', () => {
+    const position = (symbol: string, over: Record<string, string | null>) =>
+      ({ symbol, positionSide: 'LONG', positionQty: '1', positionValue: null, entryPrice: '3000', markPrice: '3000', upnl: '5', ...over }) as never;
+    const snapshot = buildSnapshot({
+      now: T0,
+      app: { version: '1.8.1', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: false, latestVersion: '1.8.1' },
+      account: null,
+      positions: [position('GATE_FUTURE_ETH_USDT', { markPrice: null }), position('HYPERLIQUID_PERP_ETH_USDC', { upnl: null })],
+      tiers: {},
+      view: null,
+      exclusions: {},
+      rebate: null,
+    });
+    expect(snapshot.perps?.map((p) => p.notionalUsd)).toEqual([null, 3000]);
+    expect(snapshot.pnl.unrealisedUsd).toBeNull();
+    const known = buildSnapshot({
+      now: T0,
+      app: { version: '1.8.1', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: false, latestVersion: '1.8.1' },
+      account: null,
+      positions: [position('GATE_FUTURE_ETH_USDT', {}), position('HYPERLIQUID_PERP_ETH_USDC', { upnl: '-2' })],
+      tiers: {},
+      view: null,
+      exclusions: {},
+      rebate: null,
+    });
+    expect(known.pnl.unrealisedUsd).toBe(3);
+  });
+
+  it('stamps every queued event with the app version, this run\'s session and the shape version', async () => {
+    const first = makeService();
+    first.setOn(true);
+    first.record({ id: 'pg-a', at: new Date().toISOString(), type: 'contact-clicked' });
+    await first.flush();
+    const [a] = queued();
+    first.stop();
+    const second = makeService();
+    second.record({ id: 'pg-b', at: new Date().toISOString(), type: 'contact-clicked' });
+    await second.flush();
+    const b = queued().find((e) => e.id === 'pg-b');
+    expect(a).toMatchObject({ schemaVersion: 2, sessionId: expect.stringMatching(/^ss-/) });
+    expect(b).toMatchObject({ schemaVersion: 2, sessionId: expect.stringMatching(/^ss-/) });
+    expect(a.sessionId).not.toBe(b?.sessionId);
+  });
+
+  it('keeps the page clock of a press and drops one that is not a time', () => {
+    const base = { type: 'submit', id: SUBMIT, action: 'open', button: 'pair-ticket', legs: [], shown: [], options: [], warnings: [] };
+    expect(pageEvent(parsePageEvent({ ...base, pressedAt: '2026-12-14T01:02:03.004Z' }), 0)).toMatchObject({ pressedAt: '2026-12-14T01:02:03.004Z', at: new Date(0).toISOString() });
+    expect(pageEvent(parsePageEvent({ ...base, pressedAt: 'yesterday' }), 0)).toMatchObject({ pressedAt: null });
+  });
+
+  it('reports each start, an update with the version it came from, and the gap since the last start', () => {
+    const first = appStartEvents(dataDir, '1.8.0', 'darwin', T0);
+    expect(first).toEqual([{ id: expect.stringMatching(/^ap-/), at: new Date(T0).toISOString(), type: 'app', change: 'started', version: '1.8.0', platform: 'darwin', gapSec: null }]);
+    const same = appStartEvents(dataDir, '1.8.0', 'darwin', T0 + 60_000);
+    expect(same.map((e) => (e as { change: string }).change)).toEqual(['started']);
+    const updated = appStartEvents(dataDir, '1.8.1', 'darwin', T0 + 180_000);
+    expect(updated).toEqual([
+      expect.objectContaining({ change: 'started', version: '1.8.1', gapSec: 120 }),
+      expect.objectContaining({ change: 'updated', version: '1.8.1', fromVersion: '1.8.0', gapSec: 120 }),
+    ]);
+  });
+
+  it('sends the start events on the first read while saved On, and none while saved Off', async () => {
+    const sent: SharingEvent[] = [];
+    const serviceWith = () => {
+      const status = new TelegramStatus();
+      status.setSynced(Date.now(), { liquidation: true, interest: true, maturity: true, rollover: true }, WALLET);
+      const service = createSharingService({
+        dataDir,
+        status,
+        readSnapshot: async () =>
+          buildSnapshot({
+            now: Date.now(),
+            app: { version: '1.8.1', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 60, updateAvailable: false, latestVersion: '1.8.1' },
+            account: null,
+            positions: null,
+            tiers: {},
+            view: null,
+            exclusions: {},
+            rebate: null,
+          }),
+        records: {},
+        fetchImpl: async (url: string, init?: { body?: unknown }) => {
+          if (url.endsWith('/events')) sent.push(...(JSON.parse(String(init?.body)).events as SharingEvent[]));
+          return { ok: true, status: 201, json: async () => ({ ok: true }) };
+        },
+        login: () => login,
+        baseUrl: 'https://boros.test/apis/v1/crossex-sharing',
+        afterActionMs: 60_000,
+        appVersion: '1.8.1',
+      });
+      services.push(service);
+      return service;
+    };
+    const on = serviceWith();
+    on.setOn(true);
+    on.start();
+    await on.tick();
+    expect(sent.filter((e) => e.type === 'app')).toEqual([expect.objectContaining({ change: 'started', version: '1.8.1', appVersion: '1.8.1' })]);
+    on.setOn(false);
+    on.stop();
+    sent.length = 0;
+    const off = serviceWith();
+    off.start();
+    await off.tick();
+    off.setOn(true);
+    await off.tick();
+    expect(sent.filter((e) => e.type === 'app')).toEqual([]);
+  });
+
+  it('reports each resolved order of a deal with the hedge gap after it, once', () => {
+    const store = new Store(':memory:');
+    makePair(store, 'deal-att1', { mode: 'DONE' });
+    fillOrder(store, 'deal-att1', 'A', 'maker', '3000', '2', '3000');
+    const b1 = store.insertPendingOrder({ pairId: 'deal-att1', leg: 'B', kind: 'taker', side: 'SELL', qty: '2', price: '2990', tif: 'ioc', now: T0 });
+    store.updateOrder('deal-att1', 'B', b1.seq, { state: 'CLOSED', cumQty: '0.5', avgFillPrice: '2995', closeReason: 'rejected:ORDER_FOK account 1234567890', resolvedAt: T0 + 2_000 });
+    const first = diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000);
+    const attempts = attemptsOf(first.events);
+    expect(attempts).toEqual([
+      expect.objectContaining({ runId: 'deal-att1', pairId: 'deal-att1', leg: 'A', seq: 1, kind: 'maker', orderSide: 'buy', requestedQty: 2, filledQty: 2, avgPrice: 3000, limitPrice: 3000, hedgeGap: 2 }),
+      expect.objectContaining({ leg: 'B', kind: 'taker', orderSide: 'sell', filledQty: 0.5, hedgeGap: 1.5, closeReason: expect.stringContaining('[masked]') }),
+    ]);
+    expect(JSON.stringify(attempts)).not.toContain('t-deal-att1');
+    expect(attemptsOf(diffRecords({ store }, first.cursor, T0 + 20_000).events)).toEqual([]);
+  });
+
+  it('reports at most the cap of orders per run in one read and counts the rest', () => {
+    const store = new Store(':memory:');
+    makePair(store, 'deal-many', { mode: 'DONE' });
+    for (let i = 0; i < ATTEMPTS_PER_RUN + 5; i++) {
+      const o = store.insertPendingOrder({ pairId: 'deal-many', leg: 'A', kind: 'maker', side: 'BUY', qty: '1', price: '3000', tif: 'poc', now: T0 });
+      store.updateOrder('deal-many', 'A', o.seq, { state: 'CLOSED', cumQty: '0', avgFillPrice: '0', closeReason: 'poc-reject', resolvedAt: T0 + 1_000 + i });
+    }
+    const attempts = attemptsOf(diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000).events);
+    expect(attempts).toHaveLength(ATTEMPTS_PER_RUN);
+    expect(attempts[attempts.length - 1].skipped).toBe(5);
+  });
+
+  it('reads a blocked press with its masked message, one id per blocker and five minutes', () => {
+    const body = { type: 'blocked', button: 'boros-pair', stage: 'press', code: 'cross-short-margin', message: 'Short 12.5 USDT on account 1234567890', coin: 'ETH', marginRequired: 40, availableMargin: 27.5, acknowledged: false, pressedAt: '2026-12-14T01:00:00.000Z' };
+    const a = pageEvent(parsePageEvent(body), T0);
+    expect(a).toMatchObject({ type: 'blocked', stage: 'press', code: 'cross-short-margin', marginRequired: 40, availableMargin: 27.5, acknowledged: false, message: expect.stringContaining('[masked]') });
+    expect(pageEvent(parsePageEvent(body), T0 + 1_000).id).toBe(a.id);
+    expect(pageEvent(parsePageEvent({ ...body, code: 'stale-simulation' }), T0 + 1_000).id).not.toBe(a.id);
+    expect(() => parsePageEvent({ ...body, stage: 'later' })).toThrow(/stage/);
+  });
+
+  it('records a run command the route took as accepted, with its route and status', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const hook = sharingHook(service);
+    await hook(
+      { method: 'POST', routeOptions: { url: '/api/deals/:id/pause' }, params: { id: 'deal-abc123' }, body: {}, headers: { 'x-sharing-submit': SUBMIT } } as never,
+      { statusCode: 200, elapsedTime: 3 } as never,
+      JSON.stringify({ ok: true, data: { id: 'deal-abc123' } }),
+    );
+    await service.flush();
+    expect(queued().filter((e) => e.type === 'action')).toEqual([
+      expect.objectContaining({ action: 'pause', status: 'accepted', runId: 'deal-abc123', route: '/api/deals/:id/pause', command: 'pause', httpStatus: 200, submitId: SUBMIT }),
+    ]);
+    expect(commandAcceptedEvent('deals', '/api/deals', {}, {}, 200, {}, SUBMIT, 0)).toBeNull();
+  });
+
+  it('reports how a rebalance run ended when a new run replaced it before the next read', () => {
+    const file = new JobFile(dataDir, () => T0);
+    const job = (id: string, status: string, createdAt: number) =>
+      ({ id, kind: 'rebalance', goal: 'even', status, amount: 100, createdAt, updatedAt: createdAt, haltKind: null, haltReason: null }) as unknown as Job;
+    file.write(job('rb-a', 'running', T0));
+    const first = diffRecords({ rebalance: file }, baselineCursor({}, T0 - 1), T0 + 1_000);
+    expect(actionsOf(first.events).map((e) => [e.runId, e.status])).toEqual([['rb-a', 'started']]);
+    file.write(job('rb-a', 'done', T0));
+    file.write(job('rb-b', 'running', T0 + 5_000));
+    const second = diffRecords({ rebalance: file }, first.cursor, T0 + 10_000);
+    expect(actionsOf(second.events).map((e) => [e.runId, e.status])).toEqual([
+      ['rb-a', 'done'],
+      ['rb-b', 'started'],
+    ]);
+    expect(diffRecords({ rebalance: file }, second.cursor, T0 + 20_000).events).toEqual([]);
   });
 });

@@ -9,7 +9,7 @@ import type { Bucket, GateAccount, GoalKind, PlannedStep, Pool, RouteName, Trans
 import type { PerpSide, RealizeEstimate, RealizeExec, RealizeLeg, RealizeMargin, RealizePlan } from '../core/rebalance/realize';
 import type { TwapLegRule } from '../core/twap';
 import type { DealRequest } from '../engine/create';
-import { RecordFile, writePrivateJson } from './recordFile';
+import { SwappedRecordFile, writePrivateJson } from './recordFile';
 
 export type { Pool, RouteName };
 export type JobStatus = 'running' | 'halted' | 'done' | 'abandoned';
@@ -1192,7 +1192,7 @@ function parseTransfer(value: unknown): TransferJob | null {
 export const CONVERT_QUOTES_PER_DAY = 100;
 export const DAY_MS = 86_400_000;
 
-export class JobFile extends RecordFile<Job> {
+export class JobFile extends SwappedRecordFile<Job> {
   private readonly quotesFile: string;
 
   constructor(dataDir: string, now: () => number = Date.now) {
@@ -1252,23 +1252,8 @@ export class JobFile extends RecordFile<Job> {
   }
 }
 
-export class TransferFile extends RecordFile<TransferJob> {
-  private replacedRecord: TransferJob | null = null;
-
+export class TransferFile extends SwappedRecordFile<TransferJob> {
   constructor(dataDir: string, now: () => number = Date.now) {
     super(path.join(dataDir, 'transfer.json'), parseTransfer, now);
-  }
-
-  override write(record: TransferJob): void {
-    const prev = this.read();
-    if (prev && prev.id !== record.id) this.replacedRecord = { ...prev };
-    super.write(record);
-  }
-
-  /** The transfer the current one replaced, as it was then; in memory only.
-   * Data sharing reads it to report how a transfer ended when a new one
-   * replaced it before the next read. */
-  replaced(): TransferJob | null {
-    return this.replacedRecord;
   }
 }

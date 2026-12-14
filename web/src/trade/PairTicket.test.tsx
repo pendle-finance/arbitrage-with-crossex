@@ -435,7 +435,8 @@ describe('PairTicket execution modes', () => {
     const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string }>; options: Array<{ key: string; value: unknown }> };
     expect(event).toMatchObject({ type: 'submit', action: 'open', button: 'pair-ticket', coin: 'ETH' });
     expect(event.legs).toHaveLength(2);
-    expect(event.legs[0]).toMatchObject({ kind: 'perp', side: 'long', reduceOnly: false });
+    expect(event.legs[0]).toMatchObject({ kind: 'perp', positionSide: 'long', orderSide: 'buy', reduceOnly: false });
+    expect((event as unknown as { pressedAt: string }).pressedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
     expect(event.shown.map((r) => r.key)).toEqual(
       expect.arrayContaining(['sizeUsd', 'feesUsd', 'slippageBp', 'marginRequired', 'leverageLong', 'costFeeUsd', 'costSlipUsd', 'costTotalUsd', 'makerSavingUsd']),
     );

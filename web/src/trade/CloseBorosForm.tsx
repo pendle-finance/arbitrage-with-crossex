@@ -30,7 +30,7 @@ import { ResultBox } from '../components/ResultBox';
 import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
 import { armSubmit } from '../api/submitHeader';
-import { borosSimLegs, borosSimShown, useTrackSubmit } from '../lib/track';
+import { borosSimLegs, borosSimShown, useTrackBlocked, useTrackSubmit } from '../lib/track';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
 import { BeforeConfirm, EstimateAge, EstimateRow, NoticeLine, SlippageLine, SummaryHero, SummaryRule, VenueName, VenueRows } from './PairTicketBits';
@@ -126,6 +126,7 @@ export function CloseBorosForm({
   const close = useBorosCancelAndClose();
   const execute = useExecuteBorosPair();
   const track = useTrackSubmit();
+  const trackBlocked = useTrackBlocked();
   const busy = close.isPending || execute.isPending;
   const agent = useBorosAgent();
   const { address, canTrade, loginLabel } = useActiveWallet();
@@ -258,6 +259,20 @@ export function CloseBorosForm({
   const simReq = closeReq && pending.every((l) => rowOf(l.marketId)) ? closeReq : null;
 
   const sim = useBorosPairSimulation(simReq, simReq !== null);
+  // A quote that fails on an open form.
+  const simError = sim.isError ? sim.error : null;
+  useEffect(() => {
+    if (!simError) return;
+    trackBlocked({
+      button: 'boros-close',
+      stage: 'simulate',
+      code: simError instanceof ApiError ? simError.category : 'simulation-failed',
+      message: simError.message,
+      coin: pending[0]?.base ?? null,
+    });
+    // Once per error; trackBlocked dedupes the rest.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simError]);
   // A replay key belongs to ONE intent: a different size or tolerance is a
   // different order and must not be answered with the previous one's fills.
   const [orderIds, setOrderIds] = useState(() => newOrderIds(closable.length));
@@ -655,6 +670,26 @@ export function CloseBorosForm({
   if (unsure) notices.push({ key: 'unsure', tone: 'block', text: t('pairTicket.closeBoros.maybeClosed') });
   if (!loginLabel && unquoted) notices.push({ key: 'unquoted', tone: 'warn', text: t('pairTicket.closeBoros.unquoted', { slip: slipStr }) });
 
+  /** The first blocking notice under the held button. */
+  const onBlockedPress = () => {
+    if (busy) return;
+    const block = notices.find((n) => n.tone === 'block');
+    const code = block
+      ? block.key.replace(/-\d*$/, '')
+      : agentBlocked
+        ? 'agent'
+        : legsBlocked
+          ? 'legs'
+          : slipInvalid
+            ? 'slippage-out-of-range'
+            : anySizeInvalid
+              ? 'size-invalid'
+              : pairGone
+                ? 'pair-gone'
+                : 'estimating';
+    trackBlocked({ button: 'boros-close', stage: 'press', code, message: block?.text ?? null, coin: pending[0]?.base ?? null });
+  };
+
   const beforeAfter = (before: number, after: number) => `${sigGrouped(before)} ${unit0} → ${sigGrouped(after)} ${unit0}`;
   /**
    * The market's whole position before and after, in numbers. A leg shared
@@ -852,6 +887,7 @@ export function CloseBorosForm({
             pairGone
           }
           onConfirm={run}
+          onBlockedPress={onBlockedPress}
           className="w-full"
         >
           {busy ? (

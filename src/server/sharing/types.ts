@@ -8,9 +8,9 @@
  * terminal could not read it; `0` and `[]` mean it read none.
  */
 
-import type { ShownUnit, SubmitAction } from '../../../web/src/api/sharing';
+import type { BlockedStage, ShownUnit, SubmitAction } from '../../../web/src/api/sharing';
 
-export type { ShownUnit, SubmitAction };
+export type { BlockedStage, ShownUnit, SubmitAction };
 
 export type LegSide = 'long' | 'short';
 
@@ -40,7 +40,8 @@ export interface SnapshotPerp {
   venue: string;
   side: LegSide;
   qty: number;
-  notionalUsd: number;
+  /** Null when Gate sent neither the position value nor a mark. */
+  notionalUsd: number | null;
   entryPrice: number | null;
   markPrice: number | null;
   leverage: number | null;
@@ -109,6 +110,8 @@ export interface SnapshotBorosAccount {
 }
 
 export interface SnapshotPnl {
+  /** The perps' uPnL summed; null when any perp's is unknown. Boros
+   * positions carry their own numbers in `boros`. */
   unrealisedUsd: number | null;
   realisedUsd: number | null;
   since: string | null;
@@ -127,15 +130,19 @@ export interface Snapshot {
   pnl: SnapshotPnl;
 }
 
+/** The side an order takes. A Boros order that goes long on the rate is a buy. */
+export type OrderSide = 'buy' | 'sell';
+
 /** A leg as a screen showed it or a send reported it. Perp sizes are in the
  * coin; Boros sizes in the market's own size units. Every APR and percent in
  * an event is a fraction: 0.05 is 5%. */
 export interface EventLeg {
   kind: 'perp' | 'boros';
   venue: string | null;
-  /** A perp leg: the side of the position it opens or closes. A Boros leg:
-   * the side of the order, so a close of a long is `short`. */
-  side: LegSide | null;
+  /** The position the leg opens or closes: closing a long perp is `long`. */
+  positionSide: LegSide | null;
+  /** The side the order takes, when known: closing a long perp is `sell`. */
+  orderSide?: OrderSide | null;
   notionalUsd: number | null;
   marketId: number | null;
   maturity: number | null;
@@ -148,13 +155,28 @@ export interface EventLeg {
   /** Boros APR shown, or the limit. */
   apr?: number | null;
   avgApr?: number | null;
-  feesUsd?: number | null;
+  /** The quote's fee estimate for this leg. Never a fill's fee. */
+  estimatedFeesUsd?: number | null;
+  /** The fee the venue reported for this leg's fills; null when no fill reports one. */
+  actualFeesUsd?: number | null;
   reduceOnly?: boolean | null;
 }
 
+/**
+ * How a run or send executed. One definition per field:
+ * - `priceSlippageBp` (perp): the worst leg's adverse distance of its average
+ *   fill from its reference price, in bp of the price. A deal's reference is
+ *   the price its first maker order rested at; a leg with no reference is
+ *   left out, so a deal that started as taker reads null.
+ * - `aprSlippageBp` (Boros): the worst leg's adverse distance of its fill APR
+ *   from the quoted APR, in bp of APR (0.0001 APR is 1 bp).
+ * - `actualFeesUsd`: the sum of the sent legs' `actualFeesUsd`; null unless
+ *   every sent leg reports one.
+ */
 export interface EventExecution {
-  slippageBp: number | null;
-  feesUsd: number | null;
+  priceSlippageBp?: number | null;
+  aprSlippageBp?: number | null;
+  actualFeesUsd: number | null;
   makerFillRate: number | null;
   makerRejects: number;
   hedgeRejectStreak: number;
@@ -174,13 +196,22 @@ export type ActionKind =
   | 'delever'
   | 'transfer';
 
-export type ActionStatus = 'started' | 'resumed' | 'halted' | 'done' | 'partial' | 'failed' | 'abandoned';
+/** `unknown`: the send was answered but the answer says nothing of the fill.
+ * `accepted`: a run command the route took; what it did shows in later events. */
+export type ActionStatus = 'started' | 'resumed' | 'halted' | 'done' | 'partial' | 'failed' | 'abandoned' | 'unknown' | 'accepted';
 
+export const SCHEMA_VERSION = 2;
 
 interface EventBase {
   /** Made by the terminal, unique per wallet, so a batch sent twice is stored once. */
   id: string;
+  /** Server time the event happened or was seen. */
   at: string;
+  /** Stamped by the queue on every event: the app's version, this server
+   * run's id (new at each start) and the shape version of these fields. */
+  appVersion?: string | null;
+  sessionId?: string;
+  schemaVersion?: number;
 }
 
 export type SharingEvent =
@@ -201,13 +232,15 @@ export type SharingEvent =
       coin: string | null;
       legs: EventLeg[];
       sizeUsd: number | null;
-      slippageBp: number | null;
-      feesUsd: number | null;
+      /** As in `EventExecution`, from the quote's estimated fill. */
+      priceSlippageBp?: number | null;
+      aprSlippageBp?: number | null;
+      estimatedFeesUsd: number | null;
       fixedApr: number | null;
     })
   | (EventBase & {
       type: 'action';
-      /** An action kind; a refused run command names the command (`resume`, `abandon`, ...). */
+      /** An action kind; a run command names the command (`resume`, `abandon`, ...). */
       action: SubmitAction;
       status: ActionStatus;
       runId: string | null;
@@ -217,7 +250,13 @@ export type SharingEvent =
       from: string | null;
       to: string | null;
       sizeUsd: number | null;
+      /** The USD value of the largest leg fill: max over legs of filled size
+       * times its fill price. Read `unhedgedSize` and each leg's `filledSize`
+       * for a hedge that filled less. Null while any sent leg's fill is unknown. */
       filledUsd: number | null;
+      /** A pair, Boros pair or Delever: the filled size one leg holds over the
+       * other, in the coin (Boros: the market's size units). */
+      unhedgedSize?: number | null;
       reasonCode: string | null;
       reason: string | null;
       execution: EventExecution | null;
@@ -225,6 +264,10 @@ export type SharingEvent =
       submitId?: string | null;
       /** A Boros send answered from an earlier send with the same key: its fills are already counted there. */
       replayed?: true;
+      /** A run command's route, command and HTTP status. */
+      route?: string;
+      command?: string | null;
+      httpStatus?: number;
     })
   | (EventBase & {
       type: 'error';
@@ -249,6 +292,55 @@ export type SharingEvent =
       /** The choices in force at the press. */
       options: Array<{ key: string; value: string | number }>;
       warnings: string[];
+      /** The page's clock at the press; `at` is when the server got it. */
+      pressedAt: string | null;
+    })
+  | (EventBase & {
+      type: 'blocked';
+      /** Which control, e.g. `pair-ticket`. */
+      button: string;
+      /** `press`: a press on a control a blocker held off. `send`: the page
+       * refused the send before any request. `simulate`: a quote failed on an open ticket. */
+      stage: BlockedStage;
+      code: string | null;
+      message: string | null;
+      coin: string | null;
+      marginRequired: number | null;
+      availableMargin: number | null;
+      acknowledged: boolean | null;
+      pressedAt: string | null;
+    })
+  | (EventBase & {
+      type: 'order-attempt';
+      runId: string;
+      pairId: string;
+      leg: 'A' | 'B';
+      /** The order's number on its leg: 1 is the first. */
+      seq: number;
+      kind: 'maker' | 'taker';
+      orderSide: OrderSide;
+      symbol: string | null;
+      requestedQty: number | null;
+      filledQty: number | null;
+      avgPrice: number | null;
+      limitPrice: number | null;
+      /** How the order ended, e.g. `filled`, `poc-reject`, `rejected:<venue label>` (masked). */
+      closeReason: string | null;
+      venueReason: string | null;
+      /** Leg A filled minus leg B filled over the pair's orders resolved so far, in the coin. */
+      hedgeGap: number | null;
+      /** Orders of this pair left out of this read past the cap; set on the last one sent. */
+      skipped?: number;
+    })
+  | (EventBase & {
+      type: 'app';
+      /** `started` at each server start; `updated` when the version differs from the last start's. */
+      change: 'started' | 'updated';
+      version: string | null;
+      fromVersion?: string | null;
+      platform?: string;
+      /** Seconds since the previous server start on this data dir; null on the first. */
+      gapSec: number | null;
     })
   | (EventBase & { type: 'alert'; level: 'info' | 'warn' | 'error'; runId: string | null; message: string });
 

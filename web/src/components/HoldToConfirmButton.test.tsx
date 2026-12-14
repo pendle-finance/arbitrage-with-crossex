@@ -7,6 +7,34 @@ describe('HoldToConfirmButton', () => {
     vi.useRealTimers();
   });
 
+  it('reports a press on the disabled button and never confirms it', () => {
+    vi.useFakeTimers();
+    const onConfirm = vi.fn();
+    const onBlockedPress = vi.fn();
+    const { rerender } = render(
+      <HoldToConfirmButton onConfirm={onConfirm} onBlockedPress={onBlockedPress} disabled>
+        Execute ▸
+      </HoldToConfirmButton>,
+    );
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Execute ▸' }));
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(onBlockedPress).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+    rerender(
+      <HoldToConfirmButton onConfirm={onConfirm} onBlockedPress={onBlockedPress}>
+        Execute ▸
+      </HoldToConfirmButton>,
+    );
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Execute ▸' }));
+    act(() => {
+      vi.advanceTimersByTime(900);
+    });
+    expect(onBlockedPress).toHaveBeenCalledTimes(1);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
   it('does NOT fire on a quick click or a short hold', () => {
     vi.useFakeTimers();
     const onConfirm = vi.fn();

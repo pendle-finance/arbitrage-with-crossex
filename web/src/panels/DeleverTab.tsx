@@ -29,7 +29,7 @@ import { useActiveWallet } from './trackedAddress';
 import { closeTextOf, DEBT_TARGET, imPerCoinOf, imUsedAfter, leverageOf, sizeToTarget } from './leverageTarget';
 import { IM_STOP } from './rebalanceImStop';
 import { readJson, writeJson } from '../lib/storage';
-import { useTrackSubmit } from '../lib/track';
+import { closingSides, useTrackSubmit } from '../lib/track';
 
 type Share = '10' | '20' | '30';
 const SHARES: Share[] = ['10', '20', '30'];
@@ -290,8 +290,8 @@ export function DeleverTab({
     if (request === null || estimate === null) return;
     const legs = plan
       ? [
-          ...plan.legs.map((leg) => ({ kind: 'perp' as const, venue: leg.exchange, symbol: leg.symbol, side: leg.side === 'LONG' ? ('long' as const) : ('short' as const), size: leg.closeQty, reduceOnly: true })),
-          ...plan.boros.map((b) => ({ kind: 'boros' as const, marketId: b.marketId, size: b.closeSize, reduceOnly: true })),
+          ...plan.legs.map((leg) => ({ kind: 'perp' as const, venue: leg.exchange, symbol: leg.symbol, ...closingSides(leg.side), size: leg.closeQty, reduceOnly: true })),
+          ...plan.boros.map((b) => ({ kind: 'boros' as const, marketId: b.marketId, ...(b.before === 0 ? {} : closingSides(b.before > 0 ? 'long' : 'short')), size: b.closeSize, reduceOnly: true })),
         ]
       : [];
     const imAfter = (plan?.imUsed ?? []).map((row) => [`imUsedAfter${row.account[0]}${row.account.slice(1).toLowerCase()}`, [row.after, 'pct'] as const]);

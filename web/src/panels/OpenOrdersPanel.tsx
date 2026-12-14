@@ -12,7 +12,7 @@ import { Spinner } from '../components/Spinner';
 import { useToast } from '../components/Toast';
 import { SideChip, SymbolCell } from '../components/VenueChip';
 import { fmtAge, orderTypeLabel, parseSymbol, sig, toDate } from '../lib/fmt';
-import { numberOrNull, positionSideOf, useTrackSubmit } from '../lib/track';
+import { numberOrNull, orderSideOf, positionSideOf, useTrackSubmit } from '../lib/track';
 import { Hourglass } from 'lucide-react';
 
 /** DEFENSIVE state → tone map. Gate's order-state enum is undocumented: match
@@ -156,7 +156,8 @@ export function OpenOrdersPanel() {
                   kind: 'perp',
                   venue: exchange || null,
                   symbol: o.symbol,
-                  side: positionSideOf(o.side, o.reduceOnly),
+                  positionSide: positionSideOf(o.side, o.reduceOnly),
+                  orderSide: orderSideOf(o.side),
                   size: numberOrNull(o.qty),
                   filledSize: numberOrNull(o.executedQty),
                   price: numberOrNull(o.price),
