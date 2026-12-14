@@ -562,7 +562,9 @@ describe('snapshot over the budget', () => {
 
   it('sends the largest positions and reports the trim once while it does not change', async () => {
     const api = backend();
-    const service = makeService({ fetchImpl: api.fetchImpl, readSnapshot: async () => bigBook(400) });
+    // The second read keeps one row more, as a price change shortens the rows.
+    const books = [bigBook(400), { ...bigBook(400), perps: bigBook(400).perps!.map((p) => ({ ...p, qty: 1 })) }];
+    const service = makeService({ fetchImpl: api.fetchImpl, readSnapshot: async () => books.shift() ?? bigBook(400) });
     service.setOn(true);
     await service.tick();
     await service.tick();

@@ -128,7 +128,8 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   let lastError: SharingState['lastError'] = null;
   let haltedFor: string | null = null;
   // The last trim reported to the backend: a book stays large for days, so it
-  // is reported again only when the count changes, or once a day.
+  // is reported again only when the book's position count changes, or once a
+  // day. The kept count is left out: it shifts by one as prices change length.
   let lastTrim: { kept: number; total: number; at: number } | null = null;
   // Set on every read that cannot send (Off or no login), also right after a
   // restart, since the saved cursor outlives the process. When it can send
@@ -264,7 +265,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
 
   const reportTrim = (ctx: SharingContext, fitted: { bytes: number; kept: number; total: number }): void => {
     const at = now();
-    if (lastTrim && lastTrim.kept === fitted.kept && lastTrim.total === fitted.total && at - lastTrim.at < TRIM_REPORT_MS) return;
+    if (lastTrim && lastTrim.total === fitted.total && at - lastTrim.at < TRIM_REPORT_MS) return;
     lastTrim = { kept: fitted.kept, total: fitted.total, at };
     const kb = (n: number) => Math.round(n / 1000);
     queue.push(queue.for(ctx.wallet), [
