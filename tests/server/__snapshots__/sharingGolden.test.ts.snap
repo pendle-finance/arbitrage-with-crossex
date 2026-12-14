@@ -341,6 +341,7 @@ exports[`the events a roll press sends > stay as pinned 1`] = `
         "value": 0.5,
       },
     ],
+    "submitId": "sb-0b6f9a4e-2c1d-4f3a-9e8b-7a6c5d4e3f21",
     "type": "submit",
     "warnings": [
       "Thin book",

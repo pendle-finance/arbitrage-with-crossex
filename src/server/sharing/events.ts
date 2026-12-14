@@ -942,7 +942,9 @@ function parseBlocked(body: Record<string, unknown>): BlockedPageEvent {
  * dedupe made safe against a reload or a second tab. */
 export function pageEvent(event: SharingPageEvent, now: number): SharingEvent {
   const at = iso(now);
-  if (event.type === 'submit') return { ...event, at };
+  // A press carries its own id as submitId too, so one submitId filter returns
+  // the press with every event it caused.
+  if (event.type === 'submit') return { ...event, submitId: event.id, at };
   if (event.type === 'blocked') {
     const key = `${event.button}|${event.stage}|${event.code ?? ''}|${event.coin ?? ''}|${Math.floor(now / BLOCKED_DEDUPE_MS)}`;
     return { ...event, id: `bk-${createHash('sha256').update(key).digest('hex').slice(0, 32)}`, at };
