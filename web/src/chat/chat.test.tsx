@@ -47,6 +47,7 @@ const sharingState = (over: Partial<SharingState> = {}): SharingState => ({
   on: false,
   saved: over.on ?? false,
   locked: null,
+  asked: true,
   lastSentAt: null,
   lastError: null,
   ...over,

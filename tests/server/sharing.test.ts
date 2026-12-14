@@ -133,11 +133,20 @@ describe('switch and locks', () => {
   it('is Off by default and Off sends, queues and records nothing', async () => {
     const api = backend();
     const service = makeService({ fetchImpl: api.fetchImpl });
-    expect(service.state()).toEqual({ on: false, saved: false, locked: null, lastSentAt: null, lastError: null });
+    expect(service.state()).toEqual({ on: false, saved: false, locked: null, asked: false, lastSentAt: null, lastError: null });
     service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
     await service.tick();
     expect(api.calls).toHaveLength(0);
     expect(fs.existsSync(path.join(dataDir, 'sharing-queue.json'))).toBe(false);
+  });
+
+  it('records a Not now through the route, leaving the switch Off', async () => {
+    const service = makeService();
+    const app = chatApp(service, chatUpstream().chatFetch);
+    const res = await app.inject({ method: 'POST', url: '/api/sharing/asked', headers: HOST });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ on: false, saved: false, asked: true });
+    expect(service.state().asked).toBe(true);
   });
 
   it('locks to telegram when Telegram alerts sync for another wallet', async () => {
@@ -236,7 +245,7 @@ describe('switch and locks', () => {
     const service = makeService({ fetchImpl: api.fetchImpl });
     service.setOn(true);
     login = null;
-    expect(service.state()).toEqual({ on: false, saved: true, locked: 'login', lastSentAt: null, lastError: null });
+    expect(service.state()).toEqual({ on: false, saved: true, locked: 'login', asked: true, lastSentAt: null, lastError: null });
     expect(service.context()).toBeNull();
     await service.tick();
     expect(api.calls).toHaveLength(0);
@@ -306,7 +315,7 @@ describe('switch file', () => {
     const toggle = new SharingSwitch(dataDir);
     expect(toggle.isOn()).toBe(false);
     const saved = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    expect(saved).toEqual({ salt: expect.stringMatching(/^[0-9a-f]{64}$/), on: false });
+    expect(saved).toEqual({ salt: expect.stringMatching(/^[0-9a-f]{64}$/), on: false, asked: false });
     expect(toggle.terminalId()).toBe(expectedId(saved.salt));
     expect(toggle.terminalId()).toMatch(/^arb_[0-9a-f]{32}$/);
   });
@@ -321,6 +330,22 @@ describe('switch file', () => {
   it('reads on: true as On', () => {
     fs.writeFileSync(file(), JSON.stringify({ salt: SALT, on: true }));
     expect(new SharingSwitch(dataDir).isOn()).toBe(true);
+  });
+
+  it('keeps a Not now across a restart, and a file saved On counts as asked', () => {
+    const toggle = new SharingSwitch(dataDir);
+    expect(toggle.wasAsked()).toBe(false);
+    toggle.markAsked();
+    expect(new SharingSwitch(dataDir).wasAsked()).toBe(true);
+    expect(new SharingSwitch(dataDir).isOn()).toBe(false);
+    fs.writeFileSync(file(), JSON.stringify({ salt: SALT, on: true }));
+    expect(new SharingSwitch(dataDir).wasAsked()).toBe(true);
+  });
+
+  it('counts turning Off as asked too', () => {
+    const toggle = new SharingSwitch(dataDir);
+    toggle.set(false);
+    expect(new SharingSwitch(dataDir).wasAsked()).toBe(true);
   });
 
   it('gives the same terminal ID to every instance on the same data dir', () => {

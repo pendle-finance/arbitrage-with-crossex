@@ -22,6 +22,9 @@ const isWallet = (v: unknown): v is string => typeof v === 'string' && WALLET.te
 interface SwitchData {
   salt: string;
   on: boolean;
+  /** The trader answered the offer to turn sharing on (On, Off, or Not now),
+   * so the page does not offer it again on this terminal. */
+  asked: boolean;
 }
 
 export class SharingSwitch {
@@ -31,13 +34,14 @@ export class SharingSwitch {
   constructor(dataDir: string) {
     this.file = path.join(dataDir, SWITCH_FILE);
     const stored = readOwnerJson(this.file, (raw): SwitchData | null => {
-      const r = raw as { salt?: unknown; on?: unknown } | null;
+      const r = raw as { salt?: unknown; on?: unknown; asked?: unknown } | null;
       if (typeof r?.salt !== 'string' || !/^[0-9a-f]{32,}$/.test(r.salt)) return null;
       // An older file holds a list of wallets here; that consent covered one
       // wallet only, so it reads as Off.
-      return { salt: r.salt, on: r.on === true };
+      const on = r.on === true;
+      return { salt: r.salt, on, asked: r.asked === true || on };
     });
-    this.data = stored ?? { salt: randomBytes(32).toString('hex'), on: false };
+    this.data = stored ?? { salt: randomBytes(32).toString('hex'), on: false, asked: false };
     if (!stored) writeOwnerOnlyJson(this.file, this.data);
   }
 
@@ -45,10 +49,22 @@ export class SharingSwitch {
     return this.data.on;
   }
 
+  wasAsked(): boolean {
+    return this.data.asked;
+  }
+
+  /** Either answer also counts as asked. */
   set(on: boolean): void {
-    if (this.data.on === on) return;
+    if (this.data.on === on && this.data.asked) return;
     // File first: a failed write must not show Off while the file still says On.
-    const next = { ...this.data, on };
+    const next = { ...this.data, on, asked: true };
+    writeOwnerOnlyJson(this.file, next);
+    this.data = next;
+  }
+
+  markAsked(): void {
+    if (this.data.asked) return;
+    const next = { ...this.data, asked: true };
     writeOwnerOnlyJson(this.file, next);
     this.data = next;
   }

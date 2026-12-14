@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { BorosWalletRow } from './BorosWalletRow';
 import { GateKeyRow } from './GateKeyRow';
 import type { SetupRowProps, SetupStep } from './setupState';
@@ -8,11 +9,14 @@ export function SetupRows({
   onOpenStep,
   onDone,
   variant,
+  extra,
 }: {
   openStep: SetupStep | null | undefined;
   onOpenStep: (step: SetupStep | null) => void;
   onDone: (step: SetupStep) => void;
   variant: SetupRowProps['variant'];
+  /** A row after the three, inside the same list. */
+  extra?: ReactNode;
 }) {
   const rowProps = (step: SetupStep): SetupRowProps => ({
     open: openStep === step,
@@ -30,6 +34,7 @@ export function SetupRows({
       <GateKeyRow {...rowProps('gateKey')} />
       <BorosWalletRow {...rowProps('borosWallet')} />
       <TelegramRow {...rowProps('telegram')} onLogIn={() => onOpenStep('borosWallet')} />
+      {extra}
     </div>
   );
 }

@@ -88,6 +88,8 @@ export interface SharingService {
   state(): SharingState;
   /** Throws a validation error when turning On while locked. */
   setOn(on: boolean): SharingState;
+  /** Records a Not now, so the page stops offering sharing on this terminal. */
+  markAsked(): SharingState;
   /** Queues an event while On; drops it while Off. */
   record(event: SharingEvent): void;
   /** Sends soon after an action. */
@@ -213,7 +215,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     const saved = toggle.isOn();
     const locked = lockOf(login, saved);
     // Saved On but paused by a lock (no login): the page shows it On, and Off still works.
-    return { on: saved && locked === null, saved, locked, lastSentAt, lastError };
+    return { on: saved && locked === null, saved, locked, asked: toggle.wasAsked(), lastSentAt, lastError };
   };
 
   const post = async (route: string, ctx: SharingContext, payload: object, signal: AbortSignal): Promise<PostResult> => {
@@ -371,6 +373,10 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       soon = null;
       queue.clear();
       lastError = null;
+      return state();
+    },
+    markAsked() {
+      toggle.markAsked();
       return state();
     },
     record(event) {

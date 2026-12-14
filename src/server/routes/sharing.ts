@@ -108,6 +108,8 @@ export function sharingRoutes(deps: AppDeps) {
       return reply.ok(service.setOn(on));
     });
 
+    app.post('/sharing/asked', async (_req, reply) => reply.ok(sharing().markAsked()));
+
     app.post('/sharing/events', async (req, reply) => {
       const service = sharing();
       if (service.context() === null) return reply.code(204).send();

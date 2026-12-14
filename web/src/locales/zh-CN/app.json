@@ -226,7 +226,14 @@
     "keyWorks": "可用",
     "gateKeyTitle": "Gate API 密钥",
     "replaceCredentials": "替换凭证",
-    "checkKey": "验证密钥"
+    "checkKey": "验证密钥",
+    "shareTitle": "与 Pendle 共享数据",
+    "optional": "可选",
+    "shareLead": "与 Pendle 共享你的仓位即可解锁",
+    "shareTurnOn": "打开并完成",
+    "shareSkip": "暂时跳过",
+    "shareEveryField": "发送的全部字段",
+    "sharingOn": "已开启共享。问 AI 现在能看到你的仓位。"
   },
   "settingsDrawer": {
     "terminalSetup": "终端设置",

@@ -150,5 +150,11 @@
     "doShare": "打开",
     "done": "已完成",
     "checking": "检查中"
+  },
+  "invite": {
+    "title": "解锁能看懂你仓位的问 AI",
+    "new": "新",
+    "body": "{{wallet}} 的 Telegram 提醒已开启。与 Pendle 共享数据即可获得",
+    "review": "查看并打开"
   }
 }

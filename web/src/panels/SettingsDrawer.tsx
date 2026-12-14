@@ -58,6 +58,8 @@ export function SettingsDrawer({
             variant="settings"
           />
         </section>
+        {/* Next to the Telegram row it needs. */}
+        <SharingSettings onTurnedOn={onSharingOn} />
         <section>
           <h3 className="mb-2 text-[12px] font-normal leading-[14.52px] text-ink-300">{t('app.language')}</h3>
           <SegmentedToggle<Language>
@@ -68,7 +70,6 @@ export function SettingsDrawer({
             fill
           />
         </section>
-        <SharingSettings onTurnedOn={onSharingOn} />
         <section>
           <h3 className="mb-2 text-[12px] font-normal leading-[14.52px] text-ink-300">
             {t('app.settingsDrawer.about')}

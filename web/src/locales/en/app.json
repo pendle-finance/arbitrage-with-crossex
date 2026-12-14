@@ -228,7 +228,14 @@
     "keyWorks": "works",
     "gateKeyTitle": "Gate API key",
     "replaceCredentials": "Replace credentials",
-    "checkKey": "Check key"
+    "checkKey": "Check key",
+    "shareTitle": "Share data with Pendle",
+    "optional": "Optional",
+    "shareLead": "Share your positions with Pendle to unlock",
+    "shareTurnOn": "Turn on and finish",
+    "shareSkip": "Skip for now",
+    "shareEveryField": "Every field sent",
+    "sharingOn": "Sharing is on. Ask AI now sees your positions."
   },
   "settingsDrawer": {
     "terminalSetup": "Terminal setup",

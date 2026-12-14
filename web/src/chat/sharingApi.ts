@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useBorosAgent, useTelegram } from '../api/queries';
-import { apiUrl, authHeader, fetchJson, putJson } from '../api/client';
+import { apiUrl, authHeader, fetchJson, postJson, putJson } from '../api/client';
 import type { ChatVote, SharingPageEvent, SharingState } from '../api/sharing';
 
 export const sharingKey = ['sharing'] as const;
@@ -41,6 +41,26 @@ export function useSetSharing() {
     onSuccess: (state) => qc.setQueryData(sharingKey, state),
     onError: () => qc.invalidateQueries({ queryKey: sharingKey }),
   });
+}
+
+/** Records a Not now: the page stops offering sharing on this terminal. */
+export function useMarkSharingAsked() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<SharingState>('/sharing/asked', {}),
+    // Gone from the page at once, whatever the server answers.
+    onMutate: () => {
+      void qc.cancelQueries({ queryKey: sharingKey });
+      qc.setQueryData<SharingState>(sharingKey, (old) => (old ? { ...old, asked: true } : old));
+    },
+    onSuccess: (state) => qc.setQueryData(sharingKey, state),
+  });
+}
+
+/** Whether to offer sharing: Off, never answered on this terminal, and Turn on
+ * would succeed now (logged in, Telegram alerts synced for that wallet). */
+export function offersSharing(state: SharingState | undefined): boolean {
+  return state !== undefined && !state.saved && !state.asked && state.locked === null;
 }
 
 /** These routes answer 204 with no body, which fetchJson would read as a failure. Nothing waits on them. */

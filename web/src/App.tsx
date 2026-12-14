@@ -3,6 +3,8 @@ import { BookOpen, Sparkles } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBorosAgent, useCredentials, useDisclaimer, useOpenOrders, usePositions } from './api/queries';
 import { AskAiUnlock } from './chat/AskAiUnlock';
+import { SharingInvite } from './chat/SharingInvite';
+import { useToast } from './components/Toast';
 import { useSharing } from './chat/sharingApi';
 import { AccountStatusStrip } from './panels/accounts/AccountsUi';
 import { ActiveWalletChip } from './components/ActiveWalletChip';
@@ -49,6 +51,7 @@ const ChatPanel = lazy(() => import('./chat/ChatPanel').then((m) => ({ default: 
 
 export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMount?: boolean } = {}) {
   const { t } = useTranslation();
+  const toast = useToast();
   const [settingsOpen, setSettingsOpen] = useState(settingsOpenOnMount);
   const [settingsFocus, setSettingsFocus] = useState<SetupStep | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -64,6 +67,8 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
   const [chatOpen, setChatOpen] = useState(false);
   // Ask AI before sharing is on: what it unlocks and the steps left.
   const [unlockOpen, setUnlockOpen] = useState(false);
+  // Sharing just turned on from setup step 4: Ask AI glows until it is opened.
+  const [askAiGlow, setAskAiGlow] = useState(false);
   // Off closes the chat for good: turning sharing back on must not reopen it by itself.
   const [wasSharingOn, setWasSharingOn] = useState(sharingOn);
   if (wasSharingOn !== sharingOn) {
@@ -144,10 +149,14 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const finishSetup = () => {
+  const finishSetup = (sharingOn = false) => {
     writeJson(SETUP_SHOWN_KEY, true);
     setIsChecklistKept(false);
     selectTab('opportunities');
+    if (sharingOn) {
+      setAskAiGlow(true);
+      toast.push('success', t('app.setup.sharingOn'));
+    }
   };
 
   return (
@@ -175,7 +184,12 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
               onOpenSettingsAt={openSettingsAt}
               onGuide={openGuideFromHeader}
               chatOpen={chatOpen}
-              onAskAi={sharingOn ? () => setChatOpen((v) => !v) : () => setUnlockOpen(true)}
+              askAiGlow={askAiGlow && sharingOn}
+              onAskAi={() => {
+                setAskAiGlow(false);
+                if (sharingOn) setChatOpen((v) => !v);
+                else setUnlockOpen(true);
+              }}
             />
             {/* INSIDE the sticky header: a hedge about to mature must stay on
                 screen while the trader scrolls a long tab, and it is news for
@@ -227,6 +241,10 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
             </>
           )}
           <RebalanceModalHost />
+          <SharingInvite
+            enabled={isTrading && !unlockOpen && !settingsOpen}
+            onTurnedOn={() => setChatOpen(true)}
+          />
           {unlockOpen && !sharingOn && (
             <AskAiUnlock
               onClose={() => setUnlockOpen(false)}
@@ -297,6 +315,7 @@ function HeaderBar({
   onOpenSettingsAt,
   onGuide,
   chatOpen,
+  askAiGlow,
   onAskAi,
 }: {
   isTrading: boolean;
@@ -309,6 +328,7 @@ function HeaderBar({
   onOpenSettingsAt: (step: SetupStep) => void;
   onGuide: () => void;
   chatOpen: boolean;
+  askAiGlow: boolean;
   /** Null while data sharing is off: there is no chat then. */
   onAskAi: () => void;
 }) {
@@ -384,7 +404,7 @@ function HeaderBar({
               title={t('chat.askAiTitle')}
               aria-expanded={chatOpen}
               onClick={onAskAi}
-              className="inline-flex h-[35px] shrink-0 items-center gap-2 rounded-[4px] bg-wash/10 px-3 text-[13px] font-medium text-ink-50 transition-colors hover:bg-wash/[0.15]"
+              className={`inline-flex h-[35px] shrink-0 items-center gap-2 rounded-[4px] bg-wash/10 px-3 text-[13px] font-medium text-ink-50 transition-colors hover:bg-wash/[0.15] ${askAiGlow ? 'share-glow' : ''}`}
             >
               <Sparkles size={16} strokeWidth={1.6} aria-hidden />
               {t('chat.askAi')}

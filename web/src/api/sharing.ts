@@ -11,6 +11,8 @@ export interface SharingState {
   /** The switch for this terminal is saved On, sending or paused by a lock. */
   saved: boolean;
   locked: SharingLock | null;
+  /** The trader answered the offer to turn it on on this terminal: On, Off or Not now. */
+  asked: boolean;
   lastSentAt: number | null;
   lastError: { at: number; message: string } | null;
 }

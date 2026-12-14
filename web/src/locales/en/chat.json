@@ -150,5 +150,11 @@
     "doShare": "Turn on",
     "done": "Done",
     "checking": "Checking"
+  },
+  "invite": {
+    "title": "Unlock Ask AI on your book",
+    "new": "New",
+    "body": "Telegram alerts are on for {{wallet}}. Share your data with Pendle to get",
+    "review": "Review and turn on"
   }
 }
