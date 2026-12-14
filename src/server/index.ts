@@ -42,6 +42,8 @@ import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
 import { readAgentApproval } from './borosAgentApproval';
 import { createSharingService } from './sharing/service';
+import { createReconciler, type Reconciler } from './sharing/reconcile';
+import { reconcileSources } from './sharing/reconcileSources';
 import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
 
 const port = Number(process.env.PORT ?? 6688);
@@ -275,6 +277,7 @@ const telegramLink = createTelegramLink({
 
 const transferJobs = new TransferFile(dataDir);
 let readSnapshot: SnapshotReader | null = null;
+let reconciler: Reconciler | null = null;
 const sharing = createSharingService({
   dataDir,
   status: telegramStatus,
@@ -282,12 +285,28 @@ const sharing = createSharingService({
   records: { store: engine?.store, rebalance: rebalanceJobs, transfer: transferJobs, twaps: twapJobs },
   fetchImpl: resolveBorosFetch(),
   appVersion: readLocalVersion(repoRoot),
+  onOutcome: (event) => reconciler?.outcome(event),
   // Boros must still accept the agent key: a stored key it never approved, or
   // one that expired, is not a login. "Unknown" (Boros unreachable) keeps it.
   checkLogin: async (login) => {
     const approval = await readAgentApproval(resolveBorosFetch(), { root: login.root, accountId: 0, agentPrivateKey: login.agentPrivateKey });
     return approval.state !== 'not-approved' && approval.state !== 'expired';
   },
+});
+reconciler = createReconciler({
+  now: Date.now,
+  live: () => sharing.context() !== null,
+  record: (event) => sharing.record(event),
+  schedule: (run, ms) => setTimeout(run, ms).unref(),
+  ...reconcileSources({
+    cache,
+    borosFetch: resolveBorosFetch(),
+    root: () => sharing.context()?.login.root ?? null,
+    getClients,
+    store: engine?.store,
+    rebalance: rebalanceJobs,
+    twaps: twapJobs,
+  }),
 });
 // The queue is saved about once a second; this saves the last second too on
 // a normal exit. A kill by signal loses it, like a crash.

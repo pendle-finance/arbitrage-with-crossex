@@ -342,6 +342,35 @@ export type SharingEvent =
       /** Seconds since the previous server start on this data dir; null on the first. */
       gapSec: number | null;
     })
+  | (EventBase & {
+      type: 'execution-reconciled';
+      /** `matched`: every leg's fills were found. `unmatched`: they were not
+       * after the last try, or the read budget was spent; `reason` says which. */
+      status: 'matched' | 'unmatched';
+      reason: string | null;
+      /** The outcome event this follows; it is never changed. */
+      outcomeId: string;
+      submitId: string | null;
+      runId: string | null;
+      /** One per leg the venue's fill history holds: sizes in the coin (Boros:
+       * the market's size units), fees and PnL in USD at the fill. */
+      legs: Array<{
+        kind: 'perp' | 'boros';
+        venue: string | null;
+        symbol?: string | null;
+        marketId?: number | null;
+        filledSize: number;
+        avgPrice?: number | null;
+        avgApr?: number | null;
+        actualFeesUsd: number | null;
+        realizedPnlUsd: number | null;
+        maker: boolean | 'mixed' | null;
+        fills: number;
+      }>;
+      actualFeesUsd: number | null;
+      reconciledAt: string;
+      tries: number;
+    })
   | (EventBase & { type: 'alert'; level: 'info' | 'warn' | 'error'; runId: string | null; message: string });
 
 export type EventType = SharingEvent['type'];

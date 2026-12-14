@@ -109,6 +109,8 @@ export interface SharingServiceOptions {
   checkLogin?: (login: SharingLogin) => Promise<boolean>;
   /** The installed version, stamped on every event. */
   appVersion?: string | null;
+  /** Sees each event as it is queued, e.g. to reconcile an outcome's fills later. */
+  onOutcome?: (event: SharingEvent) => void;
   platform?: string;
 }
 
@@ -190,12 +192,17 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   // A new id at each server start: events of one run of the app share it.
   const sessionId = `ss-${randomUUID()}`;
   const appVersion = opts.appVersion ?? null;
-  const push = (owner: QueueData, events: SharingEvent[], cursor?: Parameters<SharingQueue['push']>[2]): void =>
-    queue.push(
-      owner,
-      events.map((e) => ({ ...e, appVersion, sessionId, schemaVersion: SCHEMA_VERSION })),
-      cursor,
-    );
+  const push = (owner: QueueData, events: SharingEvent[], cursor?: Parameters<SharingQueue['push']>[2]): void => {
+    const stamped = events.map((e) => ({ ...e, appVersion, sessionId, schemaVersion: SCHEMA_VERSION }));
+    queue.push(owner, stamped, cursor);
+    for (const e of stamped) {
+      try {
+        opts.onOutcome?.(e);
+      } catch {
+        // A follow-up read never stops the queue.
+      }
+    }
+  };
   // This start's `app` events wait for the first read that can queue them.
   let pendingApp: SharingEvent[] = [];
   const running = new Set<AbortController>();
