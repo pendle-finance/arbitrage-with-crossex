@@ -31,6 +31,28 @@ const AFTER_ACTION_MS = 10_000;
 const SEND_TIMEOUT_MS = 15_000;
 const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
+/** The events array's share of the backend's 100 KB body limit, like a snapshot's. */
+export const EVENTS_BUDGET_BYTES = SNAPSHOT_BUDGET_BYTES;
+
+/**
+ * The next `/events` batch from the front of the queue: at most `BATCH_MAX`
+ * events and `EVENTS_BUDGET_BYTES` of JSON. An event that alone is over the
+ * budget can never be sent, so it comes back as `oversized` instead.
+ */
+export function nextBatch(events: readonly SharingEvent[]): { batch: SharingEvent[]; oversized: { event: SharingEvent; bytes: number } | null } {
+  const batch: SharingEvent[] = [];
+  let bytes = 2;
+  for (const event of events.slice(0, BATCH_MAX)) {
+    const size = Buffer.byteLength(JSON.stringify(event)) + (batch.length > 0 ? 1 : 0);
+    if (bytes + size > EVENTS_BUDGET_BYTES) {
+      if (batch.length === 0) return { batch, oversized: { event, bytes: size } };
+      break;
+    }
+    batch.push(event);
+    bytes += size;
+  }
+  return { batch, oversized: null };
+}
 const TRIM_REPORT_MS = 86_400_000;
 /** How the backend's agent guard refuses a revoked key or a stale signature. */
 const LOGIN_REFUSED = /invalid agent|request expired/i;
@@ -299,14 +321,32 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       const sent = await post('/snapshots', ctx, { snapshot: fitted.snapshot }, ctrl.signal);
       if (sent !== 'sent' && sent !== 'bad') return;
       const owner = queue.for(ctx.wallet);
-      while (owner.events.length > 0) {
-        const batch = owner.events.slice(0, BATCH_MAX);
+      let dropped: SharingState['lastError'] = null;
+      // A refused batch is split in halves down to single events, so one bad
+      // event costs only itself; a refused single event would block every
+      // later one, so it is dropped.
+      const sendBatch = async (batch: SharingEvent[]): Promise<boolean> => {
         const result = await post('/events', ctx, { events: batch }, ctrl.signal);
-        if (result !== 'sent' && result !== 'bad') return;
-        // A batch the backend refuses as malformed would block every later
-        // event, so it is dropped; the error stays on the status line.
+        if (result === 'bad' && batch.length > 1) {
+          const half = Math.ceil(batch.length / 2);
+          return (await sendBatch(batch.slice(0, half))) && sendBatch(batch.slice(half));
+        }
+        if (result !== 'sent' && result !== 'bad') return false;
+        if (result === 'bad') dropped = lastError;
         queue.drop(owner, new Set(batch.map((e) => e.id)));
+        return true;
+      };
+      while (owner.events.length > 0) {
+        const { batch, oversized } = nextBatch(owner.events);
+        if (oversized) {
+          dropped = { at: now(), message: `Dropped a ${Math.round(oversized.bytes / 1000)} KB event over the ${Math.round(EVENTS_BUDGET_BYTES / 1000)} KB budget.` };
+          queue.drop(owner, new Set([oversized.event.id]));
+          continue;
+        }
+        if (!(await sendBatch(batch))) return;
       }
+      // A later batch that went out clears the status line; a drop stays on it.
+      if (dropped) lastError = dropped;
     } finally {
       running.delete(ctrl);
     }

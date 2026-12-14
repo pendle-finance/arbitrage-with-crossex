@@ -14,6 +14,7 @@ import { baselineCursor, diffRecords, pageEvent, parsePageEvent, wireId, wireVen
 import { sharingHook } from '../../src/server/routes/sharing';
 import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from '../../src/server/sharing/fit';
 import { maskFreeText } from '../../src/server/sharing/mask';
+import type { SharingEvent } from '../../src/server/sharing/types';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
 import { SharingSwitch } from '../../src/server/sharing/store';
@@ -370,6 +371,56 @@ describe('sender', () => {
       ['takenAt', 'app', 'deals', 'perps', 'boros', 'liquidation', 'account', 'balances', 'borosAccounts', 'pnl'].sort(),
     );
     expect(events.body.events).toEqual([{ id: 'pg-1', at: expect.any(String), type: 'contact-clicked' }]);
+  });
+
+  const padded = (id: string, bytes: number): SharingEvent =>
+    ({ id, at: new Date().toISOString(), type: 'contact-clicked', pad: 'x'.repeat(bytes) }) as unknown as SharingEvent;
+  const sentIds = (calls: Sent[]) => calls.filter((c) => c.url.endsWith('/events')).map((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id));
+
+  it('a queue over the byte budget goes out in two posts, each under the backend body limit', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    for (let i = 1; i <= 5; i++) service.record(padded(`pg-${i}`, 20_000));
+    await service.tick();
+    expect(sentIds(api.calls)).toEqual([['pg-1', 'pg-2', 'pg-3', 'pg-4'], ['pg-5']]);
+    for (const c of api.calls) expect(JSON.stringify(c.body).length).toBeLessThan(102_400);
+    expect(service.state().lastError).toBeNull();
+  });
+
+  it('one bad event among 10 is the only one dropped', async () => {
+    const api = backend((call) =>
+      call.url.endsWith('/events') && (call.body.events as Array<{ id: string }>).some((e) => e.id === 'pg-7')
+        ? { status: 400, body: { message: 'bad event' } }
+        : { status: 201, body: { ok: true } },
+    );
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    for (let i = 1; i <= 10; i++) service.record(padded(`pg-${i}`, 10));
+    await service.tick();
+    const accepted = api.calls
+      .filter((c) => c.url.endsWith('/events') && !(c.body.events as Array<{ id: string }>).some((e) => e.id === 'pg-7'))
+      .flatMap((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id));
+    expect(accepted.sort()).toEqual(['pg-1', 'pg-10', 'pg-2', 'pg-3', 'pg-4', 'pg-5', 'pg-6', 'pg-8', 'pg-9']);
+    expect(sentIds(api.calls).at(-1)).not.toContain('pg-7');
+    expect(service.state().lastError?.message).toMatch(/400: bad event/);
+    // Halving 10 → 5 → 3 → 2 → 1 tries pg-7 five times, then drops it for good.
+    const tries = () => sentIds(api.calls).flat().filter((id) => id === 'pg-7').length;
+    expect(tries()).toBe(5);
+    await service.tick();
+    expect(tries()).toBe(5);
+  });
+
+  it('a single event over the budget is dropped without blocking the rest', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    service.record(padded('pg-1', 10));
+    service.record(padded('pg-big', 95_000));
+    service.record(padded('pg-3', 10));
+    await service.tick();
+    expect(sentIds(api.calls)).toEqual([['pg-1'], ['pg-3']]);
+    expect(service.state().lastError?.message).toMatch(/Dropped a 95 KB event over the 90 KB budget/);
   });
 
   it('stops sending on "Invalid agent" until the next login', async () => {
