@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { usePositions, useRebalanceCommand, useRebalanceFix } from '../api/queries';
+import type { SubmitAction } from '../api/sharing';
 import type { ImUsedRow, RebalanceFixAction, RebalanceJob, RebalanceView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { RunningIcon } from '../components/Spinner';
@@ -12,6 +13,7 @@ import { fmtAbout, fmtUsd, num, prettyVenue, WALLET_SHORT } from '../lib/fmt';
 import { RunView } from '../trade/RunView';
 import { sideWord, SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
 import { spanText } from '../lib/span';
+import { useTrackSubmit, type ShownMap } from '../lib/track';
 import { markPriceOf, ProgressBar } from './RebalanceBits';
 import { DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { MoveJobView } from './RebalanceMoveJobView';
@@ -63,6 +65,8 @@ const debtOpen = (job: RebalanceJob, view: RebalanceView): boolean =>
   isSliceJob(job) && job.status === 'done' && !(job.kind === 'delever' && job.twap) && debtLeftOf(job, view) >= DUST;
 export const showsNext = (job: RebalanceJob, view: RebalanceView): boolean => debtOpen(job, view) && canClearDebt(view);
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
+export const jobAction = (job: RebalanceJob): SubmitAction =>
+  job.kind === 'realize' || job.kind === 'delever' ? job.kind : job.goal === 'repay' ? 'clear-debt' : 'rebalance';
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
   return <p className={`num text-xs ${tone}`}>{children}</p>;
@@ -101,7 +105,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const slicesDone = sliceSteps.length > 0 && sliceSteps.every((step) => step.status === 'done');
   const pending = busy || fix.isPending || pause.isPending;
   const fixError = fix.error instanceof Error ? <Line tone="text-guava">{localizeServerText(fix.error.message)}</Line> : null;
-  const press = (action: RebalanceFixAction) => fix.mutate({ id: job.id, action });
+  const track = useTrackSubmit();
+  const press = (action: RebalanceFixAction, button: string, shown: ShownMap) => {
+    track({ action: action === 'unwind' ? 'unwind' : jobAction(job), button, coin, shown, options: { fix: action, kind: jobAction(job), slice: index, slices: count } });
+    fix.mutate({ id: job.id, action });
+  };
 
   const halted = job.status === 'halted';
   const abandoned = job.status === 'abandoned';
@@ -190,26 +198,26 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     const venue = prettyVenue(job.follow?.exchange ?? followLeg?.exchange ?? '');
     return (
       <div className="flex flex-col gap-2">
-        <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('market')}>
+        <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('market', 'job-fix-market', { qty: [followQty, 'coin'], markPrice: [mark, 'usd'] })}>
           <span className="num">{sk(followKey.market, { venue, side: followLeg ? t(followLeg.side === 'LONG' ? 'common.long' : 'common.short') : '', qty: sizeText(followQty), coin })}</span>
         </HoldToConfirmButton>
         {limit !== null && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('limit')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('limit', 'job-fix-limit', { qty: [followQty, 'coin'], limitPrice: [limit, 'usd'] })}>
             <span className="num">{sk(followKey.limit, { price: fmtUsd(limit) })}</span>
           </HoldToConfirmButton>
         )}
         {delever && leg && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind', 'job-fix-undo-close', { qty: [open, 'coin'] })}>
             <span className="num">{sk('holdUndoClose', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short'), qty: sizeText(open), coin })}</span>
           </HoldToConfirmButton>
         )}
         {!delever && unwind && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind', 'job-fix-unwind', { qty: [unwind.qty, 'coin'] })}>
             <span className="num">{sk('holdCloseMarket', { venue: prettyVenue(unwind.exchange), side: t(unwind.side === 'SELL' ? 'common.long' : 'common.short'), qty: sizeText(unwind.qty), coin })}</span>
           </HoldToConfirmButton>
         )}
         {!delever && !unwind && leg?.hedge === null && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind', 'job-fix-keep-smaller', { qty: [open, 'coin'] })}>
             <span className="num">{sk('holdKeepSmaller', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short'), qty: sizeText(open), coin })}</span>
           </HoldToConfirmButton>
         )}
@@ -367,7 +375,10 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         <p className="num text-xs text-ink-300">{sk(byStep(job) ? 'pausingStep' : 'pausing', { i: num(index, 0), n: num(count, 0) })}</p>
       ) : count > 1 ? (
         <>
-          <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => pause.mutate(job.id)}>
+          <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => {
+            track({ action: 'pause', button: 'job-pause', coin, options: { kind: jobAction(job), slice: index, slices: count } });
+            pause.mutate(job.id);
+          }}>
             {sk(byStep(job) ? 'holdPauseStep' : 'holdPause')}
           </button>
           {pause.error instanceof Error && <Line tone="text-guava">{localizeServerText(pause.error.message)}</Line>}
@@ -377,7 +388,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   }
 
   const closeBorosHold = (
-    <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry')}>
+    <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry', 'job-fix-close-boros', { borosGap: [gapYu, 'coin'] })}>
       <span className="num">{dk('holdCloseBoros', { amount: sizeText(gapYu) })}</span>
     </HoldToConfirmButton>
   );
@@ -422,11 +433,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         <>
         <div className="flex flex-col gap-2">
           {added === null && (
-            <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry')}>
+            <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry', 'job-fix-boros-retry', { borosLeft: [left, 'coin'] })}>
               <span className="num">{sk('holdRetryBoros', { amount: sizeText(left) })}</span>
             </HoldToConfirmButton>
           )}
-          <HoldToConfirmButton tone={addBackOpen ? 'cyan' : 'outline'} holdMs={holdMs} disabled={pending} onConfirm={() => press('add-back')}>
+          <HoldToConfirmButton tone={addBackOpen ? 'cyan' : 'outline'} holdMs={holdMs} disabled={pending} onConfirm={() => press('add-back', 'job-fix-add-back', {})}>
             <span className="num">{addBackLabel}</span>
           </HoldToConfirmButton>
           {fixError}

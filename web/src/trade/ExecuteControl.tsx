@@ -25,8 +25,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { ApiError, postJson } from '../api/client';
+import { submitHeader } from '../api/submitHeader';
+import { perpPreviewLegs, useTrackSubmit, type ShownMap } from '../lib/track';
 import { liveTwapsOf, useAccount, usePositions, useRebalance, useStartTwap, useTwaps } from '../api/queries';
-import type { ActionInput, DealResponse, PreviewResult, RebalanceJob, TwapPlanView, TwapRunView } from '../api/types';
+import type { ActionInput, DealRequest, DealResponse, PreviewResult, RebalanceJob, TwapPlanView, TwapRunView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { ResultBox } from '../components/ResultBox';
 import { Spinner } from '../components/Spinner';
@@ -159,7 +161,21 @@ interface Props {
   /** The form shows the run in its own place. Without it the run opens in
    * its own window. */
   onRun?: (run: RunRef) => void;
+  /** Numbers the host's own summary shows, recorded with the press. */
+  trackShown?: ShownMap;
 }
+
+/** The control a press came from, named by the host's scope. */
+const buttonOf = (scope: string): string =>
+  scope === 'ticket-pair'
+    ? 'pair-ticket'
+    : scope === 'ticket-single'
+      ? 'single-ticket'
+      : scope.startsWith('close-both-')
+        ? 'close-perp-pair'
+        : scope.startsWith('close-')
+          ? 'close-perp'
+          : 'perp-ticket';
 
 export function ExecuteControl({
   scope,
@@ -183,6 +199,7 @@ export function ExecuteControl({
   dealOpts,
   twap = null,
   onRun,
+  trackShown,
 }: Props) {
   const { t } = useTranslation();
   const flow = useTradeFlow();
@@ -199,6 +216,7 @@ export function ExecuteControl({
   const lockUnknown = twaps.isError && !twaps.data;
   const showRun = (run: RunRef) => (onRun ? onRun(run) : flow.openRun(run));
   const startTwap = useStartTwap();
+  const track = useTrackSubmit();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hovering, setHovering] = useState(false);
   const basketIdRef = useRef<string | null>(null);
@@ -236,7 +254,7 @@ export function ExecuteControl({
 
   const execute = useMutation({
     mutationFn: (body: Parameters<typeof postJson>[1] & { id: string }) =>
-      postJson<DealResponse>('/deals', body),
+      postJson<DealResponse>('/deals', body, submitHeader()),
     onSuccess: (r) => {
       basketIdRef.current = null; // intent completed — next confirm is a new deal
       // Clear ONLY the intent this success belongs to — other ExecuteControl
@@ -265,10 +283,12 @@ export function ExecuteControl({
   const executeSplit = useMutation({
     mutationFn: async (deals: Array<Parameters<typeof postJson>[1] & { id: string; a: { symbol: string } }>) => {
       const out: DealResponse[] = [];
+      // Both deals come from one press.
+      const press = submitHeader();
       setSplitLegs(deals.map((d) => ({ symbol: d.a.symbol, state: 'sent' })));
       for (let i = 0; i < deals.length; i += 1) {
         try {
-          out.push(await postJson<DealResponse>('/deals', deals[i]));
+          out.push(await postJson<DealResponse>('/deals', deals[i], press));
           setSplitLegs((prev) => prev.map((l, k) => (k === i ? { ...l, state: 'done' } : l)));
         } catch (err) {
           const message = err instanceof ApiError ? err.message : (err as Error).message;
@@ -395,8 +415,35 @@ export function ExecuteControl({
     const base = finalizeActions(previews);
     const decorated = decorate ? decorate(base) : base;
     const deal = dealFromActions(basketIdRef.current, decorated, previews, dealOpts);
+    const press = (sent: DealRequest) =>
+      track({
+        action: twap ? 'twap' : sent.a.reduceOnly ? 'close' : 'open',
+        button: buttonOf(scope),
+        coin: parseSymbol(sent.a.symbol).base || null,
+        legs: perpPreviewLegs(previews),
+        shown: {
+          sizeUsd: [Math.max(0, ...previews.map((p) => p.estNotional)), 'usd'],
+          feesUsd: [previews.reduce((sum, p) => sum + (p.fees?.est.taker ?? p.fees?.est.maker ?? 0), 0), 'usd'],
+          slippageBp: [Math.max(0, ...previews.map((p) => (p.fillEstimate?.slippagePct ?? 0) * 100)), 'bp'],
+          marginRequired: [margin.confident ? margin.required : null, 'usd'],
+          availableMargin: [available, 'usd'],
+          ...trackShown,
+        },
+        options: {
+          execution: sent.execution,
+          makerLeg: sent.makerLeg,
+          takerAfterSec: sent.timeoutSec,
+          repegBehindBp: sent.repegBehindBp,
+          slippagePct: sent.clipBandPct,
+          twap: twap !== null,
+          slices: twap?.plan.slices,
+          durationSec: twap?.plan.durationSec,
+        },
+        warnings: previews.flatMap((p) => p.warnings),
+      });
     if (twap) {
       if (!deal) return;
+      press(deal);
       const clientId = basketIdRef.current;
       setPlacedResting(null);
       setReplayedDeal(null);
@@ -419,6 +466,7 @@ export function ExecuteControl({
       const a = dealFromActions(`${basketIdRef.current}-a`, [decorated[0]], [previews[0]]);
       const b = dealFromActions(`${basketIdRef.current}-b`, [decorated[1]], [previews[1]]);
       if (!a || !b) return;
+      press(a);
       restingOnlyRef.current = false;
       placedSummaryRef.current = null;
       setPlacedResting(null);
@@ -441,6 +489,7 @@ export function ExecuteControl({
     setPlacedResting(null);
     setReplayedDeal(null);
     onSent?.();
+    press(deal);
     execute.mutate(deal);
   };
 

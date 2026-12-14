@@ -29,6 +29,8 @@ import { QueryError } from '../components/QueryError';
 import { ResultBox } from '../components/ResultBox';
 import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
+import { armSubmit } from '../api/submitHeader';
+import { borosSimLegs, borosSimShown, useTrackSubmit } from '../lib/track';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
 import { BeforeConfirm, EstimateAge, EstimateRow, NoticeLine, SlippageLine, SummaryHero, SummaryRule, VenueName, VenueRows } from './PairTicketBits';
@@ -123,6 +125,7 @@ export function CloseBorosForm({
   const { t } = useTranslation();
   const close = useBorosCancelAndClose();
   const execute = useExecuteBorosPair();
+  const track = useTrackSubmit();
   const busy = close.isPending || execute.isPending;
   const agent = useBorosAgent();
   const { address, canTrade, loginLabel } = useActiveWallet();
@@ -404,11 +407,28 @@ export function CloseBorosForm({
     setBatchError(null);
     setUnsure(false);
     if (legsBlocked) return;
+    const pressed = closable[0];
+    const submitId = track({
+      action: 'close',
+      button: atomic ? 'close-boros-form' : 'close-boros-market',
+      coin: pressed?.base ?? null,
+      legs: borosSimLegs(sim.data?.simulation, pressed?.maturity ?? rowOf(pressed?.marketId)?.maturity),
+      shown: {
+        ...borosSimShown(sim.data?.simulation),
+        size: [typedSize, 'coin'],
+        maxCloseSize: [maxCloseSize, 'coin'],
+        estSlippageApr: [estSlippageApr, 'apr'],
+        tolerancePct: [slipPct, 'pct'],
+      },
+      options: { legs: pending.length, closesAll },
+      warnings: notices.map((n) => n.text),
+    });
     setSentLegs((prev) => [...prev.filter((p) => !closable.some((l) => l.marketId === p.marketId)), ...closable]);
     onSent?.();
 
     if (atomic && closeReq) {
       try {
+        armSubmit(submitId);
         const res = await execute.mutateAsync({
           ...closeReq,
           legs: closeReq.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[closable.indexOf(pending[i])] })),
@@ -441,6 +461,8 @@ export function CloseBorosForm({
       const id = l.marketId as number;
       const requested = sizeOf(l);
       try {
+        // Each leg is its own request, and all of them come from the one press.
+        armSubmit(submitId);
         const r = await close.mutateAsync({
           marketId: id,
           size: requested,

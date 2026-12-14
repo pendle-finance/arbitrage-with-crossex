@@ -15,9 +15,104 @@ export interface SharingState {
   lastError: { at: number; message: string } | null;
 }
 
+/** What a hold or submit press does. */
+export type SubmitAction =
+  | 'open'
+  | 'close'
+  | 'roll'
+  | 'twap'
+  | 'rebalance'
+  | 'realize'
+  | 'clear-debt'
+  | 'delever'
+  | 'transfer'
+  | 'cancel'
+  | 'resume'
+  | 'abandon'
+  | 'unwind'
+  | 'stop'
+  | 'pause'
+  | 'convert'
+  | 'repeg';
+
+export const SUBMIT_ACTIONS: readonly SubmitAction[] = [
+  'open',
+  'close',
+  'roll',
+  'twap',
+  'rebalance',
+  'realize',
+  'clear-debt',
+  'delever',
+  'transfer',
+  'cancel',
+  'resume',
+  'abandon',
+  'unwind',
+  'stop',
+  'pause',
+  'convert',
+  'repeg',
+];
+
+export type ShownUnit = 'usd' | 'pct' | 'bp' | 'apr' | 'coin' | 'sec' | 'x';
+export const SHOWN_UNITS: readonly ShownUnit[] = ['usd', 'pct', 'bp', 'apr', 'coin', 'sec', 'x'];
+
+/** A leg as a screen shows it or a send reports it. Boros APRs are fractions
+ * (0.05 is 5%); Boros sizes are in the market's own size units. */
+export interface SharingLeg {
+  kind: 'perp' | 'boros';
+  venue?: string | null;
+  side?: 'long' | 'short' | null;
+  notionalUsd?: number | null;
+  marketId?: number | null;
+  maturity?: number | null;
+  symbol?: string | null;
+  size?: number | null;
+  filledSize?: number | null;
+  price?: number | null;
+  avgPrice?: number | null;
+  apr?: number | null;
+  avgApr?: number | null;
+  feesUsd?: number | null;
+  reduceOnly?: boolean | null;
+}
+
+export interface SubmitShown {
+  key: string;
+  value: number | null;
+  unit: ShownUnit | null;
+}
+
+export interface SubmitOption {
+  key: string;
+  value: string | number;
+}
+
+/** One hold or submit press, with what the screen showed at that moment. */
+export interface SubmitPageEvent {
+  type: 'submit';
+  /** `sb-<uuid>`: the page makes it, so the send that follows can carry it. */
+  id: string;
+  action: SubmitAction;
+  button: string;
+  coin: string | null;
+  legs: SharingLeg[];
+  shown: SubmitShown[];
+  options: SubmitOption[];
+  warnings: string[];
+}
+
+export const SUBMIT_LIMITS = { legs: 10, shown: 40, options: 20, warnings: 10 } as const;
+
+/** The send request that follows a press names the press in this header. */
+export const SUBMIT_HEADER = 'x-sharing-submit';
+export const SUBMIT_ID = /^sb-[0-9a-f-]{36}$/;
+
 export type SharingPageEvent =
   | { type: 'opportunity-viewed'; coin: string; longVenue: string; shortVenue: string; maturity: number | null }
-  | { type: 'contact-clicked' };
+  | { type: 'contact-clicked' }
+  | SubmitPageEvent;
 
 export interface ChatTurn {
   author: 'user' | 'bot';

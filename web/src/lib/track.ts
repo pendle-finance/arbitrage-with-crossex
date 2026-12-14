@@ -1,0 +1,141 @@
+/**
+ * The `submit` event: one per hold or submit press, with what the screen
+ * showed at that moment. Sent only while data sharing is on, never awaited,
+ * so a press is never slowed by it. The send that follows names the press in
+ * a header, which is how the server links the outcome back to it.
+ */
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import {
+  type SharingLeg,
+  type ShownUnit,
+  type SubmitAction,
+  type SubmitOption,
+  type SubmitShown,
+} from '../api/sharing';
+import type { BorosPairSimulation, PreviewResult } from '../api/types';
+import { isSharingOn, postSharingEvent } from '../chat/sharingApi';
+import { armSubmit } from '../api/submitHeader';
+import { parseSymbol } from './fmt';
+import { uuid } from './uuid';
+
+/** `{ feesUsd: [12.5, 'usd'] }`: the screen's numbers by a stable camelCase name. */
+export type ShownMap = Record<string, readonly [value: number | null | undefined, unit: ShownUnit]>;
+
+export interface SubmitPress {
+  action: SubmitAction;
+  /** Which control was pressed, e.g. `boros-pair`. */
+  button: string;
+  coin?: string | null;
+  legs?: SharingLeg[];
+  shown?: ShownMap;
+  options?: Record<string, string | number | boolean | null | undefined>;
+  warnings?: ReadonlyArray<string | null | undefined | false>;
+}
+
+const finiteOrNull = (v: number | null | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+function shownOf(map: ShownMap | undefined): SubmitShown[] {
+  return Object.entries(map ?? {}).map(([key, [value, unit]]) => ({ key, value: finiteOrNull(value), unit }));
+}
+
+function optionsOf(map: SubmitPress['options']): SubmitOption[] {
+  const out: SubmitOption[] = [];
+  for (const [key, value] of Object.entries(map ?? {})) {
+    if (value === null || value === undefined) continue;
+    if (typeof value === 'boolean') out.push({ key, value: value ? 'on' : 'off' });
+    else if (typeof value === 'string' || Number.isFinite(value)) out.push({ key, value });
+  }
+  return out;
+}
+
+/** Records the press and returns its id, or null while sharing is off. */
+export function trackSubmit(qc: QueryClient, press: SubmitPress): string | null {
+  armSubmit(null);
+  if (!isSharingOn(qc)) return null;
+  const id = `sb-${uuid()}`;
+  armSubmit(id);
+  postSharingEvent({
+    type: 'submit',
+    id,
+    action: press.action,
+    button: press.button,
+    coin: press.coin ?? null,
+    legs: press.legs ?? [],
+    shown: shownOf(press.shown),
+    options: optionsOf(press.options),
+    warnings: (press.warnings ?? []).filter((w): w is string => typeof w === 'string' && w.trim() !== ''),
+  });
+  return id;
+}
+
+export function useTrackSubmit(): (press: SubmitPress) => string | null {
+  const qc = useQueryClient();
+  return useCallback((press: SubmitPress) => trackSubmit(qc, press), [qc]);
+}
+
+const usdOf = (size: number | null | undefined, priceUsd: number | null | undefined): number | null =>
+  typeof size === 'number' && typeof priceUsd === 'number' && Number.isFinite(size) && priceUsd > 0 ? Math.abs(size) * priceUsd : null;
+
+/** The Boros legs a ticket shows, from its quote. Untraded legs (a Single's partner) are left out. */
+export function borosSimLegs(sim: BorosPairSimulation | null | undefined, maturity?: number | null): SharingLeg[] {
+  if (!sim) return [];
+  return sim.legs
+    .filter((leg) => leg.sizing.deltaSize !== 0)
+    .map((leg) => ({
+      kind: 'boros',
+      venue: leg.venue,
+      side: leg.sizing.orderSide,
+      marketId: leg.marketId,
+      maturity: maturity ?? null,
+      size: Math.abs(leg.sizing.deltaSize),
+      notionalUsd: usdOf(leg.sizing.deltaSize, sim.collateralPriceUsd),
+      apr: leg.execApr,
+      feesUsd: usdOf(leg.takerFeeCost, sim.collateralPriceUsd),
+    }));
+}
+
+/** The pair-level numbers a Boros quote puts on screen. `prefix` keeps a roll's two quotes apart. */
+export function borosSimShown(sim: BorosPairSimulation | null | undefined, prefix = ''): ShownMap {
+  if (!sim) return {};
+  const k = (name: string) => (prefix ? `${prefix}${name[0].toUpperCase()}${name.slice(1)}` : name);
+  const traded = sim.legs.filter((leg) => leg.sizing.deltaSize !== 0);
+  const out: Record<string, readonly [number | null | undefined, ShownUnit]> = {
+    [k('estSpreadApr')]: [sim.estSpreadApr, 'apr'],
+    [k('worstSpreadApr')]: [sim.worstSpreadApr, 'apr'],
+    [k('slippageApr')]: [sim.slippageApr, 'apr'],
+    [k('feeDragApr')]: [sim.feeDragApr, 'apr'],
+    [k('takerDragApr')]: [sim.takerDragApr, 'apr'],
+    [k('feesUsd')]: [usdOf(sim.costToCrossSize, sim.collateralPriceUsd), 'usd'],
+    [k('feesCoin')]: [sim.costToCrossSize, 'coin'],
+    [k('marginRequired')]: [sim.marginRequiredTotal, 'coin'],
+    [k('marginReleased')]: [sim.marginReleasedTotal, 'coin'],
+    [k('suggestedMargin')]: [sim.suggestedMarginTotal, 'coin'],
+    [k('unhedgedSize')]: [sim.unhedgedSize, 'coin'],
+    [k('collateralPriceUsd')]: [sim.collateralPriceUsd, 'usd'],
+  };
+  traded.forEach((leg, i) => {
+    const n = traded.length > 1 ? String(i + 1) : '';
+    out[k(`liquidationApr${n}`)] = [leg.liquidationApr, 'apr'];
+    out[k(`worstApr${n}`)] = [leg.worstApr, 'apr'];
+  });
+  return out;
+}
+
+/** The perp legs a ticket shows, from its preview. */
+export function perpPreviewLegs(previews: PreviewResult[] | null | undefined): SharingLeg[] {
+  return (previews ?? []).map((p) => {
+    const opens = p.side === 'BUY';
+    return {
+      kind: 'perp',
+      venue: parseSymbol(p.symbol).exchange || null,
+      symbol: p.symbol,
+      side: opens !== p.reduceOnly ? 'long' : 'short',
+      size: finiteOrNull(Number(p.qty)),
+      price: finiteOrNull(p.fillEstimate?.avgPrice ?? (p.price !== undefined ? Number(p.price) : p.refPrice?.value)),
+      notionalUsd: finiteOrNull(p.estNotional),
+      feesUsd: finiteOrNull(p.fees?.est.taker ?? p.fees?.est.maker),
+      reduceOnly: p.reduceOnly,
+    };
+  });
+}

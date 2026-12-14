@@ -84,6 +84,7 @@ import {
   TradeFeeRow,
 } from './BorosPairBits';
 import { localizeServerText } from '../i18n/serverMessages';
+import { borosSimLegs, borosSimShown, useTrackSubmit } from '../lib/track';
 
 /**
  * Mirrors SIMULATION_MAX_AGE_MS in src/core/boros/pair.ts. The server cannot
@@ -908,6 +909,7 @@ export function BorosPairTicket({
   }, [address, marketA, marketB, dirA, dirB, intent, mode]);
 
   const execute = useExecuteBorosPair();
+  const track = useTrackSubmit();
 
   // Tell the host surface an execution is in flight, so it can lock its close
   // controls (see the prop doc). Cleared on unmount so a host never stays
@@ -999,6 +1001,15 @@ export function BorosPairTicket({
   const onConfirm = () => {
     if (!request) return;
     const sentKey = formKey;
+    track({
+      action: intent === 'close' ? 'close' : 'open',
+      button: 'boros-pair',
+      coin: rowA?.base ?? null,
+      legs: borosSimLegs(simulation, rowA?.maturity),
+      shown: { ...borosSimShown(simulation), estSlippageApr: [estSlippageApr, 'apr'], toleranceA: [aprA, 'apr'], toleranceB: [aprB, 'apr'] },
+      options: { mode, intent, onlyLeg: onlyLeg ?? undefined, acknowledged },
+      warnings: warningLines,
+    });
     execute.mutate(
       { ...request, legs: request.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[i] })) },
       {

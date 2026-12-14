@@ -24,7 +24,19 @@ import {
   runChat,
   type StreamFetch,
 } from '../sharing/chat';
-import { borosEvent, pageEvent, parsePageEvent, previewEvent, type BorosRoute } from '../sharing/events';
+import { SUBMIT_HEADER, SUBMIT_ID } from '../../../web/src/api/sharing';
+import { resolveCollateralPricesUsd, type BorosMarket } from '../../core/boros/client';
+import type { TtlCache } from '../cache';
+import {
+  borosEvent,
+  borosPreviewEvent,
+  jobRunOf,
+  refusedSendEvent,
+  type BorosMarketLookup,
+  type BorosRoute,
+  type JobRoute,
+} from '../sharing/borosEvents';
+import { pageEvent, parsePageEvent, previewEvent } from '../sharing/events';
 import { LOCKED_MESSAGE, type SharingService } from '../sharing/service';
 import { renderSnapshotForChat } from '../sharing/snapshot';
 
@@ -38,6 +50,39 @@ const BOROS_ROUTES: Record<string, BorosRoute> = {
   '/api/boros/pair/market/:marketId/cancel-and-close': 'close-market',
 };
 
+const BOROS_PREVIEWS: Record<string, 'pair' | 'roll'> = {
+  '/api/boros/pair/simulate': 'pair',
+  '/api/boros/roll/simulate': 'roll',
+};
+
+/** Sends a press can name, other than the Boros sends. */
+const JOB_ROUTES: Array<[RegExp, JobRoute]> = [
+  [/^\/api\/deals$/, 'deals'],
+  [/^\/api\/deals\/:id\/\w+$/, 'deal-command'],
+  [/^\/api\/rebalance$/, 'rebalance'],
+  [/^\/api\/rebalance\/:id\/\w+$/, 'rebalance-command'],
+  [/^\/api\/twap$/, 'twap'],
+  [/^\/api\/twap\/:id\/\w+$/, 'twap-command'],
+  [/^\/api\/transfer$/, 'transfer'],
+];
+
+/** Market facts from the market list the Boros routes keep cached; never fetches. */
+export function borosMarketLookup(cache: TtlCache): BorosMarketLookup {
+  return (marketId) => {
+    const markets = cache.peek<BorosMarket[]>('boros:markets:quote') ?? cache.peek<BorosMarket[]>('boros:markets');
+    const market = markets?.find((m) => m.marketId === marketId);
+    if (!markets || !market) return null;
+    return {
+      maturity: Number.isInteger(market.maturity) ? market.maturity : null,
+      venue: market.venue,
+      base: market.base,
+      priceUsd: resolveCollateralPricesUsd(markets).get(market.tokenId) ?? null,
+    };
+  };
+}
+
+const submitIdOf = (header: unknown): string | null => (typeof header === 'string' && SUBMIT_ID.test(header) ? header : null);
+
 /** Routes that start or change a trade, a job or a transfer: a send follows soon after. */
 const ACTION_ROUTES =
   /^\/api\/(deals|deals\/:id\/\w+|rebalance|rebalance\/:id\/\w+|twap|twap\/:id\/\w+|transfer|boros\/(pair|roll)\/execute|boros\/pair\/market\/:marketId\/cancel-and-close)$/;
@@ -46,16 +91,17 @@ const ACTION_ROUTES =
 const PREVIEW_REPEAT_MS = 300_000;
 
 /**
- * Records the preview and Boros send events from the routes' own answers, so
- * those routes stay as they are. Never changes or delays the answer.
+ * Records the preview and send events from the routes' own answers, so those
+ * routes stay as they are, and links a send to the press named in its
+ * `x-sharing-submit` header. Never changes or delays the answer.
  */
-export function sharingHook(sharing: SharingService) {
+export function sharingHook(sharing: SharingService, opts: { borosMarket?: BorosMarketLookup } = {}) {
   const previewsSeen = new Map<string, number>();
-  const firstPreview = (body: unknown, now: number): boolean => {
+  const firstPreview = (route: string, body: unknown, now: number): boolean => {
     for (const [key, at] of previewsSeen) if (now - at >= PREVIEW_REPEAT_MS) previewsSeen.delete(key);
     // A Maker + taker ticket re-prices its maker leg with the book, so the
     // price is left out: the same ticket stays one preview per window.
-    const key = JSON.stringify(body ?? null, (k, v: unknown) => (k === 'price' ? undefined : v));
+    const key = `${route} ${JSON.stringify(body ?? null, (k, v: unknown) => (k === 'price' ? undefined : v))}`;
     if (previewsSeen.has(key)) return false;
     previewsSeen.set(key, now);
     return true;
@@ -67,12 +113,27 @@ export function sharingHook(sharing: SharingService) {
       if (ACTION_ROUTES.test(route)) sharing.nudge();
       if (typeof payload !== 'string' || sharing.context() === null) return payload;
       const now = Date.now();
+      const status = reply.statusCode;
+      const submitId = submitIdOf(req.headers?.[SUBMIT_HEADER]);
       let event = null;
-      if (route === '/api/preview' && reply.statusCode < 300 && firstPreview(req.body, now)) {
+      if (route === '/api/preview' && status < 300 && firstPreview(route, req.body, now)) {
         event = previewEvent(req.body, JSON.parse(payload), now);
       }
+      const quote = BOROS_PREVIEWS[route];
+      if (quote && status < 300 && firstPreview(route, req.body, now)) {
+        event = borosPreviewEvent(quote, req.body, JSON.parse(payload), now, opts.borosMarket);
+      }
       const boros = BOROS_ROUTES[route];
-      if (boros) event = borosEvent(boros, req.body, req.params, reply.statusCode, JSON.parse(payload), now);
+      if (boros) event = borosEvent(boros, req.body, req.params, status, JSON.parse(payload), now, { submitId, market: opts.borosMarket });
+      const job = submitId === null ? undefined : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
+      if (job && submitId !== null) {
+        const answer: unknown = JSON.parse(payload);
+        if (status >= 400) event = refusedSendEvent(job, route, req.body, req.params, status, answer, submitId, now);
+        else {
+          const runId = jobRunOf(job, req.params, req.body, answer);
+          if (runId !== null) sharing.link(runId, submitId);
+        }
+      }
       if (event) sharing.record(event);
     } catch {
       // Recording is best effort; the route's answer goes out unchanged.

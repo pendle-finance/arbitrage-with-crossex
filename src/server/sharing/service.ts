@@ -92,6 +92,8 @@ export interface SharingService {
   record(event: SharingEvent): void;
   /** Sends soon after an action. */
   nudge(): void;
+  /** Links a run to the press that started or commanded it; dropped while Off. */
+  link(runId: string, submitId: string): void;
   /** Called after the Boros login was saved or removed. */
   loginChanged(): void;
   /** Null while Off or logged out. */
@@ -256,7 +258,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
         queue.push(owner, [], baselineCursor(opts.records, now()));
         return;
       }
-      const { events, cursor } = diffRecords(opts.records, owner.cursor, now());
+      const { events, cursor } = diffRecords(opts.records, owner.cursor, now(), owner.links);
       queue.push(owner, events, cursor);
     } catch (err) {
       console.warn(`Data sharing could not read the terminal's records: ${err instanceof Error ? err.message : String(err)}`);
@@ -379,6 +381,11 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       queue.push(queue.for(ctx.wallet), [event]);
     },
     nudge,
+    link(runId, submitId) {
+      const ctx = read().ctx;
+      if (!ctx) return;
+      queue.link(queue.for(ctx.wallet), runId, submitId, now());
+    },
     loginChanged() {
       lastError = null;
       // A new or newly approved key is checked again on the next read.

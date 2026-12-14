@@ -7,13 +7,16 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readOwnerJson, writeOwnerOnlyJson } from '../secretFile';
-import type { Cursor } from './events';
+import type { Cursor, RunLinks } from './events';
 import type { SharingEvent } from './types';
 
 const SWITCH_FILE = 'sharing.json';
 const QUEUE_FILE = 'sharing-queue.json';
 /** Past this many unsent events the oldest are dropped. */
 export const QUEUE_CAP = 2_000;
+/** A press links to its run's records for this long, as long as finished deals stay in the cursor. */
+export const LINK_KEEP_MS = 3 * 86_400_000;
+const LINKS_PER_RUN = 10;
 
 const WALLET = /^0x[0-9a-f]{40}$/;
 /** Lowercase wallets only, as `currentBorosLogin` gives them. */
@@ -64,6 +67,8 @@ export interface QueueData {
   wallet: string;
   cursor: Cursor | null;
   events: SharingEvent[];
+  /** The presses behind each run, so its record events name them after a restart too. */
+  links: RunLinks;
 }
 
 export class SharingQueue {
@@ -75,7 +80,8 @@ export class SharingQueue {
     this.data = readOwnerJson(this.file, (raw): QueueData | null => {
       const r = raw as Partial<QueueData> | null;
       if (!r || !isWallet(r.wallet) || !Array.isArray(r.events)) return null;
-      return { wallet: r.wallet, cursor: r.cursor ?? null, events: r.events };
+      const links = r.links !== null && typeof r.links === 'object' && !Array.isArray(r.links) ? r.links : {};
+      return { wallet: r.wallet, cursor: r.cursor ?? null, events: r.events, links };
     });
   }
 
@@ -83,7 +89,7 @@ export class SharingQueue {
    * events belong to that wallet's switch. */
   for(wallet: string): QueueData {
     if (this.data?.wallet !== wallet) {
-      this.data = { wallet, cursor: null, events: [] };
+      this.data = { wallet, cursor: null, events: [], links: {} };
       this.save();
     }
     return this.data;
@@ -93,6 +99,19 @@ export class SharingQueue {
     if (this.data !== owner) return;
     owner.events = [...owner.events, ...events].slice(-QUEUE_CAP);
     if (cursor) owner.cursor = cursor;
+    this.save();
+  }
+
+  /** Notes that the press `submitId` started or commanded `runId`, at `at`. */
+  link(owner: QueueData, runId: string, submitId: string, at: number): void {
+    if (this.data !== owner) return;
+    const links: RunLinks = {};
+    for (const [run, rows] of Object.entries(owner.links)) {
+      const kept = rows.filter(([t]) => at - t < LINK_KEEP_MS);
+      if (kept.length > 0) links[run] = kept;
+    }
+    links[runId] = [...(links[runId] ?? []), [at, submitId] as [number, string]].slice(-LINKS_PER_RUN);
+    owner.links = links;
     this.save();
   }
 

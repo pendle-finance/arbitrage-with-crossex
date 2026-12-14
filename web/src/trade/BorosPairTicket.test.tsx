@@ -1494,6 +1494,44 @@ describe('BorosPairTicket', () => {
   });
 });
 
+describe('BorosPairTicket — data sharing', () => {
+  it('records the press with the quote it showed, and the send names it', async () => {
+    const user = userEvent.setup();
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    server.use(
+      ...handlers({ onExecute: () => undefined }),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    server.use(
+      http.post('/api/boros/pair/execute', ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        return HttpResponse.json(env({ result: { legs: [], hedgedSize: 0, unhedgedSize: 0, unhedgedLeg: null, realisedSpreadApr: null, partial: false, filledNothing: false, allLegsSubmitted: true }, estimate: simulation(), warnings: [] }));
+      }),
+    );
+    renderWithClient(<BorosPairTicket />, { sharingOn: true });
+    await fillTicket(user);
+
+    const confirm = await screen.findByRole('button', { name: /2 Boros market orders/i });
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+    await waitFor(() => expect(sends).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(events).toHaveLength(1));
+
+    const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string; unit: string }>; options: unknown[] };
+    expect(event).toMatchObject({ type: 'submit', action: 'open', button: 'boros-pair', coin: 'ETH' });
+    expect(event.legs.map((l) => l.marketId)).toEqual([HL, BN]);
+    expect(event.legs[0]).toMatchObject({ kind: 'boros', maturity: expect.any(Number), size: 100_000 });
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'estSpreadApr', unit: 'apr' }));
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'feesUsd', unit: 'usd' }));
+    expect(event.options).toContainEqual({ key: 'intent', value: 'open' });
+    expect(sends).toEqual([event.id]);
+  });
+});
+
 describe('BorosPairTicket — market list', () => {
   it('keeps a held position on an unsupported coin, for closing', async () => {
     server.use(

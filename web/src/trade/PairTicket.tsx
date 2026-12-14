@@ -669,6 +669,11 @@ export function PairTicket({
       <ExecuteControl
         scope="ticket-pair"
         actions={actions}
+        trackShown={{
+          leverageLong: [levLong, 'x'],
+          leverageShort: [levShort, 'x'],
+          marginGateRequired: [margin && margin.confident && quoted ? margin.gateRequired : null, 'usd'],
+        }}
         // The same quote as the estimate above: one timer, not two.
         previewOpts={{ refetchInterval: QUOTE_POLL_MS }}
         // A maker price that tracks the book moves every preview; within 5 bps

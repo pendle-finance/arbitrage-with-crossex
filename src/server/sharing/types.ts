@@ -1,9 +1,16 @@
 /**
- * What the terminal sends to the Boros backend while data sharing is on. Every
- * field is named here: the backend stores only the fields it lists, so a key
- * or an account ID has no field to travel in. `null` means the terminal could
- * not read it; `0` and `[]` mean it read none.
+ * What the terminal sends to the Boros backend while data sharing is on. The
+ * snapshot has a shape the backend checks. Events are loose: the backend
+ * checks only `id`, `at` and `type` and stores the rest as sent, so this file
+ * is the only list of their fields, and only the fields named here may be
+ * built. The backend refuses an event with a key a secret would use
+ * (`address`, `accountId`, `uid`, `privateKey`, ...). `null` means the
+ * terminal could not read it; `0` and `[]` mean it read none.
  */
+
+import type { ShownUnit, SubmitAction } from '../../../web/src/api/sharing';
+
+export type { ShownUnit, SubmitAction };
 
 export type LegSide = 'long' | 'short';
 
@@ -120,6 +127,9 @@ export interface Snapshot {
   pnl: SnapshotPnl;
 }
 
+/** A leg as a screen showed it or a send reported it. Perp sizes are in the
+ * coin; Boros sizes in the market's own size units, and Boros APRs are
+ * fractions (0.05 is 5%). */
 export interface EventLeg {
   kind: 'perp' | 'boros';
   venue: string | null;
@@ -127,6 +137,17 @@ export interface EventLeg {
   notionalUsd: number | null;
   marketId: number | null;
   maturity: number | null;
+  symbol?: string | null;
+  size?: number | null;
+  filledSize?: number | null;
+  /** Perp price shown, or the limit. */
+  price?: number | null;
+  avgPrice?: number | null;
+  /** Boros APR shown, or the limit. */
+  apr?: number | null;
+  avgApr?: number | null;
+  feesUsd?: number | null;
+  reduceOnly?: boolean | null;
 }
 
 export interface EventExecution {
@@ -153,6 +174,7 @@ export type ActionKind =
 
 export type ActionStatus = 'started' | 'resumed' | 'halted' | 'done' | 'partial' | 'failed' | 'abandoned';
 
+
 interface EventBase {
   /** Made by the terminal, unique per wallet, so a batch sent twice is stored once. */
   id: string;
@@ -172,7 +194,7 @@ export type SharingEvent =
   | (EventBase & { type: 'contact-clicked' })
   | (EventBase & {
       type: 'preview';
-      action: 'open' | 'close';
+      action: 'open' | 'close' | 'roll';
       runId: string | null;
       coin: string | null;
       legs: EventLeg[];
@@ -183,7 +205,8 @@ export type SharingEvent =
     })
   | (EventBase & {
       type: 'action';
-      action: ActionKind;
+      /** An action kind; a refused run command names the command (`resume`, `abandon`, ...). */
+      action: SubmitAction;
       status: ActionStatus;
       runId: string | null;
       mode: 'maker' | 'taker' | null;
@@ -196,6 +219,8 @@ export type SharingEvent =
       reasonCode: string | null;
       reason: string | null;
       execution: EventExecution | null;
+      /** The `submit` event of the press that led here. */
+      submitId?: string | null;
     })
   | (EventBase & {
       type: 'error';
@@ -205,6 +230,20 @@ export type SharingEvent =
       runId: string | null;
       reasonCode: string | null;
       reason: string | null;
+      submitId?: string | null;
+    })
+  | (EventBase & {
+      type: 'submit';
+      action: SubmitAction;
+      /** Which control was pressed, e.g. `boros-pair`. */
+      button: string;
+      coin: string | null;
+      legs: EventLeg[];
+      /** Every number the confirm screen showed at the press. */
+      shown: Array<{ key: string; value: number | null; unit: ShownUnit | null }>;
+      /** The choices in force at the press. */
+      options: Array<{ key: string; value: string | number }>;
+      warnings: string[];
     })
   | (EventBase & { type: 'alert'; level: 'info' | 'warn' | 'error'; runId: string | null; message: string });
 

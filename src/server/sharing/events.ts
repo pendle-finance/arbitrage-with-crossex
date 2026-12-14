@@ -6,7 +6,17 @@
  * and the backend stores them once.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import type { SharingPageEvent } from '../../../web/src/api/sharing';
+import {
+  SHOWN_UNITS,
+  SUBMIT_ACTIONS,
+  SUBMIT_ID,
+  SUBMIT_LIMITS,
+  type SharingPageEvent,
+  type ShownUnit,
+  type SubmitAction,
+  type SubmitOption,
+  type SubmitPageEvent,
+} from '../../../web/src/api/sharing';
 import { CoreError } from '../../core/errors';
 import { parseSymbol } from '../../core/numbers';
 import type { Store } from '../../engine/db';
@@ -15,6 +25,23 @@ import { jobIdOf, type Job, type TransferJob } from '../rebalanceJob';
 import type { TwapJob } from '../twap/twapJob';
 import { maskOrNull } from './mask';
 import type { ActionKind, ActionStatus, EventExecution, EventLeg, SharingEvent } from './types';
+
+/** runId -> the presses that started or commanded that run: `[time the send was answered, submit id]`. */
+export type RunLinks = Record<string, Array<[number, string]>>;
+
+/** A run's record changes after its send is answered, never long before:
+ * a link counts for events up to this long before it was made. */
+const LINK_SLACK_MS = 60_000;
+
+/** The submit id of the latest press on `runId` made before the event at `atMs`. */
+export function submitFor(links: RunLinks | undefined, runId: string | null, atMs: number): string | null {
+  if (!links || runId === null) return null;
+  let best: [number, string] | null = null;
+  for (const link of links[runId] ?? []) {
+    if (link[0] <= atMs + LINK_SLACK_MS && (best === null || link[0] > best[0])) best = link;
+  }
+  return best?.[1] ?? null;
+}
 
 /** Finished deals older than this leave the cursor; the cursor's `at` moves
  * past them so they are not read as new. */
@@ -43,6 +70,11 @@ export interface RecordSources {
 // The backend's formats. One event that breaks them is refused with its whole batch.
 const WIRE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const WIRE_VENUE = /^[A-Z][A-Z0-9_]{1,31}$/;
+const WIRE_SYMBOL = /^[A-Za-z0-9_]{1,64}$/;
+const WIRE_COIN = /^[A-Za-z0-9]{1,20}$/;
+
+export const wireSymbol = (symbol: unknown): string | null => (typeof symbol === 'string' && WIRE_SYMBOL.test(symbol) ? symbol : null);
+export const wireCoin = (coin: unknown): string | null => (typeof coin === 'string' && WIRE_COIN.test(coin) ? coin : null);
 
 /** A venue as the backend spells it, or null when the text names no single
  * venue: the Boros app writes "Hyperliquid", and a spread market "HL-GATE". */
@@ -57,10 +89,10 @@ export function wireId(raw: string): string {
   return WIRE_ID.test(raw) ? raw : `h-${createHash('sha256').update(raw).digest('hex').slice(0, 40)}`;
 }
 
-const runIdOf = (pairId: string): string => wireId(jobIdOf(pairId) ?? pairId);
+export const runIdOf = (pairId: string): string => wireId(jobIdOf(pairId) ?? pairId);
 
-const iso = (ms: number): string => new Date(ms).toISOString();
-const finite = (v: unknown): number | null => {
+export const iso = (ms: number): string => new Date(ms).toISOString();
+export const finite = (v: unknown): number | null => {
   const n = typeof v === 'string' ? Number(v) : v;
   return typeof n === 'number' && Number.isFinite(n) ? n : null;
 };
@@ -68,7 +100,7 @@ const finite = (v: unknown): number | null => {
 const pairStatus = (mode: PairRow['mode']): RunStatus => (mode === 'DONE' ? 'done' : mode === 'HALTED' ? 'halted' : 'running');
 
 /** The side of the position a leg builds or closes. */
-const positionSide = (side: 'BUY' | 'SELL', reduceOnly: boolean): 'long' | 'short' =>
+export const positionSide = (side: 'BUY' | 'SELL', reduceOnly: boolean): 'long' | 'short' =>
   (side === 'BUY') !== reduceOnly ? 'long' : 'short';
 
 export function baselineCursor(src: RecordSources, now: number): Cursor {
@@ -91,26 +123,30 @@ export function baselineCursor(src: RecordSources, now: number): Cursor {
   };
 }
 
-function legPrice(orders: OrderRow[], pair: PairRow, leg: 'A' | 'B'): number | null {
+/** What a leg filled and at what average price, from its recorded orders. */
+function legFill(orders: OrderRow[], leg: 'A' | 'B'): { qty: number; avgPrice: number | null } {
   let qty = 0;
+  let priced = 0;
   let usd = 0;
   for (const o of orders) {
     if (o.leg !== leg) continue;
     const q = finite(o.cumQty) ?? 0;
     const px = finite(o.avgFillPrice) ?? 0;
+    if (q > 0) qty += q;
     if (q > 0 && px > 0) {
-      qty += q;
+      priced += q;
       usd += q * px;
     }
   }
-  if (qty > 0) return usd / qty;
-  return leg === 'A' ? finite(pair.limitPrice) : null;
+  return { qty, avgPrice: priced > 0 ? usd / priced : null };
 }
 
 function pairLegs(pair: PairRow, orders: OrderRow[]): EventLeg[] {
   const target = finite(pair.targetQty);
   const legOf = (spec: LegSpec, leg: 'A' | 'B'): EventLeg => {
-    const px = legPrice(orders, pair, leg);
+    const fill = legFill(orders, leg);
+    const limit = leg === 'A' ? finite(pair.limitPrice) : null;
+    const px = fill.avgPrice ?? limit;
     return {
       kind: 'perp',
       venue: wireVenue(parseSymbol(spec.contract).exchange),
@@ -118,9 +154,29 @@ function pairLegs(pair: PairRow, orders: OrderRow[]): EventLeg[] {
       notionalUsd: target !== null && px !== null ? target * px : null,
       marketId: null,
       maturity: null,
+      symbol: wireSymbol(spec.contract),
+      size: target,
+      filledSize: fill.qty,
+      price: limit,
+      avgPrice: fill.avgPrice,
+      reduceOnly: spec.reduceOnly === true,
     };
   };
   return pair.b ? [legOf(pair.a, 'A'), legOf(pair.b, 'B')] : [legOf(pair.a, 'A')];
+}
+
+/**
+ * Leg A's average fill against the price its first maker order rested at, in
+ * bp, positive when worse for the trader. Null for a deal that started as
+ * taker: the store keeps no price it started from.
+ */
+function makerSlippageBp(pair: PairRow, orders: OrderRow[]): number | null {
+  const first = orders.filter((o) => o.leg === 'A').sort((x, y) => x.seq - y.seq)[0];
+  const ref = first?.kind === 'maker' ? finite(first.price) : null;
+  const { avgPrice } = legFill(orders, 'A');
+  if (ref === null || ref <= 0 || avgPrice === null) return null;
+  const worse = pair.a.side === 'BUY' ? avgPrice - ref : ref - avgPrice;
+  return (worse / ref) * 10_000;
 }
 
 function longestRun<T>(rows: T[], hit: (row: T) => boolean): number {
@@ -140,7 +196,7 @@ export function executionOf(pair: PairRow, orders: OrderRow[]): EventExecution {
   const makerFilled = a.filter((o) => o.kind === 'maker').reduce((sum, o) => sum + (finite(o.cumQty) ?? 0), 0);
   const lastResolved = orders.reduce((max, o) => Math.max(max, o.resolvedAt ?? 0), 0);
   return {
-    slippageBp: null,
+    slippageBp: makerSlippageBp(pair, orders),
     feesUsd: null,
     makerFillRate: filled > 0 ? makerFilled / filled : null,
     makerRejects: a.filter((o) => o.kind === 'maker' && o.closeReason === 'poc-reject').length,
@@ -150,7 +206,7 @@ export function executionOf(pair: PairRow, orders: OrderRow[]): EventExecution {
   };
 }
 
-function pairEvent(pair: PairRow, orders: OrderRow[], status: ActionStatus, at: number): SharingEvent {
+function pairEvent(pair: PairRow, orders: OrderRow[], status: ActionStatus, at: number, links?: RunLinks): SharingEvent {
   const ended = status === 'done' || status === 'halted';
   const a = orders.filter((o) => o.leg === 'A');
   const hasMaker = a.some((o) => o.kind === 'maker');
@@ -172,6 +228,7 @@ function pairEvent(pair: PairRow, orders: OrderRow[], status: ActionStatus, at: 
     reasonCode: ended ? pair.haltKind : null,
     reason: ended ? maskOrNull(pair.haltReason) : null,
     execution: ended ? executionOf(pair, orders) : null,
+    submitId: submitFor(links, runIdOf(pair.id), at),
   };
 }
 
@@ -188,31 +245,119 @@ const jobStatus = (status: string, prev: string | undefined): ActionStatus => {
   return 'started';
 };
 
+interface JobExtra {
+  coin?: string | null;
+  legs?: EventLeg[];
+  from?: string | null;
+  to?: string | null;
+  sizeUsd?: number | null;
+  filledUsd?: number | null;
+  reasonCode?: string | null;
+  reason?: string | null;
+}
+
 function jobEvent(
   id: string,
+  runId: string,
   action: ActionKind,
   status: ActionStatus,
   at: number,
-  extra: { coin?: string | null; from?: string | null; to?: string | null; sizeUsd?: number | null; reasonCode?: string | null; reason?: string | null },
+  links: RunLinks | undefined,
+  extra: JobExtra,
 ): SharingEvent {
+  const run = wireId(runId);
   return {
     id: wireId(id),
     at: iso(at),
     type: 'action',
     action,
     status,
-    runId: null,
+    runId: run,
     mode: null,
     coin: extra.coin ?? null,
-    legs: [],
+    legs: extra.legs ?? [],
     from: extra.from ?? null,
     to: extra.to ?? null,
     sizeUsd: extra.sizeUsd ?? null,
-    filledUsd: null,
+    filledUsd: extra.filledUsd ?? null,
     reasonCode: extra.reasonCode ?? null,
     reason: extra.reason ?? null,
     execution: null,
+    submitId: submitFor(links, run, at),
   };
+}
+
+const sideOf = (side: string): 'long' | 'short' | null => (side === 'LONG' ? 'long' : side === 'SHORT' ? 'short' : null);
+
+/** The perps a Realize or Delever closes, and the Boros markets a Delever closes. */
+function jobLegs(job: Job): EventLeg[] {
+  const perps = (job.realize?.legs ?? []).map(
+    (leg): EventLeg => ({
+      kind: 'perp',
+      venue: wireVenue(leg.exchange),
+      side: sideOf(leg.side),
+      notionalUsd: leg.closePrice !== undefined && leg.closePrice > 0 ? leg.qty * leg.closePrice : null,
+      marketId: null,
+      maturity: null,
+      symbol: wireSymbol(leg.symbol),
+      size: finite(leg.qty),
+      filledSize: finite(leg.filledQty),
+      avgPrice: finite(leg.closePrice),
+      feesUsd: finite(leg.closeFeeUsd),
+      reduceOnly: true,
+    }),
+  );
+  const boros = (job.delever?.boros ?? []).map(
+    (row): EventLeg => ({
+      kind: 'boros',
+      venue: null,
+      side: row.before > 0 ? 'short' : row.before < 0 ? 'long' : null,
+      notionalUsd: null,
+      marketId: Number.isInteger(row.marketId) ? row.marketId : null,
+      maturity: null,
+      size: Math.abs(row.before - row.after),
+      filledSize: finite(row.closed),
+      reduceOnly: true,
+    }),
+  );
+  return [...perps, ...boros].slice(0, 10);
+}
+
+/** What a Realize or Delever has closed, in USD, at the recorded close prices. */
+function jobFilledUsd(job: Job): number | null {
+  const legs = job.realize?.legs ?? [];
+  if (legs.length === 0 || legs.some((l) => !(l.closePrice !== undefined && l.closePrice > 0) && l.filledQty > 0)) return null;
+  return legs.reduce((sum, l) => sum + l.filledQty * (l.closePrice ?? 0), 0);
+}
+
+function twapLegs(twap: TwapJob): EventLeg[] {
+  const { deal } = twap.twap;
+  const total = finite(deal.totalQty);
+  const legOf = (leg: { symbol: string; side: 'BUY' | 'SELL'; reduceOnly?: boolean }): EventLeg => ({
+    kind: 'perp',
+    venue: wireVenue(parseSymbol(leg.symbol).exchange),
+    side: positionSide(leg.side, leg.reduceOnly === true),
+    notionalUsd: null,
+    marketId: null,
+    maturity: null,
+    symbol: wireSymbol(leg.symbol),
+    size: total,
+    reduceOnly: leg.reduceOnly === true,
+  });
+  return deal.b ? [legOf(deal.a), legOf(deal.b)] : [legOf(deal.a)];
+}
+
+/** Leg A's fills over a TWAP's slices, in USD. */
+function twapFilledUsd(twap: TwapJob, store: RecordSources['store']): number | null {
+  if (!store) return null;
+  let usd = 0;
+  for (const pair of store.listPairs()) {
+    if (jobIdOf(pair.id) !== twap.id) continue;
+    for (const o of store.listOrders(pair.id)) {
+      if (o.leg === 'A') usd += (finite(o.cumQty) ?? 0) * (finite(o.avgFillPrice) ?? 0);
+    }
+  }
+  return usd;
 }
 
 /** One status change of a job record, reported as it is now. A record first
@@ -230,7 +375,12 @@ function statusChanges(
   return now === 'started' ? [{ status: now }] : [{ status: 'started' }, { status: now }];
 }
 
-export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { events: SharingEvent[]; cursor: Cursor } {
+export function diffRecords(
+  src: RecordSources,
+  cursor: Cursor,
+  now: number,
+  links?: RunLinks,
+): { events: SharingEvent[]; cursor: Cursor } {
   const events: SharingEvent[] = [];
   const next: Cursor = { ...cursor, pairs: {}, twaps: {} };
   const store = src.store;
@@ -247,10 +397,10 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
       }
       const orders = store.listOrders(pair.id);
       if (!prev) {
-        events.push(pairEvent(pair, orders, 'started', pair.createdAt));
-        if (status !== 'running') events.push(pairEvent(pair, orders, status, now));
+        events.push(pairEvent(pair, orders, 'started', pair.createdAt, links));
+        if (status !== 'running') events.push(pairEvent(pair, orders, status, now, links));
       } else if (prev.status !== status) {
-        events.push(pairEvent(pair, orders, status === 'running' ? 'resumed' : status, now));
+        events.push(pairEvent(pair, orders, status === 'running' ? 'resumed' : status, now, links));
       }
       for (const o of orders) {
         if (o.resolvedAt === null || o.resolvedAt <= cursor.orderResolvedAt) continue;
@@ -268,6 +418,7 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
           runId: runIdOf(pair.id),
           reasonCode: 'venue-rejected',
           reason: maskOrNull(o.closeReason.slice('rejected:'.length)) ?? maskOrNull(o.venueReason),
+          submitId: submitFor(links, runIdOf(pair.id), o.resolvedAt),
         });
       }
       next.pairs[pair.id] = { status, createdAt: pair.createdAt };
@@ -301,8 +452,11 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
   if (job) {
     for (const change of statusChanges(cursor.rebalance, job.id, job.status, job.createdAt, cursor.at)) {
       events.push(
-        jobEvent(`rb-${job.id}-${change.status}-${job.updatedAt}`, jobAction(job), change.status, job.updatedAt, {
+        jobEvent(`rb-${job.id}-${change.status}-${job.updatedAt}`, job.id, jobAction(job), change.status, job.updatedAt, links, {
+          coin: wireCoin(job.realize?.legs[0]?.base),
+          legs: jobLegs(job),
           sizeUsd: finite(job.amount),
+          filledUsd: jobFilledUsd(job),
           reasonCode: job.haltKind ?? null,
           reason: maskOrNull(job.haltReason),
         }),
@@ -315,11 +469,13 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
   if (transfer) {
     for (const change of statusChanges(cursor.transfer, transfer.id, transfer.status, transfer.createdAt, cursor.at)) {
       events.push(
-        jobEvent(`tf-${transfer.id}-${change.status}`, 'transfer', change.status, transfer.updatedAt, {
+        jobEvent(`tf-${transfer.id}-${change.status}`, transfer.id, 'transfer', change.status, transfer.updatedAt, links, {
           coin: transfer.coin,
           from: transfer.from,
           to: transfer.to,
           sizeUsd: finite(transfer.amount),
+          // USDT and USDC only: a coin amount is a USD amount.
+          filledUsd: transfer.status === 'done' ? finite(transfer.received) : null,
           reason: maskOrNull(transfer.failText),
         }),
       );
@@ -332,8 +488,10 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
     const prev = prevStatus === undefined ? null : { id: twap.id, status: prevStatus };
     for (const change of statusChanges(prev, twap.id, twap.status, twap.createdAt, cursor.at)) {
       events.push(
-        jobEvent(`tw-${twap.id}-${change.status}-${twap.updatedAt}`, 'twap', change.status, twap.updatedAt, {
+        jobEvent(`tw-${twap.id}-${change.status}-${twap.updatedAt}`, twap.id, 'twap', change.status, twap.updatedAt, links, {
           coin: twap.twap.deal.coin,
+          legs: twapLegs(twap),
+          filledUsd: twapFilledUsd(twap, store),
           reasonCode: twap.haltKind,
           reason: maskOrNull(twap.haltReason ?? twap.endNote),
         }),
@@ -345,8 +503,8 @@ export function diffRecords(src: RecordSources, cursor: Cursor, now: number): { 
   return { events, cursor: next };
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const text = (v: unknown, max: number): string | null => (typeof v === 'string' && v.length > 0 && v.length <= max ? v : null);
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const text = (v: unknown, max: number): string | null => (typeof v === 'string' && v.length > 0 && v.length <= max ? v : null);
 
 /** A `preview` event from POST /api/preview's request and answer. */
 export function previewEvent(body: unknown, answer: unknown, now: number): SharingEvent | null {
@@ -376,6 +534,12 @@ export function previewEvent(body: unknown, answer: unknown, now: number): Shari
     const est = isRecord(p.fees) && isRecord(p.fees.est) ? p.fees.est : null;
     const fee = est ? (finite(est.taker) ?? finite(est.maker)) : null;
     if (fee !== null) feesUsd = (feesUsd ?? 0) + fee;
+    const leg = legs[legs.length - 1];
+    leg.symbol = wireSymbol(symbol);
+    leg.size = finite(p.qty);
+    leg.price = (isRecord(p.fillEstimate) ? finite(p.fillEstimate.avgPrice) : null) ?? finite(p.price);
+    leg.feesUsd = fee;
+    leg.reduceOnly = reduceOnly;
   }
   const notionals = legs.map((l) => l.notionalUsd).filter((n): n is number => n !== null);
   const first = isRecord(actions[0]) ? actions[0] : {};
@@ -395,91 +559,6 @@ export function previewEvent(body: unknown, answer: unknown, now: number): Shari
   };
 }
 
-export type BorosRoute = 'pair' | 'roll' | 'close-market';
-
-function borosLegs(raw: unknown, venues: Map<number, string>): EventLeg[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(isRecord).map((l) => {
-    const marketId = finite(l.marketId);
-    return {
-      kind: 'boros',
-      venue: marketId !== null ? (venues.get(marketId) ?? null) : null,
-      side: l.direction === 'long' || l.direction === 'short' ? l.direction : null,
-      notionalUsd: null,
-      marketId: marketId !== null && Number.isInteger(marketId) ? marketId : null,
-      maturity: null,
-    };
-  });
-}
-
-/** An `action` event from a Boros send route's request and answer. Bad
- * requests the route refused before sending are not actions. */
-export function borosEvent(
-  route: BorosRoute,
-  body: unknown,
-  params: unknown,
-  statusCode: number,
-  answer: unknown,
-  now: number,
-): SharingEvent | null {
-  if (statusCode >= 400 && statusCode < 409) return null;
-  const req = isRecord(body) ? body : {};
-  const res = isRecord(answer) ? answer : {};
-  const data = isRecord(res.data) ? res.data : {};
-  const estimateLegs = [data.estimate, isRecord(data.exit) ? data.exit.simulation : null, isRecord(data.entry) ? data.entry.simulation : null]
-    .flatMap((sim) => (isRecord(sim) && Array.isArray(sim.legs) ? sim.legs.filter(isRecord) : []));
-  const venues = new Map<number, string>();
-  let coin: string | null = null;
-  for (const leg of estimateLegs) {
-    const id = finite(leg.marketId);
-    const venue = wireVenue(text(leg.venue, 40));
-    if (id !== null && venue) venues.set(id, venue);
-    coin ??= text(leg.base, 20);
-  }
-
-  let action: ActionKind;
-  let legs: EventLeg[];
-  if (route === 'roll') {
-    action = 'roll';
-    legs = [
-      ...borosLegs(isRecord(req.exit) ? req.exit.legs : null, venues),
-      ...borosLegs(isRecord(req.entry) ? req.entry.legs : null, venues),
-    ];
-  } else if (route === 'close-market') {
-    action = 'close';
-    const marketId = isRecord(params) ? finite(params.marketId) : null;
-    legs = marketId === null ? [] : borosLegs([{ marketId }], venues);
-  } else {
-    action = req.intent === 'close' ? 'close' : 'open';
-    legs = borosLegs(req.legs, venues);
-  }
-
-  let status: ActionStatus = 'failed';
-  if (statusCode < 300) {
-    const result = isRecord(data.result) ? data.result : {};
-    status = result.filledNothing === true ? 'failed' : result.partial === true ? 'partial' : 'done';
-  }
-  const error = isRecord(res.error) ? res.error : {};
-  return {
-    id: `bo-${randomUUID()}`,
-    at: iso(now),
-    type: 'action',
-    action,
-    status,
-    runId: null,
-    mode: null,
-    coin,
-    legs,
-    from: null,
-    to: null,
-    sizeUsd: null,
-    filledUsd: null,
-    reasonCode: statusCode < 300 ? null : text(error.category, 40),
-    reason: statusCode < 300 ? null : maskOrNull(typeof error.message === 'string' ? error.message : null),
-    execution: null,
-  };
-}
-
 const COIN = /^[A-Za-z0-9]{1,20}$/;
 
 /** Checks a page-reported event; throws a validation error on a bad body.
@@ -488,7 +567,8 @@ const COIN = /^[A-Za-z0-9]{1,20}$/;
 export function parsePageEvent(body: unknown): SharingPageEvent {
   if (!isRecord(body)) throw new CoreError('body must be an object', 'validation');
   if (body.type === 'contact-clicked') return { type: 'contact-clicked' };
-  if (body.type !== 'opportunity-viewed') throw new CoreError('type must be opportunity-viewed or contact-clicked', 'validation');
+  if (body.type === 'submit') return parseSubmit(body);
+  if (body.type !== 'opportunity-viewed') throw new CoreError('type must be opportunity-viewed, contact-clicked or submit', 'validation');
   const { coin, maturity } = body;
   const longVenue = typeof body.longVenue === 'string' ? wireVenue(body.longVenue) : null;
   const shortVenue = typeof body.shortVenue === 'string' ? wireVenue(body.shortVenue) : null;
@@ -501,9 +581,102 @@ export function parsePageEvent(body: unknown): SharingPageEvent {
   return { type: 'opportunity-viewed', coin, longVenue, shortVenue, maturity: typeof maturity === 'number' ? maturity : null };
 }
 
+const CODE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const OPTION_WORD = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+const SHOWN_UNIT_SET = new Set<string>(SHOWN_UNITS);
+const SUBMIT_ACTION_SET = new Set<string>(SUBMIT_ACTIONS);
+
+const intOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) ? v : null);
+
+/** A leg the page reported, cut to the named fields in the backend's formats. */
+export function pageLeg(raw: unknown): EventLeg | null {
+  if (!isRecord(raw) || (raw.kind !== 'perp' && raw.kind !== 'boros')) return null;
+  return {
+    kind: raw.kind,
+    venue: typeof raw.venue === 'string' ? wireVenue(raw.venue) : null,
+    side: raw.side === 'long' || raw.side === 'short' ? raw.side : null,
+    notionalUsd: finite(raw.notionalUsd),
+    marketId: intOrNull(raw.marketId),
+    maturity: intOrNull(raw.maturity),
+    symbol: wireSymbol(raw.symbol),
+    size: finite(raw.size),
+    filledSize: finite(raw.filledSize),
+    price: finite(raw.price),
+    avgPrice: finite(raw.avgPrice),
+    apr: finite(raw.apr),
+    avgApr: finite(raw.avgApr),
+    feesUsd: finite(raw.feesUsd),
+    reduceOnly: typeof raw.reduceOnly === 'boolean' ? raw.reduceOnly : null,
+  };
+}
+
+const listOf = (v: unknown, name: string): unknown[] => {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new CoreError(`${name} must be a list`, 'validation');
+  return v;
+};
+
+/** A press as the page reported it. Its lists are cut to the backend's caps,
+ * entries in a wrong format are left out, and warnings are masked. */
+function parseSubmit(body: Record<string, unknown>): SubmitPageEvent {
+  if (typeof body.id !== 'string' || !SUBMIT_ID.test(body.id)) throw new CoreError('id must be sb-<uuid>', 'validation');
+  if (typeof body.action !== 'string' || !SUBMIT_ACTION_SET.has(body.action)) throw new CoreError('action is not valid', 'validation');
+  if (typeof body.button !== 'string' || !CODE.test(body.button)) throw new CoreError('button is not valid', 'validation');
+  const legs = listOf(body.legs, 'legs')
+    .map(pageLeg)
+    .filter((l): l is EventLeg => l !== null)
+    .slice(0, SUBMIT_LIMITS.legs);
+  const shown = listOf(body.shown, 'shown')
+    .flatMap((row) => {
+      if (!isRecord(row) || typeof row.key !== 'string' || !CODE.test(row.key)) return [];
+      const unit = typeof row.unit === 'string' && SHOWN_UNIT_SET.has(row.unit) ? (row.unit as ShownUnit) : null;
+      return [{ key: row.key, value: finite(row.value), unit }];
+    })
+    .slice(0, SUBMIT_LIMITS.shown);
+  const options = listOf(body.options, 'options')
+    .flatMap((row): SubmitOption[] => {
+      if (!isRecord(row) || typeof row.key !== 'string' || !CODE.test(row.key)) return [];
+      const { value } = row;
+      if (typeof value === 'number' && Number.isFinite(value)) return [{ key: row.key, value }];
+      return typeof value === 'string' && OPTION_WORD.test(value) ? [{ key: row.key, value }] : [];
+    })
+    .slice(0, SUBMIT_LIMITS.options);
+  const warnings = listOf(body.warnings, 'warnings')
+    .flatMap((line) => {
+      const masked = typeof line === 'string' ? maskOrNull(line) : null;
+      return masked === null ? [] : [masked];
+    })
+    .slice(0, SUBMIT_LIMITS.warnings);
+  return {
+    type: 'submit',
+    id: body.id,
+    action: body.action as SubmitAction,
+    button: body.button,
+    coin: wireCoin(body.coin),
+    legs,
+    shown,
+    options,
+    warnings,
+  };
+}
+
 export function pageEvent(event: SharingPageEvent, now: number): SharingEvent {
   const base = { id: `pg-${randomUUID()}`, at: iso(now) };
   if (event.type === 'contact-clicked') return { ...base, type: 'contact-clicked' };
+  if (event.type === 'submit') {
+    return {
+      id: event.id,
+      at: iso(now),
+      type: 'submit',
+      action: event.action,
+      button: event.button,
+      coin: event.coin,
+      legs: event.legs.map(pageLeg).filter((l): l is EventLeg => l !== null),
+      shown: event.shown,
+      options: event.options,
+      warnings: event.warnings,
+    };
+  }
   return {
     ...base,
     type: 'opportunity-viewed',

@@ -12,6 +12,7 @@ import { localizeServerText } from '../i18n/serverMessages';
 import { fmtAbout, fmtClock, fmtDateShort, fmtPct, fmtUsd, sigGrouped } from '../lib/fmt';
 import { ProgressBar, VerdictAlert } from '../panels/RebalanceBits';
 import { spanText } from '../lib/span';
+import { useTrackSubmit } from '../lib/track';
 import { dealSlippage } from './dealSlippage';
 import { FoldRow } from './FoldRow';
 import { EstimateRow } from './PairTicketBits';
@@ -162,9 +163,14 @@ export function RunView({ title, chip, progress, busy, firstLine, slices = 1, sl
 
 function BorosGapHold({ jobId, amount }: { jobId: string; amount: number }) {
   const fix = useRebalanceFix();
+  const track = useTrackSubmit();
+  const press = () => {
+    track({ action: 'rebalance', button: 'job-fix-close-boros', shown: { borosGap: [amount, 'coin'] } });
+    fix.mutate({ id: jobId, action: 'boros-retry' });
+  };
   return (
     <div className="flex flex-col gap-2">
-      <HoldToConfirmButton tone="cyan" disabled={fix.isPending} onConfirm={() => fix.mutate({ id: jobId, action: 'boros-retry' })}>
+      <HoldToConfirmButton tone="cyan" disabled={fix.isPending} onConfirm={press}>
         <span className="num">{t('accounts.deleverTab.holdCloseBoros', { amount: qtyText(amount) })}</span>
       </HoldToConfirmButton>
       {fix.error instanceof Error && <span className="text-[11px] text-rose-400">{localizeServerText(fix.error.message)}</span>}
