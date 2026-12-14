@@ -251,8 +251,10 @@ describe('Settings section', () => {
 
     await user.click(fold);
     const rows = within(within(dialog).getByRole('table')).getAllByRole('row');
-    expect(rows).toHaveLength(20);
+    expect(rows).toHaveLength(24);
     expect(within(dialog).getByRole('row', { name: /^Perps Per perp: venue, side, size/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('row', { name: /^Button presses Each trade button you press/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('row', { name: /^Real fills After a trade, read from Gate and Boros/ })).toBeInTheDocument();
   });
 
   it('shows the error when turning on fails, and stays off', async () => {
