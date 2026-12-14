@@ -85,7 +85,7 @@ import {
   TradeFeeRow,
 } from './BorosPairBits';
 import { localizeServerText } from '../i18n/serverMessages';
-import { borosSimLegs, borosSimShown, useTrackBlocked, useTrackSubmit } from '../lib/track';
+import { borosSimLegs, borosSimShown, fundingShown, useTrackBlocked, useTrackSubmit } from '../lib/track';
 
 /**
  * Mirrors SIMULATION_MAX_AGE_MS in src/core/boros/pair.ts. The server cannot
@@ -1046,8 +1046,7 @@ export function BorosPairTicket({
         estSlippageApr: [estSlippageApr, 'apr'],
         toleranceA: [aprA, 'apr'],
         toleranceB: [aprB, 'apr'],
-        availableBefore: [gate?.funding?.[0]?.availableBefore, 'coin'],
-        availableAfter: [gate?.funding?.[0]?.availableAfter, 'coin'],
+        ...fundingShown(gate?.funding),
       },
       options: { mode, intent, onlyLeg: onlyLeg ?? undefined, acknowledged },
       warnings: warningLines,

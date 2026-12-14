@@ -34,7 +34,7 @@ import type {
 } from '../../api/types';
 import { SpreadIcon, TokenIcon, VenueIcon } from '../../components/AssetIcon';
 import { spreadName, venueLegsOf } from '../../lib/spread';
-import { borosSimLegs, borosSimShown, useTrackSubmit } from '../../lib/track';
+import { borosSimLegs, borosSimShown, fundingShown, useTrackSubmit } from '../../lib/track';
 import { SpreadName } from '../../components/SpreadName';
 import { Chip } from '../../components/Chip';
 import { HoverCard } from '../../components/HoverCard';
@@ -2602,8 +2602,11 @@ function RollReview({
         newBorosImUsd: [figures.newBorosImUsd, 'usd'],
         exitSlippageApr: [exitSim?.slippageApr, 'apr'],
         entrySlippageApr: [entrySim?.slippageApr, 'apr'],
-        exitToleranceApr: [exitSlip.apr, 'apr'],
-        entryToleranceApr: [entrySlip.apr, 'apr'],
+        // The Max each batch shows: the per-leg bound times the legs it sends.
+        exitToleranceApr: [exitSlip.apr * Math.max(1, rollExitLegs?.length ?? 0), 'apr'],
+        entryToleranceApr: [entrySlip.apr * Math.max(1, rollEntryLegs.length), 'apr'],
+        marginFreed: [exitSim?.marginReleasedTotal, 'coin'],
+        entryLiquidationApr: [entrySim?.legs.find((l) => l.sizing.deltaSize !== 0)?.liquidationApr, 'apr'],
         marginNeed: [marginNeed, 'coin'],
         availableBefore: [availableBefore, 'coin'],
         availableAfterExit: [availableAfterExit, 'coin'],
@@ -3024,6 +3027,9 @@ function OpenOnlyReview({
   // from the server's memo, a refusal executes again (as the pair ticket does).
   const ids = useRef<string[]>([]);
   const canConfirm = req !== null && blockers.length === 0 && !busy && out === null && canTrade;
+  // Before `run`: a retry press runs it from the result screen, which returns early.
+  const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
+  const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
 
   const run = async () => {
     if (!req) return;
@@ -3039,7 +3045,9 @@ function OpenOnlyReview({
         netByMaturityUsd: [figures.netByMaturityUsd, 'usd'],
         totalCostUsd: [figures.totalCostUsd, 'usd'],
         capitalUsd: [figures.capitalUsd, 'usd'],
-        toleranceApr: [slipApr, 'apr'],
+        toleranceApr: [slipApr * Math.max(1, openLegs.length), 'apr'],
+        openFees: [openFees, 'coin'],
+        ...fundingShown(openFunding),
       },
       options: { acknowledged: ackShown ? acked.checked : undefined },
       warnings: (sim.data?.gate.warnings ?? []).map(localizeServerText),
@@ -3149,11 +3157,9 @@ function OpenOnlyReview({
     slipHint: t('assetCard.openOnly.slipHint'),
   };
   const blank = <span className="text-ink-500">{sim.isPending ? '…' : '—'}</span>;
-  const openFunding = simulation ? (sim.data?.gate.funding ?? null) : null;
   const fundWaiting = sim.isPending || sim.isPlaceholderData || sim.isError || stale;
   const canFund = pairFundVerdict(openFunding, sim.data?.gate.blockers ?? [], fundWaiting);
   const price = coinPrice(collateral, simulation?.collateralPriceUsd);
-  const openFees = simulation ? simulation.legs.reduce((sum, l) => sum + (l.takerFeeCost ?? 0) + (l.fillVsMarkCost ?? 0), 0) : null;
   /** The one shortfall sentence: each account short, named unless it is the
    * one cross account; none known (a margin blocker alone) says it plainly. */
   const shorts = simulation && openFunding ? borosFundShort(simulation, openFunding, nameOfAccount) : [];

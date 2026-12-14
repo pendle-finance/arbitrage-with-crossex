@@ -31,6 +31,7 @@ import {
   borosEvent,
   borosPreviewEvent,
   commandAcceptedEvent,
+  isCommandRoute,
   jobRunOf,
   orderCancelEvent,
   refusedSendEvent,
@@ -95,6 +96,20 @@ const ACTION_ROUTES =
 /** An open ticket posts the same preview every 3 s; one is recorded per window. */
 const PREVIEW_REPEAT_MS = 300_000;
 
+/** Body keys that move with the book: a maker leg's price, an auto slippage
+ * tolerance, a fee. A quote re-sent as they move is the same ticket. A
+ * tolerance the trader typed is left out too; it cannot be told apart. */
+const BOOK_KEYS = /price|apr|slippage|fee/i;
+
+/** When each request reached the server. Fastify's `reply.elapsedTime` reads 0
+ * inside `onSend`, so the send's start is stamped here. */
+const startedAt = new WeakMap<object, number>();
+
+/** Register as an `onRequest` hook beside `sharingHook`. */
+export async function sharingRequestStart(req: FastifyRequest): Promise<void> {
+  startedAt.set(req, Date.now());
+}
+
 /**
  * Records the preview and send events from the routes' own answers, so those
  * routes stay as they are, and links a send to the press named in its
@@ -105,9 +120,7 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
   const previewsSeen = new Map<string, number>();
   const firstPreview = (route: string, body: unknown, now: number): boolean => {
     for (const [key, at] of previewsSeen) if (now - at >= PREVIEW_REPEAT_MS) previewsSeen.delete(key);
-    // A Maker + taker ticket re-prices its maker leg with the book, so the
-    // price is left out: the same ticket stays one preview per window.
-    const key = `${route} ${JSON.stringify(body ?? null, (k, v: unknown) => (k === 'price' ? undefined : v))}`;
+    const key = `${route} ${JSON.stringify(body ?? null, (k, v: unknown) => (BOOK_KEYS.test(k) ? undefined : v))}`;
     if (previewsSeen.has(key)) return false;
     previewsSeen.set(key, now);
     return true;
@@ -130,8 +143,8 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
       if (quote && status < 300 && firstPreview(route, req.body, now)) {
         event = borosPreviewEvent(quote, req.body, JSON.parse(payload), now, opts.borosMarket);
       }
-      // When the send reached the route, which is before any record it changed.
-      const sentAt = now - (Number.isFinite(reply.elapsedTime) ? reply.elapsedTime : 0);
+      // When the send reached the server, which is before any record it changed.
+      const sentAt = Math.min(now, startedAt.get(req) ?? now);
       const boros = BOROS_ROUTES[route];
       if (boros) event = borosEvent(boros, req.body, req.params, status, JSON.parse(payload), now, { submitId, market: opts.borosMarket, sentAt });
       const job = submitId === null ? undefined : orderCancel ? 'order-cancel' : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
@@ -142,7 +155,7 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
           if (job === 'order-cancel') event = orderCancelEvent(answer, submitId, now);
           else event = commandAcceptedEvent(job, route, req.body, req.params, status, answer, submitId, now);
           const runId = jobRunOf(job, req.params, req.body, answer);
-          if (runId !== null) sharing.link(runId, submitId, sentAt);
+          if (runId !== null) sharing.link(runId, submitId, sentAt, job === 'order-cancel' || isCommandRoute(job) ? 'command' : 'start');
         }
       }
       if (event) sharing.record(event);

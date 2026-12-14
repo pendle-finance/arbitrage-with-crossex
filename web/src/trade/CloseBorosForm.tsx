@@ -437,6 +437,7 @@ export function CloseBorosForm({
         estPnl: [totalPnl, 'coin'],
         // Shown in USD when the collateral has a price, else in the coin.
         slipCostUsd: [inUsd ? slipCost : null, 'usd'],
+        ...Object.fromEntries(pending.map((l, i) => [`markApr${pending.length > 1 ? i + 1 : ''}`, [knownRate(l.markApr) ? l.markApr : null, 'apr'] as const])),
       },
       options: { legs: pending.length, closesAll },
       warnings: notices.map((n) => n.text),

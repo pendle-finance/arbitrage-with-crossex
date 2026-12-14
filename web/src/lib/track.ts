@@ -15,7 +15,7 @@ import {
   type SubmitOption,
   type SubmitShown,
 } from '../api/sharing';
-import type { BorosPairSimulation, PreviewResult } from '../api/types';
+import type { BorosPairFunding, BorosPairSimulation, PreviewResult } from '../api/types';
 import { isSharingOn, postSharingEvent } from '../chat/sharingApi';
 import { armSubmit } from '../api/submitHeader';
 import { parseSymbol } from './fmt';
@@ -161,6 +161,14 @@ export const closingSides = (position: 'LONG' | 'SHORT' | 'long' | 'short'): Pic
 const usdOf = (size: number | null | undefined, priceUsd: number | null | undefined): number | null =>
   typeof size === 'number' && typeof priceUsd === 'number' && Number.isFinite(size) && priceUsd > 0 ? Math.abs(size) * priceUsd : null;
 
+/** The position a traded Boros leg builds or closes: a trade against the
+ * held position closes it (selling 0.15 of a 0.3 long closes a long). */
+function borosPositionSide(sizing: { currentSize: number; deltaSize: number }): 'long' | 'short' {
+  const held = Number.isFinite(sizing.currentSize) ? sizing.currentSize : 0;
+  if (held !== 0 && Math.sign(sizing.deltaSize) !== Math.sign(held)) return held > 0 ? 'long' : 'short';
+  return sizing.deltaSize > 0 ? 'long' : 'short';
+}
+
 /** The Boros legs a ticket shows, from its quote. Untraded legs (a Single's partner) are left out. */
 export function borosSimLegs(sim: BorosPairSimulation | null | undefined, maturity?: number | null): SharingLeg[] {
   if (!sim) return [];
@@ -169,7 +177,7 @@ export function borosSimLegs(sim: BorosPairSimulation | null | undefined, maturi
     .map((leg) => ({
       kind: 'boros',
       venue: leg.venue,
-      positionSide: leg.direction,
+      positionSide: borosPositionSide(leg.sizing),
       orderSide: orderSideOf(leg.sizing.orderSide),
       marketId: leg.marketId,
       maturity: maturity ?? null,
@@ -203,6 +211,22 @@ export function borosSimShown(sim: BorosPairSimulation | null | undefined, prefi
     const n = traded.length > 1 ? String(i + 1) : '';
     out[k(`liquidationApr${n}`)] = [leg.liquidationApr, 'apr'];
     out[k(`worstApr${n}`)] = [leg.worstApr, 'apr'];
+    // The "Position before → after" line, in size, as the screen prints it.
+    out[k(`positionBefore${n}`)] = [Math.abs(leg.sizing.currentSize), 'coin'];
+    out[k(`positionAfter${n}`)] = [Math.abs(leg.sizing.resultingSize), 'coin'];
+  });
+  return out;
+}
+
+/** The "Available margin before → after" lines: one per account the quote
+ * funds, or one unknown line while the quote has none. */
+export function fundingShown(funding: ReadonlyArray<Pick<BorosPairFunding, 'availableBefore' | 'availableAfter'>> | null | undefined): ShownMap {
+  if (!funding || funding.length === 0) return { availableBefore: [null, 'coin'], availableAfter: [null, 'coin'] };
+  const out: Record<string, readonly [number | null | undefined, ShownUnit]> = {};
+  funding.forEach((f, i, all) => {
+    const n = all.length > 1 ? String(i + 1) : '';
+    out[`availableBefore${n}`] = [f.availableBefore, 'coin'];
+    out[`availableAfter${n}`] = [f.availableAfter, 'coin'];
   });
   return out;
 }

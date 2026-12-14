@@ -8,9 +8,10 @@ import type { PairRow } from '../../src/engine/types';
 import { JobFile, newTransferJob, TransferFile, type Job, type TransferJob } from '../../src/server/rebalanceJob';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import type { TwapJob } from '../../src/server/twap/twapJob';
-import { sharingHook } from '../../src/server/routes/sharing';
-import { borosEvent, borosPreviewEvent, commandAcceptedEvent, type BorosMarketLookup } from '../../src/server/sharing/borosEvents';
-import { ATTEMPTS_PER_RUN, baselineCursor, diffRecords, pageEvent, parsePageEvent } from '../../src/server/sharing/events';
+import Fastify from 'fastify';
+import { sharingHook, sharingRequestStart } from '../../src/server/routes/sharing';
+import { borosEvent, borosPreviewEvent, commandAcceptedEvent, refusedSendEvent, type BorosMarketLookup } from '../../src/server/sharing/borosEvents';
+import { ATTEMPTS_PER_RUN, baselineCursor, diffRecords, pageEvent, parsePageEvent, type RunLinks } from '../../src/server/sharing/events';
 import { appStartEvents, createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot } from '../../src/server/sharing/snapshot';
 import type { SharingEvent } from '../../src/server/sharing/types';
@@ -397,12 +398,15 @@ describe('run links', () => {
     expect(started).toMatchObject({ runId: 'deal-abc123', submitId: SUBMIT });
   });
 
-  it('gives a later press on the same run to the events after it', () => {
+  it('keeps the starting press on every event of the run, and names a later command as the cause after it', () => {
     const store = new Store(':memory:');
     makePair(store, 'deal-abc123', { mode: 'DONE' });
-    const links = { 'deal-abc123': [[T0 + 500, SUBMIT], [T0 + 600_000, OTHER_SUBMIT]] as Array<[number, string]> };
+    const links: RunLinks = { 'deal-abc123': [[T0 + 500, SUBMIT, 'start'], [T0 + 600_000, OTHER_SUBMIT, 'command']] };
     const events = diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 700_000, links).events;
-    expect(events.map((e) => (e as { submitId?: string }).submitId)).toEqual([SUBMIT, OTHER_SUBMIT]);
+    expect(events.map((e) => [(e as { submitId?: string }).submitId, (e as { causeSubmitId?: string }).causeSubmitId])).toEqual([
+      [SUBMIT, null],
+      [SUBMIT, OTHER_SUBMIT],
+    ]);
   });
 
   it('fills a perp deal\'s legs and its maker slippage from the stored orders', () => {
@@ -495,16 +499,17 @@ describe('review round fixes', () => {
     const store = new Store(':memory:');
     makePair(store, 'deal-abc123', { mode: 'DONE' });
     const job = { id: 'rbjob1', kind: 'move', goal: 'even', status: 'done', amount: 100, createdAt: T0, updatedAt: T0 + 10_000, realize: null, delever: null, haltKind: null, haltReason: null };
-    const links = {
-      'deal-abc123': [[T0, SUBMIT], [T0 + 5_000, OTHER_SUBMIT]] as Array<[number, string]>,
-      rbjob1: [[T0, SUBMIT], [T0 + 5_000, OTHER_SUBMIT]] as Array<[number, string]>,
+    const links: RunLinks = {
+      'deal-abc123': [[T0, SUBMIT, 'start'], [T0 + 5_000, OTHER_SUBMIT, 'command']],
+      // Written before link kinds: counts as the start.
+      rbjob1: [[T0, SUBMIT], [T0 + 5_000, OTHER_SUBMIT, 'command']],
     };
     const events = actions(diffRecords({ store, rebalance: rebalanceOf(job) }, baselineCursor({}, T0 - 1), T0 + 10_000, links).events);
-    expect(events.map((e) => [e.runId, e.status, e.submitId])).toEqual([
-      ['deal-abc123', 'started', SUBMIT],
-      ['deal-abc123', 'done', OTHER_SUBMIT],
-      ['rbjob1', 'started', SUBMIT],
-      ['rbjob1', 'done', OTHER_SUBMIT],
+    expect(events.map((e) => [e.runId, e.status, e.submitId, e.causeSubmitId])).toEqual([
+      ['deal-abc123', 'started', SUBMIT, null],
+      ['deal-abc123', 'done', SUBMIT, OTHER_SUBMIT],
+      ['rbjob1', 'started', SUBMIT, null],
+      ['rbjob1', 'done', SUBMIT, OTHER_SUBMIT],
     ]);
   });
 
@@ -937,5 +942,125 @@ describe('fills by time and side', () => {
   it('times a Boros send from the route, so its fills are looked for from the send on', () => {
     const answer = { ok: true, data: { estimate: pairEstimate, result: { legs: [fill(101, 'short', 2, 0.099), fill(160, 'long', 2, 0.0705)], partial: false, filledNothing: false } } };
     expect(borosEvent('pair', pairBody, {}, 200, answer, T0 + 4_000, { submitId: SUBMIT, market, sentAt: T0 })).toMatchObject({ execution: { durationSec: 4 } });
+  });
+});
+
+describe('what the trader saw and pressed', () => {
+  const actionsOf = (events: SharingEvent[]) => events.filter((e): e is Extract<SharingEvent, { type: 'action' }> => e.type === 'action');
+  /** A quoted leg against a held position: `held` before, `delta` traded. */
+  const heldLeg = (marketId: number, direction: 'long' | 'short', held: number, delta: number) => ({
+    ...simLeg(marketId, direction, 0.1),
+    sizing: { currentSize: held, deltaSize: delta, orderSide: (delta > 0 ? 'long' : 'short') as 'long' | 'short' },
+  });
+
+  it('times a slow Boros send and a slow run start from when the request came in', async () => {
+    const service = makeService(new Store(':memory:'));
+    service.setOn(true);
+    const app = Fastify();
+    app.addHook('onRequest', sharingRequestStart);
+    app.addHook('onSend', sharingHook(service, { borosMarket: market }));
+    const slow = <T>(value: T) => async (): Promise<T> => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return value;
+    };
+    const answer = { ok: true, data: { estimate: pairEstimate, result: { legs: [fill(101, 'short', 2, 0.099), fill(160, 'long', 2, 0.0705)], partial: false, filledNothing: false } } };
+    app.post('/api/boros/pair/execute', slow(answer));
+    app.post('/api/deals', slow({ ok: true, data: { id: 'deal-slow' } }));
+    try {
+      await app.inject({ method: 'POST', url: '/api/boros/pair/execute', payload: pairBody, headers: { 'x-sharing-submit': SUBMIT } });
+      const before = Date.now();
+      await app.inject({ method: 'POST', url: '/api/deals', payload: { id: 'deal-slow' }, headers: { 'x-sharing-submit': OTHER_SUBMIT } });
+      await service.flush();
+      const sent = actionsOf(queued()).find((e) => e.submitId === SUBMIT && e.action === 'open');
+      expect(sent?.execution?.durationSec).toBeGreaterThanOrEqual(0.6);
+      const links = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8')).links as RunLinks;
+      const [[at, id, kind]] = links['deal-slow'] as Array<[number, string, string]>;
+      expect([id, kind]).toEqual([OTHER_SUBMIT, 'start']);
+      expect(at - before).toBeLessThan(500);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('names the position a closing Boros leg closes, and the order that closes it', () => {
+    const closeBody = { intent: 'close', legs: [{ marketId: 101, direction: 'short' }] };
+    const quoted = borosEvent('pair', closeBody, {}, 200, { data: { estimate: sim([heldLeg(101, 'short', 2, -2)]), result: { legs: [fill(101, 'short', 2, 0.1)] } } }, 0, { market });
+    expect(quoted).toMatchObject({ action: 'close', legs: [{ positionSide: 'long', orderSide: 'sell' }] });
+    const refused = borosEvent('pair', closeBody, {}, 409, { ok: false, error: { category: 'validation', message: 'no' } }, 0, { market, submitId: SUBMIT });
+    expect(refused).toMatchObject({ status: 'failed', legs: [{ positionSide: 'long', orderSide: 'sell' }] });
+    const roll = borosPreviewEvent(
+      'roll',
+      {},
+      { data: { exit: { simulation: sim([heldLeg(101, 'short', 2, -2)]) }, entry: { simulation: sim([heldLeg(301, 'short', 0, -2)]) } } },
+      0,
+      market,
+    );
+    expect(roll).toMatchObject({ legs: [{ marketId: 101, positionSide: 'long', orderSide: 'sell' }, { marketId: 301, positionSide: 'short', orderSide: 'sell' }] });
+  });
+
+  it('records one roll preview while only the book-driven tolerance moves, and a new one for a new size', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const hook = sharingHook(service, { borosMarket: market });
+    const payload = JSON.stringify({ ok: true, data: { exit: { simulation: pairEstimate }, entry: { simulation: sim([simLeg(301, 'short', 0.11), simLeg(360, 'long', 0.08)]) } } });
+    const bodyOf = (slippageApr: number, size: number) => ({
+      exit: { legs: [{ marketId: 101, direction: 'short', size, slippageApr }] },
+      entry: { legs: [{ marketId: 301, direction: 'short', size, slippageApr }] },
+    });
+    const send = (body: unknown) => hook({ method: 'POST', routeOptions: { url: '/api/boros/roll/simulate' }, body, headers: {} } as never, { statusCode: 200 } as never, payload);
+    for (const slip of [0.014157, 0.014087, 0.014018]) await send(bodyOf(slip, 0.15));
+    await send(bodyOf(0.014018, 0.2));
+    await service.flush();
+    expect(queued().filter((e) => e.type === 'preview')).toHaveLength(2);
+  });
+
+  it('fills a refused perp deal from what the request named', () => {
+    const body = { id: 'deal-r1', a: { symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY' }, b: { symbol: 'HYPERLIQUID_PERP_ETH_USDC', side: 'SELL' }, qty: '0.017', execution: 'taker' };
+    const event = refusedSendEvent('deals', '/api/deals', body, {}, 403, { ok: false, error: { category: 'validation', message: 'Accept the disclaimer first' } }, SUBMIT, T0);
+    expect(event).toMatchObject({
+      status: 'failed',
+      coin: 'ETH',
+      legs: [
+        { kind: 'perp', venue: 'GATE', symbol: 'GATE_FUTURE_ETH_USDT', positionSide: 'long', orderSide: 'buy', size: 0.017, reduceOnly: false },
+        { kind: 'perp', venue: 'HYPERLIQUID', positionSide: 'short', orderSide: 'sell', size: 0.017 },
+      ],
+    });
+  });
+
+  it('names where a Move cash went from and to, and what arrived', () => {
+    const job = {
+      id: 'mvjob1',
+      kind: 'move',
+      goal: 'custom',
+      route: 'convert',
+      status: 'done',
+      amount: 5,
+      createdAt: T0,
+      updatedAt: T0 + 2_000,
+      steps: [{ name: 'Convert', qty: 4.99315, planned: 5, status: 'done', from: 'HYPERLIQUID', to: 'CROSSEX' }],
+      realize: null,
+      delever: null,
+      haltKind: null,
+      haltReason: null,
+    };
+    const done = actionsOf(diffRecords({ rebalance: { read: () => job as unknown as Job } }, baselineCursor({}, T0 - 1), T0 + 10_000).events).find((e) => e.status === 'done');
+    expect(done).toMatchObject({ action: 'rebalance', from: 'HYPERLIQUID', to: 'CROSSEX', sizeUsd: 5, filledUsd: 4.99315 });
+  });
+
+  it('keeps the press that started a run however many commands follow', async () => {
+    const service = makeService();
+    service.setOn(true);
+    service.link('twjob9', SUBMIT, T0, 'start');
+    for (let i = 0; i < 15; i++) service.link('twjob9', OTHER_SUBMIT, T0 + 1_000 * (i + 1), 'command');
+    await service.flush();
+    const links = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8')).links as RunLinks;
+    expect(links.twjob9[0]).toEqual([T0, SUBMIT, 'start']);
+    expect(links.twjob9.length).toBeLessThanOrEqual(10);
+  });
+
+  it('keeps a spread leg\'s venue pair on a press', () => {
+    const press = { type: 'submit', id: SUBMIT, action: 'open', button: 'boros-pair', coin: 'ETH', shown: [], options: [], warnings: [], pressedAt: null };
+    const event = pageEvent(parsePageEvent({ ...press, legs: [{ kind: 'boros', venue: 'HL-GATE', positionSide: 'short', orderSide: 'sell', marketId: 72, size: 0.2 }] }), 0);
+    expect(event).toMatchObject({ legs: [{ venue: 'HL-GATE', marketId: 72 }] });
   });
 });

@@ -260,8 +260,12 @@ export type SharingEvent =
       reasonCode: string | null;
       reason: string | null;
       execution: EventExecution | null;
-      /** The `submit` event of the press that led here. */
+      /** The `submit` event of the press that led here: for a run's events,
+       * the press that started the run. */
       submitId?: string | null;
+      /** A run's event: the command press (pause, cancel, stop, ...) that
+       * caused this change, when the latest send on the run was one. */
+      causeSubmitId?: string | null;
       /** A Boros send answered from an earlier send with the same key: its fills are already counted there. */
       replayed?: true;
       /** A run command's route, command and HTTP status. */
@@ -278,6 +282,7 @@ export type SharingEvent =
       reasonCode: string | null;
       reason: string | null;
       submitId?: string | null;
+      causeSubmitId?: string | null;
     })
   | (EventBase & {
       type: 'submit';

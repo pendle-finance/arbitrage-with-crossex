@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { submitHeader } from '../api/submitHeader';
 import { sharingKey } from '../chat/sharingApi';
 import type { BorosPairSimulation } from '../api/types';
-import { borosSimLegs, closingSides, resetBlockedSeen, trackBlocked, trackSubmit } from './track';
+import { borosSimLegs, borosSimShown, closingSides, fundingShown, resetBlockedSeen, trackBlocked, trackSubmit } from './track';
 
 describe('trackSubmit', () => {
   it('returns null and arms no header when the event cannot be built, so the press goes ahead', () => {
@@ -63,12 +63,43 @@ describe('leg sides', () => {
     const sim = {
       collateralPriceUsd: 3000,
       legs: [
-        { marketId: 1, venue: 'Hyperliquid', direction: 'long', execApr: 0.1, sizing: { deltaSize: -2, orderSide: 'short' }, takerFeeCost: 0.01 },
+        { marketId: 1, venue: 'Hyperliquid', direction: 'long', execApr: 0.1, sizing: { currentSize: 2, deltaSize: -2, orderSide: 'short' }, takerFeeCost: 0.01 },
         { marketId: 2, venue: 'Binance', direction: 'short', execApr: 0.07, sizing: { deltaSize: 0, orderSide: 'long' } },
       ],
     } as unknown as BorosPairSimulation;
     // Reducing a long sells it; the untraded partner is left out.
     expect(borosSimLegs(sim)).toEqual([expect.objectContaining({ marketId: 1, positionSide: 'long', orderSide: 'sell', estimatedFeesUsd: 30 })]);
+  });
+
+  it('names a closing leg by the position held, whatever direction the quote gives it', () => {
+    const sim = {
+      collateralPriceUsd: 3000,
+      legs: [
+        // A close of a 0.3 short: the quote's direction is the order's.
+        { marketId: 72, venue: 'HL-GATE', direction: 'long', execApr: 0.06, sizing: { currentSize: -0.3, deltaSize: 0.3, resultingSize: 0, orderSide: 'long' } },
+        // A roll exit of a long.
+        { marketId: 65, venue: 'Gate', direction: 'short', execApr: 0.05, sizing: { currentSize: 0.3, deltaSize: -0.15, resultingSize: 0.15, orderSide: 'short' } },
+        // A new short.
+        { marketId: 73, venue: 'Gate', direction: 'short', execApr: 0.05, sizing: { currentSize: 0, deltaSize: -0.2, resultingSize: -0.2, orderSide: 'short' } },
+      ],
+    } as unknown as BorosPairSimulation;
+    expect(borosSimLegs(sim).map((l) => [l.marketId, l.venue, l.positionSide, l.orderSide])).toEqual([
+      [72, 'HL-GATE', 'short', 'buy'],
+      [65, 'Gate', 'long', 'sell'],
+      [73, 'Gate', 'short', 'sell'],
+    ]);
+    expect(borosSimShown(sim)).toMatchObject({ positionBefore2: [0.3, 'coin'], positionAfter2: [0.15, 'coin'], positionAfter3: [0.2, 'coin'] });
+  });
+
+  it('records each account\'s available margin before and after', () => {
+    expect(fundingShown([{ availableBefore: 3.19, availableAfter: 3.18 }])).toEqual({ availableBefore: [3.19, 'coin'], availableAfter: [3.18, 'coin'] });
+    expect(fundingShown([{ availableBefore: 1, availableAfter: null }, { availableBefore: 2, availableAfter: 1.5 }])).toEqual({
+      availableBefore1: [1, 'coin'],
+      availableAfter1: [null, 'coin'],
+      availableBefore2: [2, 'coin'],
+      availableAfter2: [1.5, 'coin'],
+    });
+    expect(fundingShown(null)).toEqual({ availableBefore: [null, 'coin'], availableAfter: [null, 'coin'] });
   });
 
   it('names a close by the position it closes and the order that closes it', () => {

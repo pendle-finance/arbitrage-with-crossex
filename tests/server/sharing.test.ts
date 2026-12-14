@@ -674,11 +674,11 @@ describe('backend formats', () => {
     expect(() => parsePageEvent({ type: 'opportunity-viewed', coin: 'ETH', longVenue: 'HL-GATE', shortVenue: 'OKX' })).toThrow(/longVenue/);
   });
 
-  it('names a Boros leg by venue key, and a spread leg by market only', () => {
+  it('names a Boros leg by venue key, and a spread leg by its venue pair', () => {
     const estimate = { legs: [{ marketId: 101, venue: 'Hyperliquid', base: 'ETH' }, { marketId: 205, venue: 'HL-GATE', base: 'ETH' }] };
     const body = { intent: 'open', legs: [{ marketId: 101, direction: 'short' }, { marketId: 205, direction: 'long' }] };
     const event = borosEvent('pair', body, {}, 200, { data: { estimate, result: {} } }, 0);
-    expect(event).toMatchObject({ status: 'done', legs: [{ venue: 'HYPERLIQUID', marketId: 101 }, { venue: null, marketId: 205 }] });
+    expect(event).toMatchObject({ status: 'done', legs: [{ venue: 'HYPERLIQUID', marketId: 101 }, { venue: 'HL-GATE', marketId: 205 }] });
   });
 
   it('hashes an id the backend would refuse, the same way each time', () => {

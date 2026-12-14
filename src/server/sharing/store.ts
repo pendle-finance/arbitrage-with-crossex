@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readOwnerJson, writeOwnerOnlyJson, writeOwnerOnlyJsonAsync } from '../secretFile';
-import type { Cursor, RunLinks } from './events';
+import { isCommandLink, type Cursor, type LinkKind, type RunLink, type RunLinks } from './events';
 import type { SharingEvent } from './types';
 
 const SWITCH_FILE = 'sharing.json';
@@ -117,14 +117,18 @@ export class SharingQueue {
   }
 
   /** Notes that the press `submitId` started or commanded `runId`, at `at`. */
-  link(owner: QueueData, runId: string, submitId: string, at: number): void {
+  link(owner: QueueData, runId: string, submitId: string, at: number, kind: LinkKind): void {
     if (this.data !== owner) return;
     const links: RunLinks = {};
     for (const [run, rows] of Object.entries(owner.links)) {
       const kept = rows.filter(([t]) => at - t < LINK_KEEP_MS);
       if (kept.length > 0) links[run] = kept;
     }
-    links[runId] = [...(links[runId] ?? []), [at, submitId] as [number, string]].slice(-LINKS_PER_RUN);
+    // The press that started the run stays however many commands follow it.
+    const rows: RunLink[] = [...(links[runId] ?? []), [at, submitId, kind]];
+    const start = rows.find((l) => !isCommandLink(l));
+    const commands = rows.filter((l) => l !== start).slice(-(LINKS_PER_RUN - 1));
+    links[runId] = start ? [start, ...commands] : commands;
     owner.links = links;
     this.save();
   }

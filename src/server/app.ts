@@ -36,7 +36,7 @@ import { rebalanceRoutes } from './routes/rebalance';
 import { twapRoutes } from './routes/twap';
 import { symbolsRoutes } from './routes/symbols';
 import { shareLinkRoutes } from './routes/shareLink';
-import { borosMarketLookup, sharingHook, sharingRoutes } from './routes/sharing';
+import { borosMarketLookup, sharingHook, sharingRequestStart, sharingRoutes } from './routes/sharing';
 import { telegramRoutes } from './routes/telegram';
 import { assetPrefsRoutes } from './routes/assetPrefs';
 import { transferRoutes } from './routes/transfer';
@@ -260,7 +260,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     telegramRoutes,
     sharingRoutes,
   ];
-  if (deps.sharing) app.addHook('onSend', sharingHook(deps.sharing.service, { borosMarket: borosMarketLookup(deps.cache) }));
+  if (deps.sharing) {
+    app.addHook('onRequest', sharingRequestStart);
+    app.addHook('onSend', sharingHook(deps.sharing.service, { borosMarket: borosMarketLookup(deps.cache) }));
+  }
   for (const routes of routeModules) {
     app.register(routes(deps), { prefix: '/api' });
   }

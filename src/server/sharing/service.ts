@@ -22,7 +22,7 @@ import { readBorosAgentConfig } from '../borosAgent';
 import { writePrivateJson } from '../recordFile';
 import { readTelegramKey } from '../telegram/keyFile';
 import type { TelegramStatus } from '../telegram/status';
-import { baselineCursor, diffRecords, wireId, type RecordSources } from './events';
+import { baselineCursor, diffRecords, wireId, type LinkKind, type RecordSources } from './events';
 import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from './fit';
 import { maskFreeText } from './mask';
 import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
@@ -153,8 +153,8 @@ export interface SharingService {
   record(event: SharingEvent): void;
   /** Sends soon after an action. */
   nudge(): void;
-  /** Links a run to the press whose send reached its route at `sentAt`; dropped while Off. */
-  link(runId: string, submitId: string, sentAt: number): void;
+  /** Links a run to the press whose send reached the server at `sentAt`; dropped while Off. */
+  link(runId: string, submitId: string, sentAt: number, kind: LinkKind): void;
   /** Called after the Boros login was saved or removed. */
   loginChanged(): void;
   /** Null while Off or logged out. */
@@ -486,10 +486,10 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       push(queue.for(ctx.wallet), [event]);
     },
     nudge,
-    link(runId, submitId, sentAt) {
+    link(runId, submitId, sentAt, kind) {
       const ctx = read().ctx;
       if (!ctx) return;
-      queue.link(queue.for(ctx.wallet), runId, submitId, sentAt);
+      queue.link(queue.for(ctx.wallet), runId, submitId, sentAt, kind);
     },
     loginChanged() {
       lastError = null;

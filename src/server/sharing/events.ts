@@ -29,21 +29,32 @@ import type { TwapJob } from '../twap/twapJob';
 import { maskOrNull } from './mask';
 import type { ActionKind, ActionStatus, BlockedStage, EventExecution, EventLeg, OrderSide, SharingEvent } from './types';
 
-/** runId -> the presses that started or commanded that run: `[time the send reached the route, submit id]`. */
-export type RunLinks = Record<string, Array<[number, string]>>;
+export type LinkKind = 'start' | 'command';
+/** One press on a run: `[time the send reached the server, submit id, kind]`.
+ * A link written before kinds existed has none and counts as a start. */
+export type RunLink = [number, string] | [number, string, LinkKind];
+/** runId -> the presses that started or commanded that run. */
+export type RunLinks = Record<string, RunLink[]>;
 
-/** A send reaches its route before the record it changes, so a link counts
- * only for events after it; this covers clock steps inside one request. */
+/** A send reaches the server before the record it changes, so a command link
+ * counts only for events after it; this covers clock steps inside one request. */
 const LINK_SLACK_MS = 2_000;
 
-/** The submit id of the latest send on `runId` that reached its route by the event at `atMs`. */
-export function submitFor(links: RunLinks | undefined, runId: string | null, atMs: number): string | null {
-  if (!links || runId === null) return null;
-  let best: [number, string] | null = null;
-  for (const link of links[runId] ?? []) {
-    if (link[0] <= atMs + LINK_SLACK_MS && (best === null || link[0] > best[0])) best = link;
+export const isCommandLink = (link: RunLink): boolean => link[2] === 'command';
+
+/**
+ * Who an event of `runId` at `atMs` belongs to. `submitId`: the press that
+ * started the run. `causeSubmitId`: the command press that caused this change,
+ * when the latest send on the run by then was a command.
+ */
+export function linksFor(links: RunLinks | undefined, runId: string | null, atMs: number): { submitId: string | null; causeSubmitId: string | null } {
+  const rows = (links && runId !== null ? links[runId] : undefined) ?? [];
+  const start = rows.filter((l) => !isCommandLink(l)).sort((x, y) => x[0] - y[0])[0] ?? null;
+  let latest: RunLink | null = null;
+  for (const link of rows) {
+    if (link[0] <= atMs + LINK_SLACK_MS && (latest === null || link[0] > latest[0])) latest = link;
   }
-  return best?.[1] ?? null;
+  return { submitId: start?.[1] ?? null, causeSubmitId: latest && isCommandLink(latest) ? latest[1] : null };
 }
 
 /** Finished deals older than this leave the cursor; the cursor's `at` moves
@@ -74,6 +85,8 @@ export interface RecordSources {
 // The backend's formats. One event that breaks them is refused with its whole batch.
 const WIRE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const WIRE_VENUE = /^[A-Z][A-Z0-9_]{1,31}$/;
+/** A spread market's venue pair, as Boros names it: `HL-GATE`. */
+const WIRE_VENUE_PAIR = /^[A-Z][A-Z0-9_]{1,31}-[A-Z][A-Z0-9_]{1,31}$/;
 const WIRE_SYMBOL = /^[A-Za-z0-9_]{1,64}$/;
 const WIRE_COIN = /^[A-Za-z0-9]{1,20}$/;
 
@@ -85,6 +98,12 @@ export const wireCoin = (coin: unknown): string | null => (typeof coin === 'stri
 export function wireVenue(venue: string | null | undefined): string | null {
   const key = (venue ?? '').trim().toUpperCase();
   return WIRE_VENUE.test(key) ? key : null;
+}
+
+/** A Boros leg's venue: one venue, or a spread market's venue pair. */
+export function wireLegVenue(venue: string | null | undefined): string | null {
+  const key = (venue ?? '').trim().toUpperCase();
+  return WIRE_VENUE.test(key) || WIRE_VENUE_PAIR.test(key) ? key : null;
 }
 
 /** An id the backend takes. A long or odd one is hashed, not cut, so it stays
@@ -359,7 +378,7 @@ function pairEvent(pair: PairRow, orders: OrderRow[], status: ActionStatus, at: 
     reasonCode: ended ? pair.haltKind : null,
     reason: ended ? maskOrNull(pair.haltReason) : null,
     execution: ended ? executionOf(pair, orders) : null,
-    submitId: submitFor(links, runIdOf(pair.id), at),
+    ...linksFor(links, runIdOf(pair.id), at),
   };
 }
 
@@ -425,7 +444,7 @@ function jobEvent(
     reasonCode: extra.reasonCode ?? null,
     reason: extra.reason ?? null,
     execution: null,
-    submitId: submitFor(links, run, when),
+    ...linksFor(links, run, when),
   };
 }
 
@@ -507,6 +526,26 @@ function realizePerps(job: Job, store: RecordSources['store']): EventLeg[] {
       reduceOnly: true,
     };
   });
+}
+
+/**
+ * A Move cash's ends and what reached the far end. The ends are the pools its
+ * steps leave from and arrive at but never pass through; the amount is what
+ * the done steps into the far end carried (stablecoins, so USD).
+ */
+function moveOf(job: Job): { from: string | null; to: string | null; movedUsd: number | null } {
+  const steps = job.steps ?? [];
+  const froms = new Set(steps.map((s) => s.from));
+  const tos = new Set(steps.map((s) => s.to));
+  const starts = [...froms].filter((p) => !tos.has(p));
+  const ends = [...tos].filter((p) => !froms.has(p));
+  const to = ends.length === 1 ? ends[0] : null;
+  const arrived = steps.filter((s) => s.status === 'done' && to !== null && s.to === to);
+  return {
+    from: starts.length === 1 ? wireVenue(starts[0]) : null,
+    to: to === null ? null : wireVenue(to),
+    movedUsd: to === null ? null : arrived.reduce((sum, s) => sum + (finite(s.qty) ?? 0), 0),
+  };
 }
 
 /** A TWAP's legs with what its slice deals filled on each. */
@@ -597,7 +636,7 @@ export function diffRecords(
           runId: runIdOf(pair.id),
           reasonCode: 'venue-rejected',
           reason: maskOrNull(o.closeReason.slice('rejected:'.length)) ?? maskOrNull(o.venueReason),
-          submitId: submitFor(links, runIdOf(pair.id), o.resolvedAt),
+          ...linksFor(links, runIdOf(pair.id), o.resolvedAt),
         });
       }
       next.pairs[pair.id] = { status, createdAt: pair.createdAt };
@@ -642,6 +681,7 @@ export function diffRecords(
     const legs = jobLegs(record, store);
     const perps = legs.filter((l) => l.kind === 'perp');
     const delever = record.kind === 'delever';
+    const move = record.kind === 'move' ? moveOf(record) : null;
     for (const change of changes) {
       events.push(
         jobEvent(`rb-${record.id}-${change.status}-${record.updatedAt}`, record.id, jobAction(record), change.status, record.updatedAt, links, {
@@ -649,8 +689,9 @@ export function diffRecords(
           legs,
           // A Delever's amount is 0: its size is the perps it closes.
           sizeUsd: delever ? maxKnown(perps.map((l) => l.notionalUsd)) : finite(record.amount),
-          // The perps it closed; a Realize's reopens are not counted. A Move cash has none.
-          filledUsd: perps.length > 0 ? filledUsdOf(perps) : null,
+          // The perps it closed; a Realize's reopens are not counted. A Move cash: what arrived.
+          filledUsd: move ? move.movedUsd : perps.length > 0 ? filledUsdOf(perps) : null,
+          ...(move ? { from: move.from, to: move.to } : {}),
           ...(delever ? { unhedgedSize: unhedgedOf(perps) } : {}),
           reasonCode: record.haltKind ?? null,
           reason: maskOrNull(record.haltReason),
@@ -806,7 +847,7 @@ export function pageLeg(raw: unknown): EventLeg | null {
   if (!isRecord(raw) || (raw.kind !== 'perp' && raw.kind !== 'boros')) return null;
   return {
     kind: raw.kind,
-    venue: typeof raw.venue === 'string' ? wireVenue(raw.venue) : null,
+    venue: typeof raw.venue === 'string' ? wireLegVenue(raw.venue) : null,
     positionSide: raw.positionSide === 'long' || raw.positionSide === 'short' ? raw.positionSide : null,
     orderSide: raw.orderSide === 'buy' || raw.orderSide === 'sell' ? raw.orderSide : null,
     notionalUsd: finite(raw.notionalUsd),
