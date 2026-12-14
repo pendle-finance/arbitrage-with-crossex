@@ -220,6 +220,12 @@ export async function runChat(run: ChatRun): Promise<void> {
       if (step.done) break;
     }
     if (!sawSummary) write(errorFrame({ category: 'network', message: 'The answer ended early. Ask again.' }));
+  } catch {
+    // A connection reset mid-answer rejects reader.read(). Nothing may escape:
+    // the route does not await this, and an unhandled rejection stops the
+    // whole server, trading engine included.
+    if (ctrl.signal.aborted) failAborted();
+    else write(errorFrame({ category: 'network', message: 'The answer stopped coming. Ask again.' }));
   } finally {
     clearTimeout(ceiling);
     run.signal.removeEventListener('abort', forward);

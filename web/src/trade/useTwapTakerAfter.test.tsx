@@ -22,6 +22,15 @@ describe('Taker after under TWAP', () => {
     expect(result.current.taker.takerAfter).toEqual({ kind: 'custom', sec: 960 });
   });
 
+  it('a preset picked before TWAP over the cap moves to Custom at the cap', () => {
+    const input = { durationSec: 3_600, slices: 12 };
+    const { result, rerender } = renderHook(useBoth, { initialProps: { on: false, planSec: null, input } });
+    act(() => result.current.taker.pick({ kind: '10m', sec: 600 }));
+    rerender({ on: true, planSec: null, input });
+    expect(result.current.taker.takerAfter).toEqual({ kind: 'custom', sec: 240 });
+    expect(result.current.blocked).toBe(false);
+  });
+
   it('a new duration or slice count resets a pick; a plan answer leaves it', () => {
     const input = { durationSec: 4 * 3_600, slices: 12 };
     const { result, rerender } = renderHook(useBoth, { initialProps: { on: true, planSec: 960, input } });

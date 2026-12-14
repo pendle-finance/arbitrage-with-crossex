@@ -53,7 +53,9 @@ export function sharingHook(sharing: SharingService) {
   const previewsSeen = new Map<string, number>();
   const firstPreview = (body: unknown, now: number): boolean => {
     for (const [key, at] of previewsSeen) if (now - at >= PREVIEW_REPEAT_MS) previewsSeen.delete(key);
-    const key = JSON.stringify(body ?? null);
+    // A Maker + taker ticket re-prices its maker leg with the book, so the
+    // price is left out: the same ticket stays one preview per window.
+    const key = JSON.stringify(body ?? null, (k, v: unknown) => (k === 'price' ? undefined : v));
     if (previewsSeen.has(key)) return false;
     previewsSeen.set(key, now);
     return true;
@@ -137,10 +139,12 @@ export function sharingRoutes(deps: AppDeps) {
         write: (chunk) => stream.write(chunk),
         isLive: () => service.isLive(ctx),
         ...deps.sharing?.chatTimeouts,
-      }).finally(() => {
-        unwatch();
-        stream.end();
-      });
+      })
+        .catch(() => undefined)
+        .finally(() => {
+          unwatch();
+          stream.end();
+        });
       return reply
         .code(200)
         .header('content-type', 'text/event-stream; charset=utf-8')

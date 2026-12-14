@@ -504,6 +504,42 @@ describe('preview events', () => {
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(2);
   });
+
+  it('records a Maker + taker ticket once while its maker price follows the book', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const hook = sharingHook(service);
+    const preview = (price: string) => {
+      const body = { actions: [{ kind: 'open-limit', symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', qty: '2', price, tif: 'POC', pairRole: 'maker' }] };
+      const req = { method: 'POST', routeOptions: { url: '/api/preview' }, body };
+      const payload = JSON.stringify({ ok: true, data: { previews: [{ symbol: 'GATE_FUTURE_ETH_USDT', side: 'BUY', estNotional: 6000 }] } });
+      return hook(req as never, { statusCode: 200 } as never, payload);
+    };
+    for (let i = 0; i < 20; i++) await preview(String(3000 + i * 0.1));
+    const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
+    expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(1);
+  });
+});
+
+describe('send failures', () => {
+  it('still sends events when the snapshot is over the backend body limit', async () => {
+    const api = backend((call) => (call.url.endsWith('/snapshots') ? { status: 413, body: { message: 'request entity too large' } } : { status: 201, body: { ok: true } }));
+    const service = makeService({ fetchImpl: api.fetchImpl });
+    service.setOn(true);
+    await service.tick();
+    service.record({ id: 'pg-1', at: new Date().toISOString(), type: 'contact-clicked' });
+    await service.tick();
+    const events = api.calls.filter((c) => c.url.endsWith('/events'));
+    expect(events.flatMap((c) => (c.body.events as Array<{ id: string }>).map((e) => e.id))).toContain('pg-1');
+  });
+
+  it('asks Boros nothing while Off', async () => {
+    let asks = 0;
+    const service = makeService({ checkLogin: async () => { asks++; return true; } });
+    await service.tick();
+    await service.tick();
+    expect(asks).toBe(0);
+  });
 });
 
 describe('backend formats', () => {
@@ -859,6 +895,30 @@ describe('chat route', () => {
     const res = await chat;
     expect(res.body).toContain('"type":"text"');
     expect(errorFrames(res.body)).toEqual([{ type: 'error', category: 'network', message: 'The answer ended early. Ask again.' }]);
+  });
+
+  it('a connection dropped mid-answer gives an error frame and leaves no unhandled rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const service = makeService();
+      service.setOn(true);
+      let ctl!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (c) => { ctl = c; } });
+      const upstream = chatUpstream(() => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+      const app = chatApp(service, upstream.chatFetch);
+      const chat = app.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
+      await upstream.started;
+      ctl.enqueue(frame({ type: 'text', round: 1, content: 'Hel' }));
+      ctl.error(new Error('ECONNRESET'));
+      const res = await chat;
+      await new Promise((r) => setTimeout(r, 20));
+      expect(errorFrames(res.body)).toEqual([{ type: 'error', category: 'network', message: 'The answer stopped coming. Ask again.' }]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('turns an upstream 429 into an error frame with retryAfterSec', async () => {
