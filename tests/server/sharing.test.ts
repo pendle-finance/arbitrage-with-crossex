@@ -11,6 +11,7 @@ import type { AssetViewOut } from '../../src/server/routes/assetView';
 import { CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
 import { baselineCursor, borosEvent, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
 import { sharingHook } from '../../src/server/routes/sharing';
+import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from '../../src/server/sharing/fit';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
 import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
@@ -73,11 +74,11 @@ function backend(answer: (call: Sent) => { status: number; body: unknown } = () 
   return { calls, fetchImpl };
 }
 
-function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store; checkLogin?: () => Promise<boolean> } = {}) {
+function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store; checkLogin?: () => Promise<boolean>; readSnapshot?: () => Promise<Snapshot> } = {}) {
   const service = createSharingService({
     dataDir,
     status: over.status ?? linkedStatus(),
-    readSnapshot: async () => emptySnapshot(),
+    readSnapshot: over.readSnapshot ?? (async () => emptySnapshot()),
     records: { store: over.store },
     fetchImpl: over.fetchImpl ?? backend().fetchImpl,
     login: () => login,
@@ -518,6 +519,63 @@ describe('preview events', () => {
     for (let i = 0; i < 20; i++) await preview(String(3000 + i * 0.1));
     const queued = JSON.parse(fs.readFileSync(path.join(dataDir, 'sharing-queue.json'), 'utf8'));
     expect(queued.events.filter((e: { type: string }) => e.type === 'preview')).toHaveLength(1);
+  });
+});
+
+/** A book of `n` perps, notional $1,000 to $n,000, each row about 300 bytes. */
+const bigBook = (n: number): Snapshot => ({
+  ...emptySnapshot(),
+  perps: Array.from({ length: n }, (_, i) => ({
+    symbol: `GATE_FUTURE_C${i}_USDT`,
+    coin: `C${i}`,
+    venue: 'GATE',
+    side: 'short' as const,
+    qty: 1.234567,
+    notionalUsd: (i + 1) * 1_000,
+    entryPrice: 3012.45,
+    markPrice: 3020.11,
+    leverage: 10,
+    initialMarginUsd: 301.2,
+    maintenanceMarginUsd: 15.06,
+    upnlUsd: -7.66,
+    fundingUsd: 1.23,
+    feesUsd: 0.9,
+    openedAt: '2026-12-01T00:00:00.000Z',
+  })),
+});
+
+describe('snapshot over the budget', () => {
+  it('keeps a book under the budget whole', () => {
+    const fitted = fitSnapshot(bigBook(50));
+    expect(fitted).toMatchObject({ kept: 50, total: 50 });
+  });
+
+  it('leaves out the smallest positions until the snapshot fits', () => {
+    const fitted = fitSnapshot(bigBook(400));
+    expect(fitted.bytes).toBeGreaterThan(SNAPSHOT_BUDGET_BYTES);
+    expect(fitted.kept).toBeLessThan(400);
+    expect(Buffer.byteLength(JSON.stringify(fitted.snapshot))).toBeLessThanOrEqual(SNAPSHOT_BUDGET_BYTES);
+    const kept = fitted.snapshot.perps!.map((p) => p.notionalUsd);
+    expect(Math.min(...kept)).toBe((400 - fitted.kept + 1) * 1_000);
+    expect(fitted.snapshot.perps).toHaveLength(fitted.kept);
+  });
+
+  it('sends the largest positions and reports the trim once while it does not change', async () => {
+    const api = backend();
+    const service = makeService({ fetchImpl: api.fetchImpl, readSnapshot: async () => bigBook(400) });
+    service.setOn(true);
+    await service.tick();
+    await service.tick();
+    const snapshots = api.calls.filter((c) => c.url.endsWith('/snapshots'));
+    expect(snapshots).toHaveLength(2);
+    expect(JSON.stringify(snapshots[0].body).length).toBeLessThan(100 * 1024);
+    const trims = api.calls
+      .filter((c) => c.url.endsWith('/events'))
+      .flatMap((c) => c.body.events as Array<Record<string, unknown>>)
+      .filter((e) => e.reasonCode === 'snapshot-trimmed');
+    expect(trims).toHaveLength(1);
+    expect(trims[0]).toMatchObject({ type: 'error', source: 'terminal' });
+    expect(trims[0].reason).toMatch(/^Snapshot of \d+ KB is over the 90 KB budget: sent the \d+ largest of 400 positions\.$/);
   });
 });
 

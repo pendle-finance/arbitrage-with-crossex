@@ -19,7 +19,8 @@ import { CoreError } from '../../core/errors';
 import { readBorosAgentConfig } from '../borosAgent';
 import { readTelegramKey } from '../telegram/keyFile';
 import type { TelegramStatus } from '../telegram/status';
-import { baselineCursor, diffRecords, type RecordSources } from './events';
+import { baselineCursor, diffRecords, wireId, type RecordSources } from './events';
+import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from './fit';
 import { maskFreeText } from './mask';
 import { CHAT_VIEW_TIMEOUT_MS } from './snapshot';
 import { SharingQueue, SharingSwitch } from './store';
@@ -30,6 +31,7 @@ const AFTER_ACTION_MS = 10_000;
 const SEND_TIMEOUT_MS = 15_000;
 const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
+const TRIM_REPORT_MS = 86_400_000;
 /** How the backend's agent guard refuses a revoked key or a stale signature. */
 const LOGIN_REFUSED = /invalid agent|request expired/i;
 
@@ -125,6 +127,9 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
   let lastSentAt: number | null = null;
   let lastError: SharingState['lastError'] = null;
   let haltedFor: string | null = null;
+  // The last trim reported to the backend: a book stays large for days, so it
+  // is reported again only when the count changes, or once a day.
+  let lastTrim: { kept: number; total: number; at: number } | null = null;
   // Set on every read that cannot send (Off or no login), also right after a
   // restart, since the saved cursor outlives the process. When it can send
   // again the record cursor restarts from then, so records made while nothing
@@ -257,6 +262,26 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     }
   };
 
+  const reportTrim = (ctx: SharingContext, fitted: { bytes: number; kept: number; total: number }): void => {
+    const at = now();
+    if (lastTrim && lastTrim.kept === fitted.kept && lastTrim.total === fitted.total && at - lastTrim.at < TRIM_REPORT_MS) return;
+    lastTrim = { kept: fitted.kept, total: fitted.total, at };
+    const kb = (n: number) => Math.round(n / 1000);
+    queue.push(queue.for(ctx.wallet), [
+      {
+        id: wireId(`st-${at}`),
+        at: new Date(at).toISOString(),
+        type: 'error',
+        source: 'terminal',
+        venue: null,
+        coin: null,
+        runId: null,
+        reasonCode: 'snapshot-trimmed',
+        reason: `Snapshot of ${kb(fitted.bytes)} KB is over the ${kb(SNAPSHOT_BUDGET_BYTES)} KB budget: sent the ${fitted.kept} largest of ${fitted.total} positions.`,
+      },
+    ]);
+  };
+
   const sendOnce = async (): Promise<void> => {
     const ctx = read().ctx;
     if (!ctx) return;
@@ -265,9 +290,10 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
     const ctrl = new AbortController();
     running.add(ctrl);
     try {
-      const snapshot = await opts.readSnapshot(ctx.wallet);
+      const fitted = fitSnapshot(await opts.readSnapshot(ctx.wallet));
       if (ctrl.signal.aborted || !isLive(ctx)) return;
-      const sent = await post('/snapshots', ctx, { snapshot }, ctrl.signal);
+      if (fitted.kept < fitted.total) reportTrim(ctx, fitted);
+      const sent = await post('/snapshots', ctx, { snapshot: fitted.snapshot }, ctrl.signal);
       if (sent !== 'sent' && sent !== 'bad') return;
       const owner = queue.for(ctx.wallet);
       while (owner.events.length > 0) {
