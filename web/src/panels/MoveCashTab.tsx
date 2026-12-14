@@ -8,6 +8,7 @@ import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { microLabelClass } from '../components/Th';
 import { useToast } from '../components/Toast';
+import { localizeServerText } from '../i18n/serverMessages';
 import { borrowingBuckets, MIN_BORROW } from '../lib/borrow';
 import { apiErrorText } from '../lib/apiErrorText';
 import { num } from '../lib/fmt';
@@ -179,6 +180,11 @@ export function MoveCashTab({
   const worth = chosen === null || !clearsBorrow ? null : worthLine(plan, route, buckets);
   const days = chosen === null ? null : paybackDays(plan, route, buckets);
   const imStop = fromPools.includes('CROSSEX') ? crossexImFull(view.imUsed) : null;
+  // Step 2 of Clear debt names the method picked in step 1. When a later poll
+  // makes that method unavailable, the plan falls back to another one, and the
+  // hold would send a route the screen does not name.
+  const methodGone = goal === 'repay' && realizeFirst && realizeBody !== undefined && realizeStage === 2 && chosen !== realizeRoute;
+  const goneReason = plan.routes[realizeRoute]?.reason ?? null;
   const cashShort = goal === 'repay' && !plan.balanced && flow.left >= DUST && flow.borrowCoin !== null;
   const walletPools = POOLS.filter((pool) => buckets.some((bucket) => keyOf(bucket) === poolKey(pool)));
   const serverMax = goal === 'custom' && plan.goal.kind === 'custom' && plan.goal.from === customFrom ? plan.customMaxUsd : null;
@@ -266,6 +272,12 @@ export function MoveCashTab({
             tone="warn"
             text={<span className="num">{t('accounts.borrowCard.imUsed', { pct: num(imStop.pct * 100, 1) })}</span>}
             action={{ label: t('accounts.moveCash.deleverLink'), onClick: () => onTab('delever') }}
+          />
+        ) : methodGone ? (
+          <VerdictAlert
+            tone="warn"
+            text={t('accounts.clearSteps.methodGone', { route: ROUTE_LABEL[realizeRoute], reason: goneReason ? localizeServerText(goneReason) : t('accounts.clearSteps.methodGoneNoReason') })}
+            action={{ label: t('accounts.clearSteps.changeMethod'), onClick: () => setRealizeStage(0) }}
           />
         ) : (
           <RebalanceModalFooter
