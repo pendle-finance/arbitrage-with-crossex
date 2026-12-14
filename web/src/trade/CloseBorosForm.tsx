@@ -30,7 +30,7 @@ import { ResultBox } from '../components/ResultBox';
 import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
 import { armSubmit } from '../api/submitHeader';
-import { borosSimLegs, borosSimShown, useTrackBlocked, useTrackSubmit } from '../lib/track';
+import { borosSimLegs, borosSimShown, useTrackBlocked, useTrackSimulationError, useTrackSubmit } from '../lib/track';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
 import { BeforeConfirm, EstimateAge, EstimateRow, NoticeLine, SlippageLine, SummaryHero, SummaryRule, VenueName, VenueRows } from './PairTicketBits';
@@ -259,20 +259,7 @@ export function CloseBorosForm({
   const simReq = closeReq && pending.every((l) => rowOf(l.marketId)) ? closeReq : null;
 
   const sim = useBorosPairSimulation(simReq, simReq !== null);
-  // A quote that fails on an open form.
-  const simError = sim.isError ? sim.error : null;
-  useEffect(() => {
-    if (!simError) return;
-    trackBlocked(() => ({
-      button: 'boros-close',
-      stage: 'simulate',
-      code: simError instanceof ApiError ? simError.category : 'simulation-failed',
-      message: simError.message,
-      coin: pending[0]?.base ?? null,
-    }));
-    // Once per error; trackBlocked dedupes the rest.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [simError]);
+  useTrackSimulationError('boros-close', sim.isError ? sim.error : null, { coin: pending[0]?.base, active: true, fallbackCode: 'simulation-failed' });
   // A replay key belongs to ONE intent: a different size or tolerance is a
   // different order and must not be answered with the previous one's fills.
   const [orderIds, setOrderIds] = useState(() => newOrderIds(closable.length));

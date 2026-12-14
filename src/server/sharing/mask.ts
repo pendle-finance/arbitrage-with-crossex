@@ -1,7 +1,7 @@
 /**
  * Free text from a venue (a refusal reason, an alert) can echo a key, an
  * address or an account number. These are cut before the text leaves the
- * machine; the backend masks again on its side.
+ * machine. The backend does not mask, so this is the only mask.
  */
 
 export const MASK = '[masked]';

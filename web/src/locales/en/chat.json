@@ -89,7 +89,7 @@
       "contact": "Each click on Contact Boros",
       "execution": "Per action: slippage, fees, maker fill rate, maker rejects, hedge reject streak, time unhedged, duration",
     "orderAttempts": "Each perp order of a trade: size asked and filled, price, why it ended, the hedge gap after it",
-    "fills": "After a trade, read from Gate and Boros: fill price or APR, fees, realized PnL, maker or taker",
+    "fills": "After a trade, read from Gate and Boros: fill price or APR, fees, realized PnL, maker or taker, Boros transaction hash",
       "errors": "Orders Gate or Boros refused: venue, coin, the venue's reason",
       "alerts": "Alerts the app shows you: level and message",
       "app": "Version, latest version, whether an update is waiting, operating system, uptime",

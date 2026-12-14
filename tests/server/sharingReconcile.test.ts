@@ -12,13 +12,13 @@ import {
   type ReconcileDeps,
   type RunOrder,
 } from '../../src/server/sharing/reconcile';
-import type { EventLeg, SharingEvent } from '../../src/server/sharing/types';
+import type { ActionEvent, EventLeg, ReconciledLeg, SharingEvent } from '../../src/server/sharing/types';
 
 const T0 = Date.parse('2026-12-14T08:00:00.000Z');
 const SUBMIT = 'sb-0b6f9a4e-2c1d-4f3a-9e8b-7a6c5d4e3f21';
 
-type Action = Extract<SharingEvent, { type: 'action' }>;
-type Reconciled = Extract<SharingEvent, { type: 'execution-reconciled' }>;
+type Action = ActionEvent;
+type Reconciled = SharingEvent & { status: 'matched' | 'unmatched'; reason: string | null; outcomeId: string; legs: ReconciledLeg[]; actualFeesUsd: number | null; tries: number };
 
 const borosLeg = (marketId: number, filledSize: number, orderSide: 'buy' | 'sell'): EventLeg => ({
   kind: 'boros',
@@ -167,6 +167,21 @@ describe('Boros fill reconcile', () => {
     const [event] = h.recorded;
     expect(event).toMatchObject({ status: 'matched', legs: [{ filledSize: 1.5, fills: 2, maker: 'mixed' }] });
     expect(event.legs[0].avgApr).toBeCloseTo(0.11, 9);
+  });
+
+  it('names the chain transactions of a Boros leg\'s fills, once each', async () => {
+    const tx1 = `0x${'a1'.repeat(32)}`;
+    const tx2 = `0x${'b2'.repeat(32)}`;
+    const h = harness({
+      boros: () => [
+        fillOf('f1', 101, -1, { txHash: tx1 }),
+        fillOf('f2', 101, -0.5, { txHash: tx1, timeMs: T0 - 1_500 }),
+        fillOf('f3', 101, -0.5, { txHash: tx2, timeMs: T0 - 1_000 }),
+      ],
+    });
+    h.reconciler.outcome(outcome('bo-tx', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    expect(h.recorded[0]).toMatchObject({ status: 'matched', legs: [{ fills: 3, txHashes: [tx1, tx2] }] });
   });
 
   it('waits for a late indexer and matches on a later try', async () => {

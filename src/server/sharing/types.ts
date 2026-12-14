@@ -1,11 +1,11 @@
 /**
  * What the terminal sends to the Boros backend while data sharing is on. The
  * snapshot has a shape the backend checks. Events are loose: the backend
- * checks only `id`, `at` and `type` and stores the rest as sent, so this file
- * is the only list of their fields, and only the fields named here may be
- * built. The backend refuses an event with a key a secret would use
- * (`address`, `accountId`, `uid`, `privateKey`, ...). `null` means the
- * terminal could not read it; `0` and `[]` mean it read none.
+ * checks only `id`, `at`, `type` and 16 KB per event, and stores the rest as
+ * sent. So the terminal alone keeps keys, addresses, account ids and raw
+ * request bodies out: only the fields named here may be built, and free text
+ * goes through `maskFreeText`. `null` means the terminal could not read it;
+ * `0` and `[]` mean it read none.
  */
 
 import type { BlockedStage, ShownUnit, SubmitAction } from '../../../web/src/api/sharing';
@@ -202,182 +202,67 @@ export type ActionStatus = 'started' | 'resumed' | 'halted' | 'done' | 'partial'
 
 export const SCHEMA_VERSION = 2;
 
-interface EventBase {
+/**
+ * An event: the envelope the backend checks, then the terminal's own fields,
+ * flat. The fields each event type carries are listed in the contract and set
+ * by its builder; only the ones code here reads have a type below.
+ */
+export interface SharingEvent {
   /** Made by the terminal, unique per wallet, so a batch sent twice is stored once. */
   id: string;
   /** Server time the event happened or was seen. */
   at: string;
+  type: string;
   /** Stamped by the queue on every event: the app's version, this server
    * run's id (new at each start) and the shape version of these fields. */
   appVersion?: string | null;
   sessionId?: string;
   schemaVersion?: number;
+  [field: string]: unknown;
 }
 
-export type SharingEvent =
-  | (EventBase & {
-      type: 'opportunity-viewed';
-      coin: string;
-      longVenue: string;
-      shortVenue: string;
-      maturity: number | null;
-      capitalUsd: number | null;
-      fixedApr: number | null;
-    })
-  | (EventBase & { type: 'contact-clicked' })
-  | (EventBase & {
-      type: 'preview';
-      action: 'open' | 'close' | 'roll';
-      runId: string | null;
-      coin: string | null;
-      legs: EventLeg[];
-      sizeUsd: number | null;
-      /** As in `EventExecution`, from the quote's estimated fill. */
-      priceSlippageBp?: number | null;
-      aprSlippageBp?: number | null;
-      estimatedFeesUsd: number | null;
-      fixedApr: number | null;
-    })
-  | (EventBase & {
-      type: 'action';
-      /** An action kind; a run command names the command (`resume`, `abandon`, ...). */
-      action: SubmitAction;
-      status: ActionStatus;
-      runId: string | null;
-      mode: 'maker' | 'taker' | null;
-      coin: string | null;
-      legs: EventLeg[];
-      from: string | null;
-      to: string | null;
-      sizeUsd: number | null;
-      /** The USD value of the largest leg fill: max over legs of filled size
-       * times its fill price. Read `unhedgedSize` and each leg's `filledSize`
-       * for a hedge that filled less. Null while any sent leg's fill is unknown. */
-      filledUsd: number | null;
-      /** A pair, Boros pair or Delever: the filled size one leg holds over the
-       * other, in the coin (Boros: the market's size units). */
-      unhedgedSize?: number | null;
-      reasonCode: string | null;
-      reason: string | null;
-      execution: EventExecution | null;
-      /** The `submit` event of the press that led here: for a run's events,
-       * the press that started the run. */
-      submitId?: string | null;
-      /** A run's event: the command press (pause, cancel, stop, ...) that
-       * caused this change, when the latest send on the run was one. */
-      causeSubmitId?: string | null;
-      /** A Boros send answered from an earlier send with the same key: its fills are already counted there. */
-      replayed?: true;
-      /** A run command's route, command and HTTP status. */
-      route?: string;
-      command?: string | null;
-      httpStatus?: number;
-    })
-  | (EventBase & {
-      type: 'error';
-      source: 'gate' | 'boros' | 'terminal';
-      venue: string | null;
-      coin: string | null;
-      runId: string | null;
-      reasonCode: string | null;
-      reason: string | null;
-      submitId?: string | null;
-      causeSubmitId?: string | null;
-    })
-  | (EventBase & {
-      type: 'submit';
-      action: SubmitAction;
-      /** Which control was pressed, e.g. `boros-pair`. */
-      button: string;
-      coin: string | null;
-      legs: EventLeg[];
-      /** Every number the confirm screen showed at the press. A `pct` or
-       * `apr` value is a fraction: 0.05 is 5%. */
-      shown: Array<{ key: string; value: number | null; unit: ShownUnit | null }>;
-      /** The choices in force at the press. */
-      options: Array<{ key: string; value: string | number }>;
-      warnings: string[];
-      /** The page's clock at the press; `at` is when the server got it. */
-      pressedAt: string | null;
-    })
-  | (EventBase & {
-      type: 'blocked';
-      /** Which control, e.g. `pair-ticket`. */
-      button: string;
-      /** `press`: a press on a control a blocker held off. `send`: the page
-       * refused the send before any request. `simulate`: a quote failed on an open ticket. */
-      stage: BlockedStage;
-      code: string | null;
-      message: string | null;
-      coin: string | null;
-      marginRequired: number | null;
-      availableMargin: number | null;
-      acknowledged: boolean | null;
-      pressedAt: string | null;
-    })
-  | (EventBase & {
-      type: 'order-attempt';
-      runId: string;
-      pairId: string;
-      leg: 'A' | 'B';
-      /** The order's number on its leg: 1 is the first. */
-      seq: number;
-      kind: 'maker' | 'taker';
-      orderSide: OrderSide;
-      symbol: string | null;
-      requestedQty: number | null;
-      filledQty: number | null;
-      avgPrice: number | null;
-      limitPrice: number | null;
-      /** How the order ended, e.g. `filled`, `poc-reject`, `rejected:<venue label>` (masked). */
-      closeReason: string | null;
-      venueReason: string | null;
-      /** Leg A filled minus leg B filled over the pair's orders resolved so far, in the coin. */
-      hedgeGap: number | null;
-      /** Orders of this pair left out of this read past the cap; set on the last one sent. */
-      skipped?: number;
-    })
-  | (EventBase & {
-      type: 'app';
-      /** `started` at each server start; `updated` when the version differs from the last start's. */
-      change: 'started' | 'updated';
-      version: string | null;
-      fromVersion?: string | null;
-      platform?: string;
-      /** Seconds since the previous server start on this data dir; null on the first. */
-      gapSec: number | null;
-    })
-  | (EventBase & {
-      type: 'execution-reconciled';
-      /** `matched`: every leg's fills were found. `unmatched`: `reason` says
-       * why: fills still missing after the last try, `ambiguous` (two fills each
-       * fit a leg), `read-budget`, `rate-limited`, `read-failed` or `too-many-pending`. */
-      status: 'matched' | 'unmatched';
-      reason: string | null;
-      /** The outcome event this follows; it is never changed. */
-      outcomeId: string;
-      submitId: string | null;
-      runId: string | null;
-      /** One per leg the venue's fill history holds: sizes in the coin (Boros:
-       * the market's size units), fees and PnL in USD at the fill. */
-      legs: Array<{
-        kind: 'perp' | 'boros';
-        venue: string | null;
-        symbol?: string | null;
-        marketId?: number | null;
-        orderSide: OrderSide | null;
-        filledSize: number;
-        avgPrice?: number | null;
-        avgApr?: number | null;
-        actualFeesUsd: number | null;
-        realizedPnlUsd: number | null;
-        maker: boolean | 'mixed' | null;
-        fills: number;
-      }>;
-      actualFeesUsd: number | null;
-      reconciledAt: string;
-      tries: number;
-    })
-  | (EventBase & { type: 'alert'; level: 'info' | 'warn' | 'error'; runId: string | null; message: string });
+/** An outcome: a deal, job or Boros send's status, as reconcile reads it. */
+export interface ActionEvent extends SharingEvent {
+  type: 'action';
+  /** An action kind; a run command names the command (`resume`, `abandon`, ...). */
+  action: SubmitAction;
+  status: ActionStatus;
+  runId: string | null;
+  legs: EventLeg[];
+  execution?: EventExecution | null;
+  /** The `submit` event of the press that led here: for a run's events,
+   * the press that started the run. A run's event also carries
+   * `causeSubmitId`, the command press behind the change. */
+  submitId?: string | null;
+  /** Answered from an earlier send with the same key: its fills are counted there. */
+  replayed?: true;
+  /** A route's own answer to a pressed send or command. */
+  httpStatus?: number;
+}
 
-export type EventType = SharingEvent['type'];
+/** One perp order of a run, as the per-run cap reads it. */
+export interface OrderAttemptEvent extends SharingEvent {
+  type: 'order-attempt';
+  runId: string;
+  /** Orders of this run left out of this read past the cap; set on the last one sent. */
+  skipped?: number;
+}
+
+/** One leg of an `execution-reconciled` event: sizes in the coin (Boros: the
+ * market's size units), fees and PnL in USD at the fill. */
+export interface ReconciledLeg {
+  kind: 'perp' | 'boros';
+  venue: string | null;
+  symbol?: string | null;
+  marketId?: number | null;
+  orderSide: OrderSide | null;
+  filledSize: number;
+  avgPrice?: number | null;
+  avgApr?: number | null;
+  actualFeesUsd: number | null;
+  realizedPnlUsd: number | null;
+  maker: boolean | 'mixed' | null;
+  fills: number;
+  /** Boros: the chain transactions that carried the fills, the first 20. */
+  txHashes?: string[];
+}

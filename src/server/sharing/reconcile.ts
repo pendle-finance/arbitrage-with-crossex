@@ -15,7 +15,7 @@ import { classifyGateError } from '../../core/errors';
 import { parseSymbol } from '../../core/numbers';
 import type { OrderRow } from '../../engine/types';
 import { iso, orderSideOf, wireSymbol, wireVenue } from './events';
-import type { ActionStatus, EventLeg, OrderSide, SharingEvent } from './types';
+import type { ActionEvent, ActionStatus, EventLeg, OrderSide, ReconciledLeg, SharingEvent } from './types';
 
 /** When each try runs, after the outcome. */
 export const RECONCILE_TRIES_MS = [20_000, 60_000, 120_000];
@@ -34,6 +34,8 @@ const BOROS_BEFORE_MS = 5_000;
 const BOROS_AFTER_MS = 30_000;
 const SIZE_TOLERANCE = 1e-6;
 const AMBIGUOUS = 'ambiguous';
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+const TX_HASHES_PER_LEG = 20;
 
 /** One Boros fill, in the market's size units. */
 export interface BorosFill {
@@ -48,6 +50,8 @@ export interface BorosFill {
   /** Collateral units, net of the fee. */
   pnl: number;
   maker: boolean | null;
+  /** The chain transaction that carried the fill; public. */
+  txHash?: string | null;
 }
 
 /** One Gate CrossEx fill. */
@@ -90,22 +94,7 @@ export interface ReconcileDeps {
 
 type Maker = boolean | 'mixed' | null;
 type Source = 'boros' | 'gate';
-type Action = Extract<SharingEvent, { type: 'action' }>;
-
-interface ReconciledLeg {
-  kind: 'perp' | 'boros';
-  venue: string | null;
-  symbol?: string | null;
-  marketId?: number | null;
-  orderSide: OrderSide | null;
-  filledSize: number;
-  avgPrice?: number | null;
-  avgApr?: number | null;
-  actualFeesUsd: number | null;
-  realizedPnlUsd: number | null;
-  maker: Maker;
-  fills: number;
-}
+type Action = ActionEvent;
 
 interface Found {
   legs: ReconciledLeg[];
@@ -207,6 +196,8 @@ function borosLegOf(leg: EventLeg, fills: BorosFill[], priceUsd: number | null):
     realizedPnlUsd: priceUsd === null ? null : pnl * priceUsd,
     maker: makerOf(fills.map((f) => f.maker)),
     fills: fills.length,
+    // Capped so a leg of many fills stays inside the 16 KB event cap.
+    txHashes: [...new Set(fills.map((f) => f.txHash).filter((h): h is string => typeof h === 'string' && TX_HASH.test(h)))].slice(0, TX_HASHES_PER_LEG),
   };
 }
 
@@ -430,8 +421,10 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
   };
 
   return {
-    outcome(event) {
-      if (event.type !== 'action' || !ENDED.has(event.status) || seen.has(event.id)) return;
+    outcome(e) {
+      if (e.type !== 'action') return;
+      const event = e as Action;
+      if (!ENDED.has(event.status) || seen.has(event.id)) return;
       // A command's answer, or a send that failed with nothing filled, has no fills to find.
       if (typeof event.httpStatus === 'number') return;
       if (event.status === 'failed' && !event.legs.some((l) => typeof l.filledSize === 'number' && l.filledSize > 0)) return;
