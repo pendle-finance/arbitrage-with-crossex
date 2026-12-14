@@ -38,6 +38,18 @@ positions.
   your positions and answers in text only: it cannot trade, move money or change a setting.
   **Contact Boros** in the chat opens the Boros app's ticket page. Off stops sending at once and
   closes the chat. The README's privacy section and the user guide say the same.
+- **Ask AI is always in the header.** Before Share data is on, it opens what the chat unlocks
+  and the steps to turn it on. Below 1024 px wide, the header buttons sit on their own line
+  above the tabs.
+- **TWAP Taker after follows the slice interval.** With TWAP on, a new duration or slice count
+  sets Taker after to Custom at 80% of the interval: 60 minutes in 12 slices is a 5-minute
+  interval, so Taker after is 4 minutes. A pick holds until the next change; a preset picked
+  before TWAP is turned on that is longer than that moves down to it. Slices are at most one a
+  minute.
+- **PnL breakdown names the 3 coins that moved the total most,** gain or loss, and sums the
+  rest into one Others row.
+- **An order Gate's risk control refuses says so:** "Gate's risk control blocks this account
+  from trading this market. Ask Gate support why, or use another venue."
 
 ## 1.8.0 — 2026-12-07
 
