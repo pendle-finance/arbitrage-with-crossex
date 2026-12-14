@@ -229,8 +229,8 @@ export function pairRollGeometry<L extends HeldRollLeg>(
   const exposure = pairExposure(pair);
   // A roll moves ONE size on every leg: the smaller side the card holds. The
   // card's legs can differ by the grouper's dust, and that dust stays behind
-  // to settle at maturity — reading it as a size to close refused the spread
-  // roll of an 8.3815 / 8.3858 pair (report 2026-12-14).
+  // to settle at maturity. Reading it as a size to close would refuse a
+  // spread roll whose two legs differ only by that dust.
   const held = [exposure.long, exposure.short].filter((s) => s > 0);
   return {
     yuLegs,
