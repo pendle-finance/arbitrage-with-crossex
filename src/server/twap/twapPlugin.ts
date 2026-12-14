@@ -111,6 +111,20 @@ function pauseTwap(deps: TwapEngineDeps, job: TwapJob): void {
 
 const restOf = (store: Store, job: TwapJob): Fx => fxMax(FX_ZERO, fx(job.twap.deal.totalQty) - filledAll(store, job));
 
+/** The next slice time on a Resume. A pause or halt clears nextAt; the next
+ * slice still waits one interval from when the current slice's order went
+ * out, so a quick Pause and Resume cannot send two slices back to back. With
+ * nothing left to send, or past that time, the run goes on at once: a run
+ * that only has to end must not hold the run lock for an interval. */
+export function resumeNextAt(store: Store, job: TwapJob, now: number): number | null {
+  const { twap } = job;
+  if (twap.sliceIndex >= twap.slices) return null;
+  if (fxFloorToStep(restOf(store, job), sliceBoundsOf(twap.deal.rules).lot) <= FX_ZERO) return null;
+  const sent = childOf(store, job, twap.sliceIndex)?.createdAt;
+  const due = sent === undefined ? null : sent + twap.intervalSec * 1000;
+  return due !== null && due > now ? due : null;
+}
+
 function replanOf(deps: TwapEngineDeps, job: TwapJob): void {
   const { twap } = job;
   const rest = restOf(deps.store, job);
@@ -158,7 +172,7 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
   const breach = breachOf(qty, twap.deal.rules, markOf(deps.store, job), slice);
   const at = { slice, qty, rest, coin: twap.deal.coin };
   if (breach !== null) return haltSize(deps, job, breach, at);
-  const before = { behindQty: twap.behindQty, carryQty: twap.carryQty, sliceIndex: twap.sliceIndex, nextAt: twap.nextAt, lastSliceAt: twap.lastSliceAt };
+  const before = { behindQty: twap.behindQty, carryQty: twap.carryQty, sliceIndex: twap.sliceIndex, nextAt: twap.nextAt };
   try {
     // A missed send is taken back below, on the TWAP's own count of misses.
     const intent = {
@@ -166,7 +180,6 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
         twap.behindQty = twap.carryQty;
         twap.carryQty = '0';
         twap.sliceIndex = slice;
-        twap.lastSliceAt = now;
         twap.nextAt = slice >= twap.slices ? null : now + twap.intervalSec * 1000;
       },
       rollback: () => undefined,

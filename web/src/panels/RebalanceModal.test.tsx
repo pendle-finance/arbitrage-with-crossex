@@ -2059,35 +2059,48 @@ describe('RebalanceModal Move cash tab', () => {
     expect(screen.getByRole('radiogroup', { name: 'Amount presets' })).toBeInTheDocument();
   });
 
-  it('step 2 shows why, and no hold, when a poll takes away the method picked in step 1', async () => {
-    const withLoop = (loop: Partial<RoutePlan>): RebalanceView => {
-      const repay = owner.plans.repay;
-      const base = repay.routes.loop ?? { ...repay.routes.convert };
-      const full = owner.fullPlan!;
-      // The server leaves a closed route out of the realize plan.
-      const { loop: _, ...open } = full.routes ?? {};
-      return {
-        ...owner,
-        fullPlan: { ...full, route: 'convert', routes: loop.available ? { ...open, loop: full.routes?.loop ?? full.routes?.convert } : open },
-        plans: { ...owner.plans, repay: { ...repay, routes: { ...repay.routes, loop: { ...base, ...loop } } } },
+  // Picks Realize, then Spot loop, goes to step 2, and a poll closes Spot loop.
+  const loseLoopInStep2 = async () => {
+      const withLoop = (loop: Partial<RoutePlan>): RebalanceView => {
+        const repay = owner.plans.repay;
+        const base = repay.routes.loop ?? { ...repay.routes.convert };
+        const full = owner.fullPlan!;
+        // The server leaves a closed route out of the realize plan.
+        const { loop: _, ...open } = full.routes ?? {};
+        return {
+          ...owner,
+          fullPlan: { ...full, route: 'convert', routes: loop.available ? { ...open, loop: full.routes?.loop ?? full.routes?.convert } : open },
+          plans: { ...owner.plans, repay: { ...repay, routes: { ...repay.routes, loop: { ...base, ...loop } } } },
+        };
       };
-    };
-    const { next } = showPolled([withLoop({ available: true, reason: null }), withLoop({ available: false, reason: 'USDC deposits are paused on Gate.' })]);
-    showAllMethods();
-    await userEvent.click(methodRadio('Realize uPnL, then Spot loop'));
-    await userEvent.click(screen.getByRole('button', { name: 'Start: realize uPnL, then Spot loop' }));
-    await userEvent.click(screen.getByRole('button', { name: /^Continue to Spot loop/ }));
-    expect(screen.getByRole('button', { name: HOLD })).toBeInTheDocument();
-    expect(screen.queryAllByText('After').length).toBeGreaterThan(0);
-    await next();
-    expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
-    expect(screen.queryAllByText('After')).toHaveLength(0);
-    expect(screen.queryByRole('button', { name: /Refresh/ })).toBeNull();
-    expect(screen.getByText('Spot loop is not available now: USDC deposits are paused on Gate.')).toBeInTheDocument();
+      const { next } = showPolled([withLoop({ available: true, reason: null }), withLoop({ available: false, reason: 'USDC deposits are paused on Gate.' })]);
+      showAllMethods();
+      await userEvent.click(methodRadio('Realize uPnL, then Spot loop'));
+      await userEvent.click(screen.getByRole('button', { name: 'Start: realize uPnL, then Spot loop' }));
+      await userEvent.click(screen.getByRole('button', { name: /^Continue to Spot loop/ }));
+      expect(screen.getByRole('button', { name: HOLD })).toBeInTheDocument();
+      expect(screen.queryAllByText('After').length).toBeGreaterThan(0);
+      await next();
+      expect(screen.queryByRole('button', { name: HOLD })).toBeNull();
+      expect(screen.queryAllByText('After')).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: /Refresh/ })).toBeNull();
+      expect(screen.getByText('Spot loop is not available now: USDC deposits are paused on Gate.')).toBeInTheDocument();
+  };
+
+  it('step 2 shows why, and no hold, when a poll takes away the method picked in step 1', async () => {
+    await loseLoopInStep2();
+    expect(screen.getAllByRole('button', { name: 'Change method' })).toHaveLength(2);
     await userEvent.click(screen.getAllByRole('button', { name: 'Change method' }).at(-1)!);
     expect(screen.getByRole('radiogroup', { name: 'Method' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Start: realize uPnL, then Spot loop' })).toBeNull();
-    expect(screen.getByRole('button', { name: /^Start: realize uPnL, then / })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Start: realize uPnL, then Convert' })).toBeEnabled();
+  });
+
+  it('the Change method link in the step bar also picks an open method once the picked one is gone', async () => {
+    await loseLoopInStep2();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Change method' })[0]!);
+    expect(screen.queryByRole('button', { name: 'Start: realize uPnL, then Spot loop' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start: realize uPnL, then Convert' })).toBeEnabled();
   });
 
   it('move blocked by IM links delever', async () => {

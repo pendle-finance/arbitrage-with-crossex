@@ -237,8 +237,6 @@ export interface JobTwap {
   sliceQty: string;
   sliceIndex: number;
   nextAt: number | null;
-  /** When the last slice went out. Absent on a job saved before it existed. */
-  lastSliceAt?: number;
   carryQty: string;
   behindQty: string;
   replan: boolean;
@@ -247,14 +245,6 @@ export interface JobTwap {
   takerAfterSec: number | null;
   clientId: string;
   startedAt: number;
-}
-
-/** The next slice time on a Resume. A pause or halt clears nextAt; the slice
- * after a Resume still waits one interval from the last, so a quick Pause
- * and Resume cannot send two slices back to back. Past that time it goes at once. */
-export function resumeNextAt(twap: JobTwap, now: number): number | null {
-  const due = twap.lastSliceAt === undefined ? null : twap.lastSliceAt + twap.intervalSec * 1000;
-  return due !== null && due > now ? due : null;
 }
 
 export interface SizeRefusal {

@@ -185,6 +185,11 @@ export function MoveCashTab({
   // hold would send a route the screen does not name.
   const methodGone = goal === 'repay' && realizeFirst && realizeBody !== undefined && realizeStage === 2 && chosen !== realizeRoute;
   const goneReason = plan.routes[realizeRoute]?.reason ?? null;
+  // Back on the list, the best method still open is picked, not the gone one.
+  const changeMethod = () => {
+    if (methodGone) setRealizeRoute(bestRealizeRoute(view));
+    setRealizeStage(0);
+  };
   const cashShort = goal === 'repay' && !plan.balanced && flow.left >= DUST && flow.borrowCoin !== null;
   const walletPools = POOLS.filter((pool) => buckets.some((bucket) => keyOf(bucket) === poolKey(pool)));
   const serverMax = goal === 'custom' && plan.goal.kind === 'custom' && plan.goal.from === customFrom ? plan.customMaxUsd : null;
@@ -280,14 +285,7 @@ export function MoveCashTab({
           <VerdictAlert
             tone="warn"
             text={t('accounts.clearSteps.methodGone', { route: ROUTE_LABEL[realizeRoute], reason: goneReason ? localizeServerText(goneReason) : t('accounts.clearSteps.methodGoneNoReason') })}
-            action={{
-              label: t('accounts.clearSteps.changeMethod'),
-              // Back on the list, the best method still open is picked, not the gone one.
-              onClick: () => {
-                setRealizeRoute(bestRealizeRoute(view));
-                setRealizeStage(0);
-              },
-            }}
+            action={{ label: t('accounts.clearSteps.changeMethod'), onClick: changeMethod }}
           />
         ) : (
           <RebalanceModalFooter
@@ -336,7 +334,7 @@ export function MoveCashTab({
   );
   const twoStep = goal === 'repay' && realizeFirst && realizeBody !== undefined;
   const backLink = (label: string, to: ClearDebtStage) => (
-    <button type="button" className="btn-link inline-flex items-center self-start gap-1.5 text-xs" onClick={() => setRealizeStage(to)}>
+    <button type="button" className="btn-link inline-flex items-center self-start gap-1.5 text-xs" onClick={() => (to === 0 ? changeMethod() : setRealizeStage(to))}>
       <ArrowLeft size={13} aria-hidden />
       {label}
     </button>
