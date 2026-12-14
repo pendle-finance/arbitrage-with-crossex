@@ -48,6 +48,7 @@ export function reconcileSources(opts: {
         fee: norm18(t.fee),
         pnl: norm18(t.pnl),
         maker: t.maker ?? null,
+        txHash: t.txHash ?? null,
       }));
     },
     borosPriceUsd(marketId) {

@@ -36,21 +36,25 @@ const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
 /** The events array's share of the backend's 100 KB body limit, like a snapshot's. */
 export const EVENTS_BUDGET_BYTES = SNAPSHOT_BUDGET_BYTES;
+/** The backend refuses one event longer than this, in JSON characters. */
+export const EVENT_MAX_CHARS = 16_384;
 
 /**
  * The next `/events` batch from the front of the queue: at most `BATCH_MAX`
- * events and `EVENTS_BUDGET_BYTES` of JSON. An event that alone is over the
- * budget can never be sent, so it comes back as `oversized` instead.
+ * events and `EVENTS_BUDGET_BYTES` of JSON. An event over `EVENT_MAX_CHARS`
+ * can never be sent, so it comes back as `oversized` instead.
  */
 export function nextBatch(events: readonly SharingEvent[]): { batch: SharingEvent[]; oversized: { event: SharingEvent; bytes: number } | null } {
   const batch: SharingEvent[] = [];
   let bytes = 2;
   for (const event of events.slice(0, BATCH_MAX)) {
-    const size = Buffer.byteLength(JSON.stringify(event)) + (batch.length > 0 ? 1 : 0);
-    if (bytes + size > EVENTS_BUDGET_BYTES) {
-      if (batch.length === 0) return { batch, oversized: { event, bytes: size } };
+    const json = JSON.stringify(event);
+    if (json.length > EVENT_MAX_CHARS) {
+      if (batch.length === 0) return { batch, oversized: { event, bytes: Buffer.byteLength(json) } };
       break;
     }
+    const size = Buffer.byteLength(json) + (batch.length > 0 ? 1 : 0);
+    if (bytes + size > EVENTS_BUDGET_BYTES) break;
     batch.push(event);
     bytes += size;
   }
@@ -405,7 +409,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
         if (ctrl.signal.aborted) return;
         const { batch, oversized } = nextBatch(owner.events);
         if (oversized) {
-          dropped = { at: now(), message: `Dropped a ${Math.round(oversized.bytes / 1000)} KB event over the ${Math.round(EVENTS_BUDGET_BYTES / 1000)} KB budget.` };
+          dropped = { at: now(), message: `Dropped a ${Math.round(oversized.bytes / 1000)} KB event over the 16 KB limit.` };
           queue.drop(owner, new Set([oversized.event.id]));
           continue;
         }

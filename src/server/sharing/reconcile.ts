@@ -34,6 +34,8 @@ const BOROS_BEFORE_MS = 5_000;
 const BOROS_AFTER_MS = 30_000;
 const SIZE_TOLERANCE = 1e-6;
 const AMBIGUOUS = 'ambiguous';
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+const TX_HASHES_PER_LEG = 20;
 
 /** One Boros fill, in the market's size units. */
 export interface BorosFill {
@@ -48,6 +50,8 @@ export interface BorosFill {
   /** Collateral units, net of the fee. */
   pnl: number;
   maker: boolean | null;
+  /** The chain transaction that carried the fill; public. */
+  txHash?: string | null;
 }
 
 /** One Gate CrossEx fill. */
@@ -105,6 +109,7 @@ interface ReconciledLeg {
   realizedPnlUsd: number | null;
   maker: Maker;
   fills: number;
+  txHashes?: string[];
 }
 
 interface Found {
@@ -207,6 +212,8 @@ function borosLegOf(leg: EventLeg, fills: BorosFill[], priceUsd: number | null):
     realizedPnlUsd: priceUsd === null ? null : pnl * priceUsd,
     maker: makerOf(fills.map((f) => f.maker)),
     fills: fills.length,
+    // Capped so a leg of many fills stays inside the 16 KB event cap.
+    txHashes: [...new Set(fills.map((f) => f.txHash).filter((h): h is string => typeof h === 'string' && TX_HASH.test(h)))].slice(0, TX_HASHES_PER_LEG),
   };
 }
 

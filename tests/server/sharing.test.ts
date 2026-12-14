@@ -417,9 +417,9 @@ describe('sender', () => {
     const api = backend();
     const service = makeService({ fetchImpl: api.fetchImpl });
     service.setOn(true);
-    for (let i = 1; i <= 5; i++) service.record(padded(`pg-${i}`, 20_000));
+    for (let i = 1; i <= 8; i++) service.record(padded(`pg-${i}`, 15_000));
     await service.tick();
-    expect(sentIds(api.calls)).toEqual([['pg-1', 'pg-2', 'pg-3', 'pg-4'], ['pg-5']]);
+    expect(sentIds(api.calls)).toEqual([['pg-1', 'pg-2', 'pg-3', 'pg-4', 'pg-5'], ['pg-6', 'pg-7', 'pg-8']]);
     for (const c of api.calls) expect(JSON.stringify(c.body).length).toBeLessThan(102_400);
     expect(service.state().lastError).toBeNull();
   });
@@ -447,16 +447,17 @@ describe('sender', () => {
     expect(tries()).toBe(5);
   });
 
-  it('a single event over the budget is dropped without blocking the rest', async () => {
+  it('an event over the 16 KB limit is dropped without blocking the rest', async () => {
     const api = backend();
     const service = makeService({ fetchImpl: api.fetchImpl });
     service.setOn(true);
     service.record(padded('pg-1', 10));
-    service.record(padded('pg-big', 95_000));
+    service.record(padded('pg-big', 17_000));
     service.record(padded('pg-3', 10));
+    service.record(padded('pg-4', 16_200));
     await service.tick();
-    expect(sentIds(api.calls)).toEqual([['pg-1'], ['pg-3']]);
-    expect(service.state().lastError?.message).toMatch(/Dropped a 95 KB event over the 90 KB budget/);
+    expect(sentIds(api.calls)).toEqual([['pg-1'], ['pg-3', 'pg-4']]);
+    expect(service.state().lastError?.message).toMatch(/Dropped a 17 KB event over the 16 KB limit/);
   });
 
   it('stops sending on "Invalid agent" until the next login', async () => {

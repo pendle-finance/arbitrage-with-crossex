@@ -1,11 +1,11 @@
 /**
  * What the terminal sends to the Boros backend while data sharing is on. The
  * snapshot has a shape the backend checks. Events are loose: the backend
- * checks only `id`, `at` and `type` and stores the rest as sent, so this file
- * is the only list of their fields, and only the fields named here may be
- * built. The backend refuses an event with a key a secret would use
- * (`address`, `accountId`, `uid`, `privateKey`, ...). `null` means the
- * terminal could not read it; `0` and `[]` mean it read none.
+ * checks only `id`, `at`, `type` and 16 KB per event, and stores the rest as
+ * sent. So the terminal alone keeps keys, addresses, account ids and raw
+ * request bodies out: only the fields named here may be built, and free text
+ * goes through `maskFreeText`. `null` means the terminal could not read it;
+ * `0` and `[]` mean it read none.
  */
 
 import type { BlockedStage, ShownUnit, SubmitAction } from '../../../web/src/api/sharing';
@@ -373,6 +373,8 @@ export type SharingEvent =
         realizedPnlUsd: number | null;
         maker: boolean | 'mixed' | null;
         fills: number;
+        /** Boros: the chain transactions that carried the fills, the first 20. */
+        txHashes?: string[];
       }>;
       actualFeesUsd: number | null;
       reconciledAt: string;

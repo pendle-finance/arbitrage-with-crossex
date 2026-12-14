@@ -82,7 +82,8 @@ export interface RecordSources {
   twaps?: { list(): TwapJob[] };
 }
 
-// The backend's formats. One event that breaks them is refused with its whole batch.
+// An event id must match WIRE_ID, or the backend refuses its whole batch. The
+// other formats keep a sentence (a venue's error text) out of a code field.
 const WIRE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const WIRE_VENUE = /^[A-Z][A-Z0-9_]{1,31}$/;
 /** A spread market's venue pair, as Boros names it: `HL-GATE`. */

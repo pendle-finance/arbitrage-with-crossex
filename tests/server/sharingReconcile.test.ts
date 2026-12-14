@@ -169,6 +169,21 @@ describe('Boros fill reconcile', () => {
     expect(event.legs[0].avgApr).toBeCloseTo(0.11, 9);
   });
 
+  it('names the chain transactions of a Boros leg\'s fills, once each', async () => {
+    const tx1 = `0x${'a1'.repeat(32)}`;
+    const tx2 = `0x${'b2'.repeat(32)}`;
+    const h = harness({
+      boros: () => [
+        fillOf('f1', 101, -1, { txHash: tx1 }),
+        fillOf('f2', 101, -0.5, { txHash: tx1, timeMs: T0 - 1_500 }),
+        fillOf('f3', 101, -0.5, { txHash: tx2, timeMs: T0 - 1_000 }),
+      ],
+    });
+    h.reconciler.outcome(outcome('bo-tx', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    expect(h.recorded[0]).toMatchObject({ status: 'matched', legs: [{ fills: 3, txHashes: [tx1, tx2] }] });
+  });
+
   it('waits for a late indexer and matches on a later try', async () => {
     const h = harness({ boros: (_id, read) => (read === 1 ? [] : [fillOf('f1', 101, -2)]) });
     h.reconciler.outcome(outcome('bo-3', [borosLeg(101, 2, 'sell')]));
