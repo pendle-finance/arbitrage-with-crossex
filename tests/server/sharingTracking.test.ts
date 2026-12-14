@@ -805,7 +805,7 @@ describe('data round', () => {
     const store = new Store(':memory:');
     makePair(store, 'deal-att1', { mode: 'DONE' });
     fillOrder(store, 'deal-att1', 'A', 'maker', '3000', '2', '3000');
-    const b1 = store.insertPendingOrder({ pairId: 'deal-att1', leg: 'B', kind: 'taker', side: 'SELL', qty: '2', price: '2990', tif: 'ioc', now: T0 });
+    const b1 = store.insertPendingOrder({ pairId: 'deal-att1', leg: 'B', kind: 'taker', side: 'SELL', qty: '2', price: '2990', tif: 'ioc', now: T0 + 1_500 });
     store.updateOrder('deal-att1', 'B', b1.seq, { state: 'CLOSED', cumQty: '0.5', avgFillPrice: '2995', closeReason: 'rejected:ORDER_FOK account 1234567890', resolvedAt: T0 + 2_000 });
     const first = diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000);
     const attempts = attemptsOf(first.events);
@@ -869,5 +869,73 @@ describe('data round', () => {
       ['rb-b', 'started'],
     ]);
     expect(diffRecords({ rebalance: file }, second.cursor, T0 + 20_000).events).toEqual([]);
+  });
+});
+
+describe('fills by time and side', () => {
+  const actionsOf = (events: SharingEvent[]) => events.filter((e): e is Extract<SharingEvent, { type: 'action' }> => e.type === 'action');
+  const attemptsOf = (events: SharingEvent[]) => events.filter((e): e is Extract<SharingEvent, { type: 'order-attempt' }> => e.type === 'order-attempt');
+
+  it('never reports a false hedge gap after a hedge of a resting maker\'s part fill', () => {
+    const store = new Store(':memory:');
+    makePair(store, 'deal-rest', { mode: 'DONE' });
+    const a = store.insertPendingOrder({ pairId: 'deal-rest', leg: 'A', kind: 'maker', side: 'BUY', qty: '2', price: '3000', tif: 'poc', now: T0 });
+    // The maker part fills 0.5 while resting; the hedge covers it.
+    store.updateOrder('deal-rest', 'A', a.seq, { state: 'OPEN', cumQty: '0.5', avgFillPrice: '3000' });
+    const b1 = store.insertPendingOrder({ pairId: 'deal-rest', leg: 'B', kind: 'taker', side: 'SELL', qty: '0.5', price: '2990', tif: 'ioc', now: T0 + 2_000 });
+    store.updateOrder('deal-rest', 'B', b1.seq, { state: 'CLOSED', cumQty: '0.5', avgFillPrice: '2995', resolvedAt: T0 + 3_000 });
+    // Then the maker fills in full and the second hedge covers the rest.
+    store.updateOrder('deal-rest', 'A', a.seq, { state: 'CLOSED', cumQty: '2', avgFillPrice: '3000', resolvedAt: T0 + 10_000 });
+    const b2 = store.insertPendingOrder({ pairId: 'deal-rest', leg: 'B', kind: 'taker', side: 'SELL', qty: '1.5', price: '2990', tif: 'ioc', now: T0 + 11_000 });
+    store.updateOrder('deal-rest', 'B', b2.seq, { state: 'CLOSED', cumQty: '1.5', avgFillPrice: '2995', resolvedAt: T0 + 12_000 });
+    const gaps = attemptsOf(diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 20_000).events).map((e) => [e.leg, e.seq, e.hedgeGap]);
+    // The first hedge's gap is unknown: the maker's fill at that moment is not stored.
+    expect(gaps).toEqual([
+      ['B', 1, null],
+      ['A', 1, 1.5],
+      ['B', 2, 0],
+    ]);
+  });
+
+  it('starts a deal first read after it ended with no fills and no unhedged size', () => {
+    const store = new Store(':memory:');
+    makePair(store, 'deal-late', { mode: 'HALTED' });
+    fillOrder(store, 'deal-late', 'A', 'taker', '3000', '2', '3000');
+    fillOrder(store, 'deal-late', 'B', 'taker', '2990', '0.5', '2995');
+    const [started, halted] = actionsOf(diffRecords({ store }, baselineCursor({}, T0 - 1), T0 + 10_000).events);
+    expect(started).toMatchObject({ status: 'started', unhedgedSize: null, filledUsd: null });
+    for (const leg of started.legs) expect(leg).not.toHaveProperty('filledSize');
+    expect(halted).toMatchObject({ status: 'halted', unhedgedSize: 1.5 });
+  });
+
+  it('prices a Realize from its slice deals\' closes, not their reopens', () => {
+    const store = new Store(':memory:');
+    const leg = (side: 'BUY' | 'SELL', reduceOnly: boolean) => ({ contract: 'GATE_FUTURE_ETH_USDT', side, lot: '0.001', minSize: '0.001', minNotional: '0', tick: '0.01', reduceOnly });
+    makePair(store, 'rzjob1-s1-1', { mode: 'DONE', a: leg('SELL', true), b: leg('BUY', false) });
+    const close = store.insertPendingOrder({ pairId: 'rzjob1-s1-1', leg: 'A', kind: 'taker', side: 'SELL', qty: '2', price: '3000', tif: 'ioc', now: T0 });
+    store.updateOrder('rzjob1-s1-1', 'A', close.seq, { state: 'CLOSED', cumQty: '2', avgFillPrice: '3000', resolvedAt: T0 + 1_000 });
+    const reopen = store.insertPendingOrder({ pairId: 'rzjob1-s1-1', leg: 'B', kind: 'taker', side: 'BUY', qty: '2', price: '3001', tif: 'ioc', now: T0 + 1_000 });
+    store.updateOrder('rzjob1-s1-1', 'B', reopen.seq, { state: 'CLOSED', cumQty: '2', avgFillPrice: '3001', resolvedAt: T0 + 2_000 });
+    const job = {
+      id: 'rzjob1',
+      kind: 'realize',
+      goal: 'even',
+      status: 'done',
+      amount: 0,
+      createdAt: T0,
+      updatedAt: T0 + 60_000,
+      realize: { legs: [{ symbol: 'GATE_FUTURE_ETH_USDT', base: 'ETH', exchange: 'GATE', side: 'LONG', qty: 2, filledQty: 2, positionQty: 4, closeFeeUsd: 3 }], costUsd: 0 },
+      haltKind: null,
+      haltReason: null,
+    };
+    const done = actionsOf(diffRecords({ store, rebalance: { read: () => job as unknown as Job } }, baselineCursor({}, T0 - 1), T0 + 70_000).events).find(
+      (e) => e.action === 'realize' && e.status === 'done',
+    );
+    expect(done).toMatchObject({ filledUsd: 6000, legs: [{ orderSide: 'sell', filledSize: 2, avgPrice: 3000, notionalUsd: 6000 }] });
+  });
+
+  it('times a Boros send from the route, so its fills are looked for from the send on', () => {
+    const answer = { ok: true, data: { estimate: pairEstimate, result: { legs: [fill(101, 'short', 2, 0.099), fill(160, 'long', 2, 0.0705)], partial: false, filledNothing: false } } };
+    expect(borosEvent('pair', pairBody, {}, 200, answer, T0 + 4_000, { submitId: SUBMIT, market, sentAt: T0 })).toMatchObject({ execution: { durationSec: 4 } });
   });
 });

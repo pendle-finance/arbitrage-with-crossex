@@ -3,28 +3,37 @@
  * booked for it, with their real fees. A follow-up to the outcome event, joined
  * by `outcomeId`, `submitId` and `runId`; the outcome itself never changes.
  *
- * Every read runs on a timer after the answer went out, only while sharing is
- * on, and inside a per-minute read budget. An indexer that is late gets
- * `RECONCILE_TRIES_MS.length` tries; then the event goes out as `unmatched`.
+ * Every read runs on a timer after the answer went out, and only for the login
+ * and the sharing On that saw the outcome: Off, a stop or a login change
+ * cancels the timers and drops a read in flight. Each page read counts against
+ * a per-venue budget a minute, and a rate-limit answer pauses that venue. An
+ * indexer that is late gets `RECONCILE_TRIES_MS.length` tries; then the event
+ * goes out as `unmatched`.
  */
 import { createHash } from 'node:crypto';
+import { classifyGateError } from '../../core/errors';
 import { parseSymbol } from '../../core/numbers';
 import type { OrderRow } from '../../engine/types';
-import { iso, wireSymbol } from './events';
-import type { ActionStatus, EventLeg, SharingEvent } from './types';
+import { iso, orderSideOf, wireSymbol, wireVenue } from './events';
+import type { ActionStatus, EventLeg, OrderSide, SharingEvent } from './types';
 
 /** When each try runs, after the outcome. */
 export const RECONCILE_TRIES_MS = [20_000, 60_000, 120_000];
-/** Reads per minute for each venue. A Boros read is one page of at most 200
- * fills, 1 CU of the 200 CU a minute the API allows. */
+/** Page reads per minute for each venue, across all reconciles. A Boros page
+ * is at most 200 fills, 1 CU of the 200 CU a minute Boros allows one IP; a
+ * Gate page is at most 1,000 trades. */
 export const RECONCILE_READS_PER_MINUTE = 10;
+/** After a rate-limit answer, no reconcile reads that venue for this long. */
+export const RATE_LIMIT_PAUSE_MS = 120_000;
 /** Outcomes waiting for a try; past this, a new one goes out `unmatched`. */
 const MAX_PENDING = 50;
-/** A Boros send's fills land between the send and two minutes after it;
- * the slack covers clocks and a send that waited on the venue. */
-const BOROS_BEFORE_MS = 60_000;
-const BOROS_AFTER_MS = 120_000;
+/** A send's Boros fills are booked before its answer comes back. The window
+ * runs from just before the send to just after the answer; the slack covers
+ * the gap between this machine's clock and the chain's. */
+const BOROS_BEFORE_MS = 5_000;
+const BOROS_AFTER_MS = 30_000;
 const SIZE_TOLERANCE = 1e-6;
+const AMBIGUOUS = 'ambiguous';
 
 /** One Boros fill, in the market's size units. */
 export interface BorosFill {
@@ -53,22 +62,26 @@ export interface GateFill {
 }
 
 export interface RunOrder {
-  order: Pick<OrderRow, 'leg' | 'venueOrderId' | 'cumQty' | 'createdAt'>;
+  order: Pick<OrderRow, 'leg' | 'side' | 'venueOrderId' | 'cumQty' | 'createdAt'>;
   symbol: string;
 }
 
 export interface ReconcileDeps {
   now: () => number;
-  /** Sharing is on and a wallet is logged in. */
-  live: () => boolean;
+  /** Who sharing is for now; null while Off or logged out. `key` changes with the login. */
+  context: () => { key: string; root: string } | null;
+  /** Aborts `ctrl` on Off, on a stop and on a login change. */
+  watch: (ctrl: AbortController) => void;
   record: (event: SharingEvent) => void;
-  schedule: (run: () => void, ms: number) => void;
-  /** The newest fills of one market in the trader's cross account. */
-  borosFills?: (marketId: number) => Promise<BorosFill[]>;
+  /** Runs `run` after `ms`; the returned call cancels it. */
+  schedule: (run: () => void, ms: number) => () => void;
+  /** The newest page of fills of one market in `root`'s cross account. */
+  borosFills?: (root: string, marketId: number, signal: AbortSignal) => Promise<BorosFill[]>;
   /** USD price of one unit of the market's collateral. */
   borosPriceUsd?: (marketId: number) => number | null;
-  /** The trader's CrossEx fills since `fromMs`. */
-  gateFills?: (fromMs: number) => Promise<GateFill[]>;
+  /** The trader's CrossEx fills since `fromMs`. Calls `beforePage` before each
+   * page it reads; that call throws when the read must stop. */
+  gateFills?: (fromMs: number, beforePage: () => void) => Promise<GateFill[]>;
   /** The perp orders of a run: a top-level deal's own, or a job's child deals'. */
   runOrders?: (runId: string, action: string) => RunOrder[];
   /** When a run began, for a run's Boros legs. */
@@ -76,12 +89,15 @@ export interface ReconcileDeps {
 }
 
 type Maker = boolean | 'mixed' | null;
+type Source = 'boros' | 'gate';
+type Action = Extract<SharingEvent, { type: 'action' }>;
 
 interface ReconciledLeg {
   kind: 'perp' | 'boros';
   venue: string | null;
   symbol?: string | null;
   marketId?: number | null;
+  orderSide: OrderSide | null;
   filledSize: number;
   avgPrice?: number | null;
   avgApr?: number | null;
@@ -97,10 +113,33 @@ interface Found {
   missing: string | null;
 }
 
+/** The login and the sharing On an outcome was seen under. */
+interface Scope {
+  key: string;
+  root: string;
+  signal: AbortSignal;
+}
+
+interface ReadCtx {
+  root: string;
+  signal: AbortSignal;
+  /** Call before each page read; throws when the read must stop. */
+  page: () => void;
+}
+
 interface Job {
-  outcome: Extract<SharingEvent, { type: 'action' }>;
-  read: () => Promise<Found>;
-  source: 'boros' | 'gate';
+  outcome: Action;
+  source: Source;
+  scope: Scope;
+  /** Null: the run has nothing to reconcile, and nothing is sent. */
+  read: (ctx: ReadCtx) => Promise<Found | null>;
+}
+
+/** Why a read stopped before its next page. `gone`: Off, stopped or another login. */
+class Stop extends Error {
+  constructor(readonly reason: 'gone' | 'read-budget' | 'rate-limited') {
+    super(reason);
+  }
 }
 
 const ENDED: ReadonlySet<ActionStatus> = new Set(['done', 'halted', 'partial', 'failed', 'abandoned']);
@@ -120,19 +159,29 @@ export function usdOfFee(amount: number, coin: string, symbol: string, price: nu
 }
 
 /**
- * The fills of one Boros leg: unclaimed fills on its market and side inside
- * the window, oldest first, until they add up to its filled size.
+ * The fills of one Boros leg among the unclaimed fills on its market and side
+ * inside the window: the one fill of its whole size, or else the oldest fills
+ * until they add up to it. `ambiguous` when two fills each fit the whole size,
+ * since either could be this send's.
  */
 export function matchBorosLeg(
   fills: BorosFill[],
   leg: { marketId: number; size: number; buy: boolean | null },
   window: { fromMs: number; toMs: number },
   claimed: ReadonlySet<string>,
-): BorosFill[] | null {
-  const candidates = fills
-    .filter((f) => f.marketId === leg.marketId && !claimed.has(f.id) && f.timeMs >= window.fromMs && f.timeMs <= window.toMs)
-    .filter((f) => leg.buy === null || f.size > 0 === leg.buy)
-    .sort((a, b) => a.timeMs - b.timeMs || a.id.localeCompare(b.id));
+): BorosFill[] | typeof AMBIGUOUS | null {
+  // One entry per fill id: a fill listed twice is still one fill.
+  const byId = new Map(
+    fills
+      .filter((f) => f.marketId === leg.marketId && !claimed.has(f.id) && f.timeMs >= window.fromMs && f.timeMs <= window.toMs)
+      .filter((f) => leg.buy === null || f.size > 0 === leg.buy)
+      .map((f) => [f.id, f]),
+  );
+  const candidates = [...byId.values()].sort((a, b) => a.timeMs - b.timeMs || a.id.localeCompare(b.id));
+  const fits = (size: number): boolean => Math.abs(size - leg.size) <= Math.max(leg.size * SIZE_TOLERANCE, 1e-12);
+  const whole = candidates.filter((f) => fits(Math.abs(f.size)));
+  if (whole.length > 1) return AMBIGUOUS;
+  if (whole.length === 1) return whole;
   const picked: BorosFill[] = [];
   let sum = 0;
   for (const f of candidates) {
@@ -140,8 +189,7 @@ export function matchBorosLeg(
     picked.push(f);
     sum += Math.abs(f.size);
   }
-  const fits = Math.abs(sum - leg.size) <= Math.max(leg.size * SIZE_TOLERANCE, 1e-12);
-  return fits ? picked : null;
+  return fits(sum) ? picked : null;
 }
 
 function borosLegOf(leg: EventLeg, fills: BorosFill[], priceUsd: number | null): ReconciledLeg {
@@ -152,6 +200,7 @@ function borosLegOf(leg: EventLeg, fills: BorosFill[], priceUsd: number | null):
     kind: 'boros',
     venue: leg.venue,
     marketId: leg.marketId,
+    orderSide: leg.orderSide ?? null,
     filledSize: size,
     avgApr: size > 0 ? fills.reduce((s, f) => s + Math.abs(f.size) * f.apr, 0) / size : null,
     actualFeesUsd: priceUsd === null ? null : fee * priceUsd,
@@ -161,12 +210,13 @@ function borosLegOf(leg: EventLeg, fills: BorosFill[], priceUsd: number | null):
   };
 }
 
-/** Each perp leg's fills, from the trades of its orders. Missing names the
- * orders whose fills the history does not hold in full yet. */
+/** Each perp leg's fills, from the trades of its orders: one leg per symbol and
+ * order side, so a close and its reopen on one contract stay apart. Missing
+ * names the orders whose fills the history does not hold in full yet. */
 export function perpLegsOf(orders: RunOrder[], trades: GateFill[]): Found {
   const byOrder = new Map<string, GateFill[]>();
   for (const t of trades) byOrder.set(t.orderId, [...(byOrder.get(t.orderId) ?? []), t]);
-  const legs = new Map<string, { symbol: string; fills: GateFill[] }>();
+  const legs = new Map<string, { symbol: string; side: OrderSide; fills: GateFill[] }>();
   let short = 0;
   let filledOrders = 0;
   for (const { order, symbol } of orders) {
@@ -175,18 +225,21 @@ export function perpLegsOf(orders: RunOrder[], trades: GateFill[]): Found {
     filledOrders += 1;
     const got = order.venueOrderId === null ? [] : (byOrder.get(order.venueOrderId) ?? []);
     if (got.reduce((s, t) => s + t.qty, 0) < want * (1 - SIZE_TOLERANCE)) short += 1;
-    const entry = legs.get(symbol) ?? { symbol, fills: [] };
+    const side = orderSideOf(order.side);
+    const key = `${symbol}|${side}`;
+    const entry = legs.get(key) ?? { symbol, side, fills: [] };
     entry.fills.push(...got);
-    legs.set(symbol, entry);
+    legs.set(key, entry);
   }
-  const out = [...legs.values()].map(({ symbol, fills }): ReconciledLeg => {
+  const out = [...legs.values()].map(({ symbol, side, fills }): ReconciledLeg => {
     const qty = fills.reduce((s, t) => s + t.qty, 0);
     const fees = fills.map((t) => usdOfFee(t.fee, t.feeCoin, symbol, t.price));
     const pnls = fills.map((t) => (t.rpnl === null ? null : usdOfFee(t.rpnl, t.feeCoin, symbol, t.price)));
     return {
       kind: 'perp',
-      venue: parseSymbol(symbol).exchange || null,
+      venue: wireVenue(parseSymbol(symbol).exchange),
       symbol: wireSymbol(symbol),
+      orderSide: side,
       filledSize: qty,
       avgPrice: qty > 0 ? fills.reduce((s, t) => s + t.qty * t.price, 0) / qty : null,
       actualFeesUsd: fees.every((f) => f !== null) ? fees.reduce<number>((s, f) => s + (f ?? 0), 0) : null,
@@ -204,19 +257,52 @@ export interface Reconciler {
 }
 
 export function createReconciler(deps: ReconcileDeps): Reconciler {
-  const reads: Record<'boros' | 'gate', number[]> = { boros: [], gate: [] };
+  const reads: Record<Source, number[]> = { boros: [], gate: [] };
+  const pausedUntil: Record<Source, number> = { boros: 0, gate: 0 };
   const seen = new Set<string>();
   const claimed = new Set<string>();
-  let pending = 0;
+  /** Jobs waiting or reading, each with the call that cancels its timer. */
+  const jobs = new Map<Job, (() => void) | null>();
+  let ctrl: AbortController | null = null;
 
-  /** Takes one read from the venue's budget; false when the minute is spent. */
-  const spend = (source: 'boros' | 'gate'): boolean => {
+  /** The scope of an outcome seen now; a new one after Off, a stop or a login change. */
+  const scopeNow = (): Scope | null => {
+    const ctx = deps.context();
+    if (!ctx) return null;
+    if (!ctrl || ctrl.signal.aborted) {
+      const next = new AbortController();
+      next.signal.addEventListener(
+        'abort',
+        () => {
+          for (const cancel of jobs.values()) cancel?.();
+          jobs.clear();
+        },
+        { once: true },
+      );
+      deps.watch(next);
+      ctrl = next;
+    }
+    return { key: ctx.key, root: ctx.root, signal: ctrl.signal };
+  };
+
+  /** Sharing is still on, since the outcome, for the login it was seen under.
+   * `context()` runs first: noticing a login change aborts the signal. */
+  const alive = (job: Job): boolean => deps.context()?.key === job.scope.key && !job.scope.signal.aborted;
+
+  /** Takes one page read from the venue's budget; false when the minute is spent. */
+  const spend = (source: Source): boolean => {
     const now = deps.now();
     const window = reads[source].filter((at) => now - at < 60_000);
     reads[source] = window;
     if (window.length >= RECONCILE_READS_PER_MINUTE) return false;
     window.push(now);
     return true;
+  };
+
+  const pageGate = (job: Job) => (): void => {
+    if (!alive(job)) throw new Stop('gone');
+    if (deps.now() < pausedUntil[job.source]) throw new Stop('rate-limited');
+    if (!spend(job.source)) throw new Stop('read-budget');
   };
 
   const emit = (job: Job, found: Found | null, reason: string | null, tries: number): void => {
@@ -239,81 +325,84 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
     });
   };
 
-  const attempt = (job: Job, index: number): void => {
-    // Off or logged out since: nothing is read, nothing is sent.
-    if (!deps.live()) {
-      pending -= 1;
-      return;
+  /** Ends a job; sends its event only while its scope still holds. */
+  const finish = (job: Job, found: Found | null, reason: string | null, tries: number): void => {
+    jobs.delete(job);
+    if (alive(job)) emit(job, found, reason, tries);
+  };
+
+  const later = (job: Job, index: number, ms: number): void => {
+    jobs.set(job, deps.schedule(() => void attempt(job, index).catch(() => undefined), ms));
+  };
+
+  const attempt = async (job: Job, index: number): Promise<void> => {
+    if (!jobs.has(job)) return;
+    jobs.set(job, null);
+    if (!alive(job)) return void jobs.delete(job);
+    const tries = index + 1;
+    let found: Found | null = null;
+    let error: string | null = null;
+    try {
+      found = await job.read({ root: job.scope.root, signal: job.scope.signal, page: pageGate(job) });
+    } catch (err) {
+      if (err instanceof Stop) return err.reason === 'gone' ? void jobs.delete(job) : finish(job, null, err.reason, tries);
+      if (!alive(job)) return void jobs.delete(job);
+      if (classifyGateError(err).category === 'rate-limited') {
+        pausedUntil[job.source] = deps.now() + RATE_LIMIT_PAUSE_MS;
+        return finish(job, null, 'rate-limited', tries);
+      }
+      error = 'read-failed';
     }
-    const last = index === RECONCILE_TRIES_MS.length - 1;
-    if (!spend(job.source)) {
-      pending -= 1;
-      emit(job, null, 'read-budget', index);
-      return;
-    }
-    job
-      .read()
-      .then(
-        (found) => ({ found, error: null as string | null }),
-        () => ({ found: null as Found | null, error: 'read-failed' }),
-      )
-      .then(({ found, error }) => {
-        if (!deps.live()) {
-          pending -= 1;
-          return;
-        }
-        const missing = error ?? found?.missing ?? null;
-        if (missing === null || last) {
-          pending -= 1;
-          emit(job, found, missing, index + 1);
-          return;
-        }
-        deps.schedule(() => attempt(job, index + 1), RECONCILE_TRIES_MS[index + 1] - RECONCILE_TRIES_MS[index]);
-      })
-      .catch(() => undefined);
+    if (!jobs.has(job) || !alive(job)) return void jobs.delete(job);
+    if (error === null && found === null) return void jobs.delete(job);
+    const missing = error ?? found?.missing ?? null;
+    if (missing === null || missing === AMBIGUOUS || index === RECONCILE_TRIES_MS.length - 1) return finish(job, found, missing, tries);
+    later(job, index + 1, RECONCILE_TRIES_MS[index + 1] - RECONCILE_TRIES_MS[index]);
   };
 
   const start = (job: Job): void => {
-    if (pending >= MAX_PENDING) {
+    if (jobs.size >= MAX_PENDING) {
       emit(job, null, 'too-many-pending', 0);
       return;
     }
-    pending += 1;
-    deps.schedule(() => attempt(job, 0), RECONCILE_TRIES_MS[0]);
+    later(job, 0, RECONCILE_TRIES_MS[0]);
   };
 
-  const borosJob = (outcome: Extract<SharingEvent, { type: 'action' }>): Job | null => {
+  const borosJob = (outcome: Action, scope: Scope): Job | null => {
     const legs = outcome.legs.filter((l) => l.kind === 'boros' && l.marketId !== null && typeof l.filledSize === 'number' && l.filledSize > 0);
-    const read = deps.borosFills;
-    if (legs.length === 0 || !read || outcome.replayed) return null;
-    const atMs = Date.parse(outcome.at);
-    const started = outcome.runId ? (deps.runStart?.(outcome.runId) ?? null) : null;
-    const window = { fromMs: (started ?? atMs) - BOROS_BEFORE_MS, toMs: atMs + BOROS_AFTER_MS };
+    const fetchFills = deps.borosFills;
+    if (legs.length === 0 || !fetchFills || outcome.replayed) return null;
     return {
       outcome,
       source: 'boros',
-      read: async () => {
-        const markets = [...new Set(legs.map((l) => l.marketId as number))];
+      scope,
+      read: async ({ root, signal, page }) => {
+        const atMs = Date.parse(outcome.at);
+        // A send's answer comes `durationSec` after the send; a run's fills start with the run.
+        const sentMs = atMs - (outcome.execution?.durationSec ?? 0) * 1000;
+        const started = outcome.runId ? (deps.runStart?.(outcome.runId) ?? null) : null;
+        const window = { fromMs: (started ?? sentMs) - BOROS_BEFORE_MS, toMs: atMs + BOROS_AFTER_MS };
         const byMarket = new Map<number, BorosFill[]>();
-        // One read per market; only the first spends the budget `attempt` took.
-        for (const [i, id] of markets.entries()) {
-          if (i > 0 && !spend('boros')) throw new Error('read budget');
-          byMarket.set(id, await read(id));
+        for (const id of new Set(legs.map((l) => l.marketId as number))) {
+          page();
+          byMarket.set(id, await fetchFills(root, id, signal));
         }
         const taken = new Set(claimed);
         const out: ReconciledLeg[] = [];
         let unmatched = 0;
+        let ambiguous = 0;
         for (const leg of legs) {
           const id = leg.marketId as number;
           const buy = leg.orderSide === 'buy' ? true : leg.orderSide === 'sell' ? false : null;
           const fills = matchBorosLeg(byMarket.get(id) ?? [], { marketId: id, size: leg.filledSize as number, buy }, window, taken);
-          if (!fills) {
-            unmatched += 1;
-            continue;
+          if (fills === AMBIGUOUS) ambiguous += 1;
+          else if (!fills) unmatched += 1;
+          else {
+            for (const f of fills) taken.add(f.id);
+            out.push(borosLegOf(leg, fills, deps.borosPriceUsd?.(id) ?? null));
           }
-          for (const f of fills) taken.add(f.id);
-          out.push(borosLegOf(leg, fills, deps.borosPriceUsd?.(id) ?? null));
         }
+        if (ambiguous > 0) return { legs: out, missing: AMBIGUOUS };
         if (unmatched === 0) for (const id of taken) claimed.add(id);
         if (claimed.size > 5_000) claimed.clear();
         return { legs: out, missing: unmatched === 0 ? null : `${unmatched} of ${legs.length} Boros legs have no fills of their size yet` };
@@ -321,30 +410,36 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
     };
   };
 
-  const perpJob = (outcome: Extract<SharingEvent, { type: 'action' }>): Job | null => {
-    const read = deps.gateFills;
-    if (!read || !deps.runOrders || outcome.runId === null || !PERP_ACTIONS.has(outcome.action)) return null;
-    const orders = deps.runOrders(outcome.runId, outcome.action);
-    const filled = orders.filter(({ order }) => Number(order.cumQty) > 0);
-    if (filled.length === 0) return null;
-    const fromMs = Math.min(...filled.map(({ order }) => order.createdAt)) - 60_000;
+  const perpJob = (outcome: Action, scope: Scope): Job | null => {
+    const { gateFills, runOrders } = deps;
+    const runId = outcome.runId;
+    if (!gateFills || !runOrders || runId === null || !PERP_ACTIONS.has(outcome.action)) return null;
     return {
       outcome,
       source: 'gate',
-      read: async () => {
+      scope,
+      read: async ({ page }) => {
         // The orders as they are now: a halted run's later fills count too.
-        const now = deps.runOrders?.(outcome.runId as string, outcome.action) ?? orders;
-        return perpLegsOf(now, await read(fromMs));
+        const orders = runOrders(runId, outcome.action);
+        const filled = orders.filter(({ order }) => Number(order.cumQty) > 0);
+        if (filled.length === 0) return null;
+        const fromMs = Math.min(...filled.map(({ order }) => order.createdAt)) - 60_000;
+        return perpLegsOf(orders, await gateFills(fromMs, page));
       },
     };
   };
 
   return {
     outcome(event) {
-      if (event.type !== 'action' || !ENDED.has(event.status) || seen.has(event.id) || !deps.live()) return;
+      if (event.type !== 'action' || !ENDED.has(event.status) || seen.has(event.id)) return;
+      // A command's answer, or a send that failed with nothing filled, has no fills to find.
+      if (typeof event.httpStatus === 'number') return;
+      if (event.status === 'failed' && !event.legs.some((l) => typeof l.filledSize === 'number' && l.filledSize > 0)) return;
+      const scope = scopeNow();
+      if (!scope) return;
       seen.add(event.id);
       if (seen.size > 5_000) seen.clear();
-      for (const job of [borosJob(event), perpJob(event)]) if (job) start(job);
+      for (const job of [borosJob(event, scope), perpJob(event, scope)]) if (job) start(job);
     },
   };
 }

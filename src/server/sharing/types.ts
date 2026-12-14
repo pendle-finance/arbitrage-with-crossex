@@ -344,8 +344,9 @@ export type SharingEvent =
     })
   | (EventBase & {
       type: 'execution-reconciled';
-      /** `matched`: every leg's fills were found. `unmatched`: they were not
-       * after the last try, or the read budget was spent; `reason` says which. */
+      /** `matched`: every leg's fills were found. `unmatched`: `reason` says
+       * why: fills still missing after the last try, `ambiguous` (two fills each
+       * fit a leg), `read-budget`, `rate-limited`, `read-failed` or `too-many-pending`. */
       status: 'matched' | 'unmatched';
       reason: string | null;
       /** The outcome event this follows; it is never changed. */
@@ -359,6 +360,7 @@ export type SharingEvent =
         venue: string | null;
         symbol?: string | null;
         marketId?: number | null;
+        orderSide: OrderSide | null;
         filledSize: number;
         avgPrice?: number | null;
         avgApr?: number | null;

@@ -250,7 +250,10 @@ export const ATTEMPTS_PER_RUN = 25;
 /**
  * One `order-attempt` event per order of `pair` resolved since `since`, oldest
  * first, at most `ATTEMPTS_PER_RUN` per run across the read. The hedge gap
- * after an order counts the pair's orders resolved by then.
+ * after an order is leg A's fills less leg B's at the time it resolved, over
+ * every order of the pair, as the hedger counts them. The store keeps no fill
+ * times: an order still working then with a fill now (a resting maker that part
+ * filled) had an unknown fill then, so the gap is null, not a wrong number.
  */
 function orderAttempts(pair: PairRow, orders: OrderRow[], since: number, left: Map<string, { left: number; skipped: number }>): Array<Extract<SharingEvent, { type: 'order-attempt' }>> {
   const runId = runIdOf(pair.id);
@@ -258,12 +261,19 @@ function orderAttempts(pair: PairRow, orders: OrderRow[], since: number, left: M
     .filter((o): o is OrderRow & { resolvedAt: number } => o.resolvedAt !== null)
     .sort((x, y) => x.resolvedAt - y.resolvedAt || x.seq - y.seq);
   const out: Array<Extract<SharingEvent, { type: 'order-attempt' }>> = [];
-  let filledA = 0;
-  let filledB = 0;
+  const gapAt = (at: number): number | null => {
+    let gap = 0;
+    for (const o of orders) {
+      const q = finite(o.cumQty) ?? 0;
+      // Placed later, or nothing filled yet: nothing then either.
+      if (o.createdAt > at || q === 0) continue;
+      if (o.resolvedAt === null || o.resolvedAt > at) return null;
+      gap += o.leg === 'A' ? q : -q;
+    }
+    return gap;
+  };
   for (const o of resolved) {
     const q = finite(o.cumQty) ?? 0;
-    if (o.leg === 'A') filledA += q;
-    else filledB += q;
     if (o.resolvedAt <= since) continue;
     const budget = left.get(runId) ?? { left: ATTEMPTS_PER_RUN, skipped: 0 };
     left.set(runId, budget);
@@ -291,7 +301,7 @@ function orderAttempts(pair: PairRow, orders: OrderRow[], since: number, left: M
       limitPrice: finite(o.price),
       closeReason: maskOrNull(o.closeReason),
       venueReason: maskOrNull(o.venueReason),
-      hedgeGap: pair.b ? filledA - filledB : null,
+      hedgeGap: pair.b ? gapAt(o.resolvedAt) : null,
     });
   }
   return out;
@@ -326,9 +336,11 @@ export function executionOf(pair: PairRow, orders: OrderRow[]): EventExecution {
 
 function pairEvent(pair: PairRow, orders: OrderRow[], status: ActionStatus, at: number, links?: RunLinks): SharingEvent {
   const ended = status === 'done' || status === 'halted';
+  const started = status === 'started';
   const a = orders.filter((o) => o.leg === 'A');
   const hasMaker = a.some((o) => o.kind === 'maker');
-  const legs = pairLegs(pair, orders);
+  // A deal first read after it moved on still starts with nothing filled.
+  const legs = started ? asStarted(pairLegs(pair, orders)) : pairLegs(pair, orders);
   return {
     id: wireId(`pr-${pair.id}-${status}-${at}`),
     at: iso(at),
@@ -343,7 +355,7 @@ function pairEvent(pair: PairRow, orders: OrderRow[], status: ActionStatus, at: 
     to: null,
     sizeUsd: legs[0]?.notionalUsd ?? null,
     filledUsd: ended ? filledUsdOf(legs) : null,
-    unhedgedSize: unhedgedOf(legs),
+    unhedgedSize: started ? null : unhedgedOf(legs),
     reasonCode: ended ? pair.haltKind : null,
     reason: ended ? maskOrNull(pair.haltReason) : null,
     execution: ended ? executionOf(pair, orders) : null,
@@ -451,7 +463,7 @@ function deleverPerps(job: Job, store: RecordSources['store']): EventLeg[] {
 
 /** The perps a Realize or Delever closes, and the Boros markets a Delever closes. */
 function jobLegs(job: Job, store: RecordSources['store']): EventLeg[] {
-  const perps = job.kind === 'delever' ? deleverPerps(job, store) : realizePerps(job);
+  const perps = job.kind === 'delever' ? deleverPerps(job, store) : realizePerps(job, store);
   const boros = (job.delever?.boros ?? []).map((row): EventLeg => {
     const position = row.before > 0 ? 'long' : row.before < 0 ? 'short' : null;
     return {
@@ -470,35 +482,31 @@ function jobLegs(job: Job, store: RecordSources['store']): EventLeg[] {
   return [...perps, ...boros].slice(0, 10);
 }
 
-function realizePerps(job: Job): EventLeg[] {
+/** A Realize's closes. Each slice deal closes on leg A and reopens on leg B
+ * of the same contract, so the close price is leg A's average over the slices. */
+function realizePerps(job: Job, store: RecordSources['store']): EventLeg[] {
   return (job.realize?.legs ?? []).map((leg): EventLeg => {
     const position = sideOf(leg.side);
+    const sums = sliceSums(store, job.id, leg.symbol);
+    const avgPrice = (sums ? avgOf(sums) : null) ?? finite(leg.closePrice);
     return {
       kind: 'perp',
       venue: wireVenue(leg.exchange),
       positionSide: position,
       orderSide: closingOrder(position),
-      notionalUsd: leg.closePrice !== undefined && leg.closePrice > 0 ? leg.qty * leg.closePrice : null,
+      notionalUsd: avgPrice !== null ? leg.qty * avgPrice : null,
       marketId: null,
       maturity: null,
       symbol: wireSymbol(leg.symbol),
       size: finite(leg.qty),
       filledSize: finite(leg.filledQty),
-      avgPrice: finite(leg.closePrice),
+      avgPrice,
       // The plan's close fee, not a fill's.
       estimatedFeesUsd: finite(leg.closeFeeUsd),
       actualFeesUsd: null,
       reduceOnly: true,
     };
   });
-}
-
-/** A Realize counts its recorded close prices; a Delever its perp legs' fills. */
-function jobFilledUsd(job: Job, eventLegs: EventLeg[]): number | null {
-  if (job.kind === 'delever') return filledUsdOf(eventLegs.filter((l) => l.kind === 'perp'));
-  const legs = job.realize?.legs ?? [];
-  if (legs.length === 0 || legs.some((l) => !(l.closePrice !== undefined && l.closePrice > 0) && l.filledQty > 0)) return null;
-  return legs.reduce((max, l) => Math.max(max, l.filledQty * (l.closePrice ?? 0)), 0);
 }
 
 /** A TWAP's legs with what its slice deals filled on each. */
@@ -641,7 +649,8 @@ export function diffRecords(
           legs,
           // A Delever's amount is 0: its size is the perps it closes.
           sizeUsd: delever ? maxKnown(perps.map((l) => l.notionalUsd)) : finite(record.amount),
-          filledUsd: jobFilledUsd(record, legs),
+          // The perps it closed; a Realize's reopens are not counted. A Move cash has none.
+          filledUsd: perps.length > 0 ? filledUsdOf(perps) : null,
           ...(delever ? { unhedgedSize: unhedgedOf(perps) } : {}),
           reasonCode: record.haltKind ?? null,
           reason: maskOrNull(record.haltReason),

@@ -295,13 +295,20 @@ const sharing = createSharingService({
 });
 reconciler = createReconciler({
   now: Date.now,
-  live: () => sharing.context() !== null,
+  context: () => {
+    const ctx = sharing.context();
+    return ctx ? { key: ctx.loginKey, root: ctx.login.root } : null;
+  },
+  watch: (ctrl) => void sharing.watch(ctrl),
   record: (event) => sharing.record(event),
-  schedule: (run, ms) => setTimeout(run, ms).unref(),
+  schedule: (run, ms) => {
+    const timer = setTimeout(run, ms);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
   ...reconcileSources({
     cache,
     borosFetch: resolveBorosFetch(),
-    root: () => sharing.context()?.login.root ?? null,
     getClients,
     store: engine?.store,
     rebalance: rebalanceJobs,

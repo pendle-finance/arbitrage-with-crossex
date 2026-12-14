@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { CoreError } from '../../src/core/errors';
 import {
   createReconciler,
   perpLegsOf,
+  RATE_LIMIT_PAUSE_MS,
   RECONCILE_READS_PER_MINUTE,
   RECONCILE_TRIES_MS,
   usdOfFee,
@@ -63,37 +65,76 @@ const fillOf = (id: string, marketId: number, size: number, over: Partial<BorosF
   ...over,
 });
 
-/** A reconciler on a fake clock whose timers run when the test says. */
+const WALLET_A = { key: 'login-a', root: '0x00000000000000000000000000000000000000aa' };
+const WALLET_B = { key: 'login-b', root: '0x00000000000000000000000000000000000000bb' };
+
+/** A reconciler on a fake clock whose timers run when the test says. The
+ * sharing switch and the login act as the service does: Off, a stop and a
+ * login change abort every watched controller. */
 function harness(over: Partial<ReconcileDeps> & { boros?: (marketId: number, read: number) => BorosFill[] } = {}) {
   let now = T0;
-  const timers: Array<{ at: number; run: () => void }> = [];
+  const timers: Array<{ at: number; run: () => void; cancelled: boolean }> = [];
   const recorded: Reconciled[] = [];
   const reads: number[] = [];
-  let live = true;
+  const roots: string[] = [];
+  let ctx: { key: string; root: string } | null = WALLET_A;
+  const watched = new Set<AbortController>();
+  const abortAll = () => {
+    for (const c of watched) c.abort();
+    watched.clear();
+  };
   const reconciler = createReconciler({
     now: () => now,
-    live: () => live,
+    context: () => ctx,
+    watch: (c) => void watched.add(c),
     record: (e) => recorded.push(e as Reconciled),
-    schedule: (run, ms) => timers.push({ at: now + ms, run }),
-    borosFills: async (marketId) => {
+    schedule: (run, ms) => {
+      const timer = { at: now + ms, run, cancelled: false };
+      timers.push(timer);
+      return () => (timer.cancelled = true);
+    },
+    borosFills: async (root, marketId) => {
       reads.push(marketId);
+      roots.push(root);
       return over.boros ? over.boros(marketId, reads.length) : [];
     },
     borosPriceUsd: () => 3000,
     ...over,
   });
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
   /** Moves the clock to each due timer and lets its read settle. */
   const runTimers = async () => {
     for (;;) {
       timers.sort((a, b) => a.at - b.at);
       const next = timers.shift();
       if (!next) return;
+      if (next.cancelled) continue;
       now = Math.max(now, next.at);
       next.run();
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await settle();
     }
   };
-  return { reconciler, recorded, reads, runTimers, setLive: (v: boolean) => (live = v), timers };
+  return {
+    reconciler,
+    recorded,
+    reads,
+    roots,
+    runTimers,
+    settle,
+    waiting: () => timers.filter((t) => !t.cancelled).length,
+    setNow: (ms: number) => (now = ms),
+    off: () => {
+      ctx = null;
+      abortAll();
+    },
+    on: () => (ctx = WALLET_A),
+    login: (next: typeof WALLET_A, noticed = true) => {
+      ctx = next;
+      if (noticed) abortAll();
+    },
+  };
 }
 
 describe('Boros fill reconcile', () => {
@@ -145,14 +186,35 @@ describe('Boros fill reconcile', () => {
     expect(h.recorded).toEqual([expect.objectContaining({ status: 'unmatched', tries: 3, reason: expect.stringContaining('no fills of their size'), legs: [] })]);
   });
 
-  it('gives two sends on one market their own fills', async () => {
-    const h = harness({ boros: () => [fillOf('f1', 101, -1, { timeMs: T0 - 3_000 }), fillOf('f2', 101, -1, { timeMs: T0 - 1_000, apr: 0.2 })] });
+  it('gives two sends on one market a minute apart their own fills', async () => {
+    const h = harness({ boros: () => [fillOf('f1', 101, -1, { timeMs: T0 - 2_000 }), fillOf('f2', 101, -1, { timeMs: T0 + 58_000, apr: 0.2 })] });
     h.reconciler.outcome(outcome('bo-5', [borosLeg(101, 1, 'sell')]));
-    h.reconciler.outcome(outcome('bo-6', [borosLeg(101, 1, 'sell')]));
+    h.reconciler.outcome(outcome('bo-6', [borosLeg(101, 1, 'sell')], { at: new Date(T0 + 60_000).toISOString() }));
     await h.runTimers();
     expect(h.recorded.map((e) => [e.outcomeId, e.status, e.legs[0]?.avgApr])).toEqual([
       ['bo-5', 'matched', 0.1],
       ['bo-6', 'matched', 0.2],
+    ]);
+  });
+
+  it('sends ambiguous, not the oldest, when two fills in the window each fit the leg', async () => {
+    const h = harness({ boros: () => [fillOf('f1', 101, -1, { timeMs: T0 - 3_000 }), fillOf('f2', 101, -1, { timeMs: T0 - 1_000 })] });
+    h.reconciler.outcome(outcome('bo-5a', [borosLeg(101, 1, 'sell')]));
+    await h.runTimers();
+    expect(h.reads).toHaveLength(1);
+    expect(h.recorded).toEqual([expect.objectContaining({ status: 'unmatched', reason: 'ambiguous', legs: [], tries: 1 })]);
+  });
+
+  it('never lets a later send claim an earlier send\'s fill', async () => {
+    // Only the first send's fill is indexed yet; the second send went out 30 s later.
+    const h = harness({ boros: () => [fillOf('f1', 101, -1, { timeMs: T0 - 2_000 })] });
+    const later = new Date(T0 + 30_000).toISOString();
+    h.reconciler.outcome(outcome('bo-later', [borosLeg(101, 1, 'sell')], { at: later, execution: { durationSec: 2 } as Action['execution'] }));
+    h.reconciler.outcome(outcome('bo-first', [borosLeg(101, 1, 'sell')]));
+    await h.runTimers();
+    expect(h.recorded.map((e) => [e.outcomeId, e.status])).toEqual([
+      ['bo-first', 'matched'],
+      ['bo-later', 'unmatched'],
     ]);
   });
 
@@ -175,21 +237,124 @@ describe('Boros fill reconcile', () => {
     expect(h.recorded.filter((e) => e.reason === 'read-budget')).toHaveLength(2);
   });
 
-  it('reads nothing and sends nothing while sharing is off', async () => {
+  it('reads nothing and sends nothing while sharing is off, and Off cancels the timers', async () => {
     const h = harness({ boros: () => [fillOf('f1', 101, -2)] });
-    h.setLive(false);
+    h.off();
     h.reconciler.outcome(outcome('bo-10', [borosLeg(101, 2, 'sell')]));
-    h.setLive(true);
+    expect(h.waiting()).toBe(0);
+    h.on();
     h.reconciler.outcome(outcome('bo-11', [borosLeg(101, 2, 'sell')]));
-    h.setLive(false);
+    expect(h.waiting()).toBe(1);
+    h.off();
+    expect(h.waiting()).toBe(0);
     await h.runTimers();
+    expect(h.reads).toEqual([]);
+    expect(h.recorded).toEqual([]);
+  });
+
+  it('drops an outcome seen before an Off, even when sharing is on again by its try', async () => {
+    const h = harness({ boros: () => [fillOf('f1', 101, -2)] });
+    h.reconciler.outcome(outcome('bo-12', [borosLeg(101, 2, 'sell')]));
+    h.off();
+    h.on();
+    await h.runTimers();
+    expect(h.reads).toEqual([]);
+    expect(h.recorded).toEqual([]);
+    // An outcome seen after the new On reconciles as usual.
+    h.reconciler.outcome(outcome('bo-13', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    expect(h.recorded).toEqual([expect.objectContaining({ outcomeId: 'bo-13', status: 'matched' })]);
+  });
+
+  it('never reads another wallet for a send, whether or not the login change was noticed yet', async () => {
+    for (const noticed of [true, false]) {
+      const h = harness({ boros: () => [fillOf('f1', 101, -2)] });
+      h.reconciler.outcome(outcome('bo-14', [borosLeg(101, 2, 'sell')]));
+      h.login(WALLET_B, noticed);
+      await h.runTimers();
+      expect(h.reads).toEqual([]);
+      expect(h.recorded).toEqual([]);
+    }
+  });
+
+  it('reads the wallet that saw the send', async () => {
+    const h = harness({ boros: () => [fillOf('f1', 101, -2)] });
+    h.reconciler.outcome(outcome('bo-15', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    expect(h.roots).toEqual([WALLET_A.root]);
+  });
+
+  it('aborts a read in flight on Off and sends nothing from it', async () => {
+    let signal: AbortSignal | null = null;
+    let answer: (fills: BorosFill[]) => void = () => undefined;
+    const h = harness({
+      borosFills: (_root, _id, s) => {
+        signal = s;
+        return new Promise((resolve) => (answer = resolve));
+      },
+    });
+    h.reconciler.outcome(outcome('bo-16', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    expect(signal).not.toBeNull();
+    h.off();
+    expect((signal as unknown as AbortSignal).aborted).toBe(true);
+    h.on();
+    answer([fillOf('f1', 101, -2)]);
+    await h.settle();
+    await h.runTimers();
+    expect(h.recorded).toEqual([]);
+  });
+
+  it(`pauses Boros reads for ${RATE_LIMIT_PAUSE_MS / 60_000} minutes after a rate-limit answer`, async () => {
+    let limited = true;
+    const h = harness({
+      borosFills: async () => {
+        if (limited) throw new CoreError('Boros API returned HTTP 429', 'rate-limited');
+        return [fillOf('f1', 101, -2)];
+      },
+    });
+    h.reconciler.outcome(outcome('bo-17', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    limited = false;
+    h.reconciler.outcome(outcome('bo-18', [borosLeg(101, 2, 'sell')]));
+    await h.runTimers();
+    expect(h.recorded.map((e) => [e.outcomeId, e.reason])).toEqual([
+      ['bo-17', 'rate-limited'],
+      ['bo-18', 'rate-limited'],
+    ]);
+    h.setNow(T0 + 20_000 + RATE_LIMIT_PAUSE_MS);
+    h.reconciler.outcome(outcome('bo-19', [borosLeg(101, 2, 'sell')], { at: new Date(T0 + 20_000 + RATE_LIMIT_PAUSE_MS).toISOString() }));
+    await h.runTimers();
+    expect(h.recorded[2]).toMatchObject({ outcomeId: 'bo-19', reason: expect.stringContaining('no fills') });
+  });
+
+  it('skips a refused command and a failed send that filled nothing', async () => {
+    let orderReads = 0;
+    const h = harness({
+      boros: () => [fillOf('f1', 101, -2)],
+      runOrders: () => {
+        orderReads += 1;
+        return [];
+      },
+      gateFills: async () => [],
+    });
+    h.reconciler.outcome(outcome('cm-1', [borosLeg(101, 2, 'sell')], { action: 'twap', runId: 'twjob1', status: 'failed', httpStatus: 409 }));
+    h.reconciler.outcome(outcome('tw-2', [{ ...borosLeg(101, 0, 'sell'), kind: 'perp' }], { action: 'twap', runId: 'twjob1', status: 'failed' }));
+    await h.runTimers();
+    expect(orderReads).toBe(0);
     expect(h.reads).toEqual([]);
     expect(h.recorded).toEqual([]);
   });
 });
 
 describe('perp fill reconcile', () => {
-  const order = (leg: 'A' | 'B', venueOrderId: string | null, cumQty: string): RunOrder['order'] => ({ leg, venueOrderId, cumQty, createdAt: T0 - 30_000 });
+  const order = (leg: 'A' | 'B', venueOrderId: string | null, cumQty: string, side: 'BUY' | 'SELL' = leg === 'A' ? 'BUY' : 'SELL'): RunOrder['order'] => ({
+    leg,
+    side,
+    venueOrderId,
+    cumQty,
+    createdAt: T0 - 30_000,
+  });
   const trade = (orderId: string, qty: number, price: number, over: Partial<GateFill> = {}): GateFill => ({
     orderId,
     qty,
@@ -224,10 +389,89 @@ describe('perp fill reconcile', () => {
       trade('zz', 5, 1),
     ]);
     expect(found.missing).toBeNull();
-    expect(found.legs[0]).toMatchObject({ kind: 'perp', venue: 'GATE', symbol: 'GATE_FUTURE_ETH_USDT', filledSize: 2, fills: 3, maker: 'mixed' });
+    expect(found.legs[0]).toMatchObject({ kind: 'perp', venue: 'GATE', symbol: 'GATE_FUTURE_ETH_USDT', orderSide: 'buy', filledSize: 2, fills: 3, maker: 'mixed' });
     expect(found.legs[0].avgPrice).toBeCloseTo((3000 + 0.4 * 3010 + 0.6 * 3020) / 2, 9);
     expect(found.legs[0].actualFeesUsd).toBeCloseTo(0.3 + 0.4 * 3010 * 0.0005 + 0.6 * 3020 * 0.0005, 9);
     expect(found.legs[1]).toMatchObject({ filledSize: 2, avgPrice: 2995, actualFeesUsd: 3, maker: false });
+  });
+
+  it('keeps a close and its reopen on one contract as two legs', () => {
+    const symbol = 'GATE_FUTURE_ETH_USDT';
+    const found = perpLegsOf(
+      [
+        { order: order('A', 'o1', '2', 'SELL'), symbol },
+        { order: order('B', 'o2', '2', 'BUY'), symbol },
+      ],
+      [trade('o1', 2, 3000), trade('o2', 2, 3001)],
+    );
+    expect(found.legs).toEqual([
+      expect.objectContaining({ symbol, orderSide: 'sell', filledSize: 2, avgPrice: 3000 }),
+      expect.objectContaining({ symbol, orderSide: 'buy', filledSize: 2, avgPrice: 3001 }),
+    ]);
+  });
+
+  it('reads the run\'s orders on the timer, not when the outcome comes in', async () => {
+    let orderReads = 0;
+    const h = harness({
+      runOrders: () => {
+        orderReads += 1;
+        return [{ order: order('A', 'o1', '1'), symbol: 'GATE_FUTURE_ETH_USDT' }];
+      },
+      gateFills: async () => [trade('o1', 1, 3000)],
+    });
+    h.reconciler.outcome(outcome('pr-0', [], { runId: 'deal-0' }));
+    expect(orderReads).toBe(0);
+    await h.runTimers();
+    expect(orderReads).toBe(1);
+    expect(h.recorded).toEqual([expect.objectContaining({ status: 'matched' })]);
+  });
+
+  it('sends nothing for a run with no filled orders', async () => {
+    const h = harness({ runOrders: () => [{ order: order('A', 'o1', '0'), symbol: 'GATE_FUTURE_ETH_USDT' }], gateFills: async () => [] });
+    h.reconciler.outcome(outcome('rb-0', [], { action: 'rebalance', runId: 'job-0' }));
+    await h.runTimers();
+    expect(h.recorded).toEqual([]);
+  });
+
+  it(`counts each Gate page against the ${RECONCILE_READS_PER_MINUTE} a minute and stops at the first page past it`, async () => {
+    let pages = 0;
+    const h = harness({
+      runOrders: (runId) => [{ order: order('A', `o-${runId}`, '1'), symbol: 'GATE_FUTURE_ETH_USDT' }],
+      gateFills: async (_from, beforePage) => {
+        for (let i = 0; i < 3; i++) {
+          beforePage();
+          pages += 1;
+        }
+        return [];
+      },
+    });
+    for (let i = 0; i < 4; i++) h.reconciler.outcome(outcome(`pr-p${i}`, [], { runId: `deal-p${i}` }));
+    await h.runTimers();
+    expect(pages).toBeLessThanOrEqual(RECONCILE_READS_PER_MINUTE * 3);
+    // The first try of all four: three pages each for three runs, then the budget is spent.
+    const budget = h.recorded.filter((e) => e.reason === 'read-budget');
+    expect(budget.length).toBeGreaterThan(0);
+    expect(budget[0]).toMatchObject({ outcomeId: 'pr-p3', tries: 1 });
+  });
+
+  it('stops a Gate read between pages when sharing goes Off', async () => {
+    let pages = 0;
+    let h: ReturnType<typeof harness> | null = null;
+    h = harness({
+      runOrders: () => [{ order: order('A', 'o1', '1'), symbol: 'GATE_FUTURE_ETH_USDT' }],
+      gateFills: async (_from, beforePage) => {
+        for (let i = 0; i < 3; i++) {
+          beforePage();
+          pages += 1;
+          if (i === 0) h?.off();
+        }
+        return [trade('o1', 1, 3000)];
+      },
+    });
+    h.reconciler.outcome(outcome('pr-off', [], { runId: 'deal-off' }));
+    await h.runTimers();
+    expect(pages).toBe(1);
+    expect(h.recorded).toEqual([]);
   });
 
   it('retries a run whose orders are not in the history in full, then matches', async () => {

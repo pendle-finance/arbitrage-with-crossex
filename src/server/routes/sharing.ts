@@ -130,8 +130,10 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
       if (quote && status < 300 && firstPreview(route, req.body, now)) {
         event = borosPreviewEvent(quote, req.body, JSON.parse(payload), now, opts.borosMarket);
       }
+      // When the send reached the route, which is before any record it changed.
+      const sentAt = now - (Number.isFinite(reply.elapsedTime) ? reply.elapsedTime : 0);
       const boros = BOROS_ROUTES[route];
-      if (boros) event = borosEvent(boros, req.body, req.params, status, JSON.parse(payload), now, { submitId, market: opts.borosMarket });
+      if (boros) event = borosEvent(boros, req.body, req.params, status, JSON.parse(payload), now, { submitId, market: opts.borosMarket, sentAt });
       const job = submitId === null ? undefined : orderCancel ? 'order-cancel' : JOB_ROUTES.find(([pattern]) => pattern.test(route))?.[1];
       if (job && submitId !== null) {
         const answer: unknown = JSON.parse(payload);
@@ -140,8 +142,6 @@ export function sharingHook(sharing: SharingService, opts: { borosMarket?: Boros
           if (job === 'order-cancel') event = orderCancelEvent(answer, submitId, now);
           else event = commandAcceptedEvent(job, route, req.body, req.params, status, answer, submitId, now);
           const runId = jobRunOf(job, req.params, req.body, answer);
-          // When the send reached the route, which is before any record it changed.
-          const sentAt = now - (Number.isFinite(reply.elapsedTime) ? reply.elapsedTime : 0);
           if (runId !== null) sharing.link(runId, submitId, sentAt);
         }
       }

@@ -23,6 +23,8 @@ export type BorosMarketLookup = (marketId: number) => BorosMarketInfo | null;
 export interface SendContext {
   submitId?: string | null;
   market?: BorosMarketLookup;
+  /** When the send reached the route. */
+  sentAt?: number;
 }
 
 type Rec = Record<string, unknown>;
@@ -145,7 +147,7 @@ const actualFeesOf = (legs: EventLeg[]): number | null => {
   return fees.length > 0 && fees.every((f) => typeof f === 'number') ? sumOf(fees) : null;
 };
 
-function borosExecution(legs: EventLeg[]): EventExecution {
+function borosExecution(legs: EventLeg[], durationSec: number | null): EventExecution {
   return {
     aprSlippageBp: aprSlippageBp(legs),
     actualFeesUsd: actualFeesOf(legs),
@@ -153,7 +155,7 @@ function borosExecution(legs: EventLeg[]): EventExecution {
     makerRejects: 0,
     hedgeRejectStreak: 0,
     unhedgedSec: null,
-    durationSec: null,
+    durationSec,
   };
 }
 
@@ -291,7 +293,7 @@ export function borosEvent(
     ...(route === 'pair' && sent.length === 2 ? { unhedgedSize: unhedgedOf(sent) } : {}),
     reasonCode: statusCode < 300 ? reason.code : text(error.category, 40),
     reason: maskOrNull(statusCode < 300 ? reason.message : typeof error.message === 'string' ? error.message : null),
-    execution: filled ? borosExecution(legs) : null,
+    execution: filled ? borosExecution(legs, ctx.sentAt === undefined ? null : Math.max(0, (now - ctx.sentAt) / 1000)) : null,
     submitId,
     // The answer of an earlier send with the same key; its fills are counted there.
     ...(data.replayed === true ? { replayed: true } : {}),

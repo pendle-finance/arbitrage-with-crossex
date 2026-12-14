@@ -24,8 +24,6 @@ const marketsOf = (cache: TtlCache): BorosMarket[] | undefined =>
 export function reconcileSources(opts: {
   cache: TtlCache;
   borosFetch: FetchLike;
-  /** The logged-in wallet's root; null when logged out. */
-  root: () => string | null;
   getClients: () => Clients;
   store?: Pick<Store, 'listPairs' | 'listOrders'>;
   rebalance: { read(): Job | null; replaced(): Job | null };
@@ -33,13 +31,14 @@ export function reconcileSources(opts: {
 }): Pick<ReconcileDeps, 'borosFills' | 'borosPriceUsd' | 'gateFills' | 'runOrders' | 'runStart'> {
   const { store } = opts;
   return {
-    async borosFills(marketId): Promise<BorosFill[]> {
-      const root = opts.root();
+    async borosFills(root, marketId, signal): Promise<BorosFill[]> {
       const market = marketsOf(opts.cache)?.find((m) => m.marketId === marketId);
-      if (!root || !market) throw new Error('no login or market');
+      if (!market) throw new Error('no market');
       // The terminal trades Boros on the cross account only.
       const marketAcc = packMarketAcc(root as Hex, 0, market.tokenId, CROSS_MARKET_ID);
-      const { txns } = await fetchBorosTransactions(opts.borosFetch, marketAcc, marketId, { pages: 1 });
+      // Off or a login change ends the read along with the request's own timeout.
+      const fetchImpl: FetchLike = (url, init) => opts.borosFetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+      const { txns } = await fetchBorosTransactions(fetchImpl, marketAcc, marketId, { pages: 1 });
       return txns.map((t) => ({
         id: t.id,
         marketId: t.marketId,
@@ -56,9 +55,10 @@ export function reconcileSources(opts: {
       const market = markets?.find((m) => m.marketId === marketId);
       return markets && market ? (resolveCollateralPricesUsd(markets).get(market.tokenId) ?? null) : null;
     },
-    async gateFills(fromMs): Promise<GateFill[]> {
+    async gateFills(fromMs, beforePage): Promise<GateFill[]> {
       const out: GateFill[] = [];
       for (let page = 1; page <= GATE_PAGES; page += 1) {
+        beforePage();
         const rows = (await opts.getClients().crossEx.listCrossexHistoryTrades({ page, limit: GATE_PAGE_SIZE, from: fromMs })).body;
         for (const t of rows) {
           if (!t.orderId) continue;
