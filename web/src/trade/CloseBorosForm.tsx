@@ -418,7 +418,7 @@ export function CloseBorosForm({
         size: [typedSize, 'coin'],
         maxCloseSize: [maxCloseSize, 'coin'],
         estSlippageApr: [estSlippageApr, 'apr'],
-        tolerancePct: [slipPct, 'pct'],
+        toleranceApr: [slipPct / 100, 'apr'],
       },
       options: { legs: pending.length, closesAll },
       warnings: notices.map((n) => n.text),

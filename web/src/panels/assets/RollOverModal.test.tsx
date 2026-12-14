@@ -652,7 +652,7 @@ describe('RollOverModal — the atomic roll', () => {
     expect(event).toMatchObject({ type: 'submit', action: 'roll', button: 'boros-roll' });
     expect(event.legs.map((l) => l.marketId).sort()).toEqual([GATE_OLD, HL_OLD, GATE_NEW, HL_NEW].sort());
     expect(event.shown).toContainEqual(expect.objectContaining({ key: 'size', value: 100 }));
-    expect(event.shown.map((r) => r.key)).toEqual(expect.arrayContaining(['netApr', 'exitTolerancePct', 'entryTolerancePct']));
+    expect(event.shown.map((r) => r.key)).toEqual(expect.arrayContaining(['netApr', 'exitToleranceApr', 'entryToleranceApr']));
     expect(sends).toEqual([event.id]);
   });
 

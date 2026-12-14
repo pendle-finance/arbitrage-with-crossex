@@ -604,7 +604,7 @@ describe('CloseBorosForm — two legs close as one batch', () => {
     const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string; value: number | null }> };
     expect(event).toMatchObject({ type: 'submit', action: 'close', button: 'close-boros-form', coin: pairLegs()[0]!.base });
     expect(event.shown).toContainEqual(expect.objectContaining({ key: 'size', value: MINE }));
-    expect(event.shown.map((r) => r.key)).toContain('tolerancePct');
+    expect(event.shown.map((r) => r.key)).toContain('toleranceApr');
     expect(sends).toEqual([event.id]);
   });
 
