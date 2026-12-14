@@ -12,7 +12,7 @@ import { Store } from '../../src/engine/db';
 import { fx, fxStr } from '../../src/engine/fx';
 import { commands } from '../../src/engine/loop';
 import { type OrderRow, type PairMode, type PairRow, TUNING } from '../../src/engine/types';
-import { childIdFor, isChildOf, type Job, JobFile, newJob, type TwapDealTemplate } from '../../src/server/rebalanceJob';
+import { childIdFor, isChildOf, type Job, JobFile, newJob, resumeNextAt, type TwapDealTemplate } from '../../src/server/rebalanceJob';
 import { borosShareOf } from '../../src/server/rebalance/legs';
 import { sleepHaltSliced as sleepHaltTwap } from '../../src/server/rebalance/legSlices';
 import type { TwapRunDeps } from '../../src/server/rebalance/runCtx';
@@ -382,6 +382,36 @@ describe('twap never', () => {
 });
 
 describe('twap pause and resume', () => {
+  it('a quick pause and resume waits for the next slice planned time, as the run view shows; later it goes at once', async () => {
+    // 12 slices over 60 min: one every 5 min.
+    const job = startJob(ethOpen('693.64'));
+    await advance(job, T0);
+    fill(childIdFor(job.id, 1, 1), '57.803', '3000');
+    await advance(job, T0 + 5 * MIN);
+    expect(ids().at(-1)).toBe(`${job.id}-s2-1`);
+    at(T0 + 5 * MIN + 10_000);
+    const read = cur();
+    w.jobs.write(requestPause(read));
+    await stopLiveChild(w.deps, read);
+    fill(childIdFor(job.id, 2, 1), '10', '3000');
+    const paused = await pass(job);
+    expect(paused.status).toBe('halted');
+    at(T0 + 5 * MIN + 20_000);
+    paused.status = 'running';
+    paused.paused = false;
+    paused.twap.nextAt = resumeNextAt(paused.twap, w.t);
+    w.jobs.write(paused);
+    const resumed = await pass(job);
+    expect(ids().at(-1)).toBe(`${job.id}-s2-1`);
+    expect(twapViewOf(resumed, []).twap?.nextAt).toBe(T0 + 10 * MIN);
+    await advance(job, T0 + 10 * MIN - 1);
+    expect(ids().at(-1)).toBe(`${job.id}-s2-1`);
+    await advance(job, T0 + 10 * MIN);
+    expect(ids().at(-1)).toBe(`${job.id}-s3-1`);
+    // Resumed after the planned time, the slice goes at once.
+    expect(resumeNextAt(cur().twap, T0 + 15 * MIN + 1)).toBeNull();
+  });
+
   it('pause stops the live child at once', async () => {
     const job = startJob(ethOpen('60'));
     await pass(job);
