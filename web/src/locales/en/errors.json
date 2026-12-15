@@ -546,7 +546,6 @@
   "noOrderRules": "Gate has no order rules for {{symbol}}",
   "noPositionSize": "Gate sent no position size for {{symbol}}",
   "filledNone": "Gate filled none of the {{coin}} order. Try again.",
-  "filledPart": "Gate filled only part of the {{coin}} order. Try again.",
   "fixUnconfirmed": "Gate has not confirmed the last order yet. Try again in two minutes.",
   "borosWait": "Boros may still fill the last close. Nothing is sent again before then. Try again in {{min}} min.",
   "borosPartLeft": "Boros did not close {{size}} YU of its share. It has no perp behind it.",

@@ -6520,22 +6520,6 @@ describe('slices: fixes, cost and IM used', () => {
     expect(job.status).toBe('done');
   });
 
-  it('an add back that fills part of a perp stays halted, and the next hold sends the rest', async () => {
-    let part = true;
-    const { h, engine } = atBorosPart(5, (req) => {
-      if (req.a.symbol !== GATE_ETH || !part) return {};
-      part = false;
-      return { a: '1' };
-    });
-    await expect(applyFix(h.deps, h.jobs.read()!, 'add-back')).rejects.toThrow('Gate filled only part of the ETH order. Try again.');
-    const halted = h.jobs.read()!;
-    expect(halted).toMatchObject({ status: 'halted', borosLeftYu: 30 });
-    expect(halted.haltReason).toMatch(/Gate 1 of 3 ETH\. Hold to add back to finish\.$/);
-    const job = await applyFix(h.deps, halted, 'add-back');
-    expect(engine.requests.map((req) => [req.a.symbol, req.qty])).toEqual([[HL_ETH, '3'], [GATE_ETH, '3'], [GATE_ETH, '2']]);
-    expect(job).toMatchObject({ status: 'done', borosLeftYu: 0 });
-  });
-
   it('a Boros close with no answer halts on Boros with the gap set', async () => {
     vi.mocked(closeBorosLegs).mockImplementationOnce(async () => {
       throw new Error('Boros gave no answer');
