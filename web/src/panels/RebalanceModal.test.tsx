@@ -1449,7 +1449,6 @@ describe('RebalanceModal presets and custom amount', () => {
     );
     const view = NO_LEGS_BORROW;
     renderWithClient(<RebalanceModal view={view} onClose={vi.fn()} holdMs={50} />, { sharingOn: true });
-    await userEvent.click(screen.getByRole('radio', { name: 'Clear debt' }));
     const hold = await screen.findByRole('button', { name: /^Hold to move/ });
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);
