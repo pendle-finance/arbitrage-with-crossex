@@ -41,6 +41,8 @@ positions.
   closes the chat. The README's privacy section and the user guide say the same.
 - **Setup offers Share data as an optional last step,** after Telegram alerts. A terminal already
   set up sees the offer once. Skip it and nothing is sent.
+- **Ask AI counts profit you already took.** After a Realize or a part close, it adds that profit to
+  the open profit, so a flat pair does not read as a loss.
 - **Ask AI is always in the header.** Before Share data is on, it opens what the chat unlocks
   and the steps to turn it on. Below 1024 px wide, the header buttons sit on their own line
   above the tabs.

@@ -48,6 +48,9 @@ export interface SnapshotPerp {
   initialMarginUsd: number | null;
   maintenanceMarginUsd: number | null;
   upnlUsd: number | null;
+  /** Price PnL this position already took, by part closes or by a Realize run's
+   * close and reopen. It is not in `upnlUsd`. Null when the closed positions could not be read. */
+  takenPnlUsd: number | null;
   fundingUsd: number | null;
   feesUsd: number | null;
   openedAt: string | null;
@@ -113,7 +116,10 @@ export interface SnapshotPnl {
   /** The perps' uPnL summed; null when any perp's is unknown. Boros
    * positions carry their own numbers in `boros`. */
   unrealisedUsd: number | null;
+  /** The Positions page's total PnL without the open perps' uPnL, for the whole
+   * book. Null while any part of it is missing. */
   realisedUsd: number | null;
+  /** Where `realisedUsd` starts; null when it has no start limit, or is null. */
   since: string | null;
 }
 
