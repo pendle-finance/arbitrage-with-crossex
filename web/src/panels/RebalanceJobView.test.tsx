@@ -240,6 +240,22 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByText(`${fmtUsd(job.totalCostUsd!)} (est. ${fmtUsd(job.estimate!.totalUsd)})`)).toBeInTheDocument();
   });
 
+  it('delever done after an add back shows the size held now', () => {
+    const job = rebalanceViews.deleverDone.job!;
+    const added = (filled: number): Partial<RebalanceJob> => ({
+      steps: job.steps.map((step, i) =>
+        i === job.steps.length - 1 ? { ...step, addBack: { qty: filled, legs: job.delever!.legs.map((l) => ({ symbol: l.symbol, filled })) } } : step,
+      ),
+    });
+    show(rebalanceViews.deleverDone, added(180));
+    expect(screen.getByText('Delevered 0.0%')).toBeInTheDocument();
+    expect(screen.getByText(/^900(\.0+)? → 900(\.0+)? BTC each$/)).toBeInTheDocument();
+    cleanup();
+    show(rebalanceViews.deleverDone, added(90));
+    expect(screen.getByText('Delevered 10.0%')).toBeInTheDocument();
+    expect(screen.getByText(/^900(\.0+)? → 810(\.0+)? BTC each$/)).toBeInTheDocument();
+  });
+
   it('delever done next', () => {
     const { onTab } = show(rebalanceViews.deleverDone);
     fireEvent.click(screen.getByRole('button', { name: 'Next: Move cash' }));

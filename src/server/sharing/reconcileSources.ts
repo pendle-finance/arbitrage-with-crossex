@@ -63,6 +63,7 @@ export function reconcileSources(opts: {
         const rows = (await opts.getClients().crossEx.listCrossexHistoryTrades({ page, limit: GATE_PAGE_SIZE, from: fromMs })).body;
         for (const t of rows) {
           if (!t.orderId) continue;
+          const role = String(t.matchRole ?? '').toLowerCase();
           out.push({
             orderId: String(t.orderId),
             qty: Math.abs(num(t.qty)),
@@ -70,7 +71,7 @@ export function reconcileSources(opts: {
             fee: Math.abs(num(t.fee)),
             feeCoin: String(t.feeCoin ?? ''),
             rpnl: t.rpnl === undefined || t.rpnl === '' ? null : num(t.rpnl),
-            maker: t.matchRole === 'maker' ? true : t.matchRole === 'taker' ? false : null,
+            maker: role === 'maker' ? true : role === 'taker' ? false : null,
           });
         }
         if (rows.length < GATE_PAGE_SIZE) break;

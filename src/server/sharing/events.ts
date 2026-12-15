@@ -656,7 +656,7 @@ export function diffRecords(
         at: iso(alert.ts),
         type: 'alert',
         level: alert.level === 'error' || alert.level === 'warn' ? alert.level : 'info',
-        runId: pairId ? runIdOf(pairId) : null,
+        runId: pairId ? runIdOf(pairId.replace(/^rebalance:/, '')) : null,
         message: maskOrNull(alert.message) ?? '',
       });
     }

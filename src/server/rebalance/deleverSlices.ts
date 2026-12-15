@@ -23,7 +23,7 @@ import {
 import { addQty, engineOf, filledOf, isLive, lotsDownOf, lotsOf, qtyText, sendOneLeg } from '../slices/child';
 import type { Gate } from '../slices/pass';
 import { sliceRule } from '../slices/size';
-import { borosTargets, setBorosGap, wholeLegOf } from './legs';
+import { BOROS_DUST_YU, borosTargets, setBorosGap, wholeLegOf } from './legs';
 import { closesOf, type LegKind, type LegSlices, resumeRun } from './legSlices';
 import { LOOKUP_WINDOW_MS, tagFor } from './moneySteps';
 import { type BorosRunnerDeps, endJob, readImUsed, type RunCtx, type RunnerDeps } from './runCtx';
@@ -41,7 +41,6 @@ export function sameBorosWallet(job: Pick<Job, 'delever'>, address: string | nul
   const saved = job.delever?.borosRoot;
   return !saved || (address !== null && saved === address.toLowerCase());
 }
-const BOROS_DUST_YU = 1e-9;
 export const BOROS_LATE_SEND_MS = 10 * 60_000;
 
 class BorosWaitError extends CoreError {}
