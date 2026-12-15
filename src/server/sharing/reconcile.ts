@@ -2,6 +2,8 @@
  * `execution-reconciled`: after a send or a run ends, the fills the venues
  * booked for it, with their real fees. A follow-up to the outcome event, joined
  * by `outcomeId`, `submitId` and `runId`; the outcome itself never changes.
+ * A run that halts and then ends sends one per outcome, each with all the run's
+ * fills so far: add up fees from the newest one of a `runId`, not from all.
  *
  * Every read runs on a timer after the answer went out, and only for the login
  * and the sharing On that saw the outcome: Off, a stop or a login change
@@ -251,7 +253,8 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
   const reads: Record<Source, number[]> = { boros: [], gate: [] };
   const pausedUntil: Record<Source, number> = { boros: 0, gate: 0 };
   const seen = new Set<string>();
-  const claimed = new Set<string>();
+  /** Fill id -> the run, or the send, it was counted for. */
+  const claimed = new Map<string, string>();
   /** Jobs waiting or reading, each with the call that cancels its timer. */
   const jobs = new Map<Job, (() => void) | null>();
   let ctrl: AbortController | null = null;
@@ -378,7 +381,9 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
           page();
           byMarket.set(id, await fetchFills(root, id, signal));
         }
-        const taken = new Set(claimed);
+        const owner = outcome.runId ?? outcome.id;
+        const taken = new Set([...claimed].filter(([, by]) => by !== owner).map(([id]) => id));
+        const mine = new Set<string>();
         const out: ReconciledLeg[] = [];
         let unmatched = 0;
         let ambiguous = 0;
@@ -389,12 +394,15 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
           if (fills === AMBIGUOUS) ambiguous += 1;
           else if (!fills) unmatched += 1;
           else {
-            for (const f of fills) taken.add(f.id);
+            for (const f of fills) {
+              taken.add(f.id);
+              mine.add(f.id);
+            }
             out.push(borosLegOf(leg, fills, deps.borosPriceUsd?.(id) ?? null));
           }
         }
         if (ambiguous > 0) return { legs: out, missing: AMBIGUOUS };
-        if (unmatched === 0) for (const id of taken) claimed.add(id);
+        if (unmatched === 0) for (const id of mine) claimed.set(id, owner);
         if (claimed.size > 5_000) claimed.clear();
         return { legs: out, missing: unmatched === 0 ? null : `${unmatched} of ${legs.length} Boros legs have no fills of their size yet` };
       },

@@ -12,7 +12,7 @@ import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtUsd, num, padTwo, parseSymbol, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, formatRestPrice } from '../lib/ticks';
-import { useTrackSubmit } from '../lib/track';
+import { type ShownMap, useTrackSubmit } from '../lib/track';
 import { LimitPriceBox } from './LimitPriceBox';
 import { DealBookImpact } from './PriceImpactGraph';
 
@@ -166,12 +166,12 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
     if (typed === null || !Number.isFinite(n) || n <= 0) return;
     const price = formatRestPrice(n, child.side, pair.a.contract, pair.a.tick);
     if (!(Number(price) > 0)) return;
-    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', shown: { price: [Number(price), 'usd'] }, options: { slice: child.slice, to: 'typed' } }));
+    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', coin: parseSymbol(pair.a.contract).base, shown: { price: [Number(price), 'usd'] }, options: { slice: child.slice, to: 'typed' } }));
     repeg.mutate({ id: child.id, body: { price } }, { onSuccess: () => setTyped(null) });
   };
   const toAuto = () => {
     setTyped(null);
-    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', shown: { bookPrice: [Number(child.restPrice), 'usd'] }, options: { slice: child.slice, to: 'best' } }));
+    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', coin: parseSymbol(pair.a.contract).base, shown: { bookPrice: [Number(child.restPrice), 'usd'] }, options: { slice: child.slice, to: 'best' } }));
     repeg.mutate({ id: child.id });
   };
   const error = repeg.error as { message: string } | null;
@@ -197,6 +197,9 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
 
 export function TwapActs({
   jobId,
+  kind = 'twap',
+  coin = null,
+  shown,
   store = 'rebalance',
   state,
   holds,
@@ -204,6 +207,10 @@ export function TwapActs({
   noResume = false,
 }: {
   jobId: string;
+  /** What the run is, its coin and the sizes on screen, for the press event. */
+  kind?: SubmitAction;
+  coin?: string | null;
+  shown?: ShownMap;
   /** Which run store the job is in: a TWAP's commands go to /api/twap. */
   store?: 'twap' | 'rebalance';
   state: 'running' | 'pausing' | 'halted';
@@ -222,9 +229,8 @@ export function TwapActs({
   const runFix = useRebalanceFix();
   const track = useTrackSubmit();
   const twap = store === 'twap';
-  const kind: SubmitAction = twap ? 'twap' : 'rebalance';
   const send = (action: SubmitAction, button: string, go: () => void) => {
-    track(() => ({ action, button: `${twap ? 'twap' : 'job'}-${button}`, options: { kind } }));
+    track(() => ({ action, button: `${twap ? 'twap' : 'job'}-${button}`, coin, shown, options: { kind } }));
     go();
   };
   const pause = twap ? twapPause : runPause;

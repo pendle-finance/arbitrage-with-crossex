@@ -564,6 +564,14 @@ describe('sender', () => {
     expect(JSON.stringify(events[0])).not.toMatch(/abcdef0123|123456789/);
   });
 
+  it('names a rebalance alert by its job, like the job\'s other events', () => {
+    const now = Date.now();
+    const store = new Store(':memory:');
+    const cursor = baselineCursor({ store }, now);
+    store.alert('error', 'rebalance:mxo3woz6', 'Delever stopped.', now + 1);
+    expect(diffRecords({ store }, cursor, now + 2).events).toEqual([expect.objectContaining({ type: 'alert', runId: 'mxo3woz6' })]);
+  });
+
   it('gives the same alert the same id on every read, and two installs\' first alerts different ids', () => {
     const now = Date.now();
     const first = new Store(':memory:');

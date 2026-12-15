@@ -171,6 +171,7 @@ export function MoveCashTab({
     { amount: changeOf(poolKey(pool), side), coin: poolCoin(pool) },
     ...(pool === 'CROSSEX' && side === 'from' ? [{ amount: changeOf('USDC/GATE', side), coin: 'USDC' }] : []),
   ];
+  const sentUsd = fromPools.flatMap((pool) => cashMoved(pool, 'from')).reduce((sum, coin) => sum + coin.amount, 0);
   const aboveMost = goal === 'custom' && plan.goal.kind === 'custom' && plan.customMaxUsd != null && plan.goal.amount > plan.customMaxUsd;
   const pricing = goal === 'custom' && !customPending && (acceptNext || !quotes(plan, typedMove));
   const stale = !pricing && isStale(accepted, plan, chosen);
@@ -306,7 +307,7 @@ export function MoveCashTab({
               track(() => ({
                 action: goal === 'repay' ? 'clear-debt' : 'rebalance',
                 button: goal === 'repay' ? 'clear-debt' : 'move-cash',
-                shown: { amount: [customMove?.amount, 'usd'], tradingFee: [parts.feeUsd, 'usd'], priceImpact: [parts.impactUsd, 'usd'], totalCost: [parts.totalUsd, 'usd'] },
+                shown: { amount: [customMove?.amount ?? sentUsd, 'usd'], tradingFee: [parts.feeUsd, 'usd'], priceImpact: [parts.impactUsd, 'usd'], totalCost: [parts.totalUsd, 'usd'] },
                 options: { goal, route: chosen, from: customMove?.from, to: customMove?.to },
                 warnings: [worth?.tone === 'warn' && worth.text],
               }));

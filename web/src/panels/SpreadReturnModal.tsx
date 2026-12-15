@@ -16,6 +16,7 @@ import {
 import type { OpportunityGroup, OpportunityPair, Rebate } from '../api/types';
 import { Modal } from '../components/Modal';
 import { SegmentedToggle } from '../components/SegmentedToggle';
+import { localizeServerText } from '../i18n/serverMessages';
 import { amountError } from '../lib/amount';
 import { fmtDateShort, prettyVenue } from '../lib/fmt';
 import { useDebounced } from '../lib/useDebounced';
@@ -89,6 +90,9 @@ export function SpreadReturnModal({
   const failed = whatIf && ((query.isError && repriced === null) || (query.isPlaceholderData && query.errorUpdatedAt > 0));
   const served = repriced?.pair ?? openedPair;
   const group = repriced?.group ?? openedGroup;
+  // A perp's position limit can stop the pair short of the capital typed: the
+  // returns are then on the smaller capital, and the server's reason says so.
+  const capped = served.reasons.find((reason) => reason.startsWith('This pair takes at most '));
 
   // The rebate credit, as the card applies it. NOT the held reprice: holding
   // the perps only picks which scenario the card quotes (keep it rolling);
@@ -198,6 +202,10 @@ export function SpreadReturnModal({
       {(whatIf && missing) || failed ? (
         <span className="text-[11px] leading-[15px] text-warning" role="alert">
           {t(failed ? 'opportunities.spreadReturn.repriceFailed' : 'opportunities.spreadReturn.notPriced')}
+        </span>
+      ) : capped ? (
+        <span className="num text-[11px] leading-[15px] text-warning" role="alert">
+          {localizeServerText(capped)}
         </span>
       ) : null}
     </>

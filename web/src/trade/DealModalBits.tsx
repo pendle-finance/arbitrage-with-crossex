@@ -60,7 +60,7 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
     best !== null && best > 0 && Number.isFinite(rest) && rest > 0 ? (Math.max(0, buy ? best - rest : rest - best) / best) * 100 : null;
   const toAuto = () => {
     setTyped(null);
-    track(() => ({ action: 'repeg', button: 'deal-repeg', shown: { restPrice: [rest, 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'best' } }));
+    track(() => ({ action: 'repeg', button: 'deal-repeg', coin: parseSymbol(pair.a.contract).base, shown: { restPrice: [rest, 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'best' } }));
     repeg.mutate({ id: pair.id });
   };
   const submit = (e: FormEvent) => {
@@ -69,7 +69,7 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
     if (typed === null || !Number.isFinite(n) || n <= 0) return;
     const price = formatRestPrice(n, pair.a.side, pair.a.contract, pair.a.tick);
     if (!(Number(price) > 0)) return;
-    track(() => ({ action: 'repeg', button: 'deal-repeg', shown: { price: [Number(price), 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'typed' } }));
+    track(() => ({ action: 'repeg', button: 'deal-repeg', coin: parseSymbol(pair.a.contract).base, shown: { price: [Number(price), 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'typed' } }));
     repeg.mutate({ id: pair.id, body: { price } }, { onSuccess: () => setTyped(null) });
   };
   const error = repeg.error as { message: string } | null;
@@ -97,14 +97,14 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
   );
 }
 
-function DealActs({ dealId, mode, nothingRests }: { dealId: string; mode: DealPair['mode']; nothingRests: boolean }) {
+function DealActs({ dealId, mode, coin, unhedged, nothingRests }: { dealId: string; mode: DealPair['mode']; coin: string; unhedged: number; nothingRests: boolean }) {
   const { t } = useTranslation();
   const convert = useDealCommand('convert');
   const stop = useDealCommand('stop');
   const resume = useDealCommand('resume');
   const track = useTrackSubmit();
   const press = (action: 'stop' | 'resume' | 'convert', go: () => void) => {
-    track(() => ({ action, button: `deal-${action}`, options: { mode } }));
+    track(() => ({ action, button: `deal-${action}`, coin, shown: { unhedged: [unhedged, 'coin'] }, options: { mode } }));
     go();
   };
   const pending = convert.isPending || stop.isPending || resume.isPending;
@@ -311,5 +311,5 @@ export function dealRunProps(
   ) : null;
   const priceBox = opening ? <DealPriceBox pair={pair} restPrice={restPrice} /> : null;
   const firstLine = pair.mode === 'HALTED' && pair.haltReason ? <span className="text-[12px] text-amber-300">{localizeServerText(pair.haltReason)}</span> : null;
-  return { ...base, firstLine, rows, graph, priceBox, acts: <DealActs dealId={pair.id} mode={pair.mode} nothingRests={refused !== null} />, footer: true };
+  return { ...base, firstLine, rows, graph, priceBox, acts: <DealActs dealId={pair.id} mode={pair.mode} coin={coin} unhedged={unhedged} nothingRests={refused !== null} />, footer: true };
 }

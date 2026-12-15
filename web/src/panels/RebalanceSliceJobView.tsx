@@ -122,19 +122,20 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   const closedQty = leg?.filledQty ?? 0;
   const perpBefore = delever?.legs.find((l) => l.symbol === leg?.symbol)?.before ?? delever?.legs[0]?.before ?? 0;
-  const perpNow = Math.max(0, perpBefore - closedQty);
+  const addedLegs = job.steps.find((step) => step.addBack)?.addBack?.legs ?? [];
+  const addedOf = (symbol: string | undefined): number => addedLegs.find((row) => row.symbol === symbol)?.filled ?? 0;
+  const perpNow = Math.max(0, perpBefore - closedQty) + addedOf(leg?.symbol);
   const borosRows = (delever?.boros ?? []).map((row) => ({ before: Math.abs(row.before), after: Math.abs(row.after), closed: row.closed }));
   const borosNow = borosRows.reduce((sum, row) => sum + row.before - row.closed, 0);
   const borosBefore = borosRows.reduce((sum, row) => sum + row.before, 0);
   const borosTarget = borosRows.reduce((sum, row) => sum + row.before - row.after, 0);
   const borosEnd = borosRows.reduce((sum, row) => sum + row.after, 0);
-  const addedLegs = job.steps.find((step) => step.addBack)?.addBack?.legs ?? [];
   const closedOf = (symbol: string): number =>
     legs.find((l) => l.symbol === symbol)?.filledQty ??
     sliceSteps.filter((step) => step.perp?.symbol !== symbol).reduce((sum, step) => sum + (step.qty ?? 0), 0);
   const perpSizes = (delever?.legs ?? []).map((l) => ({
     venue: prettyVenue(l.exchange),
-    qty: Math.max(0, l.before - closedOf(l.symbol)) + (addedLegs.find((row) => row.symbol === l.symbol)?.filled ?? 0),
+    qty: Math.max(0, l.before - closedOf(l.symbol)) + addedOf(l.symbol),
   }));
   const sameSize = (a: number, b: number): boolean => sizeText(a) === sizeText(b);
   const hedged =
@@ -143,22 +144,21 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     delever.legs.every((l) => sameSize(l.before, perpBefore)) &&
     perpSizes.every((p) => sameSize(p.qty, perpNow)) &&
     borosRows.every((row) => sameSize(row.before, perpBefore) && sameSize(row.before - row.closed, perpNow));
+  const [perpA, perpB] = perpSizes;
+  const perpsSplit =
+    perpA && perpB && sizeText(perpA.qty) !== sizeText(perpB.qty)
+      ? sk('perpsSplit', { venueA: perpA.venue, a: sizeText(perpA.qty), venueB: perpB.venue, b: sizeText(perpB.qty), coin })
+      : null;
+  const perpsChange = (addedLegs.length > 0 ? perpsSplit : null) ?? sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin });
   const pairRows = (perpsLabel: string, borosRow: { label: string; value: string }[]) =>
     hedged
-      ? [{ label: dk('hedgedPair'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }]
-      : [{ label: perpsLabel, value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }, ...borosRow];
+      ? [{ label: dk('hedgedPair'), value: perpsChange }]
+      : [{ label: perpsLabel, value: perpsChange }, ...borosRow];
   const realCost = job.totalCostUsd ?? null;
   const estCost = job.estimate?.totalUsd ?? job.costUsd ?? 0;
   const cashCoin = poolCoin(legs[0]?.pool ?? 'HYPERLIQUID');
   const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost === null ? (job.feeSoFarUsd ?? 0) : realCost - (job.priceCostUsd ?? 0));
-  const [perpA, perpB] = perpSizes;
-  const perpsRow = {
-    label: sk('perpsRow'),
-    value:
-      perpA && perpB && perpA.qty !== perpB.qty
-        ? sk('perpsSplit', { venueA: perpA.venue, a: sizeText(perpA.qty), venueB: perpB.venue, b: sizeText(perpB.qty), coin })
-        : sk('perpsEach', { qty: sizeText(perpA?.qty ?? perpNow), coin }),
-  };
+  const perpsRow = { label: sk('perpsRow'), value: perpsSplit ?? sk('perpsEach', { qty: sizeText(perpA?.qty ?? perpNow), coin }) };
   const borosRow = (value: string) => ({ label: sk('borosLabel'), value });
   const longLeg = delever?.legs.find((l) => l.side === 'LONG');
   const shortLeg = delever?.legs.find((l) => l.side === 'SHORT');
@@ -298,7 +298,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         firstLine: (
           <ResultBox
             tone="done"
-            title={sk('deleverDoneHeader', { pct: pctText(delever.pct) })}
+            title={sk('deleverDoneHeader', { pct: pctText(addedLegs.length > 0 && perpBefore > 0 ? (perpBefore - perpNow) / perpBefore : delever.pct) })}
             rows={[
               ...pairRows(sk('perpsRow'), borosBefore > 0 ? [{ label: sk('borosLabel'), value: sk('borosChange', { a: sizeText(borosBefore), b: sizeText(borosNow) }) }] : []),
               ...(start !== null && end !== null
@@ -333,7 +333,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     ? [
         {
           label: count > 1 ? sk(byStep(job) ? 'perpsLabelStep' : 'perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'),
-          value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }),
+          value: perpsChange,
         },
         ...(borosNow > 0 ? [{ label: sk('borosLabel'), value: sk('borosLine', { amount: sizeText(borosNow), end: sizeText(borosEnd) }) }] : []),
         ...(imNow !== null && imEnd !== null
@@ -437,7 +437,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
               <span className="num">{sk('holdRetryBoros', { amount: sizeText(left) })}</span>
             </HoldToConfirmButton>
           )}
-          <HoldToConfirmButton tone={addBackOpen ? 'cyan' : 'outline'} holdMs={holdMs} disabled={pending} onConfirm={() => press('add-back', 'job-fix-add-back', {})}>
+          <HoldToConfirmButton tone={addBackOpen ? 'cyan' : 'outline'} holdMs={holdMs} disabled={pending} onConfirm={() => press('add-back', 'job-fix-add-back', { qty: [addBack, 'coin'] })}>
             <span className="num">{addBackLabel}</span>
           </HoldToConfirmButton>
           {fixError}

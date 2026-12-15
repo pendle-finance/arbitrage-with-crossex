@@ -99,6 +99,27 @@ describe('slice price box', () => {
 });
 
 describe('TwapActs', () => {
+  it('a press names the run kind, its coin and the sizes on screen', async () => {
+    const events: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/rebalance/:id/pause', () => HttpResponse.json({ ok: false, error: { message: 'Not now' } }, { status: 409 })),
+    );
+    renderWithClient(<TwapActs jobId="j1" kind="delever" coin="ETH" shown={{ unhedged: [0.01, 'coin'] }} state="running" holds={null} borosHold={null} />, { sharingOn: true });
+    fireEvent.click(screen.getByText('Pause'));
+    await screen.findByText('Not now');
+    expect(events[0]).toMatchObject({
+      action: 'pause',
+      button: 'job-pause',
+      coin: 'ETH',
+      shown: [{ key: 'unhedged', value: 0.01, unit: 'coin' }],
+      options: [{ key: 'kind', value: 'delever' }],
+    });
+  });
+
   it('shows a refused pause', async () => {
     server.use(http.post('/api/rebalance/:id/pause', () => HttpResponse.json({ ok: false, error: { message: 'Not now' } }, { status: 409 })));
     renderWithClient(<TwapActs jobId="j1" state="running" holds={null} borosHold={null} />);

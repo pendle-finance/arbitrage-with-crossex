@@ -12,6 +12,7 @@ import {
   type ReconcileDeps,
   type RunOrder,
 } from '../../src/server/sharing/reconcile';
+import { reconcileSources } from '../../src/server/sharing/reconcileSources';
 import type { ActionEvent, EventLeg, ReconciledLeg, SharingEvent } from '../../src/server/sharing/types';
 
 const T0 = Date.parse('2026-12-14T08:00:00.000Z');
@@ -233,6 +234,20 @@ describe('Boros fill reconcile', () => {
     ]);
   });
 
+  it('matches a run again when it ends after a halt, and keeps its fills from other sends', async () => {
+    const h = harness({ boros: () => [fillOf('f1', 101, -1)], runStart: () => T0 - 10_000 });
+    const at = (sec: number) => new Date(T0 + sec * 1000).toISOString();
+    h.reconciler.outcome(outcome('rb-halted', [borosLeg(101, 1, 'sell')], { action: 'delever', status: 'halted', runId: 'job1' }));
+    h.reconciler.outcome(outcome('rb-abandoned', [borosLeg(101, 1, 'sell')], { action: 'delever', status: 'abandoned', runId: 'job1', at: at(5) }));
+    h.reconciler.outcome(outcome('bo-other', [borosLeg(101, 1, 'sell')], { at: at(6), execution: { durationSec: 10 } as Action['execution'] }));
+    await h.runTimers();
+    expect(h.recorded.map((e) => [e.outcomeId, e.status])).toEqual([
+      ['rb-halted', 'matched'],
+      ['rb-abandoned', 'matched'],
+      ['bo-other', 'unmatched'],
+    ]);
+  });
+
   it('skips a send that filled nothing, a replayed answer and an outcome not yet ended', async () => {
     const h = harness({ boros: () => [fillOf('f1', 101, -2)] });
     h.reconciler.outcome(outcome('bo-7', [borosLeg(101, 0, 'sell')], { status: 'failed' }));
@@ -363,6 +378,14 @@ describe('Boros fill reconcile', () => {
 });
 
 describe('perp fill reconcile', () => {
+  it('reads the maker flag in the capitals Gate sends', async () => {
+    const rows = ['MAKER', 'TAKER', 'maker', undefined].map((matchRole, i) => ({ orderId: i + 1, qty: '1', price: '3000', fee: '0.1', feeCoin: 'USDT', rpnl: '0', matchRole }));
+    const sources = reconcileSources({
+      getClients: () => ({ crossEx: { listCrossexHistoryTrades: async () => ({ body: rows }) } }),
+    } as unknown as Parameters<typeof reconcileSources>[0]);
+    expect((await sources.gateFills!(0, () => undefined)).map((f) => f.maker)).toEqual([true, false, true, null]);
+  });
+
   const order = (leg: 'A' | 'B', venueOrderId: string | null, cumQty: string, side: 'BUY' | 'SELL' = leg === 'A' ? 'BUY' : 'SELL'): RunOrder['order'] => ({
     leg,
     side,

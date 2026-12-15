@@ -1437,6 +1437,30 @@ describe('RebalanceModal presets and custom amount', () => {
     );
   });
 
+  it('a Clear debt press records the cash the screen shows leaving', async () => {
+    const events: { button: string; shown: { key: string; value: number | null }[] }[] = [];
+    starts();
+    serve({});
+    server.use(
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as (typeof events)[number]);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const view = NO_LEGS_BORROW;
+    renderWithClient(<RebalanceModal view={view} onClose={vi.fn()} holdMs={50} />, { sharingOn: true });
+    const hold = await screen.findByRole('button', { name: /^Hold to move/ });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(events).toHaveLength(1));
+    const amount = events[0]!.shown.find((row) => row.key === 'amount')!.value;
+    const route = view.plans.repay.routes.convert!;
+    const cashOf = (rows: { coin: string; venue: string; cash: number }[]) => rows.find((w) => w.coin === 'USDC' && w.venue === 'HYPERLIQUID')!.cash;
+    expect(events[0]!.button).toBe('clear-debt');
+    expect(amount).toBeGreaterThan(0);
+    expect(amount).toBeCloseTo(cashOf(view.buckets) - cashOf(route.after), 6);
+  });
+
   it('a second edit takes its own quote: the hold waits while it is priced, then returns, never Refresh route', async () => {
     const user = userEvent.setup();
     const view = NO_LEGS_BORROW;
