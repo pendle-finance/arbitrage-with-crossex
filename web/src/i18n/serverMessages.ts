@@ -299,6 +299,7 @@ const RULES: readonly Rule[] = [
   [/^Gate has no order rules for (\S+)$/, 'noOrderRules', ['symbol']],
   [/^Gate sent no position size for (\S+)$/, 'noPositionSize', ['symbol']],
   [/^Gate filled none of the (\S+) order\. Try again\.$/, 'filledNone', ['coin']],
+  [/^Gate filled only part of the (\S+) order\. Try again\.$/, 'filledPart', ['coin']],
   [/^Gate has not confirmed the last order yet\. Try again in two minutes\.$/, 'fixUnconfirmed'],
   [/^Boros may still fill the last close\. Nothing is sent again before then\. Try again in (\d+) min\.$/, 'borosWait', ['min']],
   [/^Boros did not close (\S+) YU of its share\. It has no perp behind it\.$/, 'borosPartLeft', ['size']],

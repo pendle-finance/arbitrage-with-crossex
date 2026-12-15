@@ -546,6 +546,7 @@
   "noOrderRules": "Gate 没有 {{symbol}} 的下单规则",
   "noPositionSize": "Gate 没有返回 {{symbol}} 的持仓规模",
   "filledNone": "Gate 的 {{coin}} 订单没有任何成交。请重试。",
+  "filledPart": "Gate 的 {{coin}} 订单只成交了一部分。请重试。",
   "fixUnconfirmed": "Gate 尚未确认上一笔订单。请两分钟后重试。",
   "borosWait": "Boros 可能仍会成交上一笔平仓。在此之前不会再次发送。请 {{min}} 分钟后重试。",
   "borosPartLeft": "Boros 份额中有 {{size}} YU 未平仓。它没有对应的永续合约。",

@@ -280,7 +280,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     jobId: job.id,
     kind: job.kind === 'delever' ? 'delever' : 'twap',
     coin,
-    shown: { unhedged: [gap, 'coin'] as const, ...(job.kind === 'delever' ? { borosGap: [job.borosGapYu, 'coin'] as const } : {}) },
+    shown: { unhedged: [Number(job.follow?.qty ?? gap), 'coin'] as const, ...(job.kind === 'delever' ? { borosGap: [job.borosGapYu, 'coin'] as const } : {}) },
     store: job.kind === 'twap' ? 'twap' : 'rebalance',
   } as const;
   const feeRow: RunRow = {

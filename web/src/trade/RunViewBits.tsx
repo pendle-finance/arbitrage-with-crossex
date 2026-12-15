@@ -166,12 +166,12 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
     if (typed === null || !Number.isFinite(n) || n <= 0) return;
     const price = formatRestPrice(n, child.side, pair.a.contract, pair.a.tick);
     if (!(Number(price) > 0)) return;
-    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', shown: { price: [Number(price), 'usd'] }, options: { slice: child.slice, to: 'typed' } }));
+    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', coin: parseSymbol(pair.a.contract).base, shown: { price: [Number(price), 'usd'] }, options: { slice: child.slice, to: 'typed' } }));
     repeg.mutate({ id: child.id, body: { price } }, { onSuccess: () => setTyped(null) });
   };
   const toAuto = () => {
     setTyped(null);
-    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', shown: { bookPrice: [Number(child.restPrice), 'usd'] }, options: { slice: child.slice, to: 'best' } }));
+    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', coin: parseSymbol(pair.a.contract).base, shown: { bookPrice: [Number(child.restPrice), 'usd'] }, options: { slice: child.slice, to: 'best' } }));
     repeg.mutate({ id: child.id });
   };
   const error = repeg.error as { message: string } | null;

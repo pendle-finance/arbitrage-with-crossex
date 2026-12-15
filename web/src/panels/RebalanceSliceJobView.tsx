@@ -144,22 +144,21 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     delever.legs.every((l) => sameSize(l.before, perpBefore)) &&
     perpSizes.every((p) => sameSize(p.qty, perpNow)) &&
     borosRows.every((row) => sameSize(row.before, perpBefore) && sameSize(row.before - row.closed, perpNow));
+  const [perpA, perpB] = perpSizes;
+  const perpsSplit =
+    perpA && perpB && sizeText(perpA.qty) !== sizeText(perpB.qty)
+      ? sk('perpsSplit', { venueA: perpA.venue, a: sizeText(perpA.qty), venueB: perpB.venue, b: sizeText(perpB.qty), coin })
+      : null;
+  const perpsChange = (addedLegs.length > 0 ? perpsSplit : null) ?? sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin });
   const pairRows = (perpsLabel: string, borosRow: { label: string; value: string }[]) =>
     hedged
-      ? [{ label: dk('hedgedPair'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }]
-      : [{ label: perpsLabel, value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }, ...borosRow];
+      ? [{ label: dk('hedgedPair'), value: perpsChange }]
+      : [{ label: perpsLabel, value: perpsChange }, ...borosRow];
   const realCost = job.totalCostUsd ?? null;
   const estCost = job.estimate?.totalUsd ?? job.costUsd ?? 0;
   const cashCoin = poolCoin(legs[0]?.pool ?? 'HYPERLIQUID');
   const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost === null ? (job.feeSoFarUsd ?? 0) : realCost - (job.priceCostUsd ?? 0));
-  const [perpA, perpB] = perpSizes;
-  const perpsRow = {
-    label: sk('perpsRow'),
-    value:
-      perpA && perpB && perpA.qty !== perpB.qty
-        ? sk('perpsSplit', { venueA: perpA.venue, a: sizeText(perpA.qty), venueB: perpB.venue, b: sizeText(perpB.qty), coin })
-        : sk('perpsEach', { qty: sizeText(perpA?.qty ?? perpNow), coin }),
-  };
+  const perpsRow = { label: sk('perpsRow'), value: perpsSplit ?? sk('perpsEach', { qty: sizeText(perpA?.qty ?? perpNow), coin }) };
   const borosRow = (value: string) => ({ label: sk('borosLabel'), value });
   const longLeg = delever?.legs.find((l) => l.side === 'LONG');
   const shortLeg = delever?.legs.find((l) => l.side === 'SHORT');
@@ -334,7 +333,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     ? [
         {
           label: count > 1 ? sk(byStep(job) ? 'perpsLabelStep' : 'perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'),
-          value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }),
+          value: perpsChange,
         },
         ...(borosNow > 0 ? [{ label: sk('borosLabel'), value: sk('borosLine', { amount: sizeText(borosNow), end: sizeText(borosEnd) }) }] : []),
         ...(imNow !== null && imEnd !== null

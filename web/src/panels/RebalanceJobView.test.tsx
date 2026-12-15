@@ -256,6 +256,16 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByText(/^900(\.0+)? → 810(\.0+)? BTC each$/)).toBeInTheDocument();
   });
 
+  it('an abandoned delever with one perp added back names each side', () => {
+    const job = rebalanceViews.deleverDone.job!;
+    const steps = job.steps.map((step, i) =>
+      i === job.steps.length - 1 ? { ...step, addBack: { qty: 180, legs: job.delever!.legs.map((l) => ({ symbol: l.symbol, filled: l.exchange === 'GATE' ? 0 : 180 })) } } : step,
+    );
+    show(rebalanceViews.deleverDone, { status: 'abandoned', steps });
+    expect(screen.getByText(/Hyperliquid 900(\.0+)? BTC/)).toHaveTextContent(/Gate 720(\.0+)? BTC/);
+    expect(screen.queryByText(/BTC each$/)).toBeNull();
+  });
+
   it('delever done next', () => {
     const { onTab } = show(rebalanceViews.deleverDone);
     fireEvent.click(screen.getByRole('button', { name: 'Next: Move cash' }));

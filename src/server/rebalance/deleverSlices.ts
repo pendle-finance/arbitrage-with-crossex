@@ -175,6 +175,7 @@ async function addBackLeg(
   row.order = null;
   deps.jobs.write(job);
   if (filledOf(engineOf(deps).store, ended).a === 0) throw new Error(`Gate filled none of the ${perp.base} order. Try again.`);
+  if (lotsDownOf(qty, rule.lot) > lotsOf(row.filled, rule.lot)) throw new Error(`Gate filled only part of the ${perp.base} order. Try again.`);
 }
 
 export async function settleAddBack(deps: RunnerDeps, job: Job): Promise<string[]> {
