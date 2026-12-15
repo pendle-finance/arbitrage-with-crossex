@@ -628,7 +628,7 @@ const bigBook = (n: number): Snapshot => ({
     leverage: 10,
     initialMarginUsd: 301.2,
     maintenanceMarginUsd: 15.06,
-    upnlUsd: -7.66,
+    upnlUsd: -7.66, takenPnlUsd: 0,
     fundingUsd: 1.23,
     feesUsd: 0.9,
     openedAt: '2026-12-01T00:00:00.000Z',
@@ -800,7 +800,7 @@ describe('snapshot allow-list', () => {
     // deals
     'coin', 'longVenue', 'shortVenue', 'notionalUsd', 'maturity', 'fixedApr', 'symbol', 'qty', 'marketId', 'size', 'entryApr',
     // perps
-    'venue', 'side', 'entryPrice', 'markPrice', 'leverage', 'initialMarginUsd', 'maintenanceMarginUsd', 'upnlUsd', 'fundingUsd', 'feesUsd', 'openedAt',
+    'venue', 'side', 'entryPrice', 'markPrice', 'leverage', 'initialMarginUsd', 'maintenanceMarginUsd', 'upnlUsd', 'takenPnlUsd', 'fundingUsd', 'feesUsd', 'openedAt',
     // boros
     'venues', 'collateral', 'markApr', 'liquidationApr', 'suggestedLiquidationApr', 'marginMode',
     // liquidation
@@ -810,7 +810,7 @@ describe('snapshot allow-list', () => {
     // borosAccounts
     'available', 'healthFactor',
     // pnl
-    'unrealisedUsd', 'realisedUsd', 'since', 'closedPerps', 'pricePnlUsd',
+    'unrealisedUsd', 'realisedUsd', 'since',
   ]);
 
   const keysOf = (value: unknown, out = new Set<string>()): Set<string> => {
@@ -847,67 +847,69 @@ describe('snapshot allow-list', () => {
 
   describe('PnL already taken', () => {
     const SINCE = 1_792_044_289;
-    const closed = (symbol: string, venue: string, closedPnlUsd: number) =>
-      ({ symbol, venue, closedPnlUsd, fundingUsd: 3, feesUsd: 10, count: 1, lastClosedAt: SINCE + 60, rows: [], uid: SECRETS[2] });
-    const hlShort = { ...view.assets[0].perpOpen[0], side: 'SHORT', qty: 66, entryPrice: 1769.2, markPrice: 1386.19, upnlUsd: 25_280, fundingUsd: 40, feesUsd: 25 };
-    const gateLong = { ...hlShort, symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', entryPrice: 2460.4, upnlUsd: -70_898, fundingUsd: 0, feesUsd: 30 };
-    const bookOf = (over: { coverage?: object; perpClosed?: unknown[] } = {}) =>
+    const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';
+    const GATE = 'GATE_FUTURE_ETH_USDT';
+    const openLeg = { ...view.assets[0].perpOpen[0], qty: 66, markPrice: 1386.19 };
+    const hlShort = { ...openLeg, symbol: HL, side: 'SHORT', entryPrice: 1769.2, upnlUsd: 25_280, fundingUsd: 40, feesUsd: 25, held: { sinceSec: SINCE, bookedUsd: 45_618 } };
+    const gateLong = { ...openLeg, symbol: GATE, venue: 'GATE', side: 'LONG', entryPrice: 2460.4, upnlUsd: -70_898, fundingUsd: 0, feesUsd: 30, held: { sinceSec: SINCE, bookedUsd: 0 } };
+    // 50,000 of an older trade on the same perp, next to the 45,618 of the position held now.
+    const hlClosed = { symbol: HL, venue: 'HYPERLIQUID', closedPnlUsd: 95_618, fundingUsd: 3, feesUsd: 10, count: 2, lastClosedAt: SINCE + 60, rows: [] };
+    const bookOf = (over: object = {}, held: object = {}) =>
       ({
         ...view,
         sinceSec: SINCE,
-        coverage: { ...view.coverage, perpClosedRead: true, ...over.coverage },
-        assets: [{ ...view.assets[0], perpOpen: [gateLong, hlShort], perpClosed: over.perpClosed ?? [closed('HYPERLIQUID_FUTURE_ETH_USDC', 'HYPERLIQUID', 45_618)] }],
+        interest: { ...view.interest, paidUsd: 1_200 },
+        convertLoss: { ...view.convertLoss, lossUsd: 500 },
+        assets: [{ ...view.assets[0], perpOpen: [gateLong, { ...hlShort, ...held }], perpClosed: [hlClosed] }],
+        ...over,
       }) as unknown as AssetViewOut;
-    const pnlOf = (v: AssetViewOut | null) =>
+    const rowOf = (symbol: string, side: string, upnl: string) => ({ symbol, positionSide: side, positionQty: '66', markPrice: '1386.19', upnl }) as unknown as CrossexPosition;
+    const snapshotOf = (v: AssetViewOut | null) =>
       buildSnapshot({
         now: (SINCE + 86_400) * 1000,
         app: { version: '1.8.1', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null },
         account: null,
-        positions: [],
+        positions: [rowOf(GATE, 'LONG', '-70898'), rowOf(HL, 'SHORT', '25280')],
         tiers: {},
         view: v,
         exclusions: {},
         rebate: null,
-      }).pnl;
+      });
 
-    it('adds back what a close and reopen took, so a hedged pair nets to zero', () => {
-      const pnl = pnlOf(bookOf());
-      expect(pnl.closedPerps).toEqual([{ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', coin: 'ETH', venue: 'HYPERLIQUID', pricePnlUsd: 45_618 }]);
-      expect(gateLong.upnlUsd + hlShort.upnlUsd + (pnl.closedPerps?.[0].pricePnlUsd ?? 0)).toBe(0);
-      // Closed 45,618 + 3 funding - 10 fees, then the open legs' 40 funding - 55 fees.
-      expect(pnl.realisedUsd).toBeCloseTo(45_596, 6);
-      expect(pnl.since).toBe(new Date(SINCE * 1000).toISOString());
+    it('carries what each open perp took, without an older trade on the same perp', () => {
+      const { perps } = snapshotOf(bookOf());
+      expect(perps?.map((p) => p.takenPnlUsd)).toEqual([0, 45_618]);
+      expect(perps?.reduce((sum, p) => sum + (p.upnlUsd ?? 0) + (p.takenPnlUsd ?? 0), 0)).toBe(0);
     });
 
-    it('reads none as an empty list and an unread history as null', () => {
-      expect(pnlOf(bookOf({ perpClosed: [] })).closedPerps).toEqual([]);
-      expect(pnlOf(bookOf({ perpClosed: [], coverage: { perpClosedRead: false } }))).toMatchObject({ closedPerps: null, realisedUsd: null });
-      expect(pnlOf(null)).toMatchObject({ closedPerps: null, realisedUsd: null, since: null });
+    it('leaves an unread amount null, never zero', () => {
+      expect(snapshotOf(bookOf({}, { held: null })).perps?.[1].takenPnlUsd).toBeNull();
+      expect(snapshotOf(null).perps?.[1].takenPnlUsd).toBeNull();
+    });
+
+    it('totals everything but uPnL, less interest and Convert loss', () => {
+      // 95,618 + 3 - 10 closed, 40 - 55 open funding and fees, then 1,200 interest and 500 Convert loss.
+      const { pnl } = snapshotOf(bookOf());
+      expect(pnl.realisedUsd).toBeCloseTo(93_896, 6);
+      expect(pnl.since).toBe(new Date(SINCE * 1000).toISOString());
+      expect(snapshotOf(bookOf({ sinceSec: 0 })).pnl).toMatchObject({ realisedUsd: expect.any(Number), since: null });
     });
 
     it.each([
-      ['a capped closed-position read', { perpClosedFromSec: SINCE + 500 }],
-      ['a capped settlement read', { settlementsFromSec: SINCE + 500 }],
-      ['missing Boros fills', { borosTxnsComplete: false }],
-      ['a history still loading', { backfilling: true }],
-    ])('gives no total on %s', (_name, coverage) => {
-      const pnl = pnlOf(bookOf({ coverage }));
-      expect(pnl.realisedUsd).toBeNull();
-      expect(pnl.closedPerps).toHaveLength(1);
-      expect(pnl.since).toBe(new Date((SINCE + ('perpClosedFromSec' in coverage ? 500 : 0)) * 1000).toISOString());
+      ['a warning that rows were left out', { warnings: ['2 Boros history row(s) reference a market that is no longer listed'] }],
+      ['unread interest', { interest: { ...view.interest, available: false } }],
+      ['capped interest', { interest: { ...view.interest, coversFromSec: SINCE + 500 } }],
+      ['unread Convert loss', { convertLoss: { ...view.convertLoss, available: false } }],
+      ['a capped closed-position read', { coverage: { ...view.coverage, perpClosedFromSec: SINCE + 500 } }],
+      ['a capped settlement read', { coverage: { ...view.coverage, settlementsFromSec: SINCE + 500 } }],
+      ['missing Boros fills', { coverage: { ...view.coverage, borosTxnsComplete: false } }],
+      ['a history still loading', { coverage: { ...view.coverage, backfilling: true } }],
+    ])('gives no total on %s', (_name, over) => {
+      expect(snapshotOf(bookOf(over)).pnl).toMatchObject({ realisedUsd: null, since: null });
     });
 
-    it('tells the chat how to read it, and keeps the largest rows of a long list', () => {
-      const text = renderSnapshotForChat({ ...emptySnapshot(), pnl: pnlOf(bookOf()) });
-      expect(text).toContain('add each leg\'s closed price PnL to its upnlUsd');
-      expect(text).not.toContain('too large');
-      const many = Array.from({ length: 40 }, (_, i) => closed(`GATE_FUTURE_C${i}_USDT`, 'GATE', i === 39 ? -9_000 : i));
-      const long = renderSnapshotForChat({ ...emptySnapshot(), pnl: pnlOf(bookOf({ perpClosed: many })) });
-      expect(long.length).toBeLessThanOrEqual(6_000);
-      const rows = JSON.parse(long.slice(long.indexOf('{'))).pnl.closedPerps;
-      expect(rows).toHaveLength(12);
-      expect(rows[0]).toMatchObject({ symbol: 'GATE_FUTURE_C39_USDT', pricePnlUsd: -9_000 });
-      expect(long).toContain('too large to send whole');
+    it('tells the chat to add both amounts', () => {
+      expect(renderSnapshotForChat(emptySnapshot())).toContain('upnlUsd plus takenPnlUsd');
     });
   });
 
@@ -944,7 +946,7 @@ describe('snapshot allow-list', () => {
   it('cuts a large book to its largest rows and says it was cut', () => {
     const perp = (i: number) => ({
       symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1, notionalUsd: i === 29 ? 5_000_000 : 1_000 + i,
-      entryPrice: 1, markPrice: 1, leverage: 10, initialMarginUsd: 100, maintenanceMarginUsd: 50, upnlUsd: 0, fundingUsd: 0, feesUsd: 0, openedAt: null,
+      entryPrice: 1, markPrice: 1, leverage: 10, initialMarginUsd: 100, maintenanceMarginUsd: 50, upnlUsd: 0, takenPnlUsd: 0, fundingUsd: 0, feesUsd: 0, openedAt: null,
     });
     const text = renderSnapshotForChat({ ...emptySnapshot(), perps: Array.from({ length: 30 }, (_, i) => perp(i)) });
     expect(text.length).toBeLessThanOrEqual(6_000);
@@ -961,7 +963,7 @@ describe('snapshot allow-list', () => {
     });
     const perp = (i: number) => ({
       symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1.2345, notionalUsd: 40_000 + i,
-      entryPrice: 3_012.34, markPrice: 3_001.23, leverage: 10, initialMarginUsd: 400.12, maintenanceMarginUsd: 200.06, upnlUsd: 12.34, fundingUsd: 5.67, feesUsd: 1.23, openedAt: '2026-12-01T00:00:00.000Z',
+      entryPrice: 3_012.34, markPrice: 3_001.23, leverage: 10, initialMarginUsd: 400.12, maintenanceMarginUsd: 200.06, upnlUsd: 12.34, takenPnlUsd: 0, fundingUsd: 5.67, feesUsd: 1.23, openedAt: '2026-12-01T00:00:00.000Z',
     });
     const deal = (i: number) => ({
       coin: `C${i}`, longVenue: 'GATE', shortVenue: 'HYPERLIQUID', notionalUsd: 50_000 + i, maturity: 1_800_000_000, fixedApr: 0.054321,
