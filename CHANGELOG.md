@@ -3,7 +3,7 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
-## 1.8.1 — 2026-12-09
+## 1.8.1 — 2026-12-15
 
 TLDR: Simulate returns shows what an opportunity earns on capital, Clear debt realizes profit
 one exchange at a time, on any exchange, in two steps, and an opt-in Ask AI chat can see your
@@ -33,11 +33,14 @@ positions.
   belongs to this terminal: once On, it covers every Boros wallet you log in with here, until you
   turn it Off. While logged out, sending pauses. While On,
   the terminal sends Pendle your Gate and Boros positions, margin, balances and PnL every 5
-  minutes and after each action, plus your actions and their results. API keys, the Boros agent
+  minutes and after each action, plus your actions and their results, what a ticket showed when
+  you pressed its trade button, and the fills of each trade. API keys, the Boros agent
   key and Gate account IDs are never sent. **Ask AI** in the header then opens a chat that sees
   your positions and answers in text only: it cannot trade, move money or change a setting.
   **Contact Boros** in the chat opens the Boros app's ticket page. Off stops sending at once and
   closes the chat. The README's privacy section and the user guide say the same.
+- **Setup offers Share data as an optional last step,** after Telegram alerts. A terminal already
+  set up sees the offer once. Skip it and nothing is sent.
 - **Ask AI is always in the header.** Before Share data is on, it opens what the chat unlocks
   and the steps to turn it on. Below 1024 px wide, the header buttons sit on their own line
   above the tabs.
@@ -49,6 +52,9 @@ positions.
 - **TWAP Resume waits for the next slice's planned time.** With one slice every 5 minutes, a
   Pause and Resume 20 seconds after slice 2 sends slice 3 five minutes after slice 2, not at
   once. Resumed later than that, the slice goes at once.
+- **Roll over moves one size on every leg.** When a pair's two Boros legs differ by a small
+  amount (under $20 or 0.1%), the roll moves the smaller size on both and the rest stays to settle
+  at maturity. Before, that small difference could refuse a roll into a spread market.
 - **PnL breakdown names the 3 coins that moved the total most,** gain or loss, and sums the
   rest into one Others row. With 4 coins or fewer, every coin keeps its own row.
 - **An order Gate's risk control refuses says so:** "Gate's risk control blocks this account

@@ -299,7 +299,7 @@ end: Hold | After a dump, add by opening more of the pair from Opportunities, th
 
 - **It needs** Telegram alerts set up and a Boros login.
 - **It covers this terminal:** once on, it stays on for every Boros wallet you log in with here. While you are logged out, sending pauses.
-- **What is sent:** your Gate and Boros positions, margin, balances and PnL every 5 minutes and after each action, the opportunities you view, and each action with its result. **What is sent** in Settings shows the full list.
+- **What is sent:** your Gate and Boros positions, margin, balances and PnL every 5 minutes and after each action, the opportunities you view, what a ticket shows when you press its trade button, and each action with its result and fills. **What is sent** in Settings shows the full list.
 - **Never sent:** your Gate API key and secret, your Boros agent key and your Gate account IDs.
 - **Ask AI** answers in text only. It can explain your positions and the app, but it cannot place an order, move money or change a setting.
 - **Contact Boros** in the chat opens the ticket page on the Boros app.
