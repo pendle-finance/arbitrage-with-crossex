@@ -15,7 +15,8 @@ positions.
   another capital, perp leverage (max, 90% or 80% of max) or fee tier. The readout shows the
   spread before fees, as the list does, with Mid and Spot under it. A box shows the notional per
   leg in coins and dollars, and the Boros and perp margin at the chosen leverage. A size the
-  books cannot fill says so and points to OTC.
+  books cannot fill says so and points to OTC. A pair whose position limit takes less than the
+  capital you typed says how much it takes.
 - **Realize on any exchange.** Realize uPnL now closes a winning leg on Lighter, and on any
   exchange that settles in USDT · CrossEx: Gate, Binance, OKX, Bybit and Aster. Before, only
   Hyperliquid and Gate legs could be realized, so profit on other exchanges was counted in the
@@ -57,6 +58,8 @@ positions.
 - **Roll over moves one size on every leg.** When a pair's two Boros legs differ by a small
   amount (under $20 or 0.1%), the roll moves the smaller size on both and the rest stays to settle
   at maturity. Before, that small difference could refuse a roll into a spread market.
+- **Delever names the size you hold now.** After "add back", the result counts the perps that
+  came back. A rounding leftover on Boros no longer shows as "Boros 0.00 YU has no perp behind it".
 - **PnL breakdown names the 3 coins that moved the total most,** gain or loss, and sums the
   rest into one Others row. With 4 coins or fewer, every coin keeps its own row.
 - **An order Gate's risk control refuses says so:** "Gate's risk control blocks this account

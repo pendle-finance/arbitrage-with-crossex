@@ -9,6 +9,34 @@ import { opportunityPairKey } from './opportunityFilters';
 import { SpreadReturnModal } from './SpreadReturnModal';
 
 describe('SpreadReturnModal', () => {
+  it('says when a position limit stops the pair short of the capital typed', async () => {
+    const pair = makeOpportunityPair();
+    const group = makeOpportunityGroup({ pairs: [pair] });
+    const reason = 'This pair takes at most $40,000 of capital, not $1,000,000. One of its perps stops at $400,000, 3% under the CrossEx risk-limit cap.';
+    const capped = makeOpportunityGroup({ pairs: [makeOpportunityPair({ capitalUsd: 40_000, reasons: [reason] })] });
+    server.use(
+      http.get('/api/opportunities', ({ request }) =>
+        HttpResponse.json(env(makeOpportunitiesResult({ groups: [new URL(request.url).searchParams.get('capitalUsd') === '1000000' ? capped : group] }))),
+      ),
+    );
+    renderWithClient(
+      <SpreadReturnModal
+        params={{ sizeBy: 'capital', sizeUsd: 100_000, borosEntry: 'market', entryMode: 'both-market', exitMode: 'close' }}
+        pairKey={opportunityPairKey(group, pair)}
+        group={group}
+        pair={pair}
+        hasPerps={false}
+        rebate={null}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+    const input = screen.getByRole('textbox', { name: 'Capital' });
+    await userEvent.clear(input);
+    await userEvent.type(input, '1000000');
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(reason), { timeout: 3000 });
+  });
+
   it('keeps a what-if that failed to price failed, never showing other settings\' numbers', async () => {
     const pair = makeOpportunityPair();
     const group = makeOpportunityGroup({ pairs: [pair] });
