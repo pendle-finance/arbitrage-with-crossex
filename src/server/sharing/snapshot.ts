@@ -389,7 +389,9 @@ const CHAT_PREAMBLE =
   "A perp's upnlUsd covers only its current entry price. takenPnlUsd is what the position already took into cash by part closes, or by closing and reopening, which resets that price. " +
   "A leg's price PnL is upnlUsd plus takenPnlUsd: use that sum to compare a pair's legs or to say where money went. " +
   'pnl.realisedUsd is the rest of the total PnL: closed perps (takenPnlUsd included), funding and Boros payments, after fees, borrow interest and Convert loss. ' +
-  'It starts at pnl.since, or has no start limit when only since is null.\n';
+  'It starts at pnl.since, or has no start limit when only since is null. ' +
+  'Asked where money went or what was lost, start with the total PnL, unrealisedUsd plus realisedUsd, as one number, then each leg with its open and taken amounts. If either is null, say the total is not known instead. ' +
+  'A pair whose legs cancel is flat on price: say so.\n';
 
 const roundNumbers = (_key: string, value: unknown): unknown =>
   typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(6)) : value;
