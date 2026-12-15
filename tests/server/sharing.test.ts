@@ -947,18 +947,21 @@ describe('snapshot allow-list', () => {
     }
   });
 
-  it('renders for the chat under 6 KB', () => {
-    expect(renderSnapshotForChat(emptySnapshot()).length).toBeLessThanOrEqual(6_000);
+  it('renders for the chat within its limit', () => {
+    expect(renderSnapshotForChat(emptySnapshot()).length).toBeLessThanOrEqual(6_200);
   });
 
-  it('cuts a large book to its largest rows and says it was cut', () => {
+  it('cuts a large book to its largest rows and says how many it left out', () => {
     const perp = (i: number) => ({
       symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1, notionalUsd: i === 29 ? 5_000_000 : 1_000 + i,
       entryPrice: 1, markPrice: 1, leverage: 10, initialMarginUsd: 100, maintenanceMarginUsd: 50, upnlUsd: 0, takenPnlUsd: 0, fundingUsd: 0, feesUsd: 0, openedAt: null,
     });
     const text = renderSnapshotForChat({ ...emptySnapshot(), perps: Array.from({ length: 30 }, (_, i) => perp(i)) });
-    expect(text.length).toBeLessThanOrEqual(6_000);
+    expect(text.length).toBeLessThanOrEqual(6_200);
     expect(text).toContain('too large to send whole');
+    const sent = JSON.parse(text.slice(text.indexOf('{'))) as { perps: unknown[] };
+    expect(sent.perps.length).toBeLessThan(30);
+    expect(text).toContain(`Rows sent, out of the real total: perps ${sent.perps.length} of 30.`);
     expect(text).toContain('GATE_FUTURE_C29_USDT');
     expect(text).not.toContain('GATE_FUTURE_C0_USDT');
     expect(renderSnapshotForChat(emptySnapshot())).not.toContain('too large');
@@ -980,7 +983,7 @@ describe('snapshot allow-list', () => {
     const liquidation = [{ coin: 'ETH', known: true, down: { price: 2_100.5, move: -0.3, venue: 'GATE' }, up: { price: 4_200.5, move: 0.4, venue: 'HYPERLIQUID' } }];
     const range = (f: (i: number) => unknown) => Array.from({ length: 8 }, (_, i) => f(i));
     const text = renderSnapshotForChat({ ...emptySnapshot(), boros: range(boros), perps: range(perp), deals: range(deal), liquidation } as Snapshot);
-    expect(text.length).toBeLessThanOrEqual(6_000);
+    expect(text.length).toBeLessThanOrEqual(6_200);
     const json = JSON.parse(text.slice(text.indexOf('{')));
     expect(json.liquidation).toEqual(liquidation);
     expect(json.pnl).toBeDefined();
