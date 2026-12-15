@@ -205,8 +205,10 @@ trade journal out from under a live process that is still placing orders.
   Settings (it needs Telegram alerts and a Boros login), the app sends
   `api-boros.pendle.finance` a snapshot of your Gate and Boros positions, margin,
   balances and PnL every 5 minutes and after each action, plus each action and its
-  result. The switch belongs to this terminal: once on, it covers every Boros wallet
-  you log in with here, and sending pauses while you are logged out. The agent key of
+  result, the opportunities you open, what a ticket showed when you pressed its trade
+  button (or why the press was blocked), and the fills of each trade as Gate and Boros
+  report them, with the Boros transaction hash. The switch belongs to this terminal:
+  once on, it covers every Boros wallet you log in with here, and sending pauses while you are logged out. The agent key of
   the logged-in wallet signs each request, and the data is linked to that wallet and
   to an ID made once for this terminal. The Pendle team can message you through the
   Telegram account of the wallet you turned sharing on with. The snapshot is built field by field from a fixed
@@ -318,9 +320,9 @@ Please read the installer, the uninstaller, and the application source code, the
    The README claims that with data sharing Off (the default) the only outbound hosts
    are Gate.io, public Boros/venue market-data APIs, the Telegram alerts backend if
    linked, and a version check against raw.githubusercontent.com — verify that list is
-   complete. With data sharing On, it also sends position snapshots to
-   api-boros.pendle.finance and chat questions to api-v2.pendle.finance: check that
-   nothing is sent while it is Off, and that a snapshot can never contain API keys,
+   complete. With data sharing On, it also sends position snapshots, button
+   presses, actions and fills to api-boros.pendle.finance and chat questions to
+   api-v2.pendle.finance: check that nothing is sent while it is Off, and that a snapshot can never contain API keys,
    the Boros agent key or Gate account IDs.
 6. Is the app's web server reachable from other devices on my network, or only from my
    own machine?
