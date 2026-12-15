@@ -48,8 +48,8 @@ export interface SnapshotPerp {
   initialMarginUsd: number | null;
   maintenanceMarginUsd: number | null;
   upnlUsd: number | null;
-  /** Price PnL this position already took through part closes and Realize runs,
-   * which reset its entry price. Null when the closed positions could not be read. */
+  /** Price PnL this position already took, by part closes or by a Realize run's
+   * close and reopen. It is not in `upnlUsd`. Null when the closed positions could not be read. */
   takenPnlUsd: number | null;
   fundingUsd: number | null;
   feesUsd: number | null;
