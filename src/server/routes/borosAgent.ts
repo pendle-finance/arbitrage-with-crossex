@@ -119,6 +119,7 @@ export function borosAgentRoutes(deps: AppDeps) {
     applyToProcess(entries);
     svc.setOrderClient(client);
     resetAgentApprovalCache();
+    svc.onLoginChanged?.();
     return {
       configured: true,
       root: login.root,
@@ -330,6 +331,7 @@ export function borosAgentRoutes(deps: AppDeps) {
       delete process.env.BOROS_AGENT_EXPIRY;
       svc.setOrderClient(undefined);
       resetAgentApprovalCache();
+      svc.onLoginChanged?.();
 
       // Forgetting the key locally does NOT revoke the on-chain approval — the
       // agent stays authorised until the user revokes it in the Boros app or it

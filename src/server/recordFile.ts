@@ -37,6 +37,24 @@ export class RecordFile<T extends { updatedAt: number }> {
   }
 }
 
+/** A record file that keeps, in memory only, the record a write with a new
+ * id replaced. Data sharing reads it to report how a run ended when a new run
+ * replaced it before the next read. */
+export class SwappedRecordFile<T extends { id: string; updatedAt: number }> extends RecordFile<T> {
+  private replacedRecord: T | null = null;
+
+  override write(record: T): void {
+    const prev = this.read();
+    if (prev && prev.id !== record.id) this.replacedRecord = { ...prev };
+    super.write(record);
+  }
+
+  /** The record the current one replaced, as it was then. */
+  replaced(): T | null {
+    return this.replacedRecord;
+  }
+}
+
 /** Writes JSON readable by the owner only, through a temp file and a rename,
  * so a crash leaves the old file or the new one, never half of one. */
 export function writePrivateJson(file: string, value: unknown, space?: number): void {

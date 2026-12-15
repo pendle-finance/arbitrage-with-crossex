@@ -77,6 +77,38 @@ const confirmClose = async () => {
   fireEvent.pointerDown(btn);
 };
 
+describe('CloseBorosForm — data sharing', () => {
+  it('a one-market close records the press and its send names it; Off sends neither', async () => {
+    for (const sharingOn of [true, false]) {
+      const events: Array<Record<string, unknown>> = [];
+      const sends: Array<string | null> = [];
+      server.use(
+        ...ready(),
+        http.post('/api/sharing/events', async ({ request }) => {
+          events.push((await request.json()) as Record<string, unknown>);
+          return new HttpResponse(null, { status: 204 });
+        }),
+        http.post('/api/boros/pair/market/:id/cancel-and-close', ({ request, params }) => {
+          sends.push(request.headers.get('x-sharing-submit'));
+          return HttpResponse.json(env<BorosCancelAndCloseResult>({ marketId: Number(params.id), cancelled: true, closed: true, fill: fill(MINE) }));
+        }),
+      );
+      const view = renderWithClient(<CloseBorosForm legs={[leg()]} />, { sharingOn });
+      await confirmClose();
+      await waitFor(() => expect(sends).toHaveLength(1), { timeout: 3_000 });
+      if (sharingOn) {
+        await waitFor(() => expect(events).toHaveLength(1));
+        expect(events[0]).toMatchObject({ type: 'submit', action: 'close', button: 'close-boros-market' });
+        expect(sends).toEqual([events[0]!.id]);
+      } else {
+        expect(sends).toEqual([null]);
+        expect(events).toEqual([]);
+      }
+      view.unmount();
+    }
+  });
+});
+
 describe('CloseBorosForm — reporting what it closed', () => {
   it('reports the filled size when the leg closes out', async () => {
     const closed: Array<[number, number]> = [];
@@ -550,6 +582,31 @@ describe('CloseBorosForm — two legs close as one batch', () => {
     await waitFor(() => expect(btn).toBeEnabled());
     fireEvent.pointerDown(btn);
   };
+
+  it('with data sharing on, records the press with the batch quote, and the batch send names it', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    server.use(
+      ...quoted(),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/boros/pair/execute', ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        return HttpResponse.json(env({ result: { legs: [legFill(MARKET, 'short'), legFill(OTHER, 'long')], hedgedSize: MINE, unhedgedSize: 0, unhedgedLeg: null, realisedSpreadApr: null, partial: false, filledNothing: false, allLegsSubmitted: true }, estimate: null, warnings: [] }));
+      }),
+    );
+    renderWithClient(<CloseBorosForm legs={pairLegs()} />, { sharingOn: true });
+    await holdBoth();
+    await waitFor(() => expect(sends).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(events).toHaveLength(1));
+    const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string; value: number | null }> };
+    expect(event).toMatchObject({ type: 'submit', action: 'close', button: 'close-boros-form', coin: pairLegs()[0]!.base });
+    expect(event.shown).toContainEqual(expect.objectContaining({ key: 'size', value: MINE }));
+    expect(event.shown.map((r) => r.key)).toEqual(expect.arrayContaining(['toleranceApr', 'estPnl', 'slipCostUsd']));
+    expect(sends).toEqual([event.id]);
+  });
 
   it('sends ONE pair request carrying both legs and two ids — never two separate closes', async () => {
     const sent: unknown[] = [];

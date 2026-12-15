@@ -29,6 +29,8 @@ import { QueryError } from '../components/QueryError';
 import { ResultBox } from '../components/ResultBox';
 import { daysToMaturity, knownRate } from '../lib/boros';
 import { spreadName } from '../lib/spread';
+import { armSubmit } from '../api/submitHeader';
+import { borosSimLegs, borosSimShown, useTrackBlocked, useTrackSimulationError, useTrackSubmit } from '../lib/track';
 import { fieldValue, fmtDateLocal, fmtPct, fmtTokenQty, fmtUsd, prettyVenue, sigGrouped } from '../lib/fmt';
 import { Chip } from '../components/Chip';
 import { BeforeConfirm, EstimateAge, EstimateRow, NoticeLine, SlippageLine, SummaryHero, SummaryRule, VenueName, VenueRows } from './PairTicketBits';
@@ -123,6 +125,8 @@ export function CloseBorosForm({
   const { t } = useTranslation();
   const close = useBorosCancelAndClose();
   const execute = useExecuteBorosPair();
+  const track = useTrackSubmit();
+  const trackBlocked = useTrackBlocked();
   const busy = close.isPending || execute.isPending;
   const agent = useBorosAgent();
   const { address, canTrade, loginLabel } = useActiveWallet();
@@ -255,6 +259,7 @@ export function CloseBorosForm({
   const simReq = closeReq && pending.every((l) => rowOf(l.marketId)) ? closeReq : null;
 
   const sim = useBorosPairSimulation(simReq, simReq !== null);
+  useTrackSimulationError('boros-close', sim.isError ? sim.error : null, { coin: pending[0]?.base, active: true, fallbackCode: 'simulation-failed' });
   // A replay key belongs to ONE intent: a different size or tolerance is a
   // different order and must not be answered with the previous one's fills.
   const [orderIds, setOrderIds] = useState(() => newOrderIds(closable.length));
@@ -404,11 +409,32 @@ export function CloseBorosForm({
     setBatchError(null);
     setUnsure(false);
     if (legsBlocked) return;
+    const pressed = closable[0];
+    const submitId = track(() => ({
+      action: 'close',
+      button: atomic ? 'close-boros-form' : 'close-boros-market',
+      coin: pressed?.base ?? null,
+      legs: borosSimLegs(sim.data?.simulation, pressed?.maturity ?? rowOf(pressed?.marketId)?.maturity),
+      shown: {
+        ...borosSimShown(sim.data?.simulation),
+        size: [typedSize, 'coin'],
+        maxCloseSize: [maxCloseSize, 'coin'],
+        estSlippageApr: [estSlippageApr, 'apr'],
+        toleranceApr: [slipPct / 100, 'apr'],
+        estPnl: [totalPnl, 'coin'],
+        // Shown in USD when the collateral has a price, else in the coin.
+        slipCostUsd: [inUsd ? slipCost : null, 'usd'],
+        ...Object.fromEntries(pending.map((l, i) => [`markApr${pending.length > 1 ? i + 1 : ''}`, [knownRate(l.markApr) ? l.markApr : null, 'apr'] as const])),
+      },
+      options: { legs: pending.length, closesAll },
+      warnings: notices.map((n) => n.text),
+    }));
     setSentLegs((prev) => [...prev.filter((p) => !closable.some((l) => l.marketId === p.marketId)), ...closable]);
     onSent?.();
 
     if (atomic && closeReq) {
       try {
+        armSubmit(submitId);
         const res = await execute.mutateAsync({
           ...closeReq,
           legs: closeReq.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[closable.indexOf(pending[i])] })),
@@ -441,6 +467,8 @@ export function CloseBorosForm({
       const id = l.marketId as number;
       const requested = sizeOf(l);
       try {
+        // Each leg is its own request, and all of them come from the one press.
+        armSubmit(submitId);
         const r = await close.mutateAsync({
           marketId: id,
           size: requested,
@@ -629,6 +657,28 @@ export function CloseBorosForm({
   if (batchError) notices.push({ key: 'batch-error', tone: 'block', text: batchError });
   if (unsure) notices.push({ key: 'unsure', tone: 'block', text: t('pairTicket.closeBoros.maybeClosed') });
   if (!loginLabel && unquoted) notices.push({ key: 'unquoted', tone: 'warn', text: t('pairTicket.closeBoros.unquoted', { slip: slipStr }) });
+
+  /** The first blocking notice under the held button. */
+  const onBlockedPress = () => {
+    if (busy) return;
+    trackBlocked(() => {
+      const block = notices.find((n) => n.tone === 'block');
+      const code = block
+        ? block.key.replace(/-\d*$/, '')
+        : agentBlocked
+          ? 'agent'
+          : legsBlocked
+            ? 'legs'
+            : slipInvalid
+              ? 'slippage-out-of-range'
+              : anySizeInvalid
+                ? 'size-invalid'
+                : pairGone
+                  ? 'pair-gone'
+                  : 'estimating';
+      return { button: 'boros-close', stage: 'press', code, message: block?.text ?? null, coin: pending[0]?.base ?? null };
+    });
+  };
 
   const beforeAfter = (before: number, after: number) => `${sigGrouped(before)} ${unit0} → ${sigGrouped(after)} ${unit0}`;
   /**
@@ -827,6 +877,7 @@ export function CloseBorosForm({
             pairGone
           }
           onConfirm={run}
+          onBlockedPress={onBlockedPress}
           className="w-full"
         >
           {busy ? (

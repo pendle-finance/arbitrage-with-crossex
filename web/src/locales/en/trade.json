@@ -274,7 +274,7 @@
       "saves": "Saves {{usd}}",
       "littleGain": "Little gain",
       "tradeOff": "slower, price can move",
-      "splits": "Splits the taker order"
+      "splits": "Splits order execution"
     },
     "server": {
       "sliceMin": "{{venue}} takes at least {{min}} {{coin}} ({{usd}}) a slice.",

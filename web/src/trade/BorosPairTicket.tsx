@@ -84,6 +84,7 @@ import {
   TradeFeeRow,
 } from './BorosPairBits';
 import { localizeServerText } from '../i18n/serverMessages';
+import { borosSimLegs, borosSimShown, fundingShown, useTrackBlocked, useTrackSimulationError, useTrackSubmit } from '../lib/track';
 
 /**
  * Mirrors SIMULATION_MAX_AGE_MS in src/core/boros/pair.ts. The server cannot
@@ -908,6 +909,8 @@ export function BorosPairTicket({
   }, [address, marketA, marketB, dirA, dirB, intent, mode]);
 
   const execute = useExecuteBorosPair();
+  const track = useTrackSubmit();
+  const trackBlocked = useTrackBlocked();
 
   // Tell the host surface an execution is in flight, so it can lock its close
   // controls (see the prop doc). Cleared on unmount so a host never stays
@@ -996,9 +999,46 @@ export function BorosPairTicket({
    * the form still shows the trade that part-filled. */
   const reportFits = report !== null && formKey === reportOf;
 
+  /** The first blocker the ticket shows under the held button. */
+  const onBlockedPress = () => {
+    if (execute.isPending) return;
+    trackBlocked(() => {
+      const first = blockers[0];
+      const margin = first !== undefined && (first.code === 'cross-short-margin' || first.code === 'isolated-short-margin');
+      const code = !canTrade ? 'view-only' : first ? first.code : closeOnlyLeg !== null ? 'close-only' : simulation === null ? 'estimating' : request === null ? 'no-order' : null;
+      if (code === null) return null;
+      return {
+        button: 'boros-pair',
+        stage: 'press',
+        code,
+        message: first?.message ?? null,
+        coin: rowA?.base ?? null,
+        ...(margin ? { marginRequired: simulation?.marginRequiredTotal ?? null, availableMargin: gate?.funding?.[0]?.availableBefore ?? null } : {}),
+        acknowledged,
+      };
+    });
+  };
+
+  useTrackSimulationError('boros-pair', sim.isError ? sim.error : null, { coin: rowA?.base, active: request !== null, fallbackCode: 'simulation-failed' });
+
   const onConfirm = () => {
     if (!request) return;
     const sentKey = formKey;
+    track(() => ({
+      action: intent === 'close' ? 'close' : 'open',
+      button: 'boros-pair',
+      coin: rowA?.base ?? null,
+      legs: borosSimLegs(simulation, rowA?.maturity),
+      shown: {
+        ...borosSimShown(simulation),
+        estSlippageApr: [estSlippageApr, 'apr'],
+        toleranceA: [aprA, 'apr'],
+        toleranceB: [aprB, 'apr'],
+        ...fundingShown(gate?.funding),
+      },
+      options: { mode, intent, onlyLeg: onlyLeg ?? undefined, acknowledged },
+      warnings: warningLines,
+    }));
     execute.mutate(
       { ...request, legs: request.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[i] })) },
       {
@@ -1672,6 +1712,8 @@ export function BorosPairTicket({
             <button
               type="button"
               disabled
+              // A disabled button still gets pointer events.
+              onPointerDown={onBlockedPress}
               className="inline-flex w-full cursor-not-allowed items-center justify-center rounded-lg border border-ink-700 bg-ink-800 px-4 py-2 text-sm font-semibold text-ink-300"
             >
               {buttonReason}
@@ -1687,6 +1729,7 @@ export function BorosPairTicket({
             className="w-full"
             disabled={!canConfirm || !canTrade}
             onConfirm={onConfirm}
+            onBlockedPress={onBlockedPress}
             title={
               mode === 'pair' && onlyLeg === null && !isSpread
                 ? t('pairTicket.boros.atomicHint')

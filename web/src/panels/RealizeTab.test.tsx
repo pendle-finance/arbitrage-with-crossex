@@ -3,7 +3,7 @@ import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@t
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import type { RealizeLeg, RealizeMargin, RealizePlan, RealizeTwap, RebalanceView, RouteName, TwapPlanView } from '../api/types';
+import type { RealizeLeg, RealizeMargin, RealizePlan, RealizeTwap, RebalanceView, TwapPlanView } from '../api/types';
 import { ToastProvider } from '../components/Toast';
 import { fmtUsd, num, sigGrouped } from '../lib/fmt';
 import { CONVERT_TO, poolKey, sizeText, WALLET_LABEL } from './rebalanceCopy';
@@ -39,7 +39,7 @@ function twapOf(legs: RealizeLeg[], counts: number[], totalUsd: number): Realize
   };
 }
 
-function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeTwap, route?: RouteName) {
+function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeTwap) {
   const asked: URLSearchParams[] = [];
   const sent: Body[] = [];
   server.use(
@@ -57,7 +57,7 @@ function render(view: RebalanceView, twap: (search: URLSearchParams) => RealizeT
       return HttpResponse.json(env({ id: 'real0001' }));
     }),
   );
-  renderWithClient(<RealizeTab view={view} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} route={route} />);
+  renderWithClient(<RealizeTab view={view} holdMs={50} lock={null} onTab={vi.fn()} onStarted={vi.fn()} />);
   return { asked, sent };
 }
 
@@ -70,7 +70,7 @@ const stepList = (): HTMLElement => {
 /** The TWAP header: the switch, the verdict on the right, the impact line under it. */
 const twapHeader = (): HTMLElement => screen.getByRole('switch', { name: 'TWAP' }).closest('div.flex-col') as HTMLElement;
 
-/** The "Splits the taker order" line under the TWAP switch; its hover holds the price impact. */
+/** The "Splits order execution" line under the TWAP switch; its hover holds the price impact. */
 const twapImpactRow = (): Element | null => {
   const splits = twapSplits();
   return splits && twapHeader().contains(splits) ? splits : null;
@@ -358,7 +358,6 @@ describe('RealizeTab amounts', () => {
     expect(orders.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(steps.compareDocumentPosition(await screen.findByText('Total cost')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Can it fund?' })).toBeNull();
-    expect(screen.queryByText('Cash')).toBeNull();
   });
 
   const refusedFor = (requiredUsd: number, availableUsd: number) => (usd: number): RealizePlan => ({
@@ -670,57 +669,48 @@ describe('twapQueryOf', () => {
   });
 });
 
-describe('RealizeTab, realizing first to clear debt', () => {
+describe('RealizeTab, step 1 of realizing first', () => {
   const owner = rebalanceViews.ownerAccount;
-  const full = owner.fullPlan!;
 
-  it('names the transfer on the hold, prices it in the total, and sends the route with its cost', async () => {
-    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'convert');
-    const hold = await screen.findByRole('button', { name: 'Hold to realize, then Convert' });
-    const thenUsd = full.routes!.convert!.costUsd - full.realizeCostUsd;
-    expect(screen.getByText('Transfer after (Convert)')).toBeInTheDocument();
-    expect(screen.getByText('Total cost, realize + transfer')).toBeInTheDocument();
-    await waitFor(() => expect(hold).toBeEnabled());
-    fireEvent.pointerDown(hold);
-    await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.route).toBe('convert');
-    expect(sent[0]!.thenCostUsd).toBeCloseTo(thenUsd, 6);
-  });
-
-  it('a route that is not open for the amount gives way to the best one, named on the hold and sent', async () => {
-    expect(owner.realize!.transfers.clearDebt!.routes.mix).toBeUndefined();
-    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'mix');
-    const hold = await screen.findByRole('button', { name: 'Hold to realize, then Convert' });
-    await waitFor(() => expect(hold).toBeEnabled());
-    fireEvent.pointerDown(hold);
-    await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.route).toBe('convert');
-  });
-
-  it('All prices its own transfer, not the one after Clear debt', async () => {
-    const realize = owner.realize!;
-    const own = { recommended: 'convert' as const, routes: { convert: { costUsd: 3.21, moveUsd: 1_605 } } };
-    const view = { ...owner, realize: { ...realize, transfers: { ...realize.transfers, all: own } } };
-    const { sent } = render(view, () => twapOf(realize.clearDebt!.legs, [12], 41.5), 'convert');
-    fireEvent.click(await screen.findByRole('radio', { name: /^All/ }));
-    const row = screen.getByText('Transfer after (Convert)').parentElement!.parentElement!;
-    await waitFor(() => expect(row).toHaveTextContent('3.21'));
-    const hold = await screen.findByRole('button', { name: 'Hold to realize, then Convert' });
-    await waitFor(() => expect(hold).toBeEnabled());
-    fireEvent.pointerDown(hold);
-    await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({ route: 'convert', thenCostUsd: 3.21 });
-  });
-
-  it('with no transfer for the amount, it is a plain Realize: no route on the hold or in the body', async () => {
-    const view = { ...owner, realize: { ...owner.realize!, transfers: { clearDebt: null, all: null, custom: null } } };
-    const { sent } = render(view, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5), 'convert');
-    const hold = await screen.findByRole('button', { name: 'Hold to realize' });
+  it('is a plain Realize on the picked exchange: no route on the hold, in the cost or in the start', async () => {
+    const { sent } = render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5));
+    const hold = await screen.findByRole('button', { name: /^Hold to realize/ });
+    expect(hold).not.toHaveTextContent(/then/);
     expect(screen.queryByText(/^Transfer after/)).toBeNull();
+    expect(screen.queryByText('Total cost, realize + transfer')).toBeNull();
     await waitFor(() => expect(hold).toBeEnabled());
     fireEvent.pointerDown(hold);
     await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ kind: 'realize', realizeExchange: 'HYPERLIQUID' });
     expect(sent[0]).not.toHaveProperty('route');
     expect(sent[0]).not.toHaveProperty('thenCostUsd');
+  });
+
+  it('the After card shows the paying wallet uPnL and cash, before and after', async () => {
+    render(owner, () => twapOf(owner.realize!.clearDebt!.legs, [12], 41.5));
+    const key = poolKey(owner.realize!.pool);
+    const bucket = owner.buckets.find((b) => keyOf(b) === key)!;
+    const group = await screen.findByRole('rowgroup', { name: WALLET_LABEL[key] });
+    const row = (label: string) => within(group).getByText(label).closest('[role=row]')!;
+    const realized = owner.realize!.clearDebt!.legs.reduce((sum, leg) => sum + leg.realizedUsd, 0);
+    expect(row('uPnL')).toHaveTextContent(sigGrouped(bucket.upnl));
+    expect(row('uPnL')).toHaveTextContent(sigGrouped(bucket.upnl - realized));
+    expect(row('Cash')).toHaveTextContent(sigGrouped(bucket.cash));
+  });
+
+  it('lists one row per exchange with a winning leg, and a pick asks for that exchange', async () => {
+    const realize = owner.realize!;
+    const accounts = [
+      { exchange: 'HYPERLIQUID', pool: 'HYPERLIQUID' as const, upnlUsd: 5_000 },
+      { exchange: 'GATE', pool: 'CROSSEX' as const, upnlUsd: 2_000 },
+      { exchange: 'BINANCE', pool: 'CROSSEX' as const, upnlUsd: 1_000 },
+    ];
+    const view: RebalanceView = { ...owner, realize: { ...realize, pools: ['HYPERLIQUID', 'CROSSEX'], accounts } };
+    const { asked } = render(view, () => twapOf(realize.clearDebt!.legs, [12], 41.5));
+    await userEvent.click(screen.getByRole('button', { name: 'Exchange' }));
+    expect(screen.getByRole('option', { name: /USDC · Hyperliquid/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Gate · USDT · CrossEx/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: /Binance · USDT · CrossEx/ }));
+    await waitFor(() => expect(asked.some((search) => search.get('realizeExchange') === 'BINANCE')).toBe(true));
   });
 });

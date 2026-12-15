@@ -1,17 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { liveTwapsOf, useRebalance, useRebalanceCommand, useTransfer, useTwaps } from '../api/queries';
-import type { GateAccount, GoalKind, RebalanceJob, RebalanceView, TransferCoin } from '../api/types';
+import type { GateAccount, GoalKind, RebalanceJob, RebalanceView, RouteName, TransferCoin } from '../api/types';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { apiErrorText } from '../lib/apiErrorText';
 import { readJson, writeJson } from '../lib/storage';
 import { useNow } from '../lib/useNow';
+import { useTrackSubmit } from '../lib/track';
+import type { ClearDebtStage } from './ClearDebtSteps';
 import { DeleverTab } from './DeleverTab';
 import { MoveCashTab } from './MoveCashTab';
 import { RealizeTab } from './RealizeTab';
 import { isTwapRun, JobChip, RebalanceJobView } from './RebalanceJobView';
-import { profitStopped, showsNext } from './RebalanceSliceJobView';
+import { jobAction, profitStopped, showsNext } from './RebalanceSliceJobView';
 import { RunDoneActions, RunDoneHead } from '../trade/RunPanel';
 import { useRebalanceOpenState, useTransferPick, type RebalanceTab } from './rebalanceOpener';
 import { twapHoldsClearDebt } from './rebalanceCopy';
@@ -50,6 +52,7 @@ export function RebalanceModal({
   const resume = useRebalanceCommand('resume');
   const abandon = useRebalanceCommand('abandon');
   const toast = useToast();
+  const track = useTrackSubmit();
   const now = useNow();
   const job = view.job;
   const live = isLive(job);
@@ -61,7 +64,14 @@ export function RebalanceModal({
   // The goal the transfer form is on, for the title.
   const [goal, setGoal] = useState<GoalKind | null>(null);
   const [sawRun, setSawRun] = useState(false);
+  // The route picked to follow a realize: kept while a realize run takes the
+  // body, so its Next comes back to the same two steps.
+  const [realizeRoute, setRealizeRoute] = useState<RouteName | null>(null);
+  const [realizeStage, setRealizeStage] = useState<ClearDebtStage>(0);
   const [started, setStarted] = useState(false);
+  // A finished run its Next moved on from: the form takes the body again,
+  // even on the run's own tab (a Realize's Next opens the realize steps).
+  const [leftJob, setLeftJob] = useState<string | null>(null);
 
   useEffect(() => {
     if (!live || job === null) return;
@@ -69,7 +79,7 @@ export function RebalanceModal({
     setTab(jobTab(job));
   }, [job?.id, job?.status]);
 
-  const shown = job !== null && (live || (ended && (sawRun || started || unseenResult)));
+  const shown = job !== null && (live || (ended && job.id !== leftJob && (sawRun || started || unseenResult)));
 
   useEffect(() => {
     if (shown && twapRun && ended) writeJson(RESULT_SEEN_KEY, job.id);
@@ -84,11 +94,22 @@ export function RebalanceModal({
 
   const jobView = shown ? (
     <RebalanceJobView
-      job={job} view={view} now={now} holdMs={holdMs} transfer={transfer} onClose={onClose} onTransfer={onTransfer} onTab={setTab}
+      job={job} view={view} now={now} holdMs={holdMs} transfer={transfer} onClose={onClose} onTransfer={onTransfer}
+      onTab={(next) => {
+        if (ended) setLeftJob(job.id);
+        if (next === 'realize') setRealizeStage(1);
+        setTab(next);
+      }}
       busy={resume.isPending || abandon.isPending}
       resuming={resume.isPending}
-      onResume={() => resume.mutate(job.id, { onError })}
-      onAbandon={() => abandon.mutate(job.id, { onError })}
+      onResume={() => {
+        track(() => ({ action: 'resume', button: 'job-resume', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } }));
+        resume.mutate(job.id, { onError });
+      }}
+      onAbandon={() => {
+        track(() => ({ action: 'abandon', button: 'job-abandon', shown: { notHedgedQty: [job.notHedgedQty, 'coin'] }, options: { kind: jobAction(job), route: job.route } }));
+        abandon.mutate(job.id, { onError });
+      }}
     />
   ) : null;
   let body: ReactNode;
@@ -124,8 +145,11 @@ export function RebalanceModal({
         onTransfer={onTransfer}
         onGoal={setGoal}
         realizing={tab === 'realize'}
-        realizeBody={(route) => <RealizeTab view={view} holdMs={holdMs} lock={clearDebtLock} onTab={setTab} onStarted={onStarted} route={route} />}
-        startRoute={job?.kind === 'realize' && job.status === 'done' ? job.then?.route : undefined}
+        realizeBody={() => <RealizeTab view={view} holdMs={holdMs} lock={clearDebtLock} onTab={setTab} onStarted={onStarted} />}
+        startRealizeRoute={realizeRoute}
+        onRealizeRoute={setRealizeRoute}
+        realizeStage={realizeStage}
+        onRealizeStage={setRealizeStage}
       />
     );
   }

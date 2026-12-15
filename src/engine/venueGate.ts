@@ -31,6 +31,9 @@ const DEFINITE_REJECT = [
   /ORDER_LIMIT_ERROR|MAX_ORDERS_ERROR/i,
   /LEVERAGE|RISK_LIMIT/i,
   /INVALID_PARAM|BAD_REQUEST|CONTRACT_NOT_FOUND|SYMBOL/i,
+  // Gate's own refusals before routing: risk control, a delisting, an
+  // unsupported symbol, no channel free. The order was never created.
+  /RISK_CHECK|DELIST|SYM_NOT_SUPPORT|NOT_BEST_ACCOUNT_ROUTER/i,
 ];
 
 /** Labels meaning "no further fills can occur" on a CANCEL (success-equivalent). */

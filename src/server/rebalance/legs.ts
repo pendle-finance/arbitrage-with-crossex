@@ -40,7 +40,11 @@ export function borosTargets(job: Job): { row: NonNullable<Job['delever']>['boro
   });
 }
 
+/** At or under this, what is left of a Boros close is rounding, not a position. */
+export const BOROS_DUST_YU = 1e-9;
+
 export function setBorosGap(job: Job): void {
   if (!job.delever) return;
-  job.borosGapYu = borosTargets(job).reduce((total, { row, target }) => total + Math.max(0, target - row.closed), 0);
+  const gap = borosTargets(job).reduce((total, { row, target }) => total + Math.max(0, target - row.closed), 0);
+  job.borosGapYu = gap > BOROS_DUST_YU ? gap : 0;
 }

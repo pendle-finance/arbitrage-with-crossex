@@ -146,6 +146,7 @@ function nullBtcGroup() {
           perpEntrySlippageUsd: null,
           perpExitFeesUsd: null,
           perpExitSlippageUsd: null,
+          perpCloseUsd: null,
           totalUsd: null,
           annualizedApr: null,
         },
@@ -158,6 +159,8 @@ function nullBtcGroup() {
           perpLongImUsd: null,
           shortLeverageMax: null,
           longLeverageMax: null,
+          shortLeverage: null,
+          longLeverage: null,
         },
         capitalUsd: null,
         netFixedApr: null,
@@ -829,6 +832,38 @@ describe('OpportunitiesPanel — the assumptions strip', () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(urls.every((u) => paramsOf(u).capitalUsd === '200000')).toBe(true);
     expect(toggles()).toHaveLength(1);
+  });
+
+  it('keeps leverage and fee tier off the main screen: Simulate returns re-prices with them', async () => {
+    const urls: string[] = [];
+    server.use(opportunitiesHandler(makeOpportunitiesResult(), { urls }));
+    renderWithClient(<OpportunitiesPanel />);
+
+    await waitFor(() => expect(toggles()).toHaveLength(1));
+    expect(screen.queryByRole('button', { name: /^Perp leverage:/ })).not.toBeInTheDocument();
+    expect(paramsOf(urls.at(-1)!)).not.toHaveProperty('leverageShare');
+    expect(paramsOf(urls.at(-1)!)).not.toHaveProperty('feeTier');
+
+    await userEvent.click(screen.getByRole('button', { name: /Simulate returns/ }));
+    const dialog = await screen.findByRole('dialog');
+    // The three scenarios, the card's own one tagged with the card's APR.
+    for (const name of ['Open + close', 'Roll once', 'Keep it rolling']) {
+      expect(within(dialog).getAllByText(name).length).toBeGreaterThan(0);
+    }
+    expect(within(dialog).getByText('Card APR').closest('div')).toHaveTextContent('Open + close');
+    expect(within(dialog).getByText('Card APR').closest('div')).toHaveTextContent('7.0%');
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: '80% of max' }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox'), 'vip7');
+    await waitFor(() =>
+      expect(paramsOf(urls.at(-1)!)).toMatchObject({ leverageShare: '0.8', feeTier: 'vip7', capitalUsd: '200000' }),
+    );
+
+    // Capital is the pop-up's own: a preset re-prices the pair at that size,
+    // and the list behind keeps its $200k.
+    await userEvent.click(within(dialog).getByRole('radio', { name: '$1M' }));
+    await waitFor(() => expect(paramsOf(urls.at(-1)!)).toMatchObject({ capitalUsd: '1000000', leverageShare: '0.8' }));
+    expect(screen.getByLabelText('Capital (USD)')).toHaveValue('200,000');
   });
 
   it('persists every control across a remount', async () => {

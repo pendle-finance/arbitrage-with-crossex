@@ -101,7 +101,7 @@ const toggleRow = () => twapSwitch().closest('div') as HTMLElement;
 /** The whole TWAP header: the switch row with the saving, and the impact line under it. */
 const twapHead = () => toggleRow().parentElement as HTMLElement;
 const splits = () => twapSplits() as HTMLElement;
-/** The line under the switch: "Splits the taker order" plus the trade-off. */
+/** The line under the switch: "Splits order execution" plus the trade-off. */
 const whyLine = () => splits().parentElement as HTMLElement;
 const impactFigures = twapImpactFigures;
 const box = (name: string) => screen.getByRole('textbox', { name });
@@ -125,27 +125,27 @@ describe('TwapArea', () => {
     const impact: PriceImpactPreview = { whole: 1_320, sliced: 240, slicedLegs: [240] };
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={impact} />);
     expect(toggleRow()).toHaveTextContent(/TWAP.*Saves \$1,080/);
-    expect(twapHead()).toHaveTextContent(/TWAP.*Saves \$1,080.*Splits the taker order.* · slower, price can move/);
+    expect(twapHead()).toHaveTextContent(/TWAP.*Saves \$1,080.*Splits order execution.* · slower, price can move/);
     expect(twapHead()).not.toHaveTextContent(/if TWAP is on/);
     expect(twapHead()).not.toHaveTextContent(/Price impact/);
     expect(await impactFigures()).toBe('$1,320$240');
     expect(screen.getByText('Saves $1,080')).toHaveClass('opacity-80');
     await turnOn();
     expect(screen.getByText('Saves $1,080')).not.toHaveClass('opacity-80');
-    expect(twapHead()).toHaveTextContent(/TWAP.*Saves \$1,080.*Splits the taker order/);
+    expect(twapHead()).toHaveTextContent(/TWAP.*Saves \$1,080.*Splits order execution/);
     expect(await impactFigures()).toBe('$1,320$240');
-    expect(screen.getAllByRole('button', { name: /^Splits the taker order/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Splits order execution/ })).toHaveLength(1);
     expect(screen.getAllByText(/Saves \$1,080/)).toHaveLength(1);
     expect(screen.getByText('Saves $1,080')).toHaveClass('text-grass');
   });
 
   it('with TWAP off, the TWAP row shows the impact even when slicing saves nothing', async () => {
-    const slow = 'Splits the taker order · slower, price can move';
+    const slow = 'Splits order execution · slower, price can move';
     const cases: { impact: PriceImpactPreview; head: string; line: string; figures: string }[] = [
-      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, head: 'Little gain', line: 'Splits the taker order', figures: '$2.00$2.00' },
-      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, head: 'Little gain', line: 'Splits the taker order', figures: '$2.00$2.60' },
-      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, head: 'Little gain', line: 'Splits the taker order', figures: '$2.00$2.00' },
-      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, head: 'Little gain', line: 'Splits the taker order', figures: '$0.50$0.20' },
+      { impact: { whole: 2, sliced: 2, slicedLegs: [2] }, head: 'Little gain', line: 'Splits order execution', figures: '$2.00$2.00' },
+      { impact: { whole: 2, sliced: 2.6, slicedLegs: [2.6] }, head: 'Little gain', line: 'Splits order execution', figures: '$2.00$2.60' },
+      { impact: { whole: 2.004, sliced: 2.001, slicedLegs: [2.001] }, head: 'Little gain', line: 'Splits order execution', figures: '$2.00$2.00' },
+      { impact: { whole: 0.5, sliced: 0.2, slicedLegs: [0.2] }, head: 'Little gain', line: 'Splits order execution', figures: '$0.50$0.20' },
       { impact: { whole: 61_200, sliced: 18_400, slicedLegs: [18_400] }, head: 'Saves $42,800', line: slow, figures: '$61,200$18,400' },
       { impact: { whole: null, sliced: 240, slicedLegs: [240] }, head: 'Book too thin to price', line: slow, figures: '—$240' },
     ];
@@ -189,7 +189,7 @@ describe('TwapArea', () => {
     expect(screen.queryByText(/Price impact/)).not.toBeInTheDocument();
   });
 
-  it('the impact sits behind "Splits the taker order" with no percent; the figures are dollars only', async () => {
+  it('the impact sits behind "Splits order execution" with no percent; the figures are dollars only', async () => {
     renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" impact={{ whole: 4.12, sliced: 1.03, slicedLegs: [1.03] }} />);
     await turnOn();
     expect(splits()).toBeInTheDocument();
@@ -197,6 +197,22 @@ describe('TwapArea', () => {
     const figures = await impactFigures();
     expect(figures).toMatch(/\$4\.12.*\$1\.03/);
     expect(figures).not.toMatch(/%/);
+  });
+
+  it('slices stop at one a minute; a shorter duration shows fewer, and a longer one brings the count back', async () => {
+    renderWithClient(<Ticket previewOf={ethPreview} coin="ETH" />);
+    await turnOn();
+    await userEvent.clear(box('Slices'));
+    await userEvent.type(box('Slices'), '200');
+    expect(box('Slices')).toHaveValue('60');
+    await userEvent.clear(box('Slices'));
+    await userEvent.type(box('Slices'), '12');
+    await userEvent.clear(box('Duration'));
+    await userEvent.type(box('Duration'), '0.1');
+    expect(box('Slices')).toHaveValue('6');
+    await userEvent.clear(box('Duration'));
+    await userEvent.type(box('Duration'), '2');
+    expect(box('Slices')).toHaveValue('12');
   });
 
   it('too many slices reads as a count and a max', async () => {

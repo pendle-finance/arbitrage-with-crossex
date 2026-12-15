@@ -607,18 +607,20 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
     return w;
   }
 
-  it('resume replans the rest', async () => {
+  it('resume replans the rest, and slice 4 waits for its planned time', async () => {
     const w = await pausedAfterThree();
-    const resumedAt = w.clock.now();
+    const dueAt = child(w, 3)!.createdAt + 300_000;
     const res = await post(w, `twap/${job(w).id}/resume`);
     expect(res.statusCode, res.body).toBe(200);
     await settle(w);
+    expect(child(w, 4)).toBeNull();
+    expect(job(w).twap!.nextAt).toBe(dueAt);
+    await untilSlice(w, 4);
     const twap = job(w).twap!;
     const next = child(w, 4)!;
-    expect(next).not.toBeNull();
-    expect(next.createdAt).toBe(resumedAt);
+    expect(next.createdAt).toBe(dueAt);
     expect(twap.slices - twap.sliceIndex + 1).toBe(9);
-    expect(twap.nextAt).toBe(resumedAt + 300_000);
+    expect(twap.nextAt).toBe(dueAt + 300_000);
     const rest = 1.824 - 0.152 * 2 - 0.1;
     expect(twap.sliceQty).toBe('0.157');
     expect(Number(next.targetQty)).toBeCloseTo(Number(twap.sliceQty), 9);
@@ -629,6 +631,7 @@ describe('TWAP pause, resume and stop', { timeout: 30_000 }, () => {
     const w = await pausedAfterThree();
     await post(w, `twap/${job(w).id}/resume`);
     await settle(w);
+    await untilSlice(w, 4);
     expect(w.store.getPair(`${job(w).id}-s4-1`)).not.toBeNull();
     expect(w.store.getPair(`${job(w).id}-s1-2`)).toBeNull();
     expect(w.store.listPairs().filter((pair) => pair.id.endsWith('-s1-1'))).toHaveLength(1);

@@ -634,6 +634,34 @@ describe('buildOpportunities — exit mode', () => {
     expect(roll.netFixedApr! - close.netFixedApr!).toBeCloseTo(1_200 / (N * T), 10);
     expect(roll.costs.totalUsd).toBeCloseTo(close.costs.totalUsd! - 1_200, 8);
   });
+
+  it('prices the close under either exit mode, so the scenarios can charge it', () => {
+    const close = buildOpportunities(input(), opts()).groups[0].bestPair!;
+    const roll = buildOpportunities(input(), opts({ exitMode: 'roll' })).groups[0].bestPair!;
+    expect(close.costs.perpCloseUsd).toBeCloseTo(1_200, 8);
+    expect(roll.costs.perpCloseUsd).toBeCloseTo(1_200, 8);
+  });
+});
+
+describe('buildOpportunities — leverage share', () => {
+  it('sizes perp margin at the share of each venue max, and only that', () => {
+    const max = buildOpportunities(input(), opts()).groups[0].bestPair!;
+    const lower = buildOpportunities(input(), opts({ leverageShare: 0.8 })).groups[0].bestPair!;
+    expect(lower.capital.shortLeverageMax).toBe(HL_LEVERAGE);
+    expect(lower.capital.shortLeverage).toBeCloseTo(HL_LEVERAGE * 0.8, 12);
+    expect(lower.capital.longLeverage).toBeCloseTo(BN_LEVERAGE * 0.8, 12);
+    expect(lower.capital.perpShortImUsd).toBeCloseTo(100_000 / 0.8, 6);
+    expect(lower.capital.perpLongImUsd).toBeCloseTo(50_000 / 0.8, 6);
+    expect(lower.capital.borosIms).toEqual(max.capital.borosIms);
+    expect(lower.estProfitUsd).toBeCloseTo(max.estProfitUsd!, 8);
+    expect(lower.capitalUsd! - max.capitalUsd!).toBeCloseTo(150_000 / 0.8 - 150_000, 6);
+    expect(lower.netFixedAprOnCapital!).toBeLessThan(max.netFixedAprOnCapital!);
+  });
+
+  it('defaults to max leverage and echoes the share in meta', () => {
+    expect(buildOpportunities(input(), opts()).meta.leverageShare).toBe(1);
+    expect(buildOpportunities(input(), opts({ leverageShare: 0.9 })).meta.leverageShare).toBe(0.9);
+  });
 });
 
 describe('buildOpportunities — maker + hedge', () => {
@@ -1183,6 +1211,7 @@ describe('buildOpportunities — meta', () => {
       borosEntry: 'market',
       entryMode: 'maker-hedge',
       exitMode: 'roll',
+      leverageShare: 1,
     });
   });
 });

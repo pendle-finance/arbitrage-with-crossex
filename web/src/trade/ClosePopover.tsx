@@ -238,7 +238,7 @@ export function ClosePopover({
   const twapWait = useTwapDefault(twapState, preview.data && preview.data.twapDefault, 'maker', preview.data !== undefined && !preview.isPlaceholderData);
   const twapPlan = twapOn ? (twapPreview?.plan ?? null) : null;
 
-  const takerAfterBad = useTwapTakerAfter(taker, twapOn, twapPlan?.takerAfterSec ?? null);
+  const takerAfterBad = useTwapTakerAfter(taker, twapOn, twapPlan?.takerAfterSec ?? null, twapState.input);
   const dealOpts = twapOn
     ? { makerLeg: 'auto' as const, repegBehindBp, timeoutSec: taker.sec }
     : undefined;
@@ -554,6 +554,11 @@ export function ClosePopover({
               twap={twapStart}
               extraDisabled={twapWait}
               intentKey={twapOn ? JSON.stringify([action, twapState.input, taker.takerAfter, repegBehindBp]) : undefined}
+              trackShown={{
+                upnlToRealizeUsd: [upnlToRealize, 'usd'],
+                // A TWAP close rests as maker and shows the maker fee.
+                tradeCostUsd: [twapOn ? makerFee : (p?.fees?.est.taker ?? p?.fees?.est.maker), 'usd'],
+              }}
               label={
               <>
                 {twapOn ? t('accounts.closePair.twap.start') : t('trade.close.closeNow')}

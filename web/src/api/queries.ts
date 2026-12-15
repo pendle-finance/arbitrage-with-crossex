@@ -12,6 +12,7 @@ import {
 import { useEffect, useRef } from 'react';
 import { t } from '../i18n';
 import { del, fetchJson, patchJson, postJson, putJson } from './client';
+import { submitHeader } from './submitHeader';
 import { useTabActive } from '../components/TabBar';
 import { useToast } from '../components/Toast';
 import { uuid } from '../lib/uuid';
@@ -95,7 +96,9 @@ export const qk = {
     borosEntry: BorosEntryMode,
     entryMode: EntryMode,
     exitMode: ExitMode,
-  ) => ['opportunities', sizeBy, sizeUsd, borosEntry, entryMode, exitMode] as const,
+    leverageShare: number,
+    feeTier: OpportunityFeeTier | null,
+  ) => ['opportunities', sizeBy, sizeUsd, borosEntry, entryMode, exitMode, leverageShare, feeTier] as const,
   deal: (id: string) => ['deal', id] as const,
   activeDeals: ['deals', 'active'] as const,
   alerts: ['alerts'] as const,
@@ -373,6 +376,12 @@ export interface OpportunitiesParams {
   borosEntry: BorosEntryMode;
   entryMode: EntryMode;
   exitMode: ExitMode;
+  /** Share of each venue's max perp leverage the capital is sized at, (0, 1].
+   * Absent = max leverage. */
+  leverageShare?: number;
+  /** A simulated CrossEx fee tier; absent/null = the account's own schedule
+   * (VIP 0 when there is no account). */
+  feeTier?: OpportunityFeeTier | null;
 }
 
 /** Route bounds (src/server/routes/opportunities.ts): anything outside them is
@@ -409,13 +418,18 @@ export function isValidOpportunitySize(sizeBy: OpportunitySizeBy, usd: number): 
  * a different computation. `keepPreviousData` covers both the 12s poll and a
  * size/mode switch, so the cards never blank out mid-recompute (read
  * `isPlaceholderData` to dim them). */
-export function useOpportunities(p: OpportunitiesParams) {
+export function useOpportunities(params: OpportunitiesParams) {
+  // Defaults filled in, so the list and a what-if at the same settings share
+  // one cache entry.
+  const p = { ...params, leverageShare: params.leverageShare ?? 1, feeTier: params.feeTier ?? null };
   const search =
     `?${p.sizeBy === 'capital' ? 'capitalUsd' : 'notionalUsd'}=${p.sizeUsd}&borosEntry=${p.borosEntry}` +
-    `&entryMode=${p.entryMode}&exitMode=${p.exitMode}`;
+    `&entryMode=${p.entryMode}&exitMode=${p.exitMode}` +
+    (p.leverageShare === 1 ? '' : `&leverageShare=${p.leverageShare}`) +
+    (p.feeTier === null ? '' : `&feeTier=${p.feeTier}`);
   const shown = useTabActive();
   return useQuery({
-    queryKey: qk.opportunities(p.sizeBy, p.sizeUsd, p.borosEntry, p.entryMode, p.exitMode),
+    queryKey: qk.opportunities(p.sizeBy, p.sizeUsd, p.borosEntry, p.entryMode, p.exitMode, p.leverageShare, p.feeTier),
     queryFn: () => fetchJson<OpportunitiesResult>(`/opportunities${search}`),
     enabled: (query) => isValidOpportunitySize(p.sizeBy, p.sizeUsd) && canFetch(shown, query),
     refetchInterval: shown ? 12_000 : false,
@@ -437,7 +451,7 @@ export function useFees() {
 export function useCancelOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (orderId: string) => del<unknown>(`/orders/${encodeURIComponent(orderId)}`),
+    mutationFn: (orderId: string) => del<unknown>(`/orders/${encodeURIComponent(orderId)}`, submitHeader()),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.openOrders }),
   });
 }
@@ -611,7 +625,7 @@ export function useDealCommand(command: 'convert' | 'repeg' | 'stop' | 'resume')
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body?: Record<string, unknown> }) =>
-      postJson<{ id: string }>(`/deals/${encodeURIComponent(id)}/${command}`, body ?? {}),
+      postJson<{ id: string }>(`/deals/${encodeURIComponent(id)}/${command}`, body ?? {}, submitHeader()),
     onSuccess: (_r, { id }) => void qc.invalidateQueries({ queryKey: qk.deal(id) }),
   });
 }
@@ -743,13 +757,13 @@ export interface RealizeClose {
 
 export function useRealizeCustom(
   usd: number | null,
-  pool: Pool | null = null,
+  exchange: string | null = null,
   twap: { durationSec: number; slices: number } | null = null,
   close: RealizeClose | null = null,
 ) {
   const query = [
     usd !== null && usd > 0 ? `realizeUsd=${usd}` : null,
-    pool !== null ? `realizePool=${pool}` : null,
+    exchange !== null ? `realizeExchange=${exchange}` : null,
     twap !== null ? `twapDurationSec=${twap.durationSec}&twapSlices=${twap.slices}` : null,
     close !== null ? `realizeExec=${close.exec}` : null,
     close?.takerAfterSec !== undefined ? `realizeTakerAfterSec=${close.takerAfterSec ?? 'never'}` : null,
@@ -757,7 +771,7 @@ export function useRealizeCustom(
     .filter((part) => part !== null)
     .join('&');
   return useQuery({
-    queryKey: [...qk.rebalance, 'realize', usd ?? 0, pool ?? '', twap?.durationSec ?? 0, twap?.slices ?? 0, close?.exec ?? '', close?.takerAfterSec === null ? 'never' : (close?.takerAfterSec ?? 0)] as const,
+    queryKey: [...qk.rebalance, 'realize', usd ?? 0, exchange ?? '', twap?.durationSec ?? 0, twap?.slices ?? 0, close?.exec ?? '', close?.takerAfterSec === null ? 'never' : (close?.takerAfterSec ?? 0)] as const,
     queryFn: () => fetchJson<RebalanceView>(`/rebalance?${query}`),
     enabled: query !== '',
     placeholderData: keepPreviousData,
@@ -782,7 +796,7 @@ export interface StartRebalanceBody extends Partial<CustomMove> {
   exec?: RealizeExec;
   realizeUsd?: number;
   realizeTarget?: 'clear-debt' | 'all' | 'custom';
-  realizePool?: Pool;
+  realizeExchange?: string;
   realizeShown?: { symbol: string; at: 'before' | 'gap' | null; firstQty: number | null }[];
   delever?: DeleverRequest;
   maker?: { takerAfterSec: number | null; repegBehindBp: number | null };
@@ -795,7 +809,7 @@ export interface StartRebalanceBody extends Partial<CustomMove> {
 export function useStartRebalance() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: StartRebalanceBody) => postJson<{ id: string }>('/rebalance', body),
+    mutationFn: (body: StartRebalanceBody) => postJson<{ id: string }>('/rebalance', body, submitHeader()),
     onSuccess: () =>
       Promise.all([qc.invalidateQueries({ queryKey: qk.rebalance }), qc.invalidateQueries({ queryKey: qk.transfer })]),
     onError: () => {
@@ -807,7 +821,7 @@ export function useStartRebalance() {
 export function useRebalanceCommand(cmd: 'resume' | 'abandon' | 'pause') {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/${cmd}`, {}),
+    mutationFn: (id: string) => postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/${cmd}`, {}, submitHeader()),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.rebalance });
       void qc.invalidateQueries({ queryKey: qk.transfer });
@@ -819,7 +833,7 @@ export function useRebalanceFix() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, action }: { id: string; action: RebalanceFixAction | 'unwind' }) =>
-      postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/fix`, { action }),
+      postJson<RebalanceJob>(`/rebalance/${encodeURIComponent(id)}/fix`, { action }, submitHeader()),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.rebalance });
       void qc.invalidateQueries({ queryKey: qk.transfer });
@@ -830,7 +844,7 @@ export function useRebalanceFix() {
 export function useStartTwap() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: TwapStartBody) => postJson<{ id: string }>('/twap', body),
+    mutationFn: (body: TwapStartBody) => postJson<{ id: string }>('/twap', body, submitHeader()),
     onSuccess: () =>
       Promise.all([
         qc.invalidateQueries({ queryKey: qk.twap }),
@@ -846,7 +860,7 @@ export function useStartTwap() {
 export function useTwapCommand(cmd: 'resume' | 'stop' | 'pause') {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/${cmd}`, {}),
+    mutationFn: (id: string) => postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/${cmd}`, {}, submitHeader()),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.twap });
       void qc.invalidateQueries({ queryKey: qk.rebalance });
@@ -859,7 +873,7 @@ export function useTwapFix() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'market' | 'unwind' }) =>
-      postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/fix`, { action }),
+      postJson<TwapRunView>(`/twap/${encodeURIComponent(id)}/fix`, { action }, submitHeader()),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.twap });
       void qc.invalidateQueries({ queryKey: qk.transfer });
@@ -890,9 +904,11 @@ export function useStartTransfer() {
         held.body.from === body.from &&
         held.body.to === body.to &&
         held.body.amount === body.amount;
-      const id = sameHold ? held.id : uuid().replace(/-/g, '').slice(0, 16);
+      // Dashes kept: 16 hex digits in a row read as a key to the data-sharing
+      // mask, which would hide the run id that links a transfer to its press.
+      const id = sameHold ? held.id : uuid().slice(0, 18);
       heldRef.current = { id, body };
-      return postJson<{ id: string }>('/transfer', { ...body, id });
+      return postJson<{ id: string }>('/transfer', { ...body, id }, submitHeader());
     },
     onSuccess: () => {
       heldRef.current = null;
@@ -975,7 +991,7 @@ export function useExecuteBorosPair() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (req: BorosPairRequest) =>
-      postJson<BorosPairExecuteResponse>('/boros/pair/execute', req),
+      postJson<BorosPairExecuteResponse>('/boros/pair/execute', req, submitHeader()),
     // ⚠ Same contract as the close below: the CARD reads the ASSET VIEW,
     // not the pair context. Without ['assetView'] a leg that had just been
     // opened did not appear until some other refetch happened to pull it in.
@@ -1011,7 +1027,7 @@ export function useExecuteBorosRoll() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (req: BorosRollRequest) =>
-      postJson<BorosRollExecuteResponse>('/boros/roll/execute', req),
+      postJson<BorosRollExecuteResponse>('/boros/roll/execute', req, submitHeader()),
     // Same contract as useExecuteBorosPair: the CARD reads the ASSET VIEW, not
     // the pair context, so a rolled leg only appears once ['assetView'] is
     // invalidated too.
@@ -1084,7 +1100,7 @@ export function useBorosCancelAndClose() {
         ...(size === undefined ? {} : { size }),
         ...(slippageApr === undefined ? {} : { slippageApr }),
         ...(address === undefined ? {} : { address }),
-      }),
+      }, submitHeader()),
     // ⚠ The CARD reads the asset view, not the pair context. Invalidating
     // only the context left a closed leg on screen at its old size until the
     // user reloaded — the close had happened, the page just never re-asked.

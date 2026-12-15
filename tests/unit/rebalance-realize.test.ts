@@ -44,6 +44,7 @@ import {
   ETH_MARK,
   ethUp,
   FEE_ROWS,
+  GATE_ETH,
   HL_ETH,
   ownerBook,
   OWNER_HL_ETH,
@@ -496,17 +497,45 @@ describe('planRealize sizes and refusals', () => {
     expect(thin).toBeNull();
   });
 
-  it('never realizes a lighter or binance leg', () => {
+  it('never realizes a USDC perp outside Hyperliquid and Lighter', () => {
     const owner = ownerBook();
-    const perps = [
-      perp('LIGHTER_FUTURE_ETH_USDC', -66, 2_460, 1_821),
-      perp('BINANCE_FUTURE_ETH_USDT', 66, 1_000, 1_821),
-    ];
+    const perps = [perp('BINANCE_FUTURE_ETH_USDC', 66, 1_000, 1_821)];
     const book = { ...owner, inputs: { ...owner.inputs, perps } };
     expect(tabOf(book)).toBeNull();
     expect(fullOf(book)?.needsRealize).toBe(false);
-    expect(planRealize(input({ pool: 'LIGHTER', perps }))).toBeNull();
     expect(planRealize(input({ pool: 'CROSSEX', perps }))).toBeNull();
+  });
+
+  it.each(['BINANCE', 'BYBIT', 'OKX', 'ASTER'])('realizes a %s USDT leg into USDT · CrossEx', (exchange) => {
+    const symbol = `${exchange}_FUTURE_ETH_USDT`;
+    const realize = planRealize(
+      input({
+        pool: 'CROSSEX',
+        perps: [perp(symbol, 66, 1_000, 1_821)],
+        books: { [symbol]: GATE_ETH },
+        feeRows: [...FEE_ROWS, { exchangeType: exchange, futureMakerFee: '0.0002', futureTakerFee: '0.0005' }],
+        rules: { ...PERP_RULES, [symbol]: PERP_RULES.GATE_FUTURE_ETH_USDT },
+      }),
+    );
+    expect(realize?.refused).toBeNull();
+    expect(realize?.legs[0]).toMatchObject({ pool: 'CROSSEX', symbol, exchange });
+    expect(sumNet(realize?.legs ?? [])).toBeGreaterThanOrEqual(10_000 - 0.02);
+  });
+
+  it('realizes a lighter USDC leg into the Lighter wallet', () => {
+    const symbol = 'LIGHTER_FUTURE_ETH_USDC';
+    const realize = planRealize(
+      input({
+        pool: 'LIGHTER',
+        perps: [perp(symbol, -66, 2_460, 1_821)],
+        books: { [symbol]: OWNER_HL_ETH },
+        feeRows: [...FEE_ROWS, { exchangeType: 'LIGHTER', futureMakerFee: '0', futureTakerFee: '0' }],
+        rules: { ...PERP_RULES, [symbol]: PERP_RULES.HYPERLIQUID_FUTURE_ETH_USDC },
+      }),
+    );
+    expect(realize?.refused).toBeNull();
+    expect(realize?.legs[0]).toMatchObject({ pool: 'LIGHTER', symbol });
+    expect(sumNet(realize?.legs ?? [])).toBeGreaterThanOrEqual(10_000 - 0.02);
   });
 });
 
@@ -783,6 +812,36 @@ describe('realize fix round', () => {
     expect(tab?.pool).toBe('HYPERLIQUID');
     expect(tab?.clearDebt?.refused).toBeNull();
     expect(tab?.clearDebt?.legs[0].pool).toBe('HYPERLIQUID');
+  });
+});
+
+describe('Realize on a Lighter paying leg', () => {
+  it('clears the debt from Lighter uPnL and plans the move out of Lighter', () => {
+    const hl = realizeBookOf(60_000, 400);
+    const swap = (text: string) => text.replace('HYPERLIQUID', 'LIGHTER');
+    const account = { ...hl.account, assets: (hl.account.assets ?? []).map((asset) => ({ ...asset, exchangeType: swap(asset.exchangeType ?? '') })) };
+    const symbol = 'LIGHTER_FUTURE_ETH_USDC';
+    const book: RealizeBook = {
+      ...hl,
+      account,
+      buckets: bucketsFrom(account, [{ coin: 'USDT', exchangeType: 'CROSSEX', hourInterestRate: '0.000006' }], {}),
+      inputs: {
+        ...hl.inputs,
+        notional: { 'USDT/CROSSEX': 400 * 2_800, 'USDC/LIGHTER': 400 * 2_800 },
+        perps: [perp(symbol, -400, 3_000, 2_800), perp('GATE_FUTURE_ETH_USDT', 400, 2_800, 2_800)],
+        books: { [symbol]: evenBook(2800, 2000, 500), GATE_FUTURE_ETH_USDT: evenBook(2800, 2000, 500) },
+        feeRows: [...FEE_ROWS, { exchangeType: 'LIGHTER', futureMakerFee: '0', futureTakerFee: '0' }],
+        perpRules: { ...PERP_RULES, [symbol]: PERP_RULES.HYPERLIQUID_FUTURE_ETH_USDC },
+      },
+    };
+    const tab = tabOf(book);
+    expect(tab?.pool).toBe('LIGHTER');
+    expect(tab?.clearDebt?.refused).toBeNull();
+    expect(tab?.clearDebt?.legs[0]).toMatchObject({ pool: 'LIGHTER', symbol });
+    expect(sumNet(tab?.clearDebt?.legs ?? [])).toBeGreaterThanOrEqual(60_000 - 0.02);
+    const routes = tab?.transfers.clearDebt?.routes ?? {};
+    expect(Object.keys(routes).length).toBeGreaterThan(0);
+    expect(Math.max(...Object.values(routes).map((route) => route?.moveUsd ?? 0))).toBeGreaterThan(59_000);
   });
 });
 

@@ -287,5 +287,82 @@
     "whenPaysMore": "<hi>下一个到期收益更高时</hi>，即扣除往返手续费后仍高于当前收益。出现这种情况时，横幅会提示。",
     "whenMatures": "<hi>到期时立即展期</hi>，如果您打算继续赚取收益。若不展期，永续仓位将暴露在浮动资金费率下，处于未对冲状态。",
     "notRolling": "不展期也可以：平掉两条永续即可结束仓位。两样都不做，永续会继续持仓，但没有固定利率。"
+  },
+  "spreadReturn": {
+    "simulate": "模拟收益",
+    "simulateTitle": "查看锁定利差在不同永续处理方式下的资金收益，并尝试其他利差、杠杆和手续费等级。",
+    "modalTitle": "模拟收益 · {{base}}",
+    "modalSub": "做多 {{long}} · 做空 {{short}} · {{date}}",
+    "intro": "锁定的 Boros 利差在不同永续处理方式下的资金收益。拖动利差线或输入利差，查看其他锁定利率。",
+    "capitalTitle": "此组合按此资金定规模：名义金额按占用此资金求得。默认为列表的资金；永续滑点按新规模重新计算。",
+    "leverage": "永续杠杆",
+    "leverageTitle": "资金中的永续保证金按各交易所最大杠杆的这一比例计算。杠杆越低，占用资金越多，APR 越低。“开启此策略”仍按最大杠杆开仓。",
+    "leverageMax": "最大",
+    "leverageShare": "最大的 {{pct}}%",
+    "fees": "永续手续费等级",
+    "feesTitle": "永续成本使用的 CrossEx 手续费等级。“我的账户”读取你自己的费率（没有 Gate API 密钥时为 VIP 0）。选择 VIP 等级为假设。",
+    "feesAccount": "我的账户",
+    "notPriced": "此组合在这些设置下无法定价。",
+    "noChart": "这些设置下没有可绘制的收益。",
+    "lockedOnBoros": "Boros 锁定利差",
+    "reset": "回到实时利差",
+    "spreadAria": "Boros 锁定利差，{{basis}}，单位为百分比",
+    "midVsSpot": "中间价 {{mid}} · 现价 {{spot}}",
+    "showSpread": "利差显示",
+    "basisTip": "利差扣除哪些 Boros 费用后显示。收益始终扣除全部费用。",
+    "basis": {
+      "all": "扣除全部费用",
+      "trade": "扣除交易费",
+      "before": "未扣费用"
+    },
+    "basisTitle": {
+      "all": "扣除 Boros 交易费和结算费后的利差。",
+      "trade": "仅扣除 Boros 交易费后的利差，未扣结算费。",
+      "before": "未扣任何 Boros 费用的利差。"
+    },
+    "basisWords": {
+      "all": "扣除全部费用",
+      "trade": "扣除交易费",
+      "before": "未扣费用"
+    },
+    "source": "利差",
+    "sourceMid": "中间价",
+    "sourceMidTitle": "Boros 中间价利差，未计订单簿价格冲击。",
+    "sourceSpot": "现价",
+    "sourceSpotTitle": "按此规模现在吃完两边 Boros 订单簿后锁定的利差。卡片 APR 使用此值。",
+    "sourceCustom": "自定义",
+    "sourceCustomTitle": "你输入或在图上拖动的利差。",
+    "thinBook": "规模超出订单簿深度，请联系团队获取 OTC 利率。",
+    "position": {
+      "notional": "每条腿名义价值",
+      "boros": "Boros 保证金",
+      "long": "{{venue}} 多头保证金",
+      "short": "{{venue}} 空头保证金"
+    },
+    "capitalHeld": "修改利差时，此组合的资金和成本保持不变。",
+    "yAxis": "利差（{{basis}}，%）",
+    "xAxis": "资金收益 (APR %)",
+    "atSpread": "利差 {{spread}}%（{{basis}}）",
+    "aria": "Boros 锁定利差 {{spread}}%（{{basis}}）。资金收益：{{returns}}。",
+    "cardApr": "卡片 APR",
+    "cardAprTitle": "卡片的 APR 使用此情形，由“到期时的永续”和“我已持有永续”决定。",
+    "scenario": {
+      "openClose": {
+        "name": "开仓 + 平仓",
+        "desc": "开仓和平仓都付永续手续费",
+        "tip": "现在开永续，到期时平仓。永续手续费和滑点付两次，这是最差情形。"
+      },
+      "rollOnce": {
+        "name": "展期一次",
+        "desc": "到期展期，省去永续平仓",
+        "tip": "现在开永续，到期展期到下一期并保持永续不平。本期只付开仓成本，平仓由之后的期限承担。"
+      },
+      "keepRolling": {
+        "name": "持续展期",
+        "desc": "永续已开，无永续手续费",
+        "tip": "永续从之前的期限展期而来并继续展期。本期不付永续手续费和滑点。"
+      }
+    },
+    "repriceFailed": "无法按这些设置定价。更改任一设置即可重试。"
   }
 }

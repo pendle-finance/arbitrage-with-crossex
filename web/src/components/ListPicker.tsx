@@ -169,7 +169,7 @@ export function ListPicker<K extends string>({
               if (e.key === ' ') e.preventDefault();
             }}
             style={{ left: place.left, width: place.width, top: place.top, bottom: place.bottom }}
-            className="pp-tooltip fixed z-50 flex max-h-64 flex-col overflow-y-auto p-1 outline-none"
+            className="pp-tooltip fixed z-50 flex max-h-64 flex-col gap-0.5 overflow-y-auto p-1.5 outline-none"
           >
             {rows.map((row, index) => (
               <button
@@ -184,7 +184,7 @@ export function ListPicker<K extends string>({
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => select(row)}
-                className={`flex items-center gap-2 rounded px-2 py-1.5 text-left text-xs ${row.disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'} ${index === at ? 'bg-info/15' : ''}`}
+                className={`flex items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs ${row.disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'} ${index === at ? 'bg-info/15' : ''}`}
               >
                 <span className="flex w-3.5 shrink-0 text-info">{row.key === value && <Check size={14} aria-hidden />}</span>
                 <span className={`${line} flex-1`}>

@@ -125,13 +125,15 @@ export function bestDebtPick(view: RebalanceView, plan: EvenPlan): DebtPick | nu
 export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceView; plan: EvenPlan; value: DebtPick; onChange: (pick: DebtPick) => void }) {
   const { t } = useTranslation();
   const group = useRef<HTMLDivElement>(null);
-  const [openOrder, setOpenOrder] = useState<string[] | null>(null);
   const all = debtRows(view, plan);
   const pick = bestDebtPick(view, plan);
   const isOff = (row: DebtRow): boolean => row.unneeded || row.clears === null;
   const isPick = (row: DebtRow): boolean => pick !== null && same(pick, row);
   const rankOf = (row: DebtRow): number => (isPick(row) ? 0 : isOff(row) ? 2 : 1);
   const ranked = [...all].sort((a, b) => rankOf(a) - rankOf(b));
+  // Every way shows at first, the plan's pick on top; the order holds while
+  // it stays open, so a poll never moves a row under the pointer.
+  const [openOrder, setOpenOrder] = useState<string[] | null>(() => ranked.map(rowKey));
   const closed = pick === null ? all : ranked.filter((row) => isPick(row) || same(row, value));
   const placeOf = (row: DebtRow): number => {
     const at = openOrder?.indexOf(rowKey(row)) ?? -1;
@@ -157,8 +159,10 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
         {rows.map((row) => {
           const off = isOff(row);
           // A row that cannot run is never the checked one, even if the value
-          // still names it from before a poll.
-          const on = same(row, value) && !off;
+          // still names it from before a poll. A realize row only made
+          // unneeded by the realize it picked stays checked: its two steps
+          // are still under way.
+          const on = same(row, value) && (!off || row.unneeded);
           const label = row.realize ? t('accounts.rebalanceFlow.realizeThen', { route: ROUTE_LABEL[row.route] }) : ROUTE_LABEL[row.route];
           // Why a row cannot run, said in the row, not hidden in a hover.
           const why = off ? row.reason : null;

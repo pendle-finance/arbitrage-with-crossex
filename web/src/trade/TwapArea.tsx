@@ -37,6 +37,12 @@ export function twapControlOf(
 }
 
 const MIN_INTERVAL_SEC = 60;
+/** The most slices a duration takes: one a minute at the shortest. The
+ * server's per-plan maximum stays its own check: a realize counts slices
+ * over all its legs. */
+export function maxSlicesFor(durationSec: number | undefined): number {
+  return durationSec === undefined ? Infinity : Math.max(1, Math.floor(durationSec / MIN_INTERVAL_SEC));
+}
 
 const DEFAULT_INPUT: TwapInput = { durationSec: 3_600, slices: 12 };
 
@@ -79,9 +85,16 @@ export function useTwapInput(): TwapInputState {
   const [typed, setTyped] = useState<TwapInput | null>(null);
   const [suggested, suggest] = useState<Suggested | null>(null);
   const on = picked ?? suggested?.on ?? false;
-  const input = typed ?? suggested?.input ?? DEFAULT_INPUT;
+  // The slice count as typed is kept, and read through the cap of one slice a
+  // minute: a duration typed through 1 minute on its way to 15 brings the
+  // count back once it is 15.
+  const raw = typed ?? suggested?.input ?? DEFAULT_INPUT;
+  const input = raw.slices === undefined ? raw : { ...raw, slices: Math.min(raw.slices, maxSlicesFor(raw.durationSec)) };
   const setInput = (next: TwapInput) => {
-    setTyped(next);
+    // A new duration passes the shown (capped) count through: keep the count
+    // as typed. A count typed in the box is stored as typed.
+    const carried = next.durationSec !== raw.durationSec && next.slices === input.slices && raw.slices !== undefined;
+    setTyped(carried ? { ...next, slices: raw.slices } : next);
     setOn((current) => current ?? true);
   };
   const startBlocked = on && !isComplete(input);
@@ -222,7 +235,10 @@ export function TwapArea({
       }
       return;
     }
-    onInput({ ...input, slices: count });
+    // A slice a minute at the most: past that the box shows the cap.
+    const most = maxSlicesFor(input.durationSec ?? plan?.durationSec);
+    if (count > most) setDraft(undefined);
+    onInput({ ...input, slices: Math.min(count, most) });
   };
 
   const applyFix = (patch: TwapInput) => {

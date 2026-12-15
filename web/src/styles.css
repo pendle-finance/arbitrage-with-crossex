@@ -413,6 +413,28 @@
   }
 }
 
+/* The one-time Share data card, and Ask AI right after sharing turns on:
+   a slow breathing glow in the info blue, so it reads apart from toasts.
+   A still glow under reduced motion. */
+.share-glow {
+  box-shadow: 0 0 0 4px rgba(96, 121, 255, 0.16), 0 0 30px rgba(96, 121, 255, 0.5);
+  animation: shareGlow 3.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .share-glow {
+    animation: none;
+  }
+}
+@keyframes shareGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 4px rgba(96, 121, 255, 0.14), 0 0 24px rgba(96, 121, 255, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(96, 121, 255, 0.22), 0 0 40px rgba(96, 121, 255, 0.65);
+  }
+}
+
 @keyframes flashPulse {
   0% {
     opacity: 0;

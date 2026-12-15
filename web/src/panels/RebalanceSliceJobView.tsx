@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { usePositions, useRebalanceCommand, useRebalanceFix } from '../api/queries';
+import type { SubmitAction } from '../api/sharing';
 import type { ImUsedRow, RebalanceFixAction, RebalanceJob, RebalanceView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { RunningIcon } from '../components/Spinner';
@@ -12,6 +13,7 @@ import { fmtAbout, fmtUsd, num, prettyVenue, WALLET_SHORT } from '../lib/fmt';
 import { RunView } from '../trade/RunView';
 import { sideWord, SliceGraph, SlicePriceBox } from '../trade/RunViewBits';
 import { spanText } from '../lib/span';
+import { useTrackSubmit, type ShownMap } from '../lib/track';
 import { markPriceOf, ProgressBar } from './RebalanceBits';
 import { DUST, ROUTE_LABEL } from './RebalanceHovers';
 import { MoveJobView } from './RebalanceMoveJobView';
@@ -63,6 +65,8 @@ const debtOpen = (job: RebalanceJob, view: RebalanceView): boolean =>
   isSliceJob(job) && job.status === 'done' && !(job.kind === 'delever' && job.twap) && debtLeftOf(job, view) >= DUST;
 export const showsNext = (job: RebalanceJob, view: RebalanceView): boolean => debtOpen(job, view) && canClearDebt(view);
 export const profitStopped = (job: RebalanceJob): boolean => (job.profitStops ?? []).length > 0;
+export const jobAction = (job: RebalanceJob): SubmitAction =>
+  job.kind === 'realize' || job.kind === 'delever' ? job.kind : job.goal === 'repay' ? 'clear-debt' : 'rebalance';
 
 function Line({ children, tone = 'text-ink-200' }: { children: ReactNode; tone?: string }) {
   return <p className={`num text-xs ${tone}`}>{children}</p>;
@@ -101,7 +105,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   const slicesDone = sliceSteps.length > 0 && sliceSteps.every((step) => step.status === 'done');
   const pending = busy || fix.isPending || pause.isPending;
   const fixError = fix.error instanceof Error ? <Line tone="text-guava">{localizeServerText(fix.error.message)}</Line> : null;
-  const press = (action: RebalanceFixAction) => fix.mutate({ id: job.id, action });
+  const track = useTrackSubmit();
+  const press = (action: RebalanceFixAction, button: string, shown: ShownMap) => {
+    track(() => ({ action: action === 'unwind' ? 'unwind' : jobAction(job), button, coin, shown, options: { fix: action, kind: jobAction(job), slice: index, slices: count } }));
+    fix.mutate({ id: job.id, action });
+  };
 
   const halted = job.status === 'halted';
   const abandoned = job.status === 'abandoned';
@@ -114,19 +122,20 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   const closedQty = leg?.filledQty ?? 0;
   const perpBefore = delever?.legs.find((l) => l.symbol === leg?.symbol)?.before ?? delever?.legs[0]?.before ?? 0;
-  const perpNow = Math.max(0, perpBefore - closedQty);
+  const addedLegs = job.steps.find((step) => step.addBack)?.addBack?.legs ?? [];
+  const addedOf = (symbol: string | undefined): number => addedLegs.find((row) => row.symbol === symbol)?.filled ?? 0;
+  const perpNow = Math.max(0, perpBefore - closedQty) + addedOf(leg?.symbol);
   const borosRows = (delever?.boros ?? []).map((row) => ({ before: Math.abs(row.before), after: Math.abs(row.after), closed: row.closed }));
   const borosNow = borosRows.reduce((sum, row) => sum + row.before - row.closed, 0);
   const borosBefore = borosRows.reduce((sum, row) => sum + row.before, 0);
   const borosTarget = borosRows.reduce((sum, row) => sum + row.before - row.after, 0);
   const borosEnd = borosRows.reduce((sum, row) => sum + row.after, 0);
-  const addedLegs = job.steps.find((step) => step.addBack)?.addBack?.legs ?? [];
   const closedOf = (symbol: string): number =>
     legs.find((l) => l.symbol === symbol)?.filledQty ??
     sliceSteps.filter((step) => step.perp?.symbol !== symbol).reduce((sum, step) => sum + (step.qty ?? 0), 0);
   const perpSizes = (delever?.legs ?? []).map((l) => ({
     venue: prettyVenue(l.exchange),
-    qty: Math.max(0, l.before - closedOf(l.symbol)) + (addedLegs.find((row) => row.symbol === l.symbol)?.filled ?? 0),
+    qty: Math.max(0, l.before - closedOf(l.symbol)) + addedOf(l.symbol),
   }));
   const sameSize = (a: number, b: number): boolean => sizeText(a) === sizeText(b);
   const hedged =
@@ -135,22 +144,21 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     delever.legs.every((l) => sameSize(l.before, perpBefore)) &&
     perpSizes.every((p) => sameSize(p.qty, perpNow)) &&
     borosRows.every((row) => sameSize(row.before, perpBefore) && sameSize(row.before - row.closed, perpNow));
+  const [perpA, perpB] = perpSizes;
+  const perpsSplit =
+    perpA && perpB && sizeText(perpA.qty) !== sizeText(perpB.qty)
+      ? sk('perpsSplit', { venueA: perpA.venue, a: sizeText(perpA.qty), venueB: perpB.venue, b: sizeText(perpB.qty), coin })
+      : null;
+  const perpsChange = (addedLegs.length > 0 ? perpsSplit : null) ?? sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin });
   const pairRows = (perpsLabel: string, borosRow: { label: string; value: string }[]) =>
     hedged
-      ? [{ label: dk('hedgedPair'), value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }]
-      : [{ label: perpsLabel, value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }) }, ...borosRow];
+      ? [{ label: dk('hedgedPair'), value: perpsChange }]
+      : [{ label: perpsLabel, value: perpsChange }, ...borosRow];
   const realCost = job.totalCostUsd ?? null;
   const estCost = job.estimate?.totalUsd ?? job.costUsd ?? 0;
   const cashCoin = poolCoin(legs[0]?.pool ?? 'HYPERLIQUID');
   const realized = legs.reduce((sum, l) => sum + l.realizedUsd, 0) - (realCost === null ? (job.feeSoFarUsd ?? 0) : realCost - (job.priceCostUsd ?? 0));
-  const [perpA, perpB] = perpSizes;
-  const perpsRow = {
-    label: sk('perpsRow'),
-    value:
-      perpA && perpB && perpA.qty !== perpB.qty
-        ? sk('perpsSplit', { venueA: perpA.venue, a: sizeText(perpA.qty), venueB: perpB.venue, b: sizeText(perpB.qty), coin })
-        : sk('perpsEach', { qty: sizeText(perpA?.qty ?? perpNow), coin }),
-  };
+  const perpsRow = { label: sk('perpsRow'), value: perpsSplit ?? sk('perpsEach', { qty: sizeText(perpA?.qty ?? perpNow), coin }) };
   const borosRow = (value: string) => ({ label: sk('borosLabel'), value });
   const longLeg = delever?.legs.find((l) => l.side === 'LONG');
   const shortLeg = delever?.legs.find((l) => l.side === 'SHORT');
@@ -190,26 +198,26 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     const venue = prettyVenue(job.follow?.exchange ?? followLeg?.exchange ?? '');
     return (
       <div className="flex flex-col gap-2">
-        <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('market')}>
+        <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('market', 'job-fix-market', { qty: [followQty, 'coin'], markPrice: [mark, 'usd'] })}>
           <span className="num">{sk(followKey.market, { venue, side: followLeg ? t(followLeg.side === 'LONG' ? 'common.long' : 'common.short') : '', qty: sizeText(followQty), coin })}</span>
         </HoldToConfirmButton>
         {limit !== null && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('limit')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('limit', 'job-fix-limit', { qty: [followQty, 'coin'], limitPrice: [limit, 'usd'] })}>
             <span className="num">{sk(followKey.limit, { price: fmtUsd(limit) })}</span>
           </HoldToConfirmButton>
         )}
         {delever && leg && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind', 'job-fix-undo-close', { qty: [open, 'coin'] })}>
             <span className="num">{sk('holdUndoClose', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short'), qty: sizeText(open), coin })}</span>
           </HoldToConfirmButton>
         )}
         {!delever && unwind && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind', 'job-fix-unwind', { qty: [unwind.qty, 'coin'] })}>
             <span className="num">{sk('holdCloseMarket', { venue: prettyVenue(unwind.exchange), side: t(unwind.side === 'SELL' ? 'common.long' : 'common.short'), qty: sizeText(unwind.qty), coin })}</span>
           </HoldToConfirmButton>
         )}
         {!delever && !unwind && leg?.hedge === null && (
-          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind')}>
+          <HoldToConfirmButton tone="outline" holdMs={holdMs} disabled={pending} onConfirm={() => press('unwind', 'job-fix-keep-smaller', { qty: [open, 'coin'] })}>
             <span className="num">{sk('holdKeepSmaller', { venue: prettyVenue(leg.exchange), side: t(leg.side === 'LONG' ? 'common.long' : 'common.short'), qty: sizeText(open), coin })}</span>
           </HoldToConfirmButton>
         )}
@@ -220,8 +228,8 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   const nextMove = () =>
     showsNext(job, view) ? (
-      <button type="button" className="btn-primary w-full gap-1.5" onClick={() => onTab?.('move')}>
-        {sk('next')}
+      <button type="button" className="btn-primary w-full gap-1.5" onClick={() => onTab?.(job.kind === 'realize' ? 'realize' : 'move')}>
+        {sk(job.kind === 'realize' ? 'nextRealize' : 'next')}
         <ArrowRight size={14} aria-hidden />
       </button>
     ) : null;
@@ -290,7 +298,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         firstLine: (
           <ResultBox
             tone="done"
-            title={sk('deleverDoneHeader', { pct: pctText(delever.pct) })}
+            title={sk('deleverDoneHeader', { pct: pctText(addedLegs.length > 0 && perpBefore > 0 ? (perpBefore - perpNow) / perpBefore : delever.pct) })}
             rows={[
               ...pairRows(sk('perpsRow'), borosBefore > 0 ? [{ label: sk('borosLabel'), value: sk('borosChange', { a: sizeText(borosBefore), b: sizeText(borosNow) }) }] : []),
               ...(start !== null && end !== null
@@ -325,7 +333,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     ? [
         {
           label: count > 1 ? sk(byStep(job) ? 'perpsLabelStep' : 'perpsLabel', { i: num(index, 0), n: num(count, 0) }) : sk('perpsRow'),
-          value: sk('perpsLine', { old: sizeText(perpBefore), now: sizeText(perpNow), coin }),
+          value: perpsChange,
         },
         ...(borosNow > 0 ? [{ label: sk('borosLabel'), value: sk('borosLine', { amount: sizeText(borosNow), end: sizeText(borosEnd) }) }] : []),
         ...(imNow !== null && imEnd !== null
@@ -367,7 +375,10 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         <p className="num text-xs text-ink-300">{sk(byStep(job) ? 'pausingStep' : 'pausing', { i: num(index, 0), n: num(count, 0) })}</p>
       ) : count > 1 ? (
         <>
-          <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => pause.mutate(job.id)}>
+          <button type="button" className="btn px-4 py-2 text-sm" disabled={pending} onClick={() => {
+            track(() => ({ action: 'pause', button: 'job-pause', coin, options: { kind: jobAction(job), slice: index, slices: count } }));
+            pause.mutate(job.id);
+          }}>
             {sk(byStep(job) ? 'holdPauseStep' : 'holdPause')}
           </button>
           {pause.error instanceof Error && <Line tone="text-guava">{localizeServerText(pause.error.message)}</Line>}
@@ -377,7 +388,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   }
 
   const closeBorosHold = (
-    <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry')}>
+    <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry', 'job-fix-close-boros', { borosGap: [gapYu, 'coin'] })}>
       <span className="num">{dk('holdCloseBoros', { amount: sizeText(gapYu) })}</span>
     </HoldToConfirmButton>
   );
@@ -422,11 +433,11 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
         <>
         <div className="flex flex-col gap-2">
           {added === null && (
-            <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry')}>
+            <HoldToConfirmButton tone="cyan" holdMs={holdMs} disabled={pending} onConfirm={() => press('boros-retry', 'job-fix-boros-retry', { borosLeft: [left, 'coin'] })}>
               <span className="num">{sk('holdRetryBoros', { amount: sizeText(left) })}</span>
             </HoldToConfirmButton>
           )}
-          <HoldToConfirmButton tone={addBackOpen ? 'cyan' : 'outline'} holdMs={holdMs} disabled={pending} onConfirm={() => press('add-back')}>
+          <HoldToConfirmButton tone={addBackOpen ? 'cyan' : 'outline'} holdMs={holdMs} disabled={pending} onConfirm={() => press('add-back', 'job-fix-add-back', { qty: [addBack, 'coin'] })}>
             <span className="num">{addBackLabel}</span>
           </HoldToConfirmButton>
           {fixError}

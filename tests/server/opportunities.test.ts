@@ -223,6 +223,22 @@ describe('GET /api/opportunities', () => {
     expect(pair.reasons).toEqual([]);
   });
 
+  it('leverageShare=0.8 sizes the perp margin at 80% of each venue max', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGate();
+    mockVenueBooks();
+
+    const res = await app.inject({ method: 'GET', url: '/api/opportunities?leverageShare=0.8', headers: HOST });
+    expect(res.statusCode).toBe(200);
+    const { data } = res.json();
+    const pair = data.groups[0].bestPair;
+    expect(data.meta.leverageShare).toBe(0.8);
+    expect(pair.capital.shortLeverageMax).toBe(20);
+    expect(pair.capital.shortLeverage).toBeCloseTo(16, 10);
+    expect(pair.capital.perpShortImUsd).toBeCloseTo(500 / 0.8, 10);
+    expect(pair.capital.perpLongImUsd).toBeCloseTo(400 / 0.8, 10);
+  });
+
   it('sizes every pair to a capital target, each at its own notional', async () => {
     app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
     mockGate();
@@ -310,6 +326,9 @@ describe('GET /api/opportunities', () => {
       'borosEntry=midpoint',
       'entryMode=both',
       'exitMode=rollover',
+      'leverageShare=0',
+      'leverageShare=1.1',
+      'leverageShare=abc',
     ]) {
       const res = await app.inject({ method: 'GET', url: `/api/opportunities?${qs}`, headers: HOST });
       expect(res.statusCode, qs).toBe(400);

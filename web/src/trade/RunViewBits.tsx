@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDealCommand, useDealView, useRebalanceCommand, useRebalanceFix, useTwapCommand, useTwapFix } from '../api/queries';
+import type { SubmitAction } from '../api/sharing';
 import type { RunOrderView, SliceRunJob, TwapChildView } from '../api/types';
 import { Chip } from '../components/Chip';
 import { DataTable } from '../components/DataTable';
@@ -11,6 +12,7 @@ import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { fmtUsd, num, padTwo, parseSymbol, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, formatRestPrice } from '../lib/ticks';
+import { type ShownMap, useTrackSubmit } from '../lib/track';
 import { LimitPriceBox } from './LimitPriceBox';
 import { DealBookImpact } from './PriceImpactGraph';
 
@@ -144,6 +146,7 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
   const { t: tr } = useTranslation();
   const view = useDealView(child.id);
   const repeg = useDealCommand('repeg');
+  const track = useTrackSubmit();
   const [typed, setTyped] = useState<string | null>(null);
   const pair = view.data?.pair;
   if (!pair && view.isError) return <DealReadFailed onRetry={() => void view.refetch()} />;
@@ -162,10 +165,13 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
     const n = Number(typed);
     if (typed === null || !Number.isFinite(n) || n <= 0) return;
     const price = formatRestPrice(n, child.side, pair.a.contract, pair.a.tick);
-    if (Number(price) > 0) repeg.mutate({ id: child.id, body: { price } }, { onSuccess: () => setTyped(null) });
+    if (!(Number(price) > 0)) return;
+    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', coin: parseSymbol(pair.a.contract).base, shown: { price: [Number(price), 'usd'] }, options: { slice: child.slice, to: 'typed' } }));
+    repeg.mutate({ id: child.id, body: { price } }, { onSuccess: () => setTyped(null) });
   };
   const toAuto = () => {
     setTyped(null);
+    track(() => ({ action: 'repeg', button: 'twap-slice-repeg', coin: parseSymbol(pair.a.contract).base, shown: { bookPrice: [Number(child.restPrice), 'usd'] }, options: { slice: child.slice, to: 'best' } }));
     repeg.mutate({ id: child.id });
   };
   const error = repeg.error as { message: string } | null;
@@ -191,6 +197,9 @@ export function SlicePriceBox({ child }: { child: TwapChildView }) {
 
 export function TwapActs({
   jobId,
+  kind = 'twap',
+  coin = null,
+  shown,
   store = 'rebalance',
   state,
   holds,
@@ -198,6 +207,10 @@ export function TwapActs({
   noResume = false,
 }: {
   jobId: string;
+  /** What the run is, its coin and the sizes on screen, for the press event. */
+  kind?: SubmitAction;
+  coin?: string | null;
+  shown?: ShownMap;
   /** Which run store the job is in: a TWAP's commands go to /api/twap. */
   store?: 'twap' | 'rebalance';
   state: 'running' | 'pausing' | 'halted';
@@ -214,7 +227,12 @@ export function TwapActs({
   const runResume = useRebalanceCommand('resume');
   const runAbandon = useRebalanceCommand('abandon');
   const runFix = useRebalanceFix();
+  const track = useTrackSubmit();
   const twap = store === 'twap';
+  const send = (action: SubmitAction, button: string, go: () => void) => {
+    track(() => ({ action, button: `${twap ? 'twap' : 'job'}-${button}`, coin, shown, options: { kind } }));
+    go();
+  };
   const pause = twap ? twapPause : runPause;
   const resume = twap ? twapResume : runResume;
   const abandon = twap ? twapStop : runAbandon;
@@ -230,31 +248,31 @@ export function TwapActs({
     <div className="flex flex-col gap-2">
       {holds && (
         <>
-          <HoldToConfirmButton tone="cyan" disabled={pending} onConfirm={() => fix.mutate({ id: jobId, action: 'market' })}>
+          <HoldToConfirmButton tone="cyan" disabled={pending} onConfirm={() => send(kind, 'fix-market', () => fix.mutate({ id: jobId, action: 'market' }))}>
             {holds.open}
           </HoldToConfirmButton>
-          <HoldToConfirmButton tone="outline" disabled={pending} onConfirm={() => fix.mutate({ id: jobId, action: 'unwind' })}>
+          <HoldToConfirmButton tone="outline" disabled={pending} onConfirm={() => send('unwind', 'fix-unwind', () => fix.mutate({ id: jobId, action: 'unwind' }))}>
             {holds.close}
           </HoldToConfirmButton>
         </>
       )}
       {borosHold && (
-        <HoldToConfirmButton tone="cyan" disabled={pending} onConfirm={() => fix.mutate({ id: jobId, action: 'boros-retry' })}>
+        <HoldToConfirmButton tone="cyan" disabled={pending} onConfirm={() => send(kind, 'fix-boros-retry', () => fix.mutate({ id: jobId, action: 'boros-retry' }))}>
           <span className="num">{borosHold}</span>
         </HoldToConfirmButton>
       )}
       <div className="flex gap-2">
         {state === 'running' ? (
-          <button type="button" className="btn flex-1" disabled={pending} onClick={() => pause.mutate(jobId)}>
+          <button type="button" className="btn flex-1" disabled={pending} onClick={() => send('pause', 'pause', () => pause.mutate(jobId))}>
             {tr('trade.twap.run.pause')}
           </button>
         ) : state === 'halted' && holds === null && borosHold === null && !noResume ? (
-          <button type="button" className="btn-primary flex-1" disabled={pending} onClick={() => resume.mutate(jobId)}>
+          <button type="button" className="btn-primary flex-1" disabled={pending} onClick={() => send('resume', 'resume', () => resume.mutate(jobId))}>
             {tr('trade.twap.run.resume')}
           </button>
         ) : null}
         {(twap || state === 'halted') && (
-          <HoldToConfirmButton tone="outline" compact className="flex-1" disabled={pending} onConfirm={() => abandon.mutate(jobId)}>
+          <HoldToConfirmButton tone="outline" compact className="flex-1" disabled={pending} onConfirm={() => (twap ? send('stop', 'stop', () => abandon.mutate(jobId)) : send('abandon', 'abandon', () => abandon.mutate(jobId)))}>
             {tr('trade.twap.run.holdStop')}
           </HoldToConfirmButton>
         )}

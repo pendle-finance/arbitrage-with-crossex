@@ -163,26 +163,35 @@ function parseOverrides(raw: unknown, mode: RebateMode): RebateMarketOverride[] 
   });
 }
 
+export interface AgentAuth {
+  account: string;
+  agent: string;
+  signature: string;
+  timestamp: number;
+}
+
+/** The four fields VerifyAgentSignatureGuardV2 checks. Signed fresh per
+ * request: the guard bounds the timestamp's age. */
+export async function signAgentAuth(config: Pick<RebateClientConfig, 'root' | 'accountId' | 'agentPrivateKey'>): Promise<AgentAuth> {
+  const account = privateKeyToAccount(config.agentPrivateKey);
+  const timestamp = Date.now();
+  const signature = await account.signTypedData({
+    domain: EIP712_DOMAIN,
+    types: AGENT_MESSAGE_TYPES,
+    primaryType: 'AgentMessage',
+    message: { timestamp: BigInt(timestamp) },
+  });
+  return { account: packAccount(config.root, config.accountId), agent: account.address, signature, timestamp };
+}
+
 export function makeRebateClient(config: RebateClientConfig): RebateClient {
   const base = (config.baseUrl ?? BOROS_GATEWAY_BASE_URL).replace(/\/$/, '');
   const fetchImpl: FetchLike = config.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
-  const account = privateKeyToAccount(config.agentPrivateKey);
-  const packed = packAccount(config.root, config.accountId);
 
-  /** account + agent + signature + timestamp — the four query params the guard
-   * checks. Signed fresh per request (the guard bounds the timestamp's age). */
+  /** account + agent + signature + timestamp, as query params. */
   const authParams = async (): Promise<string> => {
-    const timestamp = Date.now();
-    const signature = await account.signTypedData({
-      domain: EIP712_DOMAIN,
-      types: AGENT_MESSAGE_TYPES,
-      primaryType: 'AgentMessage',
-      message: { timestamp: BigInt(timestamp) },
-    });
-    return (
-      `account=${packed}&agent=${account.address}` +
-      `&signature=${signature}&timestamp=${timestamp}`
-    );
+    const { account, agent, signature, timestamp } = await signAgentAuth(config);
+    return `account=${account}&agent=${agent}&signature=${signature}&timestamp=${timestamp}`;
   };
 
   const get = async <T>(path: string, extra: string): Promise<T> => {

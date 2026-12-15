@@ -14,6 +14,7 @@ import { amountError } from '../lib/amount';
 import { fmtAbout, fmtAge, num, sig } from '../lib/fmt';
 import { floorCents, roundToStep } from '../lib/ticks';
 import { useNow } from '../lib/useNow';
+import { useTrackSubmit } from '../lib/track';
 import { ProgressBar } from './RebalanceBits';
 import { Facts, type Fact } from './RebalanceHovers';
 import { HOVER, transferCta } from './rebalanceCopy';
@@ -195,6 +196,7 @@ export function TransferModal({
   const [retriedId, setRetriedId] = useState<string | null>(null);
   const buckets = useRebalance().data?.buckets;
   const now = useNow(1_000);
+  const track = useTrackSubmit();
   const inputId = useId();
   const appliedNonce = useRef<number | null>(pick?.nonce ?? null);
 
@@ -267,6 +269,13 @@ export function TransferModal({
 
   const send = () => {
     if (!path || amount === null) return;
+    track(() => ({
+      action: 'transfer',
+      button: 'transfer',
+      coin: path.coin,
+      shown: { amount: [amount, 'coin'], max: [max, 'coin'] },
+      options: { coin: path.coin, from: path.from, to: path.to },
+    }));
     start.mutate({ coin: path.coin, from: path.from, to: path.to, amount: typed.trim() });
   };
 

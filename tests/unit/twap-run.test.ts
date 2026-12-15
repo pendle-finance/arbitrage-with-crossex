@@ -19,6 +19,7 @@ import type { TwapRunDeps } from '../../src/server/rebalance/runCtx';
 import { stopLiveChild } from '../../src/server/slices/child';
 import { loadTwapChildren, twapViewOf } from '../../src/server/slices/view';
 import { migrateTwapOut, newTwapJob, type TwapJob, TwapStore } from '../../src/server/twap/twapJob';
+import { resumeNextAt } from '../../src/server/twap/twapPlugin';
 import { bootHaltTwap, fixTwap, runTwap, sleepHaltTwap as sleepHaltTwapJob, SleepWatch, type TwapEngineDeps, twapHedgeOf } from '../../src/server/twap/twapRunner';
 import { moneyLock, plainDealLock, TWAP_LOCK_TEXT } from '../../src/server/runLocks';
 import type { AppDeps } from '../../src/server/app';
@@ -382,6 +383,48 @@ describe('twap never', () => {
 });
 
 describe('twap pause and resume', () => {
+  it('a quick pause and resume waits for the next slice planned time, as the run view shows; later it goes at once', async () => {
+    // 12 slices over 60 min: one every 5 min.
+    const job = startJob(ethOpen('693.64'));
+    await advance(job, T0);
+    fill(childIdFor(job.id, 1, 1), '57.803', '3000');
+    await advance(job, T0 + 5 * MIN);
+    expect(ids().at(-1)).toBe(`${job.id}-s2-1`);
+    at(T0 + 5 * MIN + 10_000);
+    const read = cur();
+    w.jobs.write(requestPause(read));
+    await stopLiveChild(w.deps, read);
+    fill(childIdFor(job.id, 2, 1), '10', '3000');
+    const paused = await pass(job);
+    expect(paused.status).toBe('halted');
+    at(T0 + 5 * MIN + 20_000);
+    paused.status = 'running';
+    paused.paused = false;
+    paused.twap.nextAt = resumeNextAt(w.store, paused, w.t);
+    w.jobs.write(paused);
+    const resumed = await pass(job);
+    expect(ids().at(-1)).toBe(`${job.id}-s2-1`);
+    expect(twapViewOf(resumed, []).twap?.nextAt).toBe(T0 + 10 * MIN);
+    await advance(job, T0 + 10 * MIN - 1);
+    expect(ids().at(-1)).toBe(`${job.id}-s2-1`);
+    await advance(job, T0 + 10 * MIN);
+    expect(ids().at(-1)).toBe(`${job.id}-s3-1`);
+    // Resumed after the planned time, the slice goes at once.
+    expect(resumeNextAt(w.store, cur(), T0 + 15 * MIN + 1)).toBeNull();
+  });
+
+  it('with nothing left to send, a Resume does not wait an interval to end the run', async () => {
+    const job = startJob(ethOpen('693.64'));
+    await advance(job, T0);
+    fill(childIdFor(job.id, 1, 1), '57.803', '3000');
+    await advance(job, T0 + 5 * MIN);
+    expect(resumeNextAt(w.store, cur(), T0 + 5 * MIN + 10_000)).toBe(T0 + 10 * MIN);
+    fill(childIdFor(job.id, 2, 1), '635.837', '3000');
+    expect(resumeNextAt(w.store, cur(), T0 + 5 * MIN + 10_000)).toBeNull();
+    const last = cur();
+    expect(resumeNextAt(w.store, { ...last, twap: { ...last.twap, slices: last.twap.sliceIndex } }, T0 + 5 * MIN + 10_000)).toBeNull();
+  });
+
   it('pause stops the live child at once', async () => {
     const job = startJob(ethOpen('60'));
     await pass(job);

@@ -3,6 +3,68 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
+## 1.8.1 — 2026-12-15
+
+TLDR: Simulate returns shows what an opportunity earns on capital, Clear debt realizes profit
+one exchange at a time, on any exchange, in two steps, and an opt-in Ask AI chat can see your
+positions.
+
+- **Simulate returns.** Each opportunity card has a Simulate returns button. The pop-up charts the
+  return on capital against the locked Boros spread for three ways of running the perps: open and
+  close, roll once, keep rolling. Drag the spread line or type a spread to try another lock. Try
+  another capital, perp leverage (max, 90% or 80% of max) or fee tier. The readout shows the
+  spread before fees, as the list does, with Mid and Spot under it. A box shows the notional per
+  leg in coins and dollars, and the Boros and perp margin at the chosen leverage. A size the
+  books cannot fill says so and points to OTC. A pair whose position limit takes less than the
+  capital you typed says how much it takes.
+- **Realize on any exchange.** Realize uPnL now closes a winning leg on Lighter, and on any
+  exchange that settles in USDT · CrossEx: Gate, Binance, OKX, Bybit and Aster. Before, only
+  Hyperliquid and Gate legs could be realized, so profit on other exchanges was counted in the
+  wallet but could not be taken.
+- **Clear debt in two steps.** Pick the method first; Realize uPnL, then a route, opens its own
+  screen. Step 1 realizes on one exchange at a time, with its uPnL shown per exchange, and a tally
+  of the debt, the cash available for it and what is left. Realize again on another exchange, or
+  Continue to step 2 to move the cash. Continue is open once the route clears any of the debt,
+  and says how much when it is not all. The realize no longer starts the transfer by itself.
+- **Realize preview.** After shows the paying wallet's uPnL and cash before and after, in place of
+  one "Realized, after cost" figure.
+- **Clear debt lists every way at first,** with the recommended one on top.
+- **Share data with Pendle and Ask AI.** A new switch in Settings, Off by default, needs Telegram
+  alerts and a Boros login. Turning it On shows what is sent and what is never sent. The switch
+  belongs to this terminal: once On, it covers every Boros wallet you log in with here, until you
+  turn it Off. While logged out, sending pauses. While On,
+  the terminal sends Pendle your Gate and Boros positions, margin, balances and PnL every 5
+  minutes and after each action, plus your actions and their results, what a ticket showed when
+  you pressed its trade button, and the fills of each trade. API keys, the Boros agent
+  key and Gate account IDs are never sent. **Ask AI** in the header then opens a chat that sees
+  your positions and answers in text only: it cannot trade, move money or change a setting.
+  **Contact Boros** in the chat opens the Boros app's ticket page. Off stops sending at once and
+  closes the chat. The README's privacy section and the user guide say the same.
+- **Setup offers Share data as an optional last step,** after Telegram alerts. A terminal already
+  set up sees the offer once. Skip it and nothing is sent.
+- **Ask AI counts profit you already took.** After a Realize or a part close, it adds that profit to
+  the open profit, so a flat pair does not read as a loss.
+- **Ask AI is always in the header.** Before Share data is on, it opens what the chat unlocks
+  and the steps to turn it on. Below 1024 px wide, the header buttons sit on their own line
+  above the tabs.
+- **TWAP Taker after follows the slice interval.** With TWAP on, a new duration or slice count
+  sets Taker after to Custom at 80% of the interval: 60 minutes in 12 slices is a 5-minute
+  interval, so Taker after is 4 minutes. A pick holds until the next change; a preset picked
+  before TWAP is turned on that is longer than that moves down to it. Slices are at most one a
+  minute.
+- **TWAP Resume waits for the next slice's planned time.** With one slice every 5 minutes, a
+  Pause and Resume 20 seconds after slice 2 sends slice 3 five minutes after slice 2, not at
+  once. Resumed later than that, the slice goes at once.
+- **Roll over moves one size on every leg.** When a pair's two Boros legs differ by a small
+  amount (under $20 or 0.1%), the roll moves the smaller size on both and the rest stays to settle
+  at maturity. Before, that small difference could refuse a roll into a spread market.
+- **Delever names the size you hold now.** After "add back", the result counts the perps that
+  came back. A rounding leftover on Boros no longer shows as "Boros 0.00 YU has no perp behind it".
+- **PnL breakdown names the 3 coins that moved the total most,** gain or loss, and sums the
+  rest into one Others row. With 4 coins or fewer, every coin keeps its own row.
+- **An order Gate's risk control refuses says so:** "Gate's risk control blocks this account
+  from trading this market. Ask Gate support why, or use another venue."
+
 ## 1.8.0 — 2026-12-07
 
 TLDR: Rebalance can turn a perp's open profit into cash, and Delever makes a pair smaller. Large

@@ -173,7 +173,7 @@ export function SingleTicket({ onExit, onRunning }: { onExit?: () => void; onRun
         })
       : null;
 
-  const takerBad = useTwapTakerAfter(taker, twapOn, plan?.takerAfterSec ?? null);
+  const takerBad = useTwapTakerAfter(taker, twapOn, plan?.takerAfterSec ?? null, twap.input);
   const takerBlocked = twapOn && takerBad;
 
   const available = Number(account.data?.availableMargin ?? NaN);

@@ -16,6 +16,9 @@ interface Props {
   /** Extra hover text, appended to the press-and-hold instruction — for a
    * guarantee about what confirming DOES (e.g. atomic acceptance). */
   title?: string;
+  /** A press while disabled: the blocker held it off. Browsers send pointer
+   * events, not clicks, to a disabled button. */
+  onBlockedPress?: () => void;
   children: ReactNode;
 }
 
@@ -39,7 +42,7 @@ const CIRC = 2 * Math.PI * R;
  * cancels. Deliberately NO keyboard activation — Enter/Space are swallowed so a
  * stray keypress can never send an order.
  */
-export function HoldToConfirmButton({ onConfirm, disabled, holdMs = 800, tone = 'cyan', className, compact = false, title, children }: Props) {
+export function HoldToConfirmButton({ onConfirm, disabled, holdMs = 800, tone = 'cyan', className, compact = false, title, onBlockedPress, children }: Props) {
   const { t } = useTranslation();
   const [progress, setProgress] = useState(0);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -93,6 +96,14 @@ export function HoldToConfirmButton({ onConfirm, disabled, holdMs = 800, tone = 
         // Only the primary button holds; jsdom events omit `button`, so treat
         // a missing value as primary.
         if (typeof e.button === 'number' && e.button !== 0) return;
+        if (disabled) {
+          try {
+            onBlockedPress?.();
+          } catch {
+            // Recording a blocked press never changes the button.
+          }
+          return;
+        }
         start();
       }}
       onPointerUp={cancel}

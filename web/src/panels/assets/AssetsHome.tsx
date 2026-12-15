@@ -44,6 +44,8 @@ import { PnlBreakdown, type PnlRow } from '../../components/PnlBreakdown';
 import { TokenIcon } from '../../components/AssetIcon';
 
 const NO_PREFS: AssetViewPrefs = { sinceByAsset: {}, exclusions: {}, legSince: {} };
+/** Coins the PnL breakdown names; the rest sum into Others. */
+const TOP_COINS = 3;
 
 export function AssetsHome() {
   const { t } = useTranslation();
@@ -200,16 +202,26 @@ export function AssetsHome() {
   const convertAvailable = data?.convertLoss?.available === true;
   const convertLossUsd = convertAvailable ? data!.convertLoss!.lossUsd : 0;
   const totalPnl = derived.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) - interestUsd - convertLossUsd;
-  const coinRows: PnlRow[] = derived.map(({ group, derived: d }) => ({
-    key: group.base,
-    name: (
-      <span className="inline-flex items-center gap-1.5">
-        <TokenIcon symbol={group.base} size={14} />
-        {group.base}
-      </span>
-    ),
-    usd: d.totals.pnlUsd,
-  }));
+  // The three coins that moved the total most, gain or loss; the rest share
+  // one Others row (a single leftover coin keeps its own row).
+  const byImpact = [...derived].sort((a, b) => Math.abs(b.derived.totals.pnlUsd) - Math.abs(a.derived.totals.pnlUsd));
+  const topCoins = byImpact.length > TOP_COINS + 1 ? byImpact.slice(0, TOP_COINS) : byImpact;
+  const rest = byImpact.slice(topCoins.length);
+  const coinRows: PnlRow[] = [
+    ...topCoins.map(({ group, derived: d }) => ({
+      key: group.base,
+      name: (
+        <span className="inline-flex items-center gap-1.5">
+          <TokenIcon symbol={group.base} size={14} />
+          {group.base}
+        </span>
+      ),
+      usd: d.totals.pnlUsd,
+    })),
+    ...(rest.length > 0
+      ? [{ key: 'others', name: t('assets.home.others', { count: rest.length }), usd: rest.reduce((s, a) => s + a.derived.totals.pnlUsd, 0) }]
+      : []),
+  ];
   const costRows: PnlRow[] = [
     ...(interestUsd > 0 ? [{ key: 'interest', name: t('assets.home.interestPaid'), usd: -interestUsd }] : []),
     ...(Math.abs(convertLossUsd) >= 0.005

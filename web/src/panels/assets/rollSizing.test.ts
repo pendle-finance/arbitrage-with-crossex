@@ -7,7 +7,19 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { BorosSimulatedLeg } from '../../api/types';
-import { ROLL_FIT_BUFFER, capacityAt, fitAtBand, fitLegsAtBand, maxRollSize, planBatch, suggestedRollSize, toleranceFor } from './rollSizing';
+import {
+  ROLL_FIT_BUFFER,
+  capacityAt,
+  exitLegBodies,
+  fitAtBand,
+  fitLegsAtBand,
+  maxRollSize,
+  pairRollGeometry,
+  planBatch,
+  suggestedRollSize,
+  toleranceFor,
+  type HeldRollLeg,
+} from './rollSizing';
 
 const HL: Array<[number, number]> = [
   [0.0005, 9.44],
@@ -176,5 +188,48 @@ describe('fitAtBand — the default roll size is sized at the band, not the seed
     expect(fitLegsAtBand([leg({ depth: GATE_EXIT, maxToleranceApr: 0.0182 })], CAP)).toBeCloseTo(325.23, 9);
     expect(fitAtBand(exit, [leg({ depth: DEEP, maxToleranceApr: 0.02 })], CAP)).toBeCloseTo(325.23, 9);
     expect(fitLegsAtBand([], CAP)).toBeNull();
+  });
+});
+
+describe('exitLegBodies — a roll moves one size on every leg', () => {
+  const yuLeg = (over: Partial<HeldRollLeg>): HeldRollLeg => ({
+    kind: 'yu',
+    venue: 'OKX',
+    side: 'LONG',
+    sizeToken: 1,
+    lockedApr: 0.02,
+    maturity: 0,
+    marketId: 1,
+    imUsd: 0,
+    ...over,
+  });
+  const pairOf = (legs: HeldRollLeg[]) => ({ longVenue: 'OKX', shortVenue: 'HYPERLIQUID', legs });
+  // The 2026-12-14 book: the grouper rode 0.0043 ETH of Hyperliquid dust onto
+  // this card, and the OKX dust onto the Lighter one.
+  const okx = yuLeg({ marketId: 234, sizeToken: 8.3815 });
+  const hl = yuLeg({ marketId: 128, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 8.38577 });
+  const sizes = (size: number, legs = [okx, hl]) =>
+    exitLegBodies({ pair: pairOf(legs), slippageApr: 0.01, size })?.map((l) => [l.marketId, l.size]);
+
+  it("closes the card's smaller leg on both venues, and leaves the dust", () => {
+    expect(pairRollGeometry(pairOf([okx, hl])).heldSize).toBe(8.3815);
+    expect(sizes(8.3815)).toEqual([[234, 8.3815], [128, 8.3815]]);
+    // Asked for more than the card holds: capped, still one size.
+    expect(sizes(9)).toEqual([[234, 8.3815], [128, 8.3815]]);
+  });
+
+  it('closes the same part on both legs', () => {
+    expect(sizes(5)).toEqual([[234, 5], [128, 5]]);
+  });
+
+  it('sizes a card that holds one Boros leg by that leg, not by the side it lacks', () => {
+    expect(pairRollGeometry(pairOf([okx])).heldSize).toBe(8.3815);
+    expect(sizes(8.3815, [okx])).toEqual([[234, 8.3815]]);
+  });
+
+  it('sizes a spread by the one market that holds both venues', () => {
+    const spread = yuLeg({ marketId: 300, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 3.2, spreadVenues: ['HYPERLIQUID', 'OKX'] });
+    expect(pairRollGeometry(pairOf([spread])).heldSize).toBe(3.2);
+    expect(sizes(3.2, [spread])).toEqual([[300, 3.2]]);
   });
 });

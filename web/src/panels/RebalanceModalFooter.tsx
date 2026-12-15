@@ -15,6 +15,9 @@ interface FooterBase {
   pricing: boolean;
   disabled: boolean;
   holdMs?: number;
+  /** Off when more content follows the footer: a pinned footer would sit
+   *  over it, and its negative bottom margin would overlap the next card. */
+  pinned?: boolean;
   onRefresh: () => void;
   onConfirm: () => void;
 }
@@ -51,11 +54,13 @@ function contentOf(props: PlanFooter | RowsFooter) {
 }
 
 export function RebalanceModalFooter(props: FooterProps) {
-  const { optional, stale, quoteStale = false, lock, pricing, disabled, holdMs, onRefresh, onConfirm } = props;
+  const { optional, stale, quoteStale = false, lock, pricing, disabled, holdMs, pinned = true, onRefresh, onConfirm } = props;
   const { t } = useTranslation();
   const { verdict, rows, chip, daysLine, holdLabel } = contentOf(props);
   return (
-    <div className="sticky -bottom-5 z-10 -mb-5 flex flex-col gap-3 border-t border-ink-800 bg-ink-950 pb-5 pt-3">
+    <div
+      className={`flex flex-col gap-3 border-t border-ink-800 pt-3 ${pinned ? 'sticky -bottom-5 z-10 -mb-5 bg-ink-950 pb-5' : ''}`}
+    >
       {verdict}
       {rows.length > 0 && <TotalCost rows={rows} chip={chip} />}
       {daysLine !== null && <span className="num text-xs text-ink-400">{daysLine}</span>}

@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { offersSharing, useSharing } from '../../chat/sharingApi';
 import { SETUP_STEPS, useSetupState, type SetupStep } from './setupState';
 import { SetupRows } from './SetupRows';
+import { ShareRow } from './ShareRow';
 
-export function SetupPage({ onFinish }: { onFinish: () => void }) {
+export function SetupPage({ onFinish }: { onFinish: (sharingOn?: boolean) => void }) {
   const { t } = useTranslation();
   const { steps, firstMissing, isLoading } = useSetupState();
+  const sharing = useSharing();
   const [openStep, setOpenStep] = useState<SetupStep | null | undefined>(undefined);
+  // Step 4 is optional and shows only once reached: it is never a missing step.
+  const [shareOpen, setShareOpen] = useState(false);
 
   useEffect(() => {
     if (!isLoading && openStep === undefined) setOpenStep(firstMissing);
@@ -18,7 +23,16 @@ export function SetupPage({ onFinish }: { onFinish: () => void }) {
       setOpenStep(next);
       return;
     }
-    onFinish();
+    // Offered only when Turn on would succeed, so a skipped Telegram skips it
+    // too. Read fresh: the cached state can predate the Telegram sync just done.
+    void sharing.refetch().then(({ data }) => {
+      if (!offersSharing(data)) {
+        onFinish();
+        return;
+      }
+      setOpenStep(null);
+      setShareOpen(true);
+    });
   };
 
   return (
@@ -26,9 +40,20 @@ export function SetupPage({ onFinish }: { onFinish: () => void }) {
       <h1 className="text-base font-semibold text-ink-50">{t('app.setup.pageTitle')}</h1>
       <SetupRows
         openStep={openStep}
-        onOpenStep={setOpenStep}
+        onOpenStep={(step) => {
+          setOpenStep(step);
+          if (step !== null) setShareOpen(false);
+        }}
         onDone={advance}
         variant="setup"
+        extra={
+          shareOpen && (
+            <ShareRow
+              row={{ open: true, onOpen: () => undefined, onClose: () => setShareOpen(false), onDone: () => onFinish(), variant: 'setup' }}
+              onFinish={onFinish}
+            />
+          )
+        }
       />
     </div>
   );

@@ -249,6 +249,31 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     expect(deals[0]).toMatchObject({ qty: '4.026', execution: 'maker', a: { reduceOnly: true }, b: { reduceOnly: true } });
   });
 
+  it('with data sharing on, Close both records each leg\'s realised PnL it showed', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const deals: DealRequest[] = [];
+    server.use(
+      heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.03', HYPERLIQUID_FUTURE_BTC_USDT: '4.026' }),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/deals', async ({ request }) => {
+        deals.push((await request.json()) as DealRequest);
+        return HttpResponse.json(env({ id: 'd-1' }), { status: 202 });
+      }),
+    );
+    renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.03, 4.026)} allowTwap />, { sharingOn: true });
+    const btn = await screen.findByRole('button', { name: /Close both/ });
+    await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
+    fireEvent.pointerDown(btn);
+    await waitFor(() => expect(deals).toHaveLength(1), { timeout: 4000 });
+    await waitFor(() => expect(events).toHaveLength(1));
+    const shown = (events[0] as { shown: Array<{ key: string; unit: string }> }).shown;
+    expect(shown).toContainEqual(expect.objectContaining({ key: 'realizedUsdA', unit: 'usd' }));
+    expect(shown).toContainEqual(expect.objectContaining({ key: 'realizedUsdB', unit: 'usd' }));
+  });
+
   it('Maker + taker keeps the hold off until both lot sizes are known', async () => {
     let release: () => void = () => {};
     const lotGate = new Promise<void>((resolve) => {

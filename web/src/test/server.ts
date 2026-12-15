@@ -27,6 +27,8 @@ export const server = setupServer(
   // Default: no TWAP. A case with one serves it with twapHandler.
   http.get('/api/twap', () => HttpResponse.json(env({ jobs: [] }))),
   http.post('/api/asset-prefs/import', () => HttpResponse.json(env({}))),
+  // Default: data sharing off, nothing locking it, already answered (no one-time card).
+  http.get('/api/sharing', () => HttpResponse.json(env({ on: false, saved: false, locked: null, asked: true, lastSentAt: null, lastError: null }))),
 );
 
 /** Wrap data in the backend's success envelope. */

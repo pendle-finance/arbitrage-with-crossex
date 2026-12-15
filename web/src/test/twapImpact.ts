@@ -2,8 +2,8 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect } from 'vitest';
 
-/** The "Splits the taker order" hover under the TWAP switch, or null when no impact is read. */
-export const twapSplits = (): HTMLElement | null => screen.queryByRole('button', { name: /^Splits the taker order/ });
+/** The "Splits order execution" hover under the TWAP switch, or null when no impact is read. */
+export const twapSplits = (): HTMLElement | null => screen.queryByRole('button', { name: /^Splits order execution/ });
 
 /**
  * The "Price impact" whole → sliced figures behind the "Splits the taker

@@ -57,6 +57,8 @@ export class CoreError extends Error {
  * partly documented, so match case-insensitive substrings and let callers log any
  * label that falls through to `unknown` (the table grows from recorded truth). */
 const LABEL_RULES: Array<{ match: RegExp; category: ErrorCategory; plain: string }> = [
+  // Risk control and delisting name FORBIDDEN/PROHIBITED but are about the market, not the key.
+  { match: /RISK_CHECK_MARKET_FORBIDDEN|DELIST_OPEN_PROHIBITED/, category: 'venue-rejected', plain: "Gate's risk control blocks this account from trading this market. Ask Gate support why, or use another venue." },
   // Permission is an auth problem, not a funds problem — must beat the balance rule.
   { match: /INVALID_KEY|INVALID_SIGNATURE|FORBIDDEN|MISSING_REQUIRED_HEADER|INVALID_CREDENTIALS|PERMISSION/, category: 'auth', plain: 'Gate refused this request. Check the Gate API key and its CrossEx permission in Settings.' },
   { match: /^TRADE_(HYPERLIQUID|LIGHTER)_ORDER_LIMIT_ERROR$/, category: 'order-allowance', plain: 'The venue has no order allowance left through Gate. Wait, then try again.' },

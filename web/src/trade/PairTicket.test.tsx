@@ -147,8 +147,8 @@ async function fillTwoVenuePair() {
 }
 
 /** ETH via quick-pick, GATE as the LONG venue, OKX as the SHORT venue, $1000/leg. */
-async function setupTwoVenuePair() {
-  renderWithClient(<PairTicket />);
+async function setupTwoVenuePair(opts: { sharingOn?: boolean } = {}) {
+  renderWithClient(<PairTicket />, opts);
   await fillTwoVenuePair();
 }
 
@@ -407,6 +407,65 @@ describe('PairTicket execution modes', () => {
     release();
     await waitFor(() => expect(within(summary()).getAllByRole('table')[0]).not.toHaveClass('opacity-60'), { timeout: 4000 });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Execute pair' })).toBeEnabled(), { timeout: 4000 });
+  });
+
+  it('with data sharing on, the Execute pair hold records what the ticket showed and the deal names the press', async () => {
+    const calls: ActionInput[][] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const sends: Array<string | null> = [];
+    const deals: DealRequest[] = [];
+    server.use(
+      ...baseHandlers(),
+      ...ethSymbolHandlers(),
+      previewHandler({ calls }),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/deals', async ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        deals.push((await request.json()) as DealRequest);
+        return HttpResponse.json(env({ id: deals.at(-1)!.id }), { status: 202 });
+      }),
+    );
+    await setupTwoVenuePair({ sharingOn: true });
+    await waitForFirstPreview();
+    await holdExecute('Execute pair', 1, sends);
+    await waitFor(() => expect(events).toHaveLength(1));
+    const event = events[0] as { id: string; legs: Array<Record<string, unknown>>; shown: Array<{ key: string }>; options: Array<{ key: string; value: unknown }> };
+    expect(event).toMatchObject({ type: 'submit', action: 'open', button: 'pair-ticket', coin: 'ETH' });
+    expect(event.legs).toHaveLength(2);
+    expect(event.legs[0]).toMatchObject({ kind: 'perp', positionSide: 'long', orderSide: 'buy', reduceOnly: false });
+    expect((event as unknown as { pressedAt: string }).pressedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(event.shown.map((r) => r.key)).toEqual(
+      expect.arrayContaining(['sizeUsd', 'feesUsd', 'slippageBp', 'marginRequired', 'leverageLong', 'costFeeUsd', 'costSlipUsd', 'costTotalUsd', 'makerSavingUsd']),
+    );
+    expect(event.options).toContainEqual({ key: 'execution', value: deals[0]!.execution });
+    expect(sends).toEqual([event.id]);
+  });
+
+  it('with data sharing off, the Execute pair hold records nothing and sends no press header', async () => {
+    const calls: ActionInput[][] = [];
+    const events: unknown[] = [];
+    const sends: Array<string | null> = [];
+    server.use(
+      ...baseHandlers(),
+      ...ethSymbolHandlers(),
+      previewHandler({ calls }),
+      http.post('/api/sharing/events', async ({ request }) => {
+        events.push(await request.json());
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/deals', async ({ request }) => {
+        sends.push(request.headers.get('x-sharing-submit'));
+        return HttpResponse.json(env({ id: ((await request.json()) as DealRequest).id }), { status: 202 });
+      }),
+    );
+    await setupTwoVenuePair();
+    await waitForFirstPreview();
+    await holdExecute('Execute pair', 1, sends);
+    expect(sends).toEqual([null]);
+    expect(events).toEqual([]);
   });
 
   it('holding Execute pair in maker mode POSTs a touch-pegged maker deal (while tracking)', async () => {

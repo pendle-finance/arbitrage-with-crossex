@@ -3,7 +3,7 @@ import { resolveFeeRates, type VenueFeeRow } from '../estimate/fees';
 import { DEFAULT_STEP, parseSymbol, roundToStep } from '../numbers';
 import { PREFLIGHT_MARGIN_BUFFER, TAKER_FEE_RESERVE } from '../preflight';
 import { splitSlices, takerAfterCapSec } from '../twap';
-import { BORROW_INITIAL_MARGIN, ceilCents, CONVERT_MAX, CONVERT_RATE, HYPERLIQUID_MIN_USDC, type Pool, realizeTwapNeedOf } from './plan';
+import { BORROW_INITIAL_MARGIN, ceilCents, CONVERT_MAX, CONVERT_RATE, HYPERLIQUID_MIN_USDC, isVenue, type Pool, realizeTwapNeedOf } from './plan';
 import { impactOf, ONE_ORDER_USD, type SliceOption, sliceQtys, twapCountOf, twapQtysFor, twapRunSecOf } from './slices';
 
 
@@ -111,6 +111,8 @@ export interface RealizePlan {
 
 export interface RealizeInput {
   pool: Pool;
+  /** Only this exchange's legs pay: a run closes on one exchange. */
+  exchange?: string;
   moveUsd: number;
   cashUsd: number;
   borrowUsd: number;
@@ -129,11 +131,6 @@ export interface RealizeInput {
   exec?: RealizeExec;
   takerAfterSec?: number | null;
 }
-
-const PAYING_VENUE: Partial<Record<Pool, { exchange: string; quote: string }>> = {
-  HYPERLIQUID: { exchange: 'HYPERLIQUID', quote: 'USDC' },
-  CROSSEX: { exchange: 'GATE', quote: 'USDT' },
-};
 
 interface Paying {
   symbol: string;
@@ -355,11 +352,16 @@ export function minQtyOf(rule: PerpRule, lot: string, mark: number): number {
   return Number(roundToStep(Math.max(positiveOf(rule.minSize), notional), lot, 'up'));
 }
 
+export const paysOn = (perp: RealizePerp, exchange: string | undefined): boolean =>
+  exchange === undefined || parseSymbol(perp.symbol ?? '').exchange === exchange;
+
 export function profitPoolOf(perp: RealizePerp): Pool | null {
   if (!isInProfit(perp)) return null;
   const { exchange, quote } = parseSymbol(perp.symbol ?? '');
-  const pools = Object.keys(PAYING_VENUE) as Pool[];
-  return pools.find((pool) => PAYING_VENUE[pool]?.exchange === exchange && PAYING_VENUE[pool]?.quote === quote) ?? null;
+  // Hyperliquid and Lighter settle in their own USDC wallet; every other
+  // CrossEx exchange settles its USDT perps in USDT · CrossEx.
+  const pool: Pool = isVenue(exchange) ? exchange : 'CROSSEX';
+  return quote === (pool === 'CROSSEX' ? 'USDT' : 'USDC') ? pool : null;
 }
 
 export function marketCapUsd(perp: RealizePerp, rule: PerpRule, exchange: string, mark: number): number {
@@ -375,7 +377,7 @@ export function marketCapUsd(perp: RealizePerp, rule: PerpRule, exchange: string
 const NO_FEE_RATE: RealizeRefusal = { reason: 'no-fee-rate', bp: null };
 
 function payingLegs(input: RealizeInput): { legs: Paying[]; feeMissing: boolean } {
-  const inProfit = input.perps.filter((perp) => profitPoolOf(perp) === input.pool);
+  const inProfit = input.perps.filter((perp) => profitPoolOf(perp) === input.pool && paysOn(perp, input.exchange));
   const legs = inProfit.flatMap((perp): Paying[] => {
     const symbol = perp.symbol ?? '';
     const { exchange, base } = parseSymbol(symbol);

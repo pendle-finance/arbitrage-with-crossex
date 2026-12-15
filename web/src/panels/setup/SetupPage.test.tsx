@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, http } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SharingState } from '../../api/sharing';
 import type { TelegramInfo } from '../../api/types';
 import { fmtDateShort } from '../../lib/fmt';
 import { agentStatus, mockWorld, telegramInfo, type SetupWorld } from '../../test/fixtures';
@@ -386,7 +387,7 @@ describe('SetupPage · Telegram alerts', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Skip/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Finish' }));
-    expect(onFinish).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
   });
 
   it('expired', async () => {
@@ -451,7 +452,107 @@ describe('SetupPage · Telegram alerts', () => {
       screen.getByText('No warning near liquidation, interest or maturity.'),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Skip anyway' }));
-    expect(onFinish).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('SetupPage · share data (step 4)', () => {
+  const sharing = (over: Partial<SharingState> = {}): SharingState => ({
+    on: false,
+    saved: false,
+    locked: null,
+    asked: false,
+    lastSentAt: null,
+    lastError: null,
+    ...over,
+  });
+
+  function connectedWorld(state: SharingState) {
+    const world = openTelegramStep();
+    stubNewTab();
+    const calls = { puts: [] as unknown[], asked: 0 };
+    let current = state;
+    server.use(
+      http.get('/api/sharing', () => HttpResponse.json(env(current))),
+      http.put('/api/sharing', async ({ request }) => {
+        calls.puts.push(await request.json());
+        current = sharing({ on: true, saved: true, asked: true });
+        return HttpResponse.json(env(current));
+      }),
+      http.post('/api/sharing/asked', () => {
+        calls.asked += 1;
+        current = { ...current, asked: true };
+        return HttpResponse.json(env(current));
+      }),
+      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.get('/api/telegram/link', () => {
+        world.telegram = connectedTelegram({ alertWallet: WALLET });
+        return HttpResponse.json(env({ status: 'confirmed', url: null, expiresAt: null }));
+      }),
+    );
+    return calls;
+  }
+
+  // Set up opens the bot's page; the link confirms and the row shows the alert switches and Finish.
+  async function finishTelegram(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Set up' }));
+    await user.click(await screen.findByRole('button', { name: 'Finish' }, { timeout: 3000 }));
+  }
+
+  it('opens after Finish on Telegram, and Turn on finishes with sharing on', async () => {
+    const user = userEvent.setup();
+    const calls = connectedWorld(sharing());
+    const { onFinish } = renderSetup();
+    await finishTelegram(user);
+
+    const step = await screen.findByRole('region', { name: 'Share data with Pendle' });
+    expect(within(step).getByText('Optional')).toBeInTheDocument();
+    expect(within(step).getByText('AI chat that sees your positions')).toBeInTheDocument();
+    expect(within(step).getByText('Gate API key and secret, Boros agent key, Gate account IDs')).toBeInTheDocument();
+    expect(onFinish).not.toHaveBeenCalled();
+
+    await user.click(within(step).getByRole('button', { name: 'Turn on and finish' }));
+    await waitFor(() => expect(onFinish).toHaveBeenCalledWith(true));
+    expect(calls.puts).toEqual([{ on: true }]);
+  });
+
+  it('Skip for now records the answer and finishes with sharing off', async () => {
+    const user = userEvent.setup();
+    const calls = connectedWorld(sharing());
+    const { onFinish } = renderSetup();
+    await finishTelegram(user);
+    await user.click(await screen.findByRole('button', { name: 'Skip for now' }));
+
+    expect(onFinish).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(calls.asked).toBe(1));
+    expect(calls.puts).toEqual([]);
+  });
+
+  it('shows every field sent without turning anything on', async () => {
+    const user = userEvent.setup();
+    const calls = connectedWorld(sharing());
+    renderSetup();
+    await finishTelegram(user);
+    await user.click(await screen.findByRole('button', { name: 'Every field sent' }));
+
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getByText('Share data with Pendle?')).toBeInTheDocument();
+    expect(within(modal).queryByRole('button', { name: 'Turn on' })).toBeNull();
+    expect(calls.puts).toEqual([]);
+  });
+
+  it.each([
+    ['already answered on this terminal', { asked: true }],
+    ['already On', { on: true, saved: true, asked: true }],
+    ['locked until Telegram syncs', { locked: 'telegram' as const }],
+  ])('is not offered when %s', async (_name, over) => {
+    const user = userEvent.setup();
+    connectedWorld(sharing(over));
+    const { onFinish } = renderSetup();
+    await finishTelegram(user);
+
+    await waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('region', { name: 'Share data with Pendle' })).toBeNull();
   });
 });
 

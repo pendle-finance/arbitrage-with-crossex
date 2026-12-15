@@ -171,9 +171,9 @@ describe('SliceJobView, a done Realize', () => {
     expect(screen.queryByRole('button', { name: 'Next: Move cash' })).toBeNull();
   });
 
-  it('keeps Next: Move cash with a borrow left', () => {
+  it('keeps Next: Clear debt with a borrow left', () => {
     show(rebalanceViews.ownerRealizeDone);
-    expect(screen.getByRole('button', { name: 'Next: Move cash' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next: Clear debt' })).toBeInTheDocument();
   });
 });
 
@@ -233,7 +233,7 @@ describe('SliceJobView, a Realize that hands on to its transfer', () => {
     const job = withRoute({ status: 'done', startedAt: REBALANCE_NOW - 5_000, doneAt: REBALANCE_NOW, qty: 499 }, { status: 'done' });
     show(realized, { ...job, then: { ...job.then!, debtLeftUsd } });
     expect(screen.queryAllByText('About $12,772.00 of debt is left.')).toHaveLength(times);
-    expect(screen.queryAllByRole('button', { name: /^Next: Move cash/ })).toHaveLength(times);
+    expect(screen.queryAllByRole('button', { name: /^Next: Clear debt/ })).toHaveLength(times);
   });
 
   it('shows no total of both while the transfer runs', () => {

@@ -8,6 +8,7 @@ import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { Spinner } from '../components/Spinner';
 import { fmtPct, fmtUsd, num, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
 import { decimalsOf, formatRestPrice } from '../lib/ticks';
+import { useTrackSubmit } from '../lib/track';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
 import { dealSlippage } from './dealSlippage';
@@ -49,6 +50,7 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
   const { t } = useTranslation();
   const book = useVenueBook(pair.a.contract, true);
   const repeg = useDealCommand('repeg');
+  const track = useTrackSubmit();
   const [typed, setTyped] = useState<string | null>(null);
   const decimals = decimalsOf(pair.a.tick);
   const buy = pair.a.side === 'BUY';
@@ -58,6 +60,7 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
     best !== null && best > 0 && Number.isFinite(rest) && rest > 0 ? (Math.max(0, buy ? best - rest : rest - best) / best) * 100 : null;
   const toAuto = () => {
     setTyped(null);
+    track(() => ({ action: 'repeg', button: 'deal-repeg', coin: parseSymbol(pair.a.contract).base, shown: { restPrice: [rest, 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'best' } }));
     repeg.mutate({ id: pair.id });
   };
   const submit = (e: FormEvent) => {
@@ -65,7 +68,9 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
     const n = Number(typed);
     if (typed === null || !Number.isFinite(n) || n <= 0) return;
     const price = formatRestPrice(n, pair.a.side, pair.a.contract, pair.a.tick);
-    if (Number(price) > 0) repeg.mutate({ id: pair.id, body: { price } }, { onSuccess: () => setTyped(null) });
+    if (!(Number(price) > 0)) return;
+    track(() => ({ action: 'repeg', button: 'deal-repeg', coin: parseSymbol(pair.a.contract).base, shown: { price: [Number(price), 'usd'], bestPrice: [best, 'usd'] }, options: { to: 'typed' } }));
+    repeg.mutate({ id: pair.id, body: { price } }, { onSuccess: () => setTyped(null) });
   };
   const error = repeg.error as { message: string } | null;
   return (
@@ -92,27 +97,32 @@ function DealPriceBox({ pair, restPrice }: { pair: DealPair; restPrice: string |
   );
 }
 
-function DealActs({ dealId, mode, nothingRests }: { dealId: string; mode: DealPair['mode']; nothingRests: boolean }) {
+function DealActs({ dealId, mode, coin, unhedged, nothingRests }: { dealId: string; mode: DealPair['mode']; coin: string; unhedged: number; nothingRests: boolean }) {
   const { t } = useTranslation();
   const convert = useDealCommand('convert');
   const stop = useDealCommand('stop');
   const resume = useDealCommand('resume');
+  const track = useTrackSubmit();
+  const press = (action: 'stop' | 'resume' | 'convert', go: () => void) => {
+    track(() => ({ action, button: `deal-${action}`, coin, shown: { unhedged: [unhedged, 'coin'] }, options: { mode } }));
+    go();
+  };
   const pending = convert.isPending || stop.isPending || resume.isPending;
   const error = (convert.error ?? stop.error ?? resume.error) as { message: string; hint?: string } | null;
   const holdStop = (
-    <HoldToConfirmButton tone="outline" compact disabled={pending} onConfirm={() => stop.mutate({ id: dealId })}>
+    <HoldToConfirmButton tone="outline" compact disabled={pending} onConfirm={() => press('stop', () => stop.mutate({ id: dealId }))}>
       {t('trade.twap.run.holdStop')}
     </HoldToConfirmButton>
   );
   return (
     <div className="flex flex-col gap-2">
       {mode === 'HALTED' ? (
-        <button type="button" className="btn-primary" disabled={pending} title={t('trade.deal.resumeTitle')} onClick={() => resume.mutate({ id: dealId })}>
+        <button type="button" className="btn-primary" disabled={pending} title={t('trade.deal.resumeTitle')} onClick={() => press('resume', () => resume.mutate({ id: dealId }))}>
           {t('trade.deal.resume')}
         </button>
       ) : mode === 'OPENING' ? (
         <div className="grid grid-cols-2 gap-2">
-          <button type="button" className="btn" disabled={pending} title={t(nothingRests ? 'trade.deal.convertTitleNoRest' : 'trade.deal.convertTitle')} onClick={() => convert.mutate({ id: dealId })}>
+          <button type="button" className="btn" disabled={pending} title={t(nothingRests ? 'trade.deal.convertTitleNoRest' : 'trade.deal.convertTitle')} onClick={() => press('convert', () => convert.mutate({ id: dealId }))}>
             {t('trade.deal.convertNow')}
           </button>
           {holdStop}
@@ -301,5 +311,5 @@ export function dealRunProps(
   ) : null;
   const priceBox = opening ? <DealPriceBox pair={pair} restPrice={restPrice} /> : null;
   const firstLine = pair.mode === 'HALTED' && pair.haltReason ? <span className="text-[12px] text-amber-300">{localizeServerText(pair.haltReason)}</span> : null;
-  return { ...base, firstLine, rows, graph, priceBox, acts: <DealActs dealId={pair.id} mode={pair.mode} nothingRests={refused !== null} />, footer: true };
+  return { ...base, firstLine, rows, graph, priceBox, acts: <DealActs dealId={pair.id} mode={pair.mode} coin={coin} unhedged={unhedged} nothingRests={refused !== null} />, footer: true };
 }

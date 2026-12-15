@@ -35,6 +35,7 @@
     "interestPaid": "Borrow interest",
     "breakdown": "PnL breakdown",
     "total": "Total",
+    "others": "Others ({{count}})",
     "convertLossCount_one": "Convert loss ({{count}} Convert)",
     "convertLossCount_other": "Convert loss ({{count}} Converts)",
     "convertGainCount_one": "Convert gain ({{count}} Convert)",

@@ -14,6 +14,7 @@ import type { DealRequest } from '../../src/engine/create';
 import { Store } from '../../src/engine/db';
 import { project } from '../../src/engine/decide';
 import type { PairMode, PairRow } from '../../src/engine/types';
+import { setBorosGap } from '../../src/server/rebalance/legs';
 import { sleepHaltSliced as sleepHaltTwap } from '../../src/server/rebalance/legSlices';
 import type { TwapRunDeps } from '../../src/server/rebalance/runCtx';
 import { TAKER_FEE_BP } from '../../src/server/slices/cost';
@@ -6766,6 +6767,18 @@ describe('slices: fixes, cost and IM used', () => {
     withBoros(h);
     return { h, engine };
   };
+
+  it('a rounding remainder of the Boros close is no gap', async () => {
+    const { h } = pausedAfterFirst();
+    await h.run();
+    const job = h.jobs.read()!;
+    job.delever!.boros[0].closed = 25 - 1.8e-15 * 4;
+    setBorosGap(job);
+    expect(job.borosGapYu).toBe(0);
+    job.delever!.boros[0].closed = 24.99;
+    setBorosGap(job);
+    expect(job.borosGapYu).toBeCloseTo(0.01, 9);
+  });
 
   it('boros retry on a paused delever closes only the gap and stays paused', async () => {
     borosSpy.calls.length = 0;

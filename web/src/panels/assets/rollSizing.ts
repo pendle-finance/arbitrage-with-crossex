@@ -227,16 +227,23 @@ export function pairRollGeometry<L extends HeldRollLeg>(
 ): { yuLegs: L[]; heldSize: number; exposure: { long: number; short: number }; pairPerpImUsd: number } {
   const yuLegs = pair.legs.filter((l) => l.kind === 'yu');
   const exposure = pairExposure(pair);
+  // A roll moves ONE size on every leg: the smaller side the card holds. The
+  // card's legs can differ by the grouper's dust, and that dust stays behind
+  // to settle at maturity. Reading it as a size to close would refuse a
+  // spread roll whose two legs differ only by that dust.
+  const held = [exposure.long, exposure.short].filter((s) => s > 0);
   return {
     yuLegs,
-    heldSize: Math.max(exposure.long, exposure.short),
+    heldSize: held.length > 0 ? Math.min(...held) : 0,
     exposure,
     pairPerpImUsd: pair.legs.filter((l) => l.kind === 'perp').reduce((t, l) => t + l.imUsd, 0),
   };
 }
 
+/** What a leg holding `own` moves in a roll of `size`: the one roll size,
+ * capped at the card's `heldSize`; nothing on a side the card does not hold. */
 export const rollPart = (own: number, size: number, heldSize: number): number =>
-  size >= heldSize ? own : size * (own / heldSize);
+  own > 0 ? Math.min(size, heldSize) : 0;
 
 export function exitLegBodies({
   pair,

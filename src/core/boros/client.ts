@@ -261,6 +261,8 @@ export interface BorosTxn {
    * flipping. */
   entryApr?: number;
   txHash?: string;
+  /** True when this account's resting order was hit; absent when the feed omits it. */
+  maker?: boolean;
 }
 
 /**
@@ -870,6 +872,7 @@ export async function fetchBorosTransactions(
         // available" and "cross-check says 0%" stay different things.
         ...(Number.isFinite(entryApr) ? { entryApr } : {}),
         ...(typeof t.txHash === 'string' && t.txHash ? { txHash: t.txHash } : {}),
+        ...(typeof t.isLimitOrderTrade === 'boolean' ? { maker: t.isLimitOrderTrade } : {}),
       });
     }
     resumeToken = body.resumeToken ?? null;
