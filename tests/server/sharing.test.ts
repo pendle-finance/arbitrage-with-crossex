@@ -810,7 +810,7 @@ describe('snapshot allow-list', () => {
     // borosAccounts
     'available', 'healthFactor',
     // pnl
-    'unrealisedUsd', 'realisedUsd', 'since',
+    'unrealisedUsd', 'realisedUsd', 'since', 'closedPerps', 'pricePnlUsd',
   ]);
 
   const keysOf = (value: unknown, out = new Set<string>()): Set<string> => {
@@ -843,7 +843,72 @@ describe('snapshot allow-list', () => {
     expect(snapshot.boros?.[0]).toMatchObject({ marketId: 101, side: 'short', venues: ['HYPERLIQUID'] });
     // A row with no coin names nothing, and the backend would refuse the whole snapshot for it.
     expect(snapshot.balances).toEqual([{ coin: 'USDC', venue: 'HYPERLIQUID', cash: 1000, equity: 1100, upnl: 100, borrowed: 0 }]);
-    expect(snapshot.pnl.realisedUsd).toBeNull();
+  });
+
+  describe('PnL already taken', () => {
+    const SINCE = 1_792_044_289;
+    const closed = (symbol: string, venue: string, closedPnlUsd: number) =>
+      ({ symbol, venue, closedPnlUsd, fundingUsd: 3, feesUsd: 10, count: 1, lastClosedAt: SINCE + 60, rows: [], uid: SECRETS[2] });
+    const hlShort = { ...view.assets[0].perpOpen[0], side: 'SHORT', qty: 66, entryPrice: 1769.2, markPrice: 1386.19, upnlUsd: 25_280, fundingUsd: 40, feesUsd: 25 };
+    const gateLong = { ...hlShort, symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', entryPrice: 2460.4, upnlUsd: -70_898, fundingUsd: 0, feesUsd: 30 };
+    const bookOf = (over: { coverage?: object; perpClosed?: unknown[] } = {}) =>
+      ({
+        ...view,
+        sinceSec: SINCE,
+        coverage: { ...view.coverage, perpClosedRead: true, ...over.coverage },
+        assets: [{ ...view.assets[0], perpOpen: [gateLong, hlShort], perpClosed: over.perpClosed ?? [closed('HYPERLIQUID_FUTURE_ETH_USDC', 'HYPERLIQUID', 45_618)] }],
+      }) as unknown as AssetViewOut;
+    const pnlOf = (v: AssetViewOut | null) =>
+      buildSnapshot({
+        now: (SINCE + 86_400) * 1000,
+        app: { version: '1.8.1', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null },
+        account: null,
+        positions: [],
+        tiers: {},
+        view: v,
+        exclusions: {},
+        rebate: null,
+      }).pnl;
+
+    it('adds back what a close and reopen took, so a hedged pair nets to zero', () => {
+      const pnl = pnlOf(bookOf());
+      expect(pnl.closedPerps).toEqual([{ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', coin: 'ETH', venue: 'HYPERLIQUID', pricePnlUsd: 45_618 }]);
+      expect(gateLong.upnlUsd + hlShort.upnlUsd + (pnl.closedPerps?.[0].pricePnlUsd ?? 0)).toBe(0);
+      // Closed 45,618 + 3 funding - 10 fees, then the open legs' 40 funding - 55 fees.
+      expect(pnl.realisedUsd).toBeCloseTo(45_596, 6);
+      expect(pnl.since).toBe(new Date(SINCE * 1000).toISOString());
+    });
+
+    it('reads none as an empty list and an unread history as null', () => {
+      expect(pnlOf(bookOf({ perpClosed: [] })).closedPerps).toEqual([]);
+      expect(pnlOf(bookOf({ perpClosed: [], coverage: { perpClosedRead: false } }))).toMatchObject({ closedPerps: null, realisedUsd: null });
+      expect(pnlOf(null)).toMatchObject({ closedPerps: null, realisedUsd: null, since: null });
+    });
+
+    it.each([
+      ['a capped closed-position read', { perpClosedFromSec: SINCE + 500 }],
+      ['a capped settlement read', { settlementsFromSec: SINCE + 500 }],
+      ['missing Boros fills', { borosTxnsComplete: false }],
+      ['a history still loading', { backfilling: true }],
+    ])('gives no total on %s', (_name, coverage) => {
+      const pnl = pnlOf(bookOf({ coverage }));
+      expect(pnl.realisedUsd).toBeNull();
+      expect(pnl.closedPerps).toHaveLength(1);
+      expect(pnl.since).toBe(new Date((SINCE + ('perpClosedFromSec' in coverage ? 500 : 0)) * 1000).toISOString());
+    });
+
+    it('tells the chat how to read it, and keeps the largest rows of a long list', () => {
+      const text = renderSnapshotForChat({ ...emptySnapshot(), pnl: pnlOf(bookOf()) });
+      expect(text).toContain('add each leg\'s closed price PnL to its upnlUsd');
+      expect(text).not.toContain('too large');
+      const many = Array.from({ length: 40 }, (_, i) => closed(`GATE_FUTURE_C${i}_USDT`, 'GATE', i === 39 ? -9_000 : i));
+      const long = renderSnapshotForChat({ ...emptySnapshot(), pnl: pnlOf(bookOf({ perpClosed: many })) });
+      expect(long.length).toBeLessThanOrEqual(6_000);
+      const rows = JSON.parse(long.slice(long.indexOf('{'))).pnl.closedPerps;
+      expect(rows).toHaveLength(12);
+      expect(rows[0]).toMatchObject({ symbol: 'GATE_FUTURE_C39_USDT', pricePnlUsd: -9_000 });
+      expect(long).toContain('too large to send whole');
+    });
   });
 
   it('waits for a slow Positions read longer than for the other reads', async () => {

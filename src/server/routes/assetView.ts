@@ -303,6 +303,8 @@ export interface AssetViewOut {
     settlementsFromSec: number;
     /** Oldest closed-position row read when the page cap was hit; 0 = complete. */
     perpClosedFromSec: number;
+    /** False when the closed positions could not be read: no rows then means unknown, not none. */
+    perpClosedRead: boolean;
     borosTxnsComplete: boolean;
     backfilling: boolean;
   };
@@ -1497,6 +1499,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
       coverage: {
         settlementsFromSec: settlements.coversFromSec,
         perpClosedFromSec,
+        perpClosedRead: closedAvailable,
         borosTxnsComplete: txnsComplete.every(Boolean),
         backfilling: backfills.has(address),
       },

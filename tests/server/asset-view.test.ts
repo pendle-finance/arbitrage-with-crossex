@@ -466,6 +466,7 @@ describe('GET /api/asset-view/:address', () => {
     expect(data.coverage).toEqual({
       settlementsFromSec: 0,
       perpClosedFromSec: 0,
+      perpClosedRead: true,
       borosTxnsComplete: true,
       backfilling: false,
     });

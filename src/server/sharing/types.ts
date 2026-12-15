@@ -109,12 +109,28 @@ export interface SnapshotBorosAccount {
   healthFactor: number | null;
 }
 
+/** What closes on one perp already took, in full or in part. A reopen starts a
+ * new entry price, so this PnL is no longer in the open position's uPnL. */
+export interface SnapshotClosedPerp {
+  symbol: string;
+  coin: string;
+  venue: string;
+  /** Price PnL only, before fees and funding. */
+  pricePnlUsd: number;
+}
+
 export interface SnapshotPnl {
   /** The perps' uPnL summed; null when any perp's is unknown. Boros
    * positions carry their own numbers in `boros`. */
   unrealisedUsd: number | null;
+  /** The Positions page's total PnL without the open perps' uPnL, over the whole
+   * book: closed perps, perp funding and Boros payments, after fees. Null while
+   * any part of that history is missing. */
   realisedUsd: number | null;
+  /** The start of the history both figures cover; null when it is not bounded. */
   since: string | null;
+  /** Null when the closed positions could not be read. */
+  closedPerps: SnapshotClosedPerp[] | null;
 }
 
 export interface Snapshot {
