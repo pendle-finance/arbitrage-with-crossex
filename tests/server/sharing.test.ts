@@ -1053,9 +1053,10 @@ describe('chat route', () => {
     expect(history[1]).toMatchObject({ author: 'user', is_bot: false });
     expect(String(history[1].content)).toContain('"takenAt"');
     expect(String(body.user_id)).not.toContain(WALLET.slice(2, 12));
+    expect(body.connected_wallet).toBe(WALLET);
   });
 
-  it('sends the terminal ID as the chat user_id, the same for every wallet', async () => {
+  it('sends the terminal ID as the chat user_id, the same for every wallet, and the wallet logged in now', async () => {
     const api = backend();
     const service = makeService({ fetchImpl: api.fetchImpl });
     service.setOn(true);
@@ -1076,12 +1077,12 @@ describe('chat route', () => {
       );
       const res = await chatApp(service, upstream.chatFetch).inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
       expect(res.statusCode).toBe(200);
-      return upstream.calls[0].body.user_id;
+      return upstream.calls[0].body;
     };
-    expect(await ask()).toBe(terminalId);
+    expect(await ask()).toMatchObject({ user_id: terminalId, connected_wallet: WALLET });
     login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
     service.loginChanged();
-    expect(await ask()).toBe(terminalId);
+    expect(await ask()).toMatchObject({ user_id: terminalId, connected_wallet: OTHER_WALLET });
   });
 
   it('ends a running answer with an error frame when sharing is turned Off', async () => {

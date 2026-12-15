@@ -63,7 +63,7 @@
     "linkedTerminal": "此终端，以及你在此登录的每个 Boros 钱包",
     "linkedTelegram": "你开启共享时所用钱包的 Telegram 账户",
     "neverKeys": "Gate API 密钥和 Secret Key、Boros 代理密钥、Gate 账户 ID",
-    "chatGoogle": "每个问题都会连同你的仓位和余额发送给 Google 的 AI 模型",
+    "chatGoogle": "每个问题都会连同你的 Boros 地址、仓位和余额发送给 Google 的 AI 模型",
     "chatKept": "Pendle 会保存你的问题、回答和你的评价",
     "offAnyTime": "随时可在设置中关闭。发送会立即停止",
     "offKept": "Pendle 会保留已发送的数据",

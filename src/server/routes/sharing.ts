@@ -212,7 +212,7 @@ export function sharingRoutes(deps: AppDeps) {
       });
       void runChat({
         fetchImpl: streamFetch,
-        body: chatUpstreamBody(body, context, ctx.userId, Date.now()),
+        body: chatUpstreamBody(body, context, ctx.userId, ctx.wallet, Date.now()),
         signal: ctrl.signal,
         write: (chunk) => stream.write(chunk),
         isLive: () => service.isLive(ctx),

@@ -59,8 +59,9 @@ export function parseChatVote(body: unknown): { requestId: string; kind: ChatVot
 /** The upstream body. The snapshot goes in as the last history entry, never
  * in the question, so the question stays the trader's own words. The model reads
  * only the last few history turns, so the snapshot is a labelled user turn at
- * the end. */
-export function chatUpstreamBody(req: ChatRequest, context: string, userId: string, now: number): object {
+ * the end. `wallet` is the logged-in Boros root: the bot reads that account's
+ * public Boros data with it, and without it answers that no wallet is connected. */
+export function chatUpstreamBody(req: ChatRequest, context: string, userId: string, wallet: string, now: number): object {
   const turn = (author: string, isBot: boolean, content: string, at: number) => ({
     author,
     is_bot: isBot,
@@ -73,6 +74,7 @@ export function chatUpstreamBody(req: ChatRequest, context: string, userId: stri
     mode: 'command',
     platform: CHAT_PRODUCT,
     user_id: userId,
+    connected_wallet: wallet,
   };
 }
 
