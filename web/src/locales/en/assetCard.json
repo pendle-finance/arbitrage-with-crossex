@@ -532,5 +532,30 @@
     "note": "Settlement is net of its fee. Fees are trade fees.",
     "rebateNote": "Boros settlement-fee rebates are added into PnL. Claim them on your Boros account page <a>here</a>."
   },
-  "estEarnings": "Est. profit at maturity"
+  "estEarnings": "Est. profit at maturity",
+  "hedgeBox": {
+    "title": "Boros collateral",
+    "hedged": "Hedged {{hedged}} of {{collateral}} {{coin}} ({{share}})",
+    "hedgedOnly": "Hedged {{qty}} {{coin}}",
+    "borosNotLoaded": "Boros did not load",
+    "nothingOnBoros": "Short {{qty}} {{coin}}, nothing on Boros to hedge",
+    "nothingOnBorosTitle": "If {{coin}} rises 10%, it loses {{usd}}.",
+    "underTitle": "{{qty}} {{coin}} is not hedged. If {{coin}} falls 10%, it loses {{usd}}.",
+    "overTitle": "The short is {{qty}} {{coin}} too big. If {{coin}} rises 10%, that part loses {{usd}}.",
+    "hedge": "Hedge",
+    "hedging": "Hedging",
+    "headHedge": "Hedge",
+    "headSize": "Size",
+    "headAvgPrice": "Avg price",
+    "headInitialMargin": "Initial margin",
+    "headPricePnl": "Price PnL",
+    "sizeOf": "{{qty}} of {{total}} {{coin}}",
+    "remove": "Remove from hedge",
+    "close": "Close position",
+    "perpsHedged": "Perps hedged",
+    "useAsHedge": "Use as hedge",
+    "useAsHedgeSending": "A hedge is being sent.",
+    "useAsHedgeAllHedged": "All your {{coin}} on Boros is hedged.",
+    "bundlesHedgeTitle": "Boros collateral hedge"
+  }
 }

@@ -527,5 +527,30 @@
     "note": "结算已扣除结算手续费。手续费指交易手续费。",
     "rebateNote": "Boros 结算手续费返佣已计入盈亏，可在您的 Boros 账户页面领取（<a>此处</a>）。"
   },
-  "estEarnings": "预估到期净利润"
+  "estEarnings": "预估到期净利润",
+  "hedgeBox": {
+    "title": "Boros 抵押品",
+    "hedged": "已对冲 {{hedged}} / {{collateral}} {{coin}}（{{share}}）",
+    "hedgedOnly": "已对冲 {{qty}} {{coin}}",
+    "borosNotLoaded": "Boros 未加载",
+    "nothingOnBoros": "空单 {{qty}} {{coin}}，Boros 上没有可对冲的抵押品",
+    "nothingOnBorosTitle": "若 {{coin}} 上涨 10%，将亏损 {{usd}}。",
+    "underTitle": "{{qty}} {{coin}} 未对冲。若 {{coin}} 下跌 10%，将亏损 {{usd}}。",
+    "overTitle": "空单多出 {{qty}} {{coin}}。若 {{coin}} 上涨 10%，多出部分将亏损 {{usd}}。",
+    "hedge": "对冲",
+    "hedging": "对冲中",
+    "headHedge": "对冲",
+    "headSize": "规模",
+    "headAvgPrice": "均价",
+    "headInitialMargin": "初始保证金",
+    "headPricePnl": "价格盈亏",
+    "sizeOf": "{{qty}} / {{total}} {{coin}}",
+    "remove": "移出对冲",
+    "close": "平仓",
+    "perpsHedged": "永续已对冲",
+    "useAsHedge": "用作对冲",
+    "useAsHedgeSending": "正在发送对冲单。",
+    "useAsHedgeAllHedged": "你在 Boros 上的 {{coin}} 已全部对冲。",
+    "bundlesHedgeTitle": "Boros 抵押品对冲"
+  }
 }
