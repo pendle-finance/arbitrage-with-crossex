@@ -797,6 +797,7 @@ function FixedHedge({
     if (before === null || added === null || !(fixed.size > 0)) return null;
     return (
       <EstimateRow
+        wrap
         label={t('common.position')}
         value={
           <>
