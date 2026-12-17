@@ -144,6 +144,7 @@ export interface ChatTurn {
 export interface ChatRequest {
   question: string;
   history: ChatTurn[];
+  conversationId: string;
 }
 
 export type ChatVoteKind = 'upvote' | 'downvote' | 'regenerate' | 'copy';

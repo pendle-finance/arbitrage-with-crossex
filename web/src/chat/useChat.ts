@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { CHAT_HISTORY_MAX, type ChatTurn, type ChatVoteKind } from '../api/sharing';
 import { ChatStreamError, streamChat, type ChatProgress } from './chatStream';
+import { uuid } from '../lib/uuid';
 import { postChatVote } from './sharingApi';
 
 export interface ChatQuestion {
@@ -63,6 +64,7 @@ export function useChat({ onServerError }: { onServerError?: () => void } = {}) 
   const messagesRef = useRef<ChatMessage[]>([]);
   const [pending, setPending] = useState(false);
   const inflight = useRef<AbortController | null>(null);
+  const conversationId = useRef(uuid());
   const onServerErrorRef = useRef(onServerError);
   onServerErrorRef.current = onServerError;
 
@@ -124,7 +126,7 @@ export function useChat({ onServerError }: { onServerError?: () => void } = {}) 
       };
 
       try {
-        const summary = await streamChat({ question, history }, { signal: controller.signal, onProgress });
+        const summary = await streamChat({ question, history, conversationId: conversationId.current }, { signal: controller.signal, onProgress });
         if (timer) clearTimeout(timer);
         if (summary.security_violation) {
           // A refused question may lean on the turns before it, so none of them go back as history.
@@ -209,6 +211,7 @@ export function useChat({ onServerError }: { onServerError?: () => void } = {}) 
     inflight.current?.abort('reset');
     inflight.current = null;
     setPending(false);
+    conversationId.current = uuid();
     setMessages(() => []);
   }, [setMessages]);
 

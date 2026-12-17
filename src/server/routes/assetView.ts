@@ -326,6 +326,15 @@ export interface AssetViewOut {
     available: boolean;
   };
   warnings: string[];
+  unpricedZones?: number;
+  reads?: AssetViewReads;
+}
+
+export interface AssetViewReads {
+  positions: number | null;
+  closedPositions: number | null;
+  borosMarkets: number | null;
+  borosCollaterals: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -337,7 +346,7 @@ interface InterestRecordLike {
   createTime?: string;
 }
 
-const STABLE_COIN_RE = /^(USDT|USDC|USD1|FDUSD|DAI|USDE|USD)$/i;
+export const STABLE_COIN_RE = /^(USDT|USDC|USD1|FDUSD|DAI|USDE|USD)$/i;
 
 /** Every interest row, newest first, windowed by its own timestamp AFTER the
  * fetch — the same rule as the closed-positions walk, so a window boundary
@@ -714,13 +723,19 @@ export function createAssetViewBuilder(deps: AppDeps) {
     }
   };
 
-  const readOrLast = async <T>(key: string, ttlMs: number, read: () => Promise<T>, fresh: boolean): Promise<T> => {
+  const readOrLast = async <T>(
+    key: string,
+    ttlMs: number,
+    read: () => Promise<T>,
+    fresh: boolean,
+  ): Promise<{ value: T; readAt: number | null }> => {
     try {
-      return (await deps.cache.get(key, ttlMs, read, { fresh })).value;
+      const { value, readAt } = await deps.cache.get(key, ttlMs, read, { fresh });
+      return { value, readAt };
     } catch (err) {
       const last = classifyGateError(err).category === 'rate-limited' ? deps.cache.peek<T>(key) : undefined;
       if (last === undefined) throw err;
-      return last;
+      return { value: last, readAt: null };
     }
   };
 
@@ -731,15 +746,17 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     const warnings: string[] = [];
 
+    const reads: AssetViewReads = { positions: null, closedPositions: null, borosMarkets: null, borosCollaterals: null };
     let perpPositions: PerpPositionLike[] = [];
     let perpAvailable = true;
     try {
-      const value = await readOrLast(
+      const { value, readAt } = await readOrLast(
         'positions',
         TTL.live,
         async () => (await deps.getClients().crossEx.listCrossexPositions()).body,
         liveFresh,
       );
+      reads.positions = readAt;
       perpPositions = rememberMarks(value as PerpPositionLike[]).rows;
     } catch (err) {
       perpAvailable = false;
@@ -756,12 +773,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let perpClosedFromSec = 0;
     if (perpAvailable) {
       try {
-        const value = await readOrLast(
+        const { value, readAt } = await readOrLast(
           'crossex:closed-positions',
           TTL.boros,
           () => fetchClosedPositions(deps),
           liveFresh,
         );
+        reads.closedPositions = readAt;
         closedRows = value.rows;
         perpClosedFromSec = value.coversFromSec;
         closedAvailable = true;
@@ -807,7 +825,10 @@ export function createAssetViewBuilder(deps: AppDeps) {
     // --- Boros reads (shared cache keys with the strategy feed) ----------
     const marketsP = deps.cache
       .get('boros:markets', TTL.boros, () => fetchBorosMarkets(fetchImpl), { fresh })
-      .then((r) => r.value);
+      .then((r) => {
+        reads.borosMarkets = r.readAt;
+        return r.value;
+      });
     const [markets, zones, ledger] = await Promise.all([
       marketsP,
       marketsP.then((ms) =>
@@ -817,7 +838,10 @@ export function createAssetViewBuilder(deps: AppDeps) {
           .get(`boros:collaterals:${address}`, TTL.boros, () => fetchBorosCollaterals(fetchImpl, address, ms), {
             fresh: liveFresh,
           })
-          .then((r) => r.value),
+          .then((r) => {
+            reads.borosCollaterals = r.readAt;
+            return r.value;
+          }),
       ),
       readLedger(address, sinceSec, fresh),
     ]);
@@ -1501,6 +1525,8 @@ export function createAssetViewBuilder(deps: AppDeps) {
         backfilling: backfills.has(address),
       },
       warnings,
+      unpricedZones,
+      reads,
     };
     return out;
   };

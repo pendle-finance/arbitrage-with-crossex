@@ -34,6 +34,9 @@ const AFTER_ACTION_MS = 10_000;
 const SEND_TIMEOUT_MS = 15_000;
 const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
+const PRODUCTION_BOROS_API = 'https://api-boros.pendle.finance/apis';
+
+const isTestTerminal = (): boolean => process.env.ARB_TEST_TERMINAL === '1' || BOROS_NETWORK.apiBase !== PRODUCTION_BOROS_API;
 /** The events array's share of the backend's 100 KB body limit, like a snapshot's. */
 export const EVENTS_BUDGET_BYTES = SNAPSHOT_BUDGET_BYTES;
 /** The backend refuses one event longer than this, in JSON characters. */
@@ -170,6 +173,7 @@ export interface SharingService {
   watch(ctrl: AbortController): () => void;
   /** The snapshot for a chat question, with the shorter Positions wait. */
   snapshot(ctx: SharingContext): Promise<Snapshot>;
+  readonly appVersion: string | null;
   tick(): Promise<void>;
   /** Asks Boros whether the stored agent key works; a refused one locks to login. */
   checkLogin(): Promise<void>;
@@ -280,7 +284,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       return { login: null, ctx: null };
     }
     const terminalId = toggle.terminalId();
-    const ctx = toggle.isOn() ? { wallet: login.wallet, loginKey, terminalId, userId: terminalId, login } : null;
+    const ctx = toggle.isOn() ? { wallet: login.wallet, loginKey, terminalId, userId: isTestTerminal() ? `synth_${terminalId}` : terminalId, login } : null;
     if (!ctx) rebase = true;
     else if (rebase) {
       rebase = false;
@@ -515,6 +519,7 @@ export function createSharingService(opts: SharingServiceOptions): SharingServic
       return () => running.delete(ctrl);
     },
     snapshot: (ctx) => opts.readSnapshot(ctx.wallet, CHAT_VIEW_TIMEOUT_MS),
+    appVersion,
     tick,
     start() {
       if (every !== null) return;

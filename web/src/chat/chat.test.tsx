@@ -229,6 +229,33 @@ describe('Settings section', () => {
     expect(screen.getByRole('switch', { name: 'Off' })).toHaveAttribute('aria-checked', 'false');
   });
 
+  it('the consent text names the Boros address', async () => {
+    mockSharing(sharingState());
+    server.use(
+      ...setupHandlers(agentStatus({ configured: true, root: `0x${'ab'.repeat(20)}`, rootMasked: '0xabab…abab' }), telegramInfo()),
+    );
+    renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('switch', { name: 'Off' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText("Each question goes to Google's AI model with your Boros address, positions and balances"),
+    ).toBeInTheDocument();
+  });
+
+  it('an update asks for no second consent', async () => {
+    mockApp();
+    mockSharing(sharingState({ on: true, lastSentAt: Date.now() }));
+    server.use(http.post('/api/chat', () => sse([START, summary('Answer')])));
+    const user = userEvent.setup();
+    renderWithClient(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Ask AI' }));
+    await user.click(await screen.findByRole('button', { name: 'Do I need to rebalance?' }));
+    expect(await screen.findByText('Answer')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Share data with Pendle?')).toBeNull();
+  });
+
   it('What is sent opens the list without Turn on', async () => {
     mockSharing(sharingState());
     renderWithClient(<SharingSettings onTurnedOn={vi.fn()} />);
@@ -360,7 +387,7 @@ describe('chat panel', () => {
     expect(screen.queryByText('Draft')).toBeNull();
     expect(screen.getByText(/^Positions as of \d\d:\d\d\. Not financial advice\.$/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'What starts a borrow?' })).toBeInTheDocument();
-    expect(body).toEqual({ question: 'Do I need to rebalance?', history: [] });
+    expect(body).toEqual({ question: 'Do I need to rebalance?', history: [], conversationId: expect.any(String) });
   });
 
   it('links only the http(s) sources of an answer', async () => {
@@ -480,6 +507,50 @@ describe('chat panel', () => {
     await waitFor(() => expect(world.events).toEqual([{ type: 'contact-clicked' }]));
   });
 
+  it('one conversation id until the chat is cleared', async () => {
+    mockSharing(sharingState({ on: true }));
+    const bodies: { conversationId: string }[] = [];
+    server.use(
+      http.post('/api/chat', async ({ request }) => {
+        bodies.push((await request.json()) as { conversationId: string });
+        return sse([START, summary('Answer')]);
+      }),
+    );
+    renderPanel();
+    const user = await askFirstPrompt();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Ask a question' })).toBeEnabled());
+    await user.type(screen.getByRole('textbox', { name: 'Ask a question' }), 'second{Enter}');
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New chat' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'New chat' }));
+    await user.click(await screen.findByRole('button', { name: 'Do I need to rebalance?' }));
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[0].conversationId).toBeTruthy();
+    expect(bodies[1].conversationId).toBe(bodies[0].conversationId);
+    expect(bodies[2].conversationId).toBeTruthy();
+    expect(bodies[2].conversationId).not.toBe(bodies[0].conversationId);
+  });
+
+  it('the chat panel has no new control', async () => {
+    mockSharing(sharingState({ on: true }));
+    renderPanel();
+    const panel = await screen.findByRole('complementary', { name: 'Ask AI' });
+    const names = (role: 'button' | 'link' | 'textbox') =>
+      within(panel)
+        .getAllByRole(role)
+        .map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim() ?? '');
+    expect(names('button')).toEqual([
+      'Close',
+      'Do I need to rebalance?',
+      'Which leg is closest to liquidation?',
+      'Where did my funds go?',
+      'How does a fixed rate pair work?',
+      'Send',
+    ]);
+    expect(names('link')).toEqual(['Contact Boros']);
+    expect(names('textbox')).toEqual(['Ask a question']);
+  });
+
   it('counts characters near the limit and blocks a question over it', async () => {
     mockSharing(sharingState({ on: true }));
     renderPanel();
@@ -547,7 +618,7 @@ describe('opportunity viewed', () => {
 describe('stream reader', () => {
   it('a stalled stream fails as a lost connection', async () => {
     server.use(http.post('/api/chat', () => sse([START], { hang: true })));
-    const run = streamChat({ question: 'q', history: [] }, { signal: new AbortController().signal, idleTimeoutMs: 50 });
+    const run = streamChat({ question: 'q', history: [], conversationId: 'c-1' }, { signal: new AbortController().signal, idleTimeoutMs: 50 });
     await expect(run).rejects.toBeInstanceOf(ChatStreamError);
     await expect(run).rejects.toMatchObject({ reason: 'lost' });
   });
@@ -562,7 +633,7 @@ describe('stream reader', () => {
       ),
     );
     await expect(
-      streamChat({ question: 'q', history: [] }, { signal: new AbortController().signal }),
+      streamChat({ question: 'q', history: [], conversationId: 'c-1' }, { signal: new AbortController().signal }),
     ).rejects.toMatchObject({ reason: 'server', frame: { category: 'validation', message: 'Turn on data sharing first.' } });
   });
 });
