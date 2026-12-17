@@ -36,7 +36,8 @@ const LOGIN_CHECK_MS = 30_000;
 const BATCH_MAX = 50;
 const PRODUCTION_BOROS_API = 'https://api-boros.pendle.finance/apis';
 
-const isTestTerminal = (): boolean => process.env.ARB_TEST_TERMINAL === '1' || BOROS_NETWORK.apiBase !== PRODUCTION_BOROS_API;
+const isTestTerminal = (): boolean =>
+  process.env.ARB_TEST_TERMINAL === '1' || process.env.npm_lifecycle_event === 'dev' || BOROS_NETWORK.apiBase !== PRODUCTION_BOROS_API;
 /** The events array's share of the backend's 100 KB body limit, like a snapshot's. */
 export const EVENTS_BUDGET_BYTES = SNAPSHOT_BUDGET_BYTES;
 /** The backend refuses one event longer than this, in JSON characters. */

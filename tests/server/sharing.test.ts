@@ -1554,10 +1554,12 @@ describe('Ask AI request body', () => {
     book.perps![19] = { ...book.perps![19], notionalUsd: null, markPrice: null };
     book.perps![18] = { ...book.perps![18], notionalUsd: 0, markPrice: 0 };
     book.boros![9] = { ...book.boros![9], notionalUsd: 0 };
+    book.deals![9] = { ...book.deals![9], notionalUsd: 0 };
     const kept = fitSnapshot(book, sizeOf(book) - 50).snapshot;
     expect(kept.perps).toHaveLength(20);
     expect(kept.boros).toHaveLength(10);
     expect(kept.deals).toHaveLength(9);
+    expect(kept.deals!.some((d) => d.notionalUsd === 0)).toBe(true);
 
     const usdt = { collateral: 'USDT', marketId: null, equity: 50, available: 50, equityUsd: 50, maintenanceMarginUsd: 0, healthFactor: null };
     const accounts = { ...emptySnapshot(), borosAccounts: [usdt, { ...usdt, collateral: 'BTC', equity: 60, equityUsd: null }, { ...usdt, collateral: 'ETH', equity: 2000, equityUsd: 0 }] };
@@ -1594,8 +1596,11 @@ describe('Ask AI request body', () => {
     expect(sent.deals![1].maturity).toBe(1_800_000_000);
   });
 
-  it('a test terminal asks as synth_', async () => {
-    vi.stubEnv('ARB_TEST_TERMINAL', '1');
+  it.each([
+    ['ARB_TEST_TERMINAL', '1'],
+    ['npm_lifecycle_event', 'dev'],
+  ])('a test terminal asks as synth_ (%s)', async (name, value) => {
+    vi.stubEnv(name, value);
     try {
       const api = backend();
       const service = makeService({ fetchImpl: api.fetchImpl });

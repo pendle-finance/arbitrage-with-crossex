@@ -45,7 +45,7 @@ function smallestFirst<T>(rows: Array<{ row: T; usd: number | null }>): T[] {
 export function fitSnapshot<S extends Fittable>(snapshot: S, budget = SNAPSHOT_BUDGET_BYTES): FittedSnapshot<S> {
   const bytes = sizeOf(snapshot);
   const positions: Array<{ row: object; usd: number | null }> = [
-    ...(snapshot.deals ?? []).map((row) => ({ row, usd: Math.abs(row.notionalUsd) })),
+    ...(snapshot.deals ?? []).map((row) => ({ row, usd: Math.abs(row.notionalUsd) || null })),
     ...(snapshot.perps ?? []).map((row) => ({ row, usd: usdOf(row.notionalUsd, row.qty) })),
     ...(snapshot.boros ?? []).map((row) => ({ row, usd: usdOf(row.notionalUsd, row.size) })),
   ];

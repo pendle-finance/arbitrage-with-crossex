@@ -15,7 +15,7 @@
     "test:watch": "vitest --project unit --project server",
     "test:web": "yarn --cwd web test",
     "server": "tsx src/server/index.ts",
-    "dev": "concurrently -n server,web -c blue,magenta \"ARB_TEST_TERMINAL=1 tsx watch src/server/index.ts\" \"yarn --cwd web dev\"",
+    "dev": "concurrently -n server,web -c blue,magenta \"tsx watch src/server/index.ts\" \"yarn --cwd web dev\"",
     "start": "yarn --cwd web build && tsx src/server/index.ts",
     "verify": "tsc --noEmit && yarn test && yarn --cwd web typecheck && yarn --cwd web test"
   },
