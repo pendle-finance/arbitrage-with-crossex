@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionInput, CrossexPosition, DealRequest, PreviewResponse, TwapStartBody } from '../api/types';
 import { sig } from '../lib/fmt';
-import { baseHandlers, ethPosition, makeCrossexPosition, previewFor, TWAP_OFF } from '../test/fixtures';
+import { baseHandlers, BTC_BINANCE, ETH_GATE, ethPosition, makeCrossexPosition, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { ClosePopover } from './ClosePopover';
@@ -347,9 +347,9 @@ describe('ClosePopover', () => {
     await waitFor(() => expect(btn).toBeEnabled());
     fireEvent.pointerDown(btn);
 
-    // Errors must never be silent: they force the card open regardless.
-    expect(await screen.findByRole('alert', {}, { timeout: 3_000 })).toHaveTextContent(
-      /venue rejected the close/,
+    await waitFor(
+      () => expect(screen.getAllByRole('alert').some((el) => el.tagName === 'P' && /venue rejected the close/.test(el.textContent ?? ''))).toBe(true),
+      { timeout: 3_000 },
     );
   });
 });
@@ -858,6 +858,76 @@ describe('ClosePopover: TWAP', () => {
       await userEvent.clear(box);
       await userEvent.type(box, '0.63');
       await waitFor(() => expect(screen.getByRole('button', { name: 'Close now' })).toBeDisabled());
+    });
+
+    const btcShort = (qty: number) =>
+      makeCrossexPosition({ symbol: 'BINANCE_FUTURE_BTC_USDT', positionSide: 'SHORT', positionQty: String(-qty), markPrice: '81000' });
+    const capped = { ...BTC_BINANCE, maxMarketSize: '120' };
+
+    it('says how much of the short is the hedge, in plain help text, and the tile shows the part', async () => {
+      server.use(...baseHandlers(), shortPreview());
+      renderWithClient(<ClosePopover position={btcShort(4.62)} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);
+      const note = await screen.findByText('0.62 of this 4.62 BTC short is your Boros collateral hedge. The rest stays open.');
+      expect(note).toHaveClass('text-ink-400');
+      expect(note).not.toHaveClass('text-amber-400/90');
+      expect(screen.getByText(/0\.62 of 4\.62 BTC/)).toBeInTheDocument();
+    });
+
+    it('says the whole short is the hedge when it is', async () => {
+      server.use(...baseHandlers(), shortPreview());
+      renderWithClient(<ClosePopover position={btcShort(0.62)} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);
+      expect(await screen.findByText('This short is your Boros collateral hedge.')).toHaveClass('text-ink-400');
+      expect(screen.queryByText(/ of 0\.62 BTC/)).toBeNull();
+    });
+
+    it('blocks a hedge close above the largest market order before the hold, with the open\'s sentence', async () => {
+      server.use(...baseHandlers(), ...symbolHandlers([capped]), shortPreview());
+      renderWithClient(<ClosePopover position={btcShort(130)} hedge={{ size: 130, price: 90_000 }} onDismiss={() => {}} />);
+      expect(await screen.findByRole('button', { name: 'qty 130 exceeds the venue max market order size 120' })).toBeDisabled();
+    });
+
+    it.each([
+      ['$50', 50 / 81_000],
+      ['$5,000', 5_000 / 81_000],
+      ['$100,000', 100_000 / 81_000],
+      ['$1,000,000', 1_000_000 / 81_000],
+      ['$6,000,000', 6_000_000 / 81_000],
+      ['the cap itself', 120],
+      ['one lot under the cap', 119.999],
+    ])('lets a hedge close of %s through the market order cap', async (_, usdQty) => {
+      const qty = Number(usdQty.toFixed(3));
+      server.use(...baseHandlers(), ...symbolHandlers([capped]), shortPreview());
+      renderWithClient(<ClosePopover position={btcShort(qty)} hedge={{ size: qty, price: 90_000 }} onDismiss={() => {}} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Close now' })).toBeEnabled(), { timeout: 3_000 });
+    });
+
+    it('blocks one lot over the cap', async () => {
+      server.use(...baseHandlers(), ...symbolHandlers([capped]), shortPreview());
+      renderWithClient(<ClosePopover position={btcShort(120.001)} hedge={{ size: 120.001, price: 90_000 }} onDismiss={() => {}} />);
+      expect(await screen.findByRole('button', { name: 'qty 120.001 exceeds the venue max market order size 120' })).toBeDisabled();
+    });
+
+    it('blocks any market close above the cap, not only a hedge', async () => {
+      server.use(...baseHandlers(), ...symbolHandlers([{ ...ETH_GATE, maxMarketSize: '0.2' }]), closePreviewHandler());
+      renderWithClient(<ClosePopover position={ethPosition} onDismiss={() => {}} />);
+      expect(await screen.findByRole('button', { name: 'qty 0.3 exceeds the venue max market order size 0.2' })).toBeDisabled();
+    });
+
+    it('shows a refused close under the button', async () => {
+      const message = "Size 0.62 is above BINANCE_FUTURE_BTC_USDT's largest market order (0.5). Lower the size.";
+      server.use(
+        ...baseHandlers(),
+        shortPreview(),
+        http.post('/api/deals', () => HttpResponse.json({ ok: false, error: { category: 'validation', message, retryable: false } }, { status: 400 })),
+      );
+      renderWithClient(<ClosePopover position={btcShort(0.62)} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);
+      const btn = await screen.findByRole('button', { name: 'Close now' });
+      await waitFor(() => expect(btn).toBeEnabled());
+      fireEvent.pointerDown(btn);
+      await waitFor(
+        () => expect(screen.getAllByRole('alert').some((el) => el.tagName === 'P' && el.textContent === message)).toBe(true),
+        { timeout: 3_000 },
+      );
     });
   });
 });

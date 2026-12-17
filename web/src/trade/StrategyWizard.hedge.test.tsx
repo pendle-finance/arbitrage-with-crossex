@@ -1,18 +1,20 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { useQueryClient } from '@tanstack/react-query';
+import { configure, fireEvent, screen, waitFor } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { useEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ActionInput, CrossexAccount, CrossexPosition, DealRequest, ExposureGroup, PreviewResponse } from '../api/types';
+import type { ActionInput, CrossexAccount, CrossexPosition, DealRequest, ExposureGroup, PreviewResponse, SymbolDetail } from '../api/types';
 import { fmtLinePrice, lineFor, liquidationLines, liquidationWithShort, type LiquidationView } from '../lib/liquidation';
 import { STRATEGY_STORAGE_KEY } from '../panels/HomeControls';
 import { account, baseHandlers, ETH_GATE, makeDealView, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
-import type { FinishedRun } from './runOutcome';
+import type { CollateralHedgeView } from '../panels/assets/useCollateralHedge';
+import { type FinishedRun, joinFinished } from './runOutcome';
 import { bookAfter, EMPTY_BOOK, marginOfOpen, StrategyWizard } from './StrategyWizard';
 import { useTradeFlow, type StrategyWizardIntent } from './TradeFlow';
 import type { HedgeResult } from './useHedgeRun';
-import { WizardResult } from './WizardResult';
+import { type Offer, stepThreeOfferOf, WizardResult } from './WizardResult';
 
 const ADDRESS = '0x' + '2'.repeat(40);
 const HL_M = 155;
@@ -63,6 +65,8 @@ const market = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+configure({ defaultIgnore: 'script, style, [hidden] *' });
+
 type HedgeAnswer = 'accept' | 'lost' | { refuse: string };
 
 interface Flow {
@@ -78,17 +82,21 @@ interface Flow {
   hedgeAnswers?: HedgeAnswer[];
   hedgeFill?: { filled: string; avg: string; fee: number };
   hangHedge?: boolean;
+  noPrice?: boolean;
+  otherHedge?: 'working' | 'done';
+  coverOnSend?: boolean;
+  pairFees?: number;
   intent?: Partial<StrategyWizardIntent>;
   book?: { account: CrossexAccount; positions: CrossexPosition[]; exposure: ExposureGroup[] };
 }
 
-const position = (symbol: string, side: 'LONG' | 'SHORT', qty: number) =>
+const position = (symbol: string, side: 'LONG' | 'SHORT', qty: number, mark = PX) =>
   ({
     symbol,
     positionSide: side,
     positionQty: String(side === 'SHORT' ? -qty : qty),
     entryPrice: String(PX),
-    markPrice: String(PX),
+    markPrice: String(mark),
     initialMargin: '50',
     leverage: '50',
     unrealisedPnl: '0',
@@ -191,6 +199,7 @@ function handlers(flow: Flow, pairs: DealRequest[], hedges: DealRequest[]) {
       if (flow.hangHedge) await new Promise(() => {});
       const answer = hedgeAnswers[hedges.length - 1] ?? 'accept';
       if (answer !== 'lost' && typeof answer !== 'object') accepted.add(body.id);
+      if (flow.coverOnSend) flow.hedgedMark = 0.6;
       if (answer === 'lost') return HttpResponse.json({ ok: false, error: { category: 'network', message: 'socket hang up', retryable: true } }, { status: 502 });
       if (typeof answer === 'object') return HttpResponse.json({ ok: false, error: { category: 'validation', message: answer.refuse, retryable: false } }, { status: 409 });
       return HttpResponse.json(env({ id: body.id }), { status: 202 });
@@ -221,7 +230,7 @@ function handlers(flow: Flow, pairs: DealRequest[], hedges: DealRequest[]) {
             pair: { id, mode: 'DONE', targetQty: String(deal.qty), a: { ...a, contract: deal.a.symbol, side: deal.a.side }, b: { ...b!, contract: deal.b!.symbol, side: deal.a.side === 'BUY' ? 'SELL' : 'BUY' } },
             projection: { aFilled: String(qty), bFilled: String(qty), unhedged: '0' },
             avgPrice: deal.a.side === 'BUY' ? { a: '2500.5', b: '2499.5' } : { a: '2499.5', b: '2500.5' },
-            fees: { readUsd: 37, estUsd: 0, totalUsd: 37, est: false },
+            fees: { readUsd: flow.pairFees ?? 37, estUsd: 0, totalUsd: flow.pairFees ?? 37, est: false },
           }),
         ),
       );
@@ -229,7 +238,15 @@ function handlers(flow: Flow, pairs: DealRequest[], hedges: DealRequest[]) {
     http.get('/api/positions', () =>
       HttpResponse.json(
         env({
-          positions: pairs.length === 0 ? [] : flow.book ? flow.book.positions : [position(GATE_ETH, flow.gateSide ?? 'SHORT', (flow.hedgedMark ?? 0) + size), position('OKX_FUTURE_ETH_USDT', 'LONG', size)],
+          positions:
+            pairs.length === 0
+              ? []
+              : flow.book
+                ? flow.book.positions
+                : [
+                    position(GATE_ETH, flow.gateSide ?? 'SHORT', (flow.hedgedMark ?? 0) + size, flow.noPrice ? 0 : PX),
+                    position('OKX_FUTURE_ETH_USDT', 'LONG', size, flow.noPrice ? 0 : PX),
+                  ],
           exposure: pairs.length > 0 && flow.book ? flow.book.exposure : [],
         }),
       ),
@@ -240,6 +257,15 @@ function handlers(flow: Flow, pairs: DealRequest[], hedges: DealRequest[]) {
     }),
     http.get('/api/boros/margin/:address', () =>
       HttpResponse.json(env({ borosMargin: [{ tokenId: 3, collateral: 'ETH', isCross: true, healthFactor: null, availableToken: 0, equityToken: pairs.length === 0 && flow.equityBeforePair !== undefined ? flow.equityBeforePair : (flow.equity ?? 0.6) }] })),
+    ),
+    http.get('/api/deals', () =>
+      HttpResponse.json(
+        env(
+          flow.otherHedge === 'working'
+            ? [makeDealView({ pair: { id: 'hc-other', mode: 'OPENING', a: { contract: GATE_ETH, side: 'SELL', lot: '0.01', minSize: '0.01', minNotional: '5', tick: '0.01' }, b: null } })]
+            : [],
+        ),
+      ),
     ),
     http.get('/api/account', () => HttpResponse.json(env(pairs.length > 0 && flow.book ? flow.book.account : { ...account, availableMargin: pairs.length > 0 && flow.available ? flow.available : '4200' }))),
     ...symbolHandlers([ETH_GATE, OKX_ETH]),
@@ -254,6 +280,15 @@ async function holdButton(name: string | RegExp) {
   return button;
 }
 
+function ReadDeals() {
+  const qc = useQueryClient();
+  return (
+    <button type="button" onClick={() => void qc.invalidateQueries({ queryKey: ['deal'] })}>
+      read deals again
+    </button>
+  );
+}
+
 async function openToStepThree(flow: Flow = {}) {
   const pairs: DealRequest[] = [];
   const hedges: DealRequest[] = [];
@@ -262,6 +297,7 @@ async function openToStepThree(flow: Flow = {}) {
     <>
       <Launch intent={{ ...INTENT, ...flow.intent }} />
       <StrategyWizard />
+      <ReadDeals />
     </>,
   );
   if (flow.intent?.initialStep !== 2) {
@@ -295,9 +331,21 @@ describe('StrategyWizard, the steps', () => {
 
   it('a USDT market has two steps', async () => {
     await openToStepThree({ collateral: 'USDT', size: 2_500, intent: { sizeBase: undefined } });
-    expect(await screen.findByRole('button', { name: 'View position' }, { timeout: 8000 })).toBeInTheDocument();
+    await cardLine('Boros rate locked');
+    expect(screen.getByRole('button', { name: 'View position' })).toBeInTheDocument();
     expect(screen.queryByText('Hedge Boros margin')).toBeNull();
     expect(screen.queryByText('Boros margin hedge')).toBeNull();
+  }, 30_000);
+
+  it('the last card takes the perp fees that are read after it opened', async () => {
+    const flow: Flow = { collateral: 'USDT', size: 2_500, intent: { sizeBase: undefined } };
+    await openToStepThree(flow);
+    await cardLine('Boros rate locked');
+    expect(screen.getByText('$37.00')).toBeInTheDocument();
+    flow.pairFees = 41.5;
+    fireEvent.click(screen.getByText('read deals again'));
+    expect(await cardLine('$41.50')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'View position' })).toHaveLength(1);
   }, 30_000);
 
   it('no step 3 until both perps are full', async () => {
@@ -420,6 +468,18 @@ describe('StrategyWizard, no step 3', () => {
     expect(screen.getByText('Done')).toBeInTheDocument();
   }, 30_000);
 
+  it('a Boros margin under one lot with nothing hedged is below the smallest order', async () => {
+    await openToStepThree({ equity: 0.005 });
+    await cardLine('Below the smallest order');
+    expect(screen.queryByText('Already hedged')).toBeNull();
+  }, 30_000);
+
+  it('no price after a second read is not offered', async () => {
+    await openToStepThree({ noPrice: true });
+    await cardLine('Not offered');
+    expect(screen.queryByText('Hedge your Boros margin?')).toBeNull();
+  }, 30_000);
+
   it('no step 3 below the smallest order', async () => {
     await openToStepThree({ marginEach: 0.002 });
     await cardLine('Below the smallest order');
@@ -440,6 +500,29 @@ describe('StrategyWizard, no step 3', () => {
   it('no step 3 when the wizard opened at step 2', async () => {
     await openToStepThree({ intent: { initialStep: 2 } });
     await cardLine('Not offered');
+  }, 30_000);
+});
+
+describe('StrategyWizard, the offer ends while step 3 is open', () => {
+  it('another tab hedges the rest: the card says Already hedged', async () => {
+    const flow: Flow = {};
+    await openToStepThree(flow);
+    await stepThree();
+    flow.otherHedge = 'working';
+    expect(await screen.findByRole('button', { name: 'Hedging' }, { timeout: 8000 })).toBeInTheDocument();
+    flow.hedgedMark = 0.6;
+    flow.otherHedge = 'done';
+    await screen.findByText('Already hedged', {}, { timeout: 12_000 });
+    expect(hedgeRow()).toContain('Already hedged');
+    expect(screen.queryByText('Loading…')).toBeNull();
+  }, 40_000);
+
+  it('the offer ends during a send: the card shows the send', async () => {
+    await openToStepThree({ coverOnSend: true });
+    await stepThree();
+    await holdButton('Short 0.03 ETH');
+    await cardLine('Short 0.03 ETH at 2,490.00');
+    expect(screen.queryByText('Already hedged')).toBeNull();
   }, 30_000);
 });
 
@@ -593,6 +676,8 @@ const sent = (over: Partial<HedgeResult>): HedgeResult => ({
   ...over,
 });
 
+const slipValue = () => screen.getByText('Slippage').closest('dt')!.nextElementSibling as HTMLElement;
+
 const card = (result: HedgeResult) => (
   <WizardResult coin="BTC" finished={FINISHED} rate={{ apr: 0.0352, size: 1, unit: 'BTC' }} hedge={{ kind: 'sent', result }} onExit={() => {}} />
 );
@@ -614,12 +699,117 @@ describe('WizardResult, a hedge with no answer yet', () => {
     expect(screen.getByText('Perp fees').parentElement!.textContent).toContain('$38.35');
   });
 
-  it('a run with no slippage leaves the total to the runs that have one', () => {
+  it('a run with no slippage makes the total unknown', () => {
     renderWithClient(
       <WizardResult coin="BTC" finished={{ ...FINISHED, slippageUsd: null }} rate={null} hedge={{ kind: 'skipped' }} onExit={() => {}} />,
     );
-    expect(screen.queryByText('Slippage')).toBeNull();
+    expect(slipValue().textContent).toBe('—');
+    expect(slipValue().innerHTML).not.toMatch(/text-(rose|emerald)/);
     expect(screen.queryByText('Boros rate locked')).toBeNull();
+  });
+
+  it('a filled hedge with no slippage makes the total unknown', () => {
+    renderWithClient(card(sent({ slippageUsd: null })));
+    expect(slipValue().textContent).toBe('—');
+  });
+
+  it('a hedge that filled nothing is not a part of the slippage', () => {
+    renderWithClient(card(sent({ status: 'refused', filled: 0, price: null, feeUsd: 0, slippageUsd: null, reason: 'no' })));
+    expect(slipValue().textContent).toContain('−$1.00');
+  });
+
+  it('the retry state puts View position and Try again side by side', () => {
+    renderWithClient(
+      <WizardResult coin="BTC" finished={FINISHED} rate={null} hedge={{ kind: 'skipped' }} onExit={() => {}} retry={<button type="button">Try again</button>} busy />,
+    );
+    const view = screen.getByRole('button', { name: 'View position' });
+    expect(view).toBeDisabled();
+    expect(view).not.toHaveClass('btn-primary');
+    expect(view.parentElement).toContainElement(screen.getByRole('button', { name: 'Try again' }));
+  });
+
+  it('the card adds runs of 0.7, 0.2 and 0.1 BTC', () => {
+    const run = (filled: number, fees: number): FinishedRun => ({
+      legs: FINISHED.legs.map((leg) => ({ ...leg, filled })),
+      feesUsd: fees,
+      slippageUsd: -filled,
+    });
+    renderWithClient(
+      <WizardResult coin="BTC" finished={joinFinished([run(0.7, 30), run(0.2, 8), run(0.1, 4)])} rate={null} hedge={{ kind: 'skipped' }} onExit={() => {}} />,
+    );
+    expect(screen.getByText(/^Opened 1\.00 BTC each/)).toBeInTheDocument();
+    expect(screen.getByText('Perp fees').parentElement!.textContent).toContain('$42.00');
+    expect(slipValue().textContent).toContain('−$1.00');
+  });
+});
+
+describe('the step 3 offer', () => {
+  const BTC_RULE = { ...ETH_GATE, symbol: 'GATE_FUTURE_BTC_USDT', base: 'BTC', lotSize: '0.0001', minSize: '0.0001', minNotional: '5' } as SymbolDetail;
+  const BTC_PX = 90_000;
+  const LOT = 0.0001;
+  const offer = (over: { left: number; hedged: number; margin?: number; priceUsd?: number | null; priceGone?: boolean }) =>
+    stepThreeOfferOf({
+      margin: over.margin ?? over.left,
+      shortSymbol: 'GATE_FUTURE_BTC_USDT',
+      read: 'read',
+      view: {
+        state: { coin: 'BTC', collateral: over.left + over.hedged, hedged: over.hedged, share: null, left: over.left, over: 0, level: null, marks: [] },
+        venue: null,
+        rule: null,
+        size: null,
+        priceUsd: null,
+        sending: false,
+        off: null,
+        readMarks: async () => null,
+      } as unknown as CollateralHedgeView,
+      rows: [],
+      rule: BTC_RULE,
+      ruleFailed: false,
+      priceUsd: over.priceUsd === undefined ? BTC_PX : over.priceUsd,
+      priceGone: over.priceGone ?? false,
+    });
+  const reason = (o: Offer) => (o.kind === 'none' ? o.reason : o.kind);
+
+  it.each([50, 5_000, 100_000, 1_000_000, 6_000_000])('a $%d collateral: one lot left asks, a hair under reads Already hedged', (usd) => {
+    const collateral = usd / BTC_PX;
+    expect(reason(offer({ left: LOT, hedged: collateral - LOT }))).toBe('ask');
+    expect(reason(offer({ left: LOT - 1e-10, hedged: collateral - LOT }))).toBe('alreadyHedged');
+    expect(reason(offer({ left: 0, hedged: collateral }))).toBe('alreadyHedged');
+  });
+
+  it('a collateral a hair under one lot with nothing hedged is below the smallest order', () => {
+    expect(reason(offer({ left: LOT - 1e-10, hedged: 0 }))).toBe('belowMin');
+    expect(reason(offer({ left: LOT, hedged: 0 }))).toBe('ask');
+  });
+
+  it('a short with no price stays on loading, then a later read with a price decides', () => {
+    expect(reason(offer({ left: 0.00004, hedged: 0, margin: 0.00004, priceUsd: null }))).toBe('loading');
+    expect(reason(offer({ left: 0.0001, hedged: 0, margin: 0.0001, priceUsd: 40_000 }))).toBe('belowMin');
+    expect(reason(offer({ left: 0.0001, hedged: 0, priceUsd: null, priceGone: true }))).toBe('notOffered');
+  });
+
+  it('a closing hedge is shown on the offer, like a send', () => {
+    const o = stepThreeOfferOf({
+      margin: 0.01,
+      shortSymbol: 'GATE_FUTURE_BTC_USDT',
+      read: 'read',
+      view: {
+        state: { coin: 'BTC', collateral: 0.01, hedged: 0, share: 0, left: 0.01, over: 0, level: null, marks: [] },
+        venue: null,
+        rule: null,
+        size: null,
+        priceUsd: null,
+        sending: false,
+        off: { code: 'closing' },
+        readMarks: async () => null,
+      } as unknown as CollateralHedgeView,
+      rows: [],
+      rule: BTC_RULE,
+      ruleFailed: false,
+      priceUsd: BTC_PX,
+      priceGone: false,
+    });
+    expect(o.kind === 'ask' ? o.view.off : null).toEqual({ code: 'closing' });
   });
 });
 

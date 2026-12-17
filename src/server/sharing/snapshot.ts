@@ -4,8 +4,8 @@
  * account ID a venue adds to its answer can never ride along.
  */
 import * as os from 'node:os';
-import type { AssetGroup, CrossexAccount, CrossexPosition, PositionsResponse, Rebate } from '../../../web/src/api/types';
-import { deriveAsset, entryAprOf, type Exclusions } from '../../../web/src/panels/assets/assetModel';
+import type { AssetGroup, AssetPerpOpen, CrossexAccount, CrossexPosition, PositionsResponse, Rebate } from '../../../web/src/api/types';
+import { deriveAsset, entryAprOf, shortMarksOnly, type Exclusions } from '../../../web/src/panels/assets/assetModel';
 import { gateNumber, liquidationSides, type MarginTiers } from '../../../web/src/lib/liquidation';
 import { rememberMarks } from '../../core/marks';
 import { parseSymbol } from '../../core/numbers';
@@ -228,7 +228,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
   let deals: SnapshotDeal[] | null = null;
   if (view) {
     try {
-      deals = dealsOf(view, input.exclusions, input.rebate, nowSec);
+      deals = dealsOf(view, shortMarksOnly(input.exclusions, view.assets.flatMap((g) => g.perpOpen) as unknown as AssetPerpOpen[]), input.rebate, nowSec);
     } catch {
       deals = null;
     }

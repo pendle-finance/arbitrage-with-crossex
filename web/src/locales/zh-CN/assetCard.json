@@ -551,6 +551,8 @@
     "useAsHedge": "用作对冲",
     "useAsHedgeSending": "正在发送对冲单。",
     "useAsHedgeAllHedged": "你在 Boros 上的 {{coin}} 已全部对冲。",
-    "bundlesHedgeTitle": "Boros 抵押品对冲"
+    "bundlesHedgeTitle": "Boros 抵押品对冲",
+    "closing": "平仓中",
+    "useAsHedgeClosing": "正在平掉对冲单。"
   }
 }

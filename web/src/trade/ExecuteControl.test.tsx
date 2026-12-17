@@ -1220,17 +1220,46 @@ describe('ExecuteControl hedge ids and send hooks', () => {
     await waitFor(() => expect(calls).toHaveLength(1));
   });
 
-  it('beforeSend is skipped when an unanswered id is pending', async () => {
+  it('beforeSend runs on every hold, and the send after it takes a new id', async () => {
     const calls: DealRequest[] = [];
     const beforeSend = vi.fn().mockResolvedValue(true);
     server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls, true));
-    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} beforeSend={beforeSend} />);
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" beforeSend={beforeSend} />);
     await hold();
     await waitFor(() => expect(calls).toHaveLength(1));
     await hold();
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(beforeSend).toHaveBeenCalledTimes(1);
-    expect(calls[1].id).toBe(calls[0].id);
+    expect(beforeSend).toHaveBeenCalledTimes(2);
+    expect(calls[1].id).not.toBe(calls[0].id);
+  });
+
+  it('a lost send names its id, and with onSendFailed no red card opens', async () => {
+    const calls: DealRequest[] = [];
+    const onSendFailed = vi.fn();
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls, true));
+    renderWithClient(
+      <ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" hoverCard={false} onSendFailed={onSendFailed} />,
+    );
+    await hold();
+    await waitFor(() => expect(onSendFailed).toHaveBeenCalledTimes(1));
+    expect(onSendFailed.mock.calls[0][0]).toMatchObject({ kind: 'lost', id: calls[0].id });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('without onSendFailed a lost send still opens the red card', async () => {
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler([], true));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} hoverCard={false} />);
+    await hold();
+    expect(await screen.findByRole('tooltip')).toBeInTheDocument();
+  });
+
+  it('working shows a spinner beside the off text and keeps the button off', async () => {
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} offText="Shorting 0.4 BTC" working />);
+    const btn = await screen.findByRole('button', { name: /Shorting 0\.4 BTC/ });
+    expect(btn).toBeDisabled();
+    expect(btn.querySelector('.animate-spin')).not.toBeNull();
   });
 
   it('offText turns the button off and is its label', async () => {

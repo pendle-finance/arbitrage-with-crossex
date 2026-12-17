@@ -1,16 +1,20 @@
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useDealView } from '../api/queries';
+import { ApiError, fetchJson } from '../api/client';
+import { qk, useDealView } from '../api/queries';
 import type { DealView } from '../api/types';
 import { localizeServerText } from '../i18n/serverMessages';
+import { parseSymbol } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { HEDGE_DEAL_PREFIXES } from '../panels/assets/collateralHedge';
 import type { SendFailure } from './ExecuteControl';
-import { readPendingBasket } from './pendingBasket';
+import { clearPendingBasket, pendingBaskets, readPendingBasket } from './pendingBasket';
 import type { RunRef } from './RunPanel';
 import { dealLegs, finishedDeal, outcomeOf, reportOf } from './runOutcome';
 
 export const HEDGE_CHECKING_MS = 10_000;
 export const HEDGE_RESEND_MS = 5_000;
+export const HEDGE_RESEND_WINDOW_MS = 30_000;
 
 export type HedgeStatus = 'idle' | 'sending' | 'checking' | 'filled' | 'part' | 'refused' | 'nothing';
 
@@ -45,24 +49,49 @@ export interface HedgeRunApi {
 type Phase =
   | { kind: 'idle' }
   | { kind: 'sent'; send: HedgeSend; at: number }
-  | { kind: 'lost'; send: HedgeSend; at: number; dealId: string | null }
+  | { kind: 'lost'; send: HedgeSend; at: number; dealId: string; resumed: boolean; errorsBefore: number; need: number }
   | { kind: 'live'; send: HedgeSend; at: number; dealId: string }
-  | { kind: 'refused'; send: HedgeSend; reason: string };
+  | { kind: 'refused'; send: HedgeSend; reason: string }
+  | { kind: 'gone'; send: HedgeSend };
+
+const IDLE: Phase = { kind: 'idle' };
 
 export const hedgeIntentKey = (symbol: string, qty: string): string => JSON.stringify(['hedge', symbol, qty]);
 
-const pendingIdOf = (intentKey: string): string | null => readPendingBasket(`${HEDGE_DEAL_PREFIXES[0]}${intentKey}`);
+const pendingKeyOf = (intentKey: string): string => `${HEDGE_DEAL_PREFIXES[0]}${intentKey}`;
 
-function venueReasonOf(view: DealView): string | null {
-  const raw = [...view.orders].sort((x, y) => y.createdAt - x.createdAt).find((order) => order.venueReason)?.venueReason ?? null;
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as { label?: unknown; message?: unknown };
-    const text = typeof parsed.message === 'string' && parsed.message ? parsed.message : typeof parsed.label === 'string' ? parsed.label : '';
-    return text ? localizeServerText(text) : null;
-  } catch {
-    return localizeServerText(raw);
+interface SavedHedge {
+  intent: string;
+  id: string;
+  ts: number;
+  send: HedgeSend;
+}
+
+function savedHedgesOf(coin: string): SavedHedge[] {
+  const prefix = HEDGE_DEAL_PREFIXES[0];
+  return pendingBaskets(prefix).flatMap((entry) => {
+    try {
+      const [, symbol, qty] = JSON.parse(entry.intent.slice(prefix.length)) as unknown[];
+      if (typeof symbol !== 'string' || typeof qty !== 'string' || parseSymbol(symbol).base.toUpperCase() !== coin.toUpperCase()) return [];
+      return [{ ...entry, send: { symbol, size: Number(qty), refPrice: null, intentKey: hedgeIntentKey(symbol, qty) } }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+const isUnknownDeal = (err: unknown): boolean => err instanceof ApiError && (err.httpStatus === 400 || err.httpStatus === 404);
+
+export async function settleSavedHedges(coin: string): Promise<boolean> {
+  for (const saved of savedHedgesOf(coin)) {
+    try {
+      await fetchJson<DealView>(`/deals/${encodeURIComponent(saved.id)}`);
+    } catch (err) {
+      if (!isUnknownDeal(err)) return false;
+    }
+    clearPendingBasket(saved.intent);
   }
+  return true;
 }
 
 const EMPTY: HedgeResult = {
@@ -88,14 +117,23 @@ function endedResult(send: HedgeSend, view: DealView): HedgeResult {
     const slippageUsd = price !== null && send.refPrice !== null ? (price - send.refPrice) * filled : null;
     return { ...base, status: outcome === 'done' ? 'filled' : 'part', slippageUsd };
   }
-  const reason = venueReasonOf(view);
-  return reason ? { ...base, status: 'refused', reason, exchangeRefused: true } : { ...base, status: 'nothing' };
+  return view.refusal ? { ...base, status: 'refused', reason: localizeServerText(view.refusal), exchangeRefused: true } : { ...base, status: 'nothing' };
 }
 
-export function useHedgeRun(): HedgeRunApi {
-  const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+const errorsOf = (qc: QueryClient, id: string): number => qc.getQueryState(qk.deal(id))?.errorUpdateCount ?? 0;
+
+function resumePhase(qc: QueryClient, coin: string | undefined): Phase {
+  const saved = coin ? savedHedgesOf(coin).sort((x, y) => y.ts - x.ts)[0] : undefined;
+  if (!saved) return IDLE;
+  return { kind: 'lost', send: saved.send, at: saved.ts, dealId: saved.id, resumed: true, errorsBefore: errorsOf(qc, saved.id), need: 1 };
+}
+
+export function useHedgeRun(resumeCoin?: string): HedgeRunApi {
+  const qc = useQueryClient();
+  const [phase, setPhase] = useState<Phase>(() => resumePhase(qc, resumeCoin));
   const [isPressing, setPressing] = useState(false);
   const resendRef = useRef<(() => void) | null>(null);
+  const resending = useRef(false);
   const now = useNow(1_000);
 
   const followId = phase.kind === 'live' || phase.kind === 'lost' ? phase.dealId : null;
@@ -104,41 +142,77 @@ export function useHedgeRun(): HedgeRunApi {
 
   const sent = useCallback((send: HedgeSend) => {
     resendRef.current = null;
+    resending.current = false;
     setPhase({ kind: 'sent', send, at: Date.now() });
   }, []);
 
-  const accepted = useCallback((run: RunRef) => {
-    const dealId = run.kind === 'deal' ? run.ids[0] : undefined;
-    if (!dealId) return;
-    resendRef.current = null;
-    setPhase((prev) => (prev.kind === 'idle' || prev.kind === 'refused' ? prev : { kind: 'live', send: prev.send, at: prev.at, dealId }));
-  }, []);
-
-  const failed = useCallback((failure: SendFailure) => {
-    if (failure.kind === 'refused') {
+  const accepted = useCallback(
+    (run: RunRef) => {
+      const dealId = run.kind === 'deal' ? run.ids[0] : undefined;
+      if (!dealId) return;
       resendRef.current = null;
-      setPhase((prev) => (prev.kind === 'idle' ? prev : { kind: 'refused', send: prev.send, reason: localizeServerText(failure.message) }));
-      return;
-    }
-    resendRef.current = failure.resend;
-    setPhase((prev) =>
-      prev.kind === 'idle' || prev.kind === 'refused' || prev.kind === 'live'
-        ? prev
-        : { kind: 'lost', send: prev.send, at: prev.at, dealId: prev.kind === 'lost' ? prev.dealId : pendingIdOf(prev.send.intentKey) },
-    );
-  }, []);
+      resending.current = false;
+      void qc.invalidateQueries({ queryKey: qk.activeDeals });
+      setPhase((prev) =>
+        prev.kind === 'idle' || prev.kind === 'refused' || prev.kind === 'gone' ? prev : { kind: 'live', send: prev.send, at: prev.at, dealId },
+      );
+    },
+    [qc],
+  );
 
-  const lostAndUnseen = phase.kind === 'lost' && view === null;
+  const failed = useCallback(
+    (failure: SendFailure) => {
+      resending.current = false;
+      if (failure.kind === 'refused') {
+        resendRef.current = null;
+        setPhase((prev) => (prev.kind === 'idle' ? prev : { kind: 'refused', send: prev.send, reason: localizeServerText(failure.message) }));
+        return;
+      }
+      resendRef.current = failure.resend;
+      const errorsBefore = errorsOf(qc, failure.id);
+      setPhase((prev) =>
+        prev.kind === 'sent' || prev.kind === 'lost'
+          ? { kind: 'lost', send: prev.send, at: prev.at, dealId: failure.id, resumed: false, errorsBefore, need: 2 }
+          : prev,
+      );
+    },
+    [qc],
+  );
+
+  const resendFrom = phase.kind === 'lost' && !phase.resumed && view === null && now - phase.at < HEDGE_RESEND_WINDOW_MS ? phase.at : null;
   useEffect(() => {
-    if (!lostAndUnseen) return;
-    const timer = setInterval(() => resendRef.current?.(), HEDGE_RESEND_MS);
+    if (resendFrom === null) return;
+    const timer = setInterval(() => {
+      if (Date.now() - resendFrom >= HEDGE_RESEND_WINDOW_MS || !resendRef.current) return;
+      resending.current = true;
+      resendRef.current();
+    }, HEDGE_RESEND_MS);
     return () => clearInterval(timer);
-  }, [lostAndUnseen]);
+  }, [resendFrom]);
+
+  const seenId = phase.kind === 'lost' && view ? phase.dealId : null;
+  const seenKey = phase.kind === 'lost' ? pendingKeyOf(phase.send.intentKey) : null;
+  useEffect(() => {
+    if (!seenId || !seenKey) return;
+    if (readPendingBasket(seenKey) === seenId) clearPendingBasket(seenKey);
+    void qc.invalidateQueries({ queryKey: qk.activeDeals });
+  }, [seenId, seenKey, qc]);
+
+  const unknownErrors = phase.kind === 'lost' && view === null && isUnknownDeal(deal.error) ? deal.errorUpdateCount : 0;
+  useEffect(() => {
+    if (phase.kind !== 'lost' || unknownErrors - phase.errorsBefore < phase.need) return;
+    if (!phase.resumed && (resending.current || Date.now() - phase.at < HEDGE_RESEND_WINDOW_MS)) return;
+    const key = pendingKeyOf(phase.send.intentKey);
+    if (readPendingBasket(key) === phase.dealId) clearPendingBasket(key);
+    resendRef.current = null;
+    setPhase(phase.resumed ? IDLE : { kind: 'gone', send: phase.send });
+  }, [phase, unknownErrors, now]);
 
   const result = useMemo((): HedgeResult => {
     if (phase.kind === 'idle') return EMPTY;
     const base = { ...EMPTY, symbol: phase.send.symbol, size: phase.send.size };
     if (phase.kind === 'refused') return { ...base, status: 'refused', reason: phase.reason };
+    if (phase.kind === 'gone') return { ...base, status: 'nothing' };
     if (view && view.pair.mode === 'DONE') return endedResult(phase.send, view);
     const late = phase.kind === 'lost' || now - phase.at >= HEDGE_CHECKING_MS;
     return { ...base, status: late ? 'checking' : 'sending' };

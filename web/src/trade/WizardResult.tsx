@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { Trans, useTranslation } from 'react-i18next';
 import { useBorosMargin, usePositions, useSymbolDetail } from '../api/queries';
+import type { CrossexPosition, SymbolDetail } from '../api/types';
 import { Chip } from '../components/Chip';
 import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { Spinner } from '../components/Spinner';
@@ -11,8 +12,8 @@ import { useCollateralHedge, type CollateralHedgeView } from '../panels/assets/u
 import { useTrackedAddress } from '../panels/trackedAddress';
 import { HedgeOrder, hedgeResultLine } from './HedgeOrder';
 import { NoticeLine } from './PairTicketBits';
-import { openPositionsTab, RunDoneActions, RunDoneHead } from './RunPanel';
-import type { FinishedRun } from './runOutcome';
+import { RunDoneActions, RunDoneHead } from './RunPanel';
+import { type FinishedRun, sumOrUnknown } from './runOutcome';
 import { toResultRows } from './RunView';
 import { qtyText, SlipLabel, usdText } from './RunViewBits';
 import type { HedgeResult, HedgeRunApi } from './useHedgeRun';
@@ -23,7 +24,7 @@ export type HedgeEnd =
   | { kind: 'none' }
   | { kind: 'reason'; reason: HedgeSkipReason }
   | { kind: 'skipped' }
-  | { kind: 'sent'; result: HedgeResult };
+  | { kind: 'sent'; result: HedgeResult; more?: boolean };
 
 export interface LockedRate {
   apr: number;
@@ -59,7 +60,7 @@ function hedgeRowOf(t: TFunction, hedge: HedgeEnd, coin: string): { row: ResultR
   if (hedge.kind === 'none') return { row: null, notes: [] };
   if (hedge.kind === 'skipped') return { row: { label, value: t('trade.hedge.result.skipped'), valueTone: 'grey' }, notes: [] };
   if (hedge.kind === 'reason') return { row: { label, value: t(REASON_KEY[hedge.reason]), valueTone: 'grey' }, notes: [] };
-  const line = hedgeResultLine(t, hedge.result, coin);
+  const line = hedgeResultLine(t, hedge.result, coin, hedge.more);
   return line ? { row: { label, value: line.value, valueTone: line.valueTone }, notes: line.notes } : { row: null, notes: [] };
 }
 
@@ -69,11 +70,6 @@ function headOf(hedge: HedgeEnd): 'done' | 'part' | null {
   if (status === 'filled') return 'done';
   return status === 'part' ? 'part' : null;
 }
-
-const sumKnown = (values: ReadonlyArray<number | null>): number | null => {
-  const known = values.filter((value): value is number => value !== null && Number.isFinite(value));
-  return known.length > 0 ? known.reduce((sum, value) => sum + value, 0) : null;
-};
 
 function legRow(t: TFunction, leg: LegTotal, coin: string, key: 'trade.hedge.result.venueLong' | 'trade.hedge.result.venueShort'): ResultRow | null {
   if (!leg.symbol) return null;
@@ -100,7 +96,7 @@ export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy 
   const short = legTotal(finished, 'SHORT');
   const { row: hedgeRow, notes } = hedgeRowOf(t, hedge, coin);
   const sent = hedge.kind === 'sent' ? hedge.result : null;
-  const slippage = sumKnown([finished.slippageUsd, sent ? sent.slippageUsd : null]);
+  const slippage = sumOrUnknown([finished.slippageUsd, ...(sent && sent.filled > 0 ? [sent.slippageUsd] : [])]);
   const fees = finished.feesUsd + (sent?.feeUsd ?? 0);
   const head = headOf(hedge);
 
@@ -113,7 +109,7 @@ export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy 
 
   const ref = long.avgPrice !== null && short.avgPrice !== null ? (long.avgPrice + short.avgPrice) / 2 : null;
   const slipRow = (() => {
-    if (slippage === null) return [];
+    if (slippage === null) return [{ label: <SlipLabel label={t('trade.hedge.result.slippage')} />, value: '—' }];
     const sign = slippage >= 0 ? '+' : '−';
     const amount = `${sign}${fmtUsd(Math.abs(slippage))}`;
     const value =
@@ -144,29 +140,12 @@ export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy 
           {note}
         </NoticeLine>
       ))}
-      {retry ? (
-        <div className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            className="btn w-full"
-            disabled={busy}
-            onClick={() => {
-              onExit();
-              openPositionsTab();
-            }}
-          >
-            {t('trade.run.viewPosition')}
-          </button>
-          {retry}
-        </div>
-      ) : (
-        <RunDoneActions onExit={onExit} />
-      )}
+      <RunDoneActions onExit={onExit} quiet={retry !== undefined} disabled={retry !== undefined && busy} beside={retry} />
     </div>
   );
 }
 
-type Offer = { kind: 'loading' } | { kind: 'none'; reason: HedgeSkipReason } | { kind: 'ask'; view: CollateralHedgeView; qty: string };
+export type Offer = { kind: 'loading' } | { kind: 'none'; reason: HedgeSkipReason } | { kind: 'ask'; view: CollateralHedgeView; qty: string };
 
 function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: number | null): Offer {
   const view = useCollateralHedge(coin);
@@ -188,27 +167,60 @@ function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: num
   }, [refetchMargin, readMarks]);
 
   const rows = positions.data?.positions ?? null;
-  return useMemo((): Offer => {
-    if (margin === null || shortSymbol === null) return { kind: 'none', reason: 'notOffered' };
-    if (read === 'reading') return { kind: 'loading' };
-    const state = view.state;
-    if (read === 'failed' || !state || state.left === null || !(state.collateral !== null && state.collateral > 0) || !rows) {
-      return { kind: 'none', reason: 'notOffered' };
-    }
-    if (rows.some((position) => position.symbol === shortSymbol && sideOf(position) === 'LONG')) return { kind: 'none', reason: 'notOffered' };
-    if (!rule.data) return rule.isError ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
-    const mark = Number(rows.find((position) => position.symbol === shortSymbol)?.markPrice);
-    const priceUsd = Number.isFinite(mark) && mark > 0 ? mark : view.priceUsd;
-    if (hedgeSizeOf(state.left, state.left, rule.data, priceUsd).belowMin) return { kind: 'none', reason: 'alreadyHedged' };
-    const size = hedgeSizeOf(margin, state.left, rule.data, priceUsd);
-    if (size.belowMin) return { kind: 'none', reason: 'belowMin' };
-    const off = view.off && (view.off.code === 'watched' || view.off.code === 'sending' || view.off.code === 'run') ? view.off : null;
-    return {
-      kind: 'ask',
-      view: { ...view, venue: { symbol: shortSymbol, exchange: parseSymbol(shortSymbol).exchange.toUpperCase() }, rule: rule.data, priceUsd, size, off },
-      qty: size.text,
-    };
-  }, [margin, shortSymbol, read, view, rows, rule.data, rule.isError]);
+  const mark = Number(rows?.find((position) => position.symbol === shortSymbol)?.markPrice);
+  const priceUsd = Number.isFinite(mark) && mark > 0 ? mark : view.priceUsd;
+  const priceNeeded = priceUsd === null && Number(rule.data?.minNotional) > 0;
+  const [reread, setReread] = useState<'no' | 'asked' | number>('no');
+  const refetchPositions = positions.refetch;
+  useEffect(() => {
+    if (read !== 'read' || !priceNeeded || reread !== 'no') return;
+    setReread('asked');
+    void refetchPositions().then(
+      (fresh) => setReread(fresh.isError ? 0 : fresh.dataUpdatedAt),
+      () => setReread(0),
+    );
+  }, [read, priceNeeded, reread, refetchPositions]);
+  const priceGone = typeof reread === 'number' && positions.dataUpdatedAt >= reread;
+
+  return useMemo(
+    () => stepThreeOfferOf({ margin, shortSymbol, read, view, rows, rule: rule.data ?? null, ruleFailed: rule.isError, priceUsd, priceGone }),
+    [margin, shortSymbol, read, view, rows, rule.data, rule.isError, priceUsd, priceGone],
+  );
+}
+
+export interface OfferInput {
+  margin: number | null;
+  shortSymbol: string | null;
+  read: 'reading' | 'read' | 'failed';
+  view: CollateralHedgeView;
+  rows: readonly CrossexPosition[] | null;
+  rule: SymbolDetail | null;
+  ruleFailed: boolean;
+  priceUsd: number | null;
+  priceGone: boolean;
+}
+
+export function stepThreeOfferOf({ margin, shortSymbol, read, view, rows, rule, ruleFailed, priceUsd, priceGone }: OfferInput): Offer {
+  if (margin === null || shortSymbol === null) return { kind: 'none', reason: 'notOffered' };
+  if (read === 'reading') return { kind: 'loading' };
+  const state = view.state;
+  if (read === 'failed' || !state || state.left === null || state.collateral === null || !rows) {
+    return { kind: 'none', reason: 'notOffered' };
+  }
+  if (rows.some((position) => position.symbol === shortSymbol && sideOf(position) === 'LONG')) return { kind: 'none', reason: 'notOffered' };
+  if (!rule) return ruleFailed ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
+  if (priceUsd === null && Number(rule.minNotional) > 0) return priceGone ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
+  const rest = hedgeSizeOf(state.left, state.left, rule, priceUsd);
+  if (rest.belowMin) return { kind: 'none', reason: rest.size === 0 && state.hedged > 0 ? 'alreadyHedged' : 'belowMin' };
+  const size = hedgeSizeOf(margin, state.left, rule, priceUsd);
+  if (size.belowMin) return { kind: 'none', reason: 'belowMin' };
+  const code = view.off?.code;
+  const off = code === 'watched' || code === 'sending' || code === 'closing' || code === 'run' ? view.off : null;
+  return {
+    kind: 'ask',
+    view: { ...view, venue: { symbol: shortSymbol, exchange: parseSymbol(shortSymbol).exchange.toUpperCase() }, rule, priceUsd, size, off },
+    qty: size.text,
+  };
 }
 
 interface EndProps {
@@ -232,9 +244,10 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
   const landed = status !== 'idle' && status !== 'sending';
 
   useEffect(() => {
-    if (decided !== null || offer.kind === 'loading') return;
-    setDecided(offer.kind === 'ask' ? 'ask' : offer.reason);
-  }, [decided, offer]);
+    if (offer.kind === 'loading') return;
+    if (decided === null) setDecided(offer.kind === 'ask' ? 'ask' : offer.reason);
+    else if (decided === 'ask' && offer.kind === 'none' && !run.busy && status === 'idle' && !skipped) setDecided(offer.reason);
+  }, [decided, offer, run.busy, status, skipped]);
   useEffect(() => {
     if (landed || skipped) setOnCard(true);
   }, [landed, skipped]);
@@ -251,7 +264,7 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
 
   if (card) {
     const hedge: HedgeEnd =
-      reason !== null ? { kind: 'reason', reason } : status !== 'idle' ? { kind: 'sent', result: run.result } : { kind: 'skipped' };
+      reason !== null ? { kind: 'reason', reason } : status !== 'idle' ? { kind: 'sent', result: run.result, more: offer.kind === 'ask' && offer.view.state?.level === 'under' } : { kind: 'skipped' };
     const canRetry = status === 'refused' || status === 'nothing' || (status === 'sending' && onCard);
     const retry =
       canRetry && offer.kind === 'ask' ? <HedgeOrder coin={coin} view={offer.view} qty={qty} run={run} layout="retry" /> : undefined;

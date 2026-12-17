@@ -1,16 +1,17 @@
 import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { ChevronDown, MoreHorizontal } from 'lucide-react';
-import { useBorosMargin, usePatchAssetPrefs, usePositions } from '../../api/queries';
+import { usePatchAssetPrefs, usePositions, useSymbolDetail } from '../../api/queries';
 import type { CrossexPosition } from '../../api/types';
-import { TokenIcon, VenueIcon } from '../../components/AssetIcon';
-import { Chip } from '../../components/Chip';
+import { TokenIcon } from '../../components/AssetIcon';
 import { DropdownMenu } from '../../components/DropdownMenu';
 import { SignedNumber } from '../../components/SignedNumber';
-import { fmtUsd, prettyVenue, qtyGrouped } from '../../lib/fmt';
+import { fmtUsd, qtyGrouped } from '../../lib/fmt';
+import { gateNumber } from '../../lib/liquidation';
 import { hedgeOffText } from '../../trade/HedgeOrder';
 import { bookKey, useBookId } from '../bookId';
 import { useActiveWallet, useTrackedAddress } from '../trackedAddress';
+import { BlockedOpen, LegName } from './AssetCard';
 import { perpKey, type ExclusionSlice } from './assetModel';
 import { addToMark, shareText, type HedgeMark, type HedgeState } from './collateralHedge';
 import { HedgeWindow, type HeldShort } from './HedgeWindow';
@@ -30,17 +31,17 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
   const view = useCollateralHedge(coin);
   const watched = useActiveWallet().viewOnly;
   const { address } = useTrackedAddress();
-  const margin = useBorosMargin(address);
   const positions = usePositions();
   const savePrefs = usePatchAssetPrefs(bookKey(useBookId(address)));
   const [open, setOpen] = useState(false);
   const [hedging, setHedging] = useState(false);
 
+  const hedgeWindow = hedging ? <HedgeWindow coin={coin} heldShorts={heldShorts} onClose={() => setHedging(false)} /> : null;
   const { state, priceUsd } = view;
-  if (!state) return null;
+  if (!state) return hedgeWindow;
   const { collateral, hedged, marks } = state;
   const hasHedge = marks.length > 0;
-  if (!hasHedge && !(collateral !== null && collateral > 0)) return null;
+  if (!hasHedge && !(collateral !== null && collateral > 0)) return hedgeWindow;
 
   const loss = (qty: number) => (priceUsd === null ? null : usd0(qty * priceUsd * MOVE));
   const hover = (() => {
@@ -55,41 +56,70 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
     return t(key, { qty: qtyGrouped(qty), coin, usd });
   })();
 
-  const showHedge = !watched && (state.level === 'under' || view.sending);
-  const offText = view.off && view.off.code !== 'sending' ? hedgeOffText(t, view.off) : undefined;
+  const showHedge = !watched && (state.level === 'under' || view.sending || view.closing);
+  const hedgeLabel = view.sending
+    ? t('assetCard.hedgeBox.hedging')
+    : view.closing
+      ? t('assetCard.hedgeBox.closing')
+      : t('assetCard.hedgeBox.hedge');
+  const offText =
+    view.off?.code === 'closing'
+      ? t('assetCard.hedgeBox.useAsHedgeClosing')
+      : view.off && view.off.code !== 'sending'
+        ? hedgeOffText(t, view.off)
+        : undefined;
+  const busyText = view.sending
+    ? t('assetCard.hedgeBox.useAsHedgeSending')
+    : view.closing
+      ? t('assetCard.hedgeBox.useAsHedgeClosing')
+      : undefined;
   const livePosition = (symbol: string) => positions.data?.positions.find((p) => p.symbol === symbol);
   const remove = (symbol: string) => savePrefs.mutate({ exclusions: { [perpKey(symbol)]: null } });
+  const toggle = () => setOpen((v) => !v);
+  const titleClass = `text-[13.5px] font-semibold text-ink-50 ${hover ? 'tip-label cursor-help' : ''}`;
 
   return (
     <div className="mb-3 overflow-hidden rounded-lg border border-ink-700 bg-ink-950/40">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <div
+        className={`flex flex-wrap items-center gap-3 px-4 py-3 ${hasHedge ? 'cursor-pointer transition-colors hover:bg-ink-850/30' : ''}`}
+        onClick={hasHedge ? toggle : undefined}
+      >
         <span className="flex items-center gap-2">
           <TokenIcon symbol={coin} size={16} />
-          <span className={`text-[13.5px] font-semibold text-ink-50 ${hover ? 'tip-label cursor-help' : ''}`} title={hover}>
-            {t('assetCard.hedgeBox.title')}
-          </span>
+          {hasHedge ? (
+            <button
+              type="button"
+              aria-expanded={open}
+              className={titleClass}
+              title={hover}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle();
+              }}
+            >
+              {t('assetCard.hedgeBox.title')}
+            </button>
+          ) : (
+            <span className={titleClass} title={hover}>
+              {t('assetCard.hedgeBox.title')}
+            </span>
+          )}
         </span>
         <span className="ml-auto" />
-        <HedgedLine state={state} coin={coin} borosFailed={margin.isError} />
+        <HedgedLine state={state} coin={coin} borosFailed={view.failed.boros} />
         {showHedge && (
-          <span title={offText}>
-            <button type="button" className="btn-ghost-xs" disabled={view.off !== null} onClick={() => setHedging(true)}>
-              {view.sending ? t('assetCard.hedgeBox.hedging') : t('assetCard.hedgeBox.hedge')}
-            </button>
+          <span onClick={(e) => e.stopPropagation()}>
+            <BlockedOpen reason={offText}>
+              <button type="button" className="btn-ghost-xs" disabled={view.off !== null} onClick={() => setHedging(true)}>
+                {hedgeLabel}
+              </button>
+            </BlockedOpen>
           </span>
         )}
         {hasHedge && (
-          <button
-            type="button"
-            className="btn-ghost-xs !px-1.5"
-            aria-expanded={open}
-            aria-label={t('assetCard.hedgeBox.title')}
-            onClick={() => setOpen((v) => !v)}
-          >
-            <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
-              <ChevronDown size={14} aria-hidden />
-            </span>
-          </button>
+          <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
+            <ChevronDown size={14} aria-hidden />
+          </span>
         )}
       </div>
       {open && hasHedge && (
@@ -108,16 +138,14 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
             {marks.map((mark) => (
               <tr key={mark.symbol}>
                 <td className="whitespace-nowrap">
-                  <span className="inline-flex items-center gap-2">
-                    <VenueIcon venue={mark.exchange} size={14} />
-                    <span className="text-ink-50">{prettyVenue(mark.exchange)}</span>
-                    <Chip sm tone="red">
-                      {t('common.shortUpper')}
-                    </Chip>
-                  </span>
+                  <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
                 </td>
-                <td className="num whitespace-nowrap text-right text-ink-100">
-                  {t('assetCard.hedgeBox.sizeOf', { qty: qtyGrouped(mark.size), total: qtyGrouped(mark.positionQty), coin })}
+                <td className="num whitespace-nowrap text-right text-ink-400">
+                  <Trans
+                    i18nKey="assetCard.hedgeBox.sizeOf"
+                    values={{ qty: `<w>${qtyGrouped(mark.size)}</w>`, total: qtyGrouped(mark.positionQty), coin }}
+                    components={{ w: <span className="text-ink-100" /> }}
+                  />
                 </td>
                 <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
                 <td className="num whitespace-nowrap text-right text-ink-100">
@@ -129,16 +157,16 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
                 <td className="whitespace-nowrap text-right">
                   {!watched && (
                     <span className="inline-flex items-center gap-1">
-                      <span title={view.sending ? t('assetCard.hedgeBox.useAsHedgeSending') : undefined}>
+                      <BlockedOpen reason={busyText}>
                         <button
                           type="button"
                           className="btn-ghost-xs"
-                          disabled={view.sending || savePrefs.isPending}
+                          disabled={view.sending || view.closing || savePrefs.isPending}
                           onClick={() => remove(mark.symbol)}
                         >
                           {t('assetCard.hedgeBox.remove')}
                         </button>
-                      </span>
+                      </BlockedOpen>
                       <button
                         type="button"
                         className="btn-ghost-xs"
@@ -158,7 +186,7 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
           </tbody>
         </table>
       )}
-      {hedging && <HedgeWindow coin={coin} heldShorts={heldShorts} onClose={() => setHedging(false)} />}
+      {hedgeWindow}
     </div>
   );
 }
@@ -170,7 +198,12 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
     return (
       <span className="num text-[12.5px] text-ink-300">
         {t('assetCard.hedgeBox.hedgedOnly', { qty: qtyGrouped(hedged), coin })}
-        {borosFailed && <span className="ml-2 text-ink-500">{t('assetCard.hedgeBox.borosNotLoaded')}</span>}
+        {borosFailed && (
+          <>
+            {' '}
+            <span className="ml-1 text-ink-500">{t('assetCard.hedgeBox.borosNotLoaded')}</span>
+          </>
+        )}
       </span>
     );
   }
@@ -181,15 +214,18 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
       </span>
     );
   }
-  const tone = state.level === 'over' ? 'text-amber-400' : 'text-ink-300';
   return (
-    <span className={`num text-[12.5px] ${tone}`}>
-      {t('assetCard.hedgeBox.hedged', {
-        hedged: qtyGrouped(hedged),
-        collateral: qtyGrouped(collateral),
-        coin,
-        share: shareText(state.share ?? 0),
-      })}
+    <span className="num text-[12.5px] text-ink-300">
+      <Trans
+        i18nKey="assetCard.hedgeBox.hedged"
+        values={{
+          hedged: `<w>${qtyGrouped(hedged)}</w>`,
+          collateral: `<w>${qtyGrouped(collateral)}</w>`,
+          coin: `<w>${coin}</w>`,
+          share: `<s>${shareText(state.share ?? 0)}</s>`,
+        }}
+        components={{ w: <span className="text-ink-50" />, s: <span className={state.level === 'over' ? 'text-amber-400' : undefined} /> }}
+      />
     </span>
   );
 }
@@ -206,21 +242,32 @@ export function UseAsHedgeMenu({ coin, symbol, free, entry, onMark }: MenuProps)
   const { t } = useTranslation();
   const view = useCollateralHedge(coin);
   const watched = useActiveWallet().viewOnly;
+  const positions = usePositions();
+  const rule = useSymbolDetail(symbol);
   if (watched) return null;
   const { state } = view;
   const left = state?.left ?? null;
   const take = left === null ? 0 : Math.min(free, left);
+  const shortQty = Math.abs(gateNumber(positions.data?.positions.find((p) => p.symbol === symbol)?.positionQty) ?? 0);
+  const lot = rule.data?.lotSize ?? null;
+  const mark =
+    state && lot !== null && shortQty > 0 && entry > 0 && take > 0
+      ? addToMark(state.marks.find((m) => m.symbol === symbol), take, { qty: shortQty, entry }, lot)
+      : null;
   const reason = (() => {
     if (view.sending) return t('assetCard.hedgeBox.useAsHedgeSending');
-    if (!state || !(entry > 0)) return t('common.loading');
-    if (state.collateral === null) return hedgeOffText(t, { code: 'not-read', what: 'boros' });
+    if (view.closing) return t('assetCard.hedgeBox.useAsHedgeClosing');
+    if (!state) return hedgeOffText(t, { code: 'not-read', what: 'positions', failed: view.failed.positions || view.failed.marks });
+    if (!(entry > 0) || !(shortQty > 0)) return hedgeOffText(t, { code: 'not-read', what: 'positions', failed: positions.isError });
+    if (state.collateral === null) return hedgeOffText(t, { code: 'not-read', what: 'boros', failed: view.failed.boros });
     if (state.collateral === 0) return hedgeOffText(t, { code: 'no-collateral' });
     if (!(take > 0)) return t('assetCard.hedgeBox.useAsHedgeAllHedged', { coin });
+    if (lot === null) return hedgeOffText(t, { code: 'not-read', what: 'rule', failed: rule.isError });
+    if (!mark) return t('assetCard.hedgeBox.useAsHedgeAllHedged', { coin });
     return undefined;
   })();
   const select = () => {
-    if (reason !== undefined || !state) return;
-    onMark(symbol, addToMark(state.marks.find((m) => m.symbol === symbol), take, entry));
+    if (reason === undefined && mark) onMark(symbol, mark);
   };
   return (
     <DropdownMenu

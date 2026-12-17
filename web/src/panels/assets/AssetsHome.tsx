@@ -296,27 +296,22 @@ export function AssetsHome() {
     );
   }
 
-  if (prefsQuery.isError || query.isError) {
-    return (
-      <section>
-        {header}
-        <QueryError
-          title={t('assets.home.loadError')}
-          error={prefsQuery.error ?? query.error}
-          onRetry={() => {
-            if (prefsQuery.isError) void prefsQuery.refetch();
-            if (query.isError) void query.refetch();
-          }}
-        />
-      </section>
-    );
-  }
+  const loadError = (prefsQuery.isError || query.isError) && (
+    <QueryError
+      title={t('assets.home.loadError')}
+      error={prefsQuery.error ?? query.error}
+      onRetry={() => {
+        if (prefsQuery.isError) void prefsQuery.refetch();
+        if (query.isError) void query.refetch();
+      }}
+    />
+  );
 
   if (!data || !prefsQuery.data) {
     return (
       <section>
         {header}
-        <TableSkeleton rows={6} cols={5} />
+        {loadError || <TableSkeleton rows={6} cols={5} />}
       </section>
     );
   }
@@ -330,6 +325,7 @@ export function AssetsHome() {
     <section>
       {/* Account health lives on Accounts; here only a warning when needed. */}
       <AccountsAlert />
+      {loadError && <div className="mb-4">{loadError}</div>}
       {prefsQuery.data.unreadable && (
         <p className="mb-4 text-xs text-ink-300">{t('assets.home.prefsUnreadable')}</p>
       )}

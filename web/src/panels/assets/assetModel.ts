@@ -300,7 +300,7 @@ export function excludedFraction(ex: Exclusions, key: string, legQty: number): n
 
 /**
  * An asset is ACTIVE while it still carries an open leg the farm counts: any
- * open perp (perps are never excluded), or an open Boros leg that is not
+ * open perp (a collateral hedge too), or an open Boros leg that is not
  * wholly set aside. Hedged or not makes no difference — an unhedged leg is
  * the one most worth seeing. History alone does not make an asset active.
  *

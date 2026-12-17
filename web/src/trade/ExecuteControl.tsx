@@ -18,6 +18,7 @@
  * Idempotency: one basketId per staged intent, generated on first confirm and
  * REUSED across error-retries (the server dedupes on it, so a lost-response
  * resend is a no-op), cleared only on a 202 (and, for a prefixed hedge id, on a 4xx refusal).
+ * A control with `beforeSend` mints a new id on every press: its caller settles saved ids first.
  */
 import { Check, X } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
@@ -165,12 +166,13 @@ interface Props {
   trackShown?: ShownMap;
   idPrefix?: string;
   offText?: string | null;
+  working?: boolean;
   sendingText?: ReactNode;
   beforeSend?: () => Promise<boolean>;
   onSendFailed?: (failure: SendFailure) => void;
 }
 
-export type SendFailure = { kind: 'refused'; message: string } | { kind: 'lost'; message: string; resend: () => void };
+export type SendFailure = { kind: 'refused'; message: string } | { kind: 'lost'; message: string; id: string; resend: () => void };
 
 const refusedForSure = (err: unknown): boolean =>
   err instanceof ApiError && err.httpStatus !== undefined && err.httpStatus >= 400 && err.httpStatus < 500;
@@ -212,6 +214,7 @@ export function ExecuteControl({
   trackShown,
   idPrefix,
   offText = null,
+  working = false,
   sendingText,
   beforeSend,
   onSendFailed,
@@ -285,7 +288,7 @@ export function ExecuteControl({
     onError: (err, deal) => {
       const message = err instanceof ApiError ? err.message : (err as Error).message;
       if (!refusedForSure(err)) {
-        onSendFailed?.({ kind: 'lost', message, resend: () => execute.mutate(deal) });
+        onSendFailed?.({ kind: 'lost', message, id: deal.id, resend: () => execute.mutate(deal) });
         return;
       }
       if (idPrefix) {
@@ -432,6 +435,7 @@ export function ExecuteControl({
     viewOnly ||
     extraDisabled ||
     offText !== null ||
+    working ||
     sending ||
     (twap?.blocked ?? false) ||
     previewMissing ||
@@ -475,7 +479,7 @@ export function ExecuteControl({
       blocked('send', 'estimating');
       return;
     }
-    if (!beforeSend || basketIdRef.current) {
+    if (!beforeSend) {
       send(previews);
       return;
     }
@@ -485,7 +489,9 @@ export function ExecuteControl({
       .then((ok) => {
         if (!mounted.current) return;
         setChecking(false);
-        if (ok) send(previews);
+        if (!ok) return;
+        basketIdRef.current = null;
+        send(previews);
       });
   };
 
@@ -591,7 +597,7 @@ export function ExecuteControl({
   const anyError = execute.error ?? executeSplit.error ?? startTwap.error;
   const errMsg =
     anyError instanceof ApiError ? anyError.message : (anyError as Error | null)?.message ?? null;
-  const cardOpen = lock === null && ((hoverCard && hovering) || execute.isError || executeSplit.isError || startTwap.isError);
+  const cardOpen = lock === null && ((hoverCard && hovering) || (execute.isError && !onSendFailed) || executeSplit.isError || startTwap.isError);
 
   return (
     <div
@@ -615,9 +621,9 @@ export function ExecuteControl({
         </p>
       ) : (
         <HoldToConfirmButton tone={tone} disabled={disabled} holdMs={holdMs} onConfirm={onConfirm} onBlockedPress={onBlockedPress} className={buttonClassName}>
-          {sending ? (
+          {sending || working ? (
             <span className="inline-flex items-center gap-1.5">
-              <Spinner className="h-3.5 w-3.5" /> {sendingText ?? t('trade.execute.executing')}
+              <Spinner className="h-3.5 w-3.5" /> {sending ? (sendingText ?? t('trade.execute.executing')) : (offText ?? label)}
             </span>
           ) : (
             (offText ?? label)

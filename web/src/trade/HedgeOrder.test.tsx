@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ActionInput, DealOrder, DealRequest, PreviewResponse, PreviewResult, SymbolDetail } from '../api/types';
+import type { ActionInput, DealRequest, PreviewResponse, PreviewResult, SymbolDetail } from '../api/types';
 import { localizeServerText } from '../i18n/serverMessages';
 import type { HedgeState } from '../panels/assets/collateralHedge';
 import type { CollateralHedgeView } from '../panels/assets/useCollateralHedge';
@@ -11,7 +11,9 @@ import { account, baseHandlers, makeDealView, previewFor } from '../test/fixture
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { HedgeOrder, hedgeResultLine, type HedgeLayout } from './HedgeOrder';
-import { HEDGE_CHECKING_MS, HEDGE_RESEND_MS, useHedgeRun } from './useHedgeRun';
+import { useActiveDeals } from '../api/queries';
+import { pendingBaskets, readPendingBasket, writePendingBasket } from './pendingBasket';
+import { HEDGE_CHECKING_MS, HEDGE_RESEND_MS, HEDGE_RESEND_WINDOW_MS, hedgeIntentKey, useHedgeRun } from './useHedgeRun';
 
 const SYMBOL = 'HYPERLIQUID_FUTURE_BTC_USDT';
 const PRICE = 90_000;
@@ -54,6 +56,8 @@ function viewOf(over: Partial<CollateralHedgeView> = {}): CollateralHedgeView {
     size: null,
     priceUsd: PRICE,
     sending: false,
+    closing: false,
+    failed: { boros: false, positions: false, marks: false, rule: false },
     off: null,
     readMarks: () => Promise.resolve(state),
     ...over,
@@ -106,7 +110,7 @@ function dealPosts(calls: DealRequest[], answers: Answer[] = []) {
   });
 }
 
-function dealView(id: string, over: { filled?: string; mode?: 'OPENING' | 'DONE'; avg?: string | null; orders?: DealOrder[]; feeUsd?: number } = {}) {
+function dealView(id: string, over: { filled?: string; mode?: 'OPENING' | 'DONE'; avg?: string | null; refusal?: string; feeUsd?: number } = {}) {
   return makeDealView({
     pair: {
       id,
@@ -118,7 +122,7 @@ function dealView(id: string, over: { filled?: string; mode?: 'OPENING' | 'DONE'
     },
     projection: { aFilled: over.filled ?? '0.03' },
     avgPrice: { a: over.avg === undefined ? '89999.5' : over.avg, b: null },
-    orders: over.orders ?? [],
+    refusal: over.refusal ?? null,
     fees: { readUsd: over.feeUsd ?? 1.35, estUsd: 0, totalUsd: over.feeUsd ?? 1.35, est: false },
   });
 }
@@ -146,8 +150,18 @@ function ResultLine({ run }: { run: ReturnType<typeof useHedgeRun> }) {
   );
 }
 
-function Host({ view = viewOf(), qty = '0.03', layout = 'step' }: { view?: CollateralHedgeView; qty?: string; layout?: HedgeLayout }) {
-  const run = useHedgeRun();
+function Host({
+  view = viewOf(),
+  qty = '0.03',
+  layout = 'step',
+  resumeCoin,
+}: {
+  view?: CollateralHedgeView;
+  qty?: string;
+  layout?: HedgeLayout;
+  resumeCoin?: string;
+}) {
+  const run = useHedgeRun(resumeCoin);
   const [shown, setShown] = useState(true);
   return (
     <>
@@ -243,27 +257,7 @@ describe('HedgeOrder', () => {
   });
 
   it('an exchange refusal reads refused with the reason', async () => {
-    const order: DealOrder = {
-      pairId: 'x',
-      leg: 'A',
-      seq: 1,
-      clientId: 'c',
-      kind: 'taker',
-      side: 'SELL',
-      qty: '0.03',
-      price: null,
-      tif: 'ioc',
-      state: 'DEAD',
-      venueOrderId: null,
-      cumQty: '0',
-      closeReason: null,
-      cancelRequested: 0,
-      quarantinedStatus: null,
-      venueReason: JSON.stringify({ label: 'Refused', message: 'The order is too large for this market.' }),
-      createdAt: 1,
-      resolvedAt: 2,
-    };
-    serve(previewHandler(), dealPosts([]), dealGets({ filled: '0', avg: null, orders: [order] }));
+    serve(previewHandler(), dealPosts([]), dealGets({ filled: '0', avg: null, refusal: 'The order is too large for this market.' }));
     renderWithClient(<Host />);
     await hold();
     await waitFor(() => expect(status()).toBe('refused'));
@@ -445,5 +439,219 @@ describe('HedgeOrder', () => {
     await hold('Try again');
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1].id).not.toBe(calls[0].id);
+  });
+
+  it('a lost send is sent again for 30 s at most, then reads Not filled and the id is cleared', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const calls: DealRequest[] = [];
+    serve(previewHandler(), dealPosts(calls, Array<Answer>(40).fill('lost')), dealGets());
+    renderWithClient(<Host />);
+    await hold();
+    await waitFor(() => expect(status()).toBe('checking'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HEDGE_RESEND_WINDOW_MS + 10_000);
+    });
+    await waitFor(() => expect(status()).toBe('nothing'));
+    expect(screen.getByTestId('value').textContent).toBe('Not filled');
+    const sentInWindow = calls.length;
+    expect(sentInWindow).toBeLessThanOrEqual(1 + HEDGE_RESEND_WINDOW_MS / HEDGE_RESEND_MS);
+    expect(new Set(calls.map((c) => c.id)).size).toBe(1);
+    expect(pendingBaskets('hc-')).toHaveLength(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HEDGE_RESEND_WINDOW_MS * 4);
+    });
+    expect(calls).toHaveLength(sentInWindow);
+  });
+
+  it('a lost send with no answer from the deal read stays on Checking and stops sending after 30 s', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const calls: DealRequest[] = [];
+    serve(
+      previewHandler(),
+      dealPosts(calls, Array<Answer>(40).fill('lost')),
+      http.get('/api/deals/:id', () => HttpResponse.json({ ok: false, error: { category: 'network', message: 'down', retryable: true } }, { status: 502 })),
+    );
+    renderWithClient(<Host />);
+    await hold();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HEDGE_RESEND_WINDOW_MS * 3);
+    });
+    expect(status()).toBe('checking');
+    const sent = calls.length;
+    expect(sent).toBeLessThanOrEqual(1 + HEDGE_RESEND_WINDOW_MS / HEDGE_RESEND_MS);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HEDGE_RESEND_WINDOW_MS);
+    });
+    expect(calls).toHaveLength(sent);
+    expect(pendingBaskets('hc-')).toHaveLength(1);
+  });
+
+  it('the saved id of a lost send is cleared once its deal is seen', async () => {
+    serve(previewHandler(), dealPosts([], ['lostTaken']), dealGets());
+    renderWithClient(<Host />);
+    await hold();
+    await waitFor(() => expect(status()).toBe('filled'));
+    await waitFor(() => expect(pendingBaskets('hc-')).toHaveLength(0));
+  });
+
+  it('a new hold after a lost send of the same size sends a fresh id, not the old deal', async () => {
+    const calls: DealRequest[] = [];
+    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`, 'hc-old');
+    known.add('hc-old');
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host />);
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].id).toMatch(/^hc-[0-9a-f-]{36}$/);
+    expect(calls[0].id).not.toBe('hc-old');
+    expect(readPendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`)).not.toBe('hc-old');
+  });
+
+  it('a hold settles every saved hedge id of the coin, whatever its size, known or not', async () => {
+    const calls: DealRequest[] = [];
+    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.4')}`, 'hc-known');
+    writePendingBasket(`hc-${hedgeIntentKey('GATE_FUTURE_BTC_USDT', '0.2')}`, 'hc-unknown');
+    writePendingBasket(`hc-${hedgeIntentKey('GATE_FUTURE_ETH_USDT', '1')}`, 'hc-eth');
+    known.add('hc-known');
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host />);
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(['hc-known', 'hc-unknown', 'hc-eth']).not.toContain(calls[0].id);
+    expect(pendingBaskets('hc-').map((entry) => entry.id)).toEqual(expect.arrayContaining(['hc-eth']));
+    expect(pendingBaskets('hc-').map((entry) => entry.id)).not.toContain('hc-known');
+    expect(pendingBaskets('hc-').map((entry) => entry.id)).not.toContain('hc-unknown');
+  });
+
+  it('a hold sends nothing when a saved hedge id cannot be checked', async () => {
+    const calls: DealRequest[] = [];
+    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.4')}`, 'hc-old');
+    serve(
+      previewHandler(),
+      dealPosts(calls),
+      http.get('/api/deals/:id', () => HttpResponse.json({ ok: false, error: { category: 'network', message: 'down', retryable: true } }, { status: 502 })),
+    );
+    renderWithClient(<Host />);
+    await hold();
+    expect(await screen.findByText('Gate CrossEx did not answer. Nothing was sent.')).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+    expect(readPendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.4')}`)).toBe('hc-old');
+  });
+
+  it('a fresh id and the exact size at $50, $5,000, $100,000, $1M and $6M, and one lot under', async () => {
+    for (const qty of ['0.0006', '0.0556', '1.1112', '11.1112', '66.6667', '66.6666']) {
+      const calls: DealRequest[] = [];
+      known.clear();
+      localStorage.clear();
+      writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, qty)}`, 'hc-old');
+      known.add('hc-old');
+      serve(
+        http.get('/api/account', () => HttpResponse.json(env({ ...account, availableMargin: '9000000' }))),
+        previewHandler(),
+        dealPosts(calls),
+        dealGets(),
+      );
+      const view = viewOf({ state: stateOf(100, 0), readMarks: () => Promise.resolve(stateOf(100, 0)) });
+      const { unmount } = renderWithClient(<Host view={view} qty={qty} />);
+      await hold(`Short ${qty} BTC`);
+      await waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0].qty).toBe(qty);
+      expect(calls[0].id).not.toBe('hc-old');
+      unmount();
+    }
+  });
+
+  it('a window opened on a coin with an unanswered hedge starts on Checking and follows that deal', async () => {
+    const calls: DealRequest[] = [];
+    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`, 'hc-old');
+    known.add('hc-old');
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host resumeCoin="BTC" />);
+    expect(status()).toBe('checking');
+    await waitFor(() => expect(status()).toBe('filled'));
+    expect(screen.getByTestId('value').textContent).toBe('Short 0.03 BTC at 89,999.50');
+    expect(calls).toHaveLength(0);
+    await waitFor(() => expect(pendingBaskets('hc-')).toHaveLength(0));
+  });
+
+  it('a window opened on a coin whose saved hedge the server does not know clears it and goes idle', async () => {
+    const calls: DealRequest[] = [];
+    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`, 'hc-old');
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host resumeCoin="BTC" />);
+    expect(status()).toBe('checking');
+    await waitFor(() => expect(status()).toBe('idle'));
+    expect(pendingBaskets('hc-')).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a window on another coin does not pick up a saved BTC hedge', () => {
+    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`, 'hc-old');
+    serve(previewHandler(), dealGets());
+    renderWithClient(<Host resumeCoin="ETH" />);
+    expect(status()).toBe('idle');
+  });
+
+  it('an accepted hedge reads the working deals again at once', async () => {
+    let reads = 0;
+    function ActiveDeals() {
+      useActiveDeals();
+      return null;
+    }
+    serve(
+      http.get('/api/deals', () => {
+        reads += 1;
+        return HttpResponse.json(env([]));
+      }),
+      previewHandler(),
+      dealPosts([]),
+      dealGets({ mode: 'OPENING', filled: '0' }),
+    );
+    renderWithClient(
+      <>
+        <ActiveDeals />
+        <Host />
+      </>,
+    );
+    await waitFor(() => expect(reads).toBe(1));
+    await hold();
+    await waitFor(() => expect(reads).toBe(2), { timeout: 2_000 });
+  });
+
+  it('a spinner turns beside the size while the order works, and not on an off button', async () => {
+    serve(previewHandler(), dealPosts([]), dealGets({ mode: 'OPENING', filled: '0' }));
+    renderWithClient(<Host />);
+    const idle = await screen.findByRole('button', { name: 'Short 0.03 BTC' });
+    expect(idle.querySelector('.animate-spin')).toBeNull();
+    await hold();
+    await waitFor(() => expect(status()).toBe('sending'));
+    const working = await screen.findByRole('button', { name: /Shorting 0\.03 BTC/ });
+    await waitFor(() => expect(working.querySelector('.animate-spin')).not.toBeNull());
+  });
+
+  it('an off button for a failed read has no spinner and names what did not load', async () => {
+    serve(previewHandler());
+    renderWithClient(<Host view={viewOf({ off: { code: 'not-read', what: 'rule', failed: true } })} />);
+    const button = await screen.findByRole('button', { name: 'Order rules did not load' });
+    expect(button).toBeDisabled();
+    expect(button.querySelector('.animate-spin')).toBeNull();
+  });
+
+  it('a short past the visible book shows the thin-book line', async () => {
+    serve(
+      previewHandler(() => ({
+        fillEstimate: { qty: '0.03', avgPrice: PRICE, worstPrice: PRICE, slippagePct: 0.1, source: 'venue-orderbook', confidence: 'low', venue: 'HYPERLIQUID', partialDepth: true },
+      })),
+    );
+    renderWithClient(<Host />);
+    expect(await screen.findByText('Hyperliquid: thin book — the estimate past the book is a guess')).toBeInTheDocument();
+  });
+
+  it('a depth refusal names the thin book, with no TWAP advice', async () => {
+    const message = 'Hyperliquid has about $1,000 of BTC orders within 2% of the price, less than this order. Lower the size or use a TWAP.';
+    serve(previewHandler(() => ({ violations: [{ code: 'exceeds-book-depth', message }] })));
+    renderWithClient(<Host />);
+    expect(await screen.findByRole('button', { name: 'The book is too thin for this size. Lower the size.' })).toBeDisabled();
+    expect(screen.queryByText(/TWAP/)).toBeNull();
   });
 });

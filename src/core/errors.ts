@@ -82,6 +82,8 @@ const LABEL_RULES: Array<{ match: RegExp; category: ErrorCategory; plain: string
 
 const labelRuleFor = (label: string | undefined) => (label ? LABEL_RULES.find((rule) => rule.match.test(label.toUpperCase())) : undefined);
 
+export const plainOfLabel = (label: string): string | undefined => labelRuleFor(label)?.plain;
+
 /** Classify any thrown error (Gate SDK/axios/CoreError/other) for the API envelope. */
 export function classifyGateError(err: unknown): ClassifiedError {
   if (err instanceof CoreError) {

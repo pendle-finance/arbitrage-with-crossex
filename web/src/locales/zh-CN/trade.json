@@ -131,7 +131,9 @@
     "bandHint": "相对中间价的最大滑点。规模较大或订单簿较薄时可放宽。",
     "closeNow": "立即平仓",
     "reduceOnlyNote": "<b>只减仓。</b>",
-    "heldLabel": "仓位"
+    "heldLabel": "仓位",
+    "hedgeNote": "这笔 {{whole}} {{coin}} 空单中有 {{held}} 是 Boros 抵押品对冲，其余部分保持开仓。",
+    "hedgeNoteWhole": "这笔空单是你的 Boros 抵押品对冲。"
   },
   "execute": {
     "notSent": "未发送",
@@ -489,13 +491,19 @@
       "noCollateral": "Boros 上没有可对冲的资产",
       "hedging": "对冲中",
       "borosNotLoaded": "Boros 未加载",
-      "readFailed": "Gate CrossEx 没有响应。未发送任何订单。"
+      "readFailed": "Gate CrossEx 没有响应。未发送任何订单。",
+      "closing": "正在平掉对冲",
+      "runWorking": "{{run}}正在进行。请等它结束。",
+      "positionsNotLoaded": "仓位未加载",
+      "marksNotLoaded": "已保存的对冲未加载",
+      "rulesNotLoaded": "下单规则未加载",
+      "bookTooThin": "订单簿深度不足以成交该规模。请减小规模。"
     },
     "runs": {
-      "realize": "实现未实现盈亏",
-      "delever": "降杠杆",
-      "clearDebt": "清偿债务",
-      "move": "转移资金"
+      "realize": "兑现未实现盈亏",
+      "delever": "降规模",
+      "clearDebt": "还清借款",
+      "move": "移动现金"
     },
     "result": {
       "line": "Boros 保证金对冲",
@@ -517,7 +525,8 @@
       "notOffered": "不提供",
       "checking": "确认中",
       "checkingLine": "Gate CrossEx 尚未响应。应用会继续确认该订单。",
-      "sending": "发送中"
+      "sending": "发送中",
+      "partRest": "{{left}} {{coin}} 未成交。"
     },
     "window": {
       "title": "对冲 Boros 抵押品",

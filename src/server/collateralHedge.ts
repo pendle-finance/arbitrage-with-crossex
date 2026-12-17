@@ -5,6 +5,7 @@ import { heldQty } from '../core/orders';
 import type { DealRequest } from '../engine/create';
 import type { Store } from '../engine/db';
 import { fx, fxDiv, fxMax, fxMul, fxStr, FX_ZERO, type Fx } from '../engine/fx';
+import type { PairRow } from '../engine/types';
 import type { AppDeps } from './app';
 import { AssetPrefsFile, type HedgeMark } from './assetPrefs';
 import { TTL } from './cache';
@@ -17,6 +18,9 @@ export const HEDGE_CLOSE_ID = 'hx-';
 
 export const HEDGE_BUSY_TEXT = 'A hedge is already being sent. Wait for it to finish.';
 export const HEDGE_NO_ANSWER_TEXT = 'Gate CrossEx did not answer. Nothing was sent.';
+export const HEDGE_SAVE_TEXT = 'The app could not save the last hedge. Nothing was sent.';
+export const MARK_QUIET_MS = 15_000;
+const bootAt = Date.now();
 const hedgeLongText = (coin: string, venue: string): string => `${coin} is long on ${venue} now. Nothing was sent.`;
 const hedgeSizeText = (qty: string, coin: string): string => `The hedge is ${qty} ${coin} now. Nothing was sent.`;
 const runUnfinishedText = (run: string): string => `${run} has not finished. Finish or abandon it first.`;
@@ -27,7 +31,9 @@ type PositionRow = { symbol?: string; positionQty?: string; positionSide?: strin
 
 type HedgeBody = Pick<DealRequest, 'id' | 'a' | 'b' | 'qty' | 'execution'>;
 
-const isHedgeId = (id: string): boolean => id.startsWith(HEDGE_ID) || id.startsWith(HEDGE_CLOSE_ID);
+const idStarts = (id: unknown, prefix: string): boolean => typeof id === 'string' && id.startsWith(prefix);
+
+const isHedgeId = (id: unknown): boolean => idStarts(id, HEDGE_ID) || idStarts(id, HEDGE_CLOSE_ID);
 
 const fxOf = (n: number): Fx => fx(n.toFixed(12));
 
@@ -96,20 +102,21 @@ function closeLockText(deps: AppDeps, body: HedgeBody): string | null {
 }
 
 export function hedgeLockText(deps: AppDeps, body: HedgeBody): string | null {
-  if (body.id.startsWith(HEDGE_ID)) return openLockText(deps, body);
-  if (body.id.startsWith(HEDGE_CLOSE_ID)) return closeLockText(deps, body);
-  return null;
+  if (!isHedgeId(body.id)) return null;
+  if (!settleEndedHedgeDeals(deps.engine!.store, deps.dataDir, true)) return HEDGE_SAVE_TEXT;
+  return body.id.startsWith(HEDGE_ID) ? openLockText(deps, body) : closeLockText(deps, body);
 }
 
 export async function hedgeReadText(deps: AppDeps, body: HedgeBody): Promise<string | null> {
-  if (!body.id.startsWith(HEDGE_ID)) return null;
+  if (!idStarts(body.id, HEDGE_ID)) return null;
   const { exchange, base } = parseSymbol(symbolOf(body));
   let positions: PositionRow[];
   try {
     const read = await deps.cache.get('positions', TTL.live, async () => (await deps.getClients().crossEx.listCrossexPositions()).body, {
       fresh: true,
     });
-    positions = read.value ?? [];
+    if (!Array.isArray(read.value)) return HEDGE_NO_ANSWER_TEXT;
+    positions = read.value;
   } catch {
     return HEDGE_NO_ANSWER_TEXT;
   }
@@ -141,40 +148,41 @@ function closedMark(prev: HedgeMark | null, filled: Fx): HedgeMark | null {
   return left > FX_ZERO ? { ...prev, qty: numOf(left) } : null;
 }
 
-function settleHedgeDeal(store: Store, prefs: AssetPrefsFile, pairId: string): void {
-  if (!isHedgeId(pairId)) return;
-  const pair = store.getPair(pairId);
-  if (!pair || pair.mode !== 'DONE' || prefs.hedgeDealSettled(pairId)) return;
+function settleHedgeDeal(store: Store, prefs: AssetPrefsFile, pair: PairRow): void {
   const filled = store
-    .listOrders(pairId)
+    .listOrders(pair.id)
     .filter((order) => order.leg === 'A')
     .reduce((sum, order) => sum + fx(order.cumQty), FX_ZERO);
-  if (filled <= FX_ZERO) return;
-  const price = store.avgFillPrice(pairId, 'A');
-  const opening = pairId.startsWith(HEDGE_ID);
-  prefs.settleHedgeDeal(hedgeBook(), pairId, pair.a.contract, (prev) =>
-    opening ? addedMark(prev, filled, price) : closedMark(prev, filled),
-  );
+  const price = store.avgFillPrice(pair.id, 'A');
+  const opening = pair.id.startsWith(HEDGE_ID);
+  prefs.settleHedgeDeal(hedgeBook(), pair.id, pair.a.contract, (prev) => {
+    if (filled <= FX_ZERO) return prev;
+    return opening ? addedMark(prev, filled, price) : closedMark(prev, filled);
+  });
+}
+
+export function settleEndedHedgeDeals(store: Store, dataDir: string, keepFile = false): boolean {
+  try {
+    const prefs = new AssetPrefsFile(dataDir);
+    const settled = prefs.settledHedgeDeals();
+    const ended = store.listPairs().filter((pair) => pair.mode === 'DONE' && isHedgeId(pair.id) && !settled?.has(pair.id));
+    if (settled !== null) for (const pair of ended) settleHedgeDeal(store, prefs, pair);
+    else if (keepFile || ended.length > 0) prefs.recordHedgeDeals(hedgeBook(), ended.map((pair) => pair.id));
+    return true;
+  } catch (err) {
+    console.error('[hedge] could not save the hedge marks', err);
+    return false;
+  }
 }
 
 export function onHedgeDealEnd(store: Store, dataDir: string, pairId: string): void {
-  try {
-    settleHedgeDeal(store, new AssetPrefsFile(dataDir), pairId);
-  } catch (err) {
-    console.error(`[hedge] could not save the hedge mark of deal ${pairId}`, err);
-  }
+  const pair = store.getPair(pairId);
+  if (pair) new AssetPrefsFile(dataDir).touch([pair.a.contract, ...(pair.b ? [pair.b.contract] : [])]);
+  if (isHedgeId(pairId)) settleEndedHedgeDeals(store, dataDir);
 }
 
-export function settleEndedHedgeDeals(store: Store, dataDir: string): void {
-  for (const pair of store.listPairs()) {
-    if (pair.mode === 'DONE') onHedgeDealEnd(store, dataDir, pair.id);
-  }
-}
-
-function liveSymbols(deps: AppDeps): Set<string> {
-  const pairs = deps.engine?.store.listPairs({ activeOnly: true }) ?? [];
-  return new Set(pairs.flatMap((pair) => [pair.a.contract, ...(pair.b ? [pair.b.contract] : [])]));
-}
+const anyLive = (deps: AppDeps): boolean =>
+  liveRuns(deps).length > 0 || (deps.engine?.store.listPairs({ activeOnly: true }).length ?? 0) > 0;
 
 interface MarkReadWatch {
   start(): void;
@@ -182,20 +190,20 @@ interface MarkReadWatch {
 }
 
 export function watchMarkRead(deps: AppDeps): MarkReadWatch {
-  let started: { at: number; busy: Set<string> } | null = null;
+  let startedAt: number | null = null;
   return {
     start() {
-      started = liveRuns(deps).length > 0 ? null : { at: Date.now(), busy: liveSymbols(deps) };
+      startedAt = anyLive(deps) ? null : Date.now();
     },
     correct(positions) {
-      if (!started || liveRuns(deps).length > 0) return;
+      if (startedAt === null || anyLive(deps)) return;
+      const quietSince = startedAt - MARK_QUIET_MS;
+      if (quietSince < bootAt) return;
       try {
         const prefs = new AssetPrefsFile(deps.dataDir);
-        if (prefs.lastWriteAt >= started.at) return;
         const book = hedgeBook();
-        const busyNow = liveSymbols(deps);
         for (const [symbol, mark] of prefs.marks(book)) {
-          if (started.busy.has(symbol) || busyNow.has(symbol)) continue;
+          if (prefs.touchedAt(symbol) > quietSince) continue;
           const short = fxOf(Math.max(0, -heldQty(positions, symbol)));
           if (short >= fxOf(mark.qty)) continue;
           prefs.updateMark(book, symbol, (prev) => (prev && short > FX_ZERO ? { ...prev, qty: numOf(short) } : null));

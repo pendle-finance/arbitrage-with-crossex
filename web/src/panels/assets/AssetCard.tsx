@@ -292,7 +292,7 @@ const AmberTag = ({ tag, children }: { tag: string; children: string }) => (
     {children}
   </HoverCard>
 );
-function BlockedOpen({ reason, children }: { reason?: string; children: React.ReactElement<{ 'aria-describedby'?: string }> }) {
+export function BlockedOpen({ reason, children }: { reason?: string; children: React.ReactElement<{ 'aria-describedby'?: string }> }) {
   const id = useId();
   if (!reason) return children;
   return (
@@ -346,7 +346,7 @@ const LegKind = ({ boros, dim, className = '', perp = t('common.perp') }: { boro
   </span>
 );
 
-function LegName({ venue, kind, side, base, spreadVenues }: { venue: string; kind: 'perp' | 'yu'; side: 'LONG' | 'SHORT'; base: string; spreadVenues?: [string, string] | null }) {
+export function LegName({ venue, kind, side, base, spreadVenues }: { venue: string; kind: 'perp' | 'yu'; side: 'LONG' | 'SHORT'; base: string; spreadVenues?: [string, string] | null }) {
   return (
     <span className="inline-flex items-center gap-[7px]">
       {spreadVenues ? (
@@ -4766,10 +4766,10 @@ function PerpRow({
       </td>
       {/* The KEPT slice: the farm's size and its entry once any excluded
           slice is carved out at its own price. The whole leg is on hover. */}
-      <td className="num text-right" title={exFrac > 0 ? `${hedgeTitle}\t${fmtTokenQty(exFrac * leg.qty, base)}` : undefined}>
+      <td className="num whitespace-nowrap text-right" title={exFrac > 0 ? `${hedgeTitle}\t${fmtTokenQty(exFrac * leg.qty, base)}` : undefined}>
         {fmtTokenQty(part.qty, base)}
         <span className="ml-1 text-ink-500">({fmtUsdCompact(part.notionalUsd)})</span>
-        {exFrac > 0 && <span className="ml-1 text-gold" title={hedgeTitle}>{t('assetCard.row.ofQty', { qty: fmtTokenQty(leg.qty, base) })}</span>}
+        {exFrac > 0 && <span className="ml-1 text-ink-400" title={hedgeTitle}>{t('assetCard.row.ofQty', { qty: fmtTokenQty(leg.qty, base) })}</span>}
       </td>
       <td className="num text-right text-ink-100" title={slice.at !== null && slice.entry !== leg.entryPrice ? t('assetCard.row.venueAvgTitle', { avg: fmtUsd(leg.entryPrice), qty: fmtTokenQty(exFrac * leg.qty, base), at: fmtUsd(slice.at) }) : undefined}>
         {leg.entryPrice > 0 && leg.markPrice > 0
@@ -4786,9 +4786,6 @@ function PerpRow({
         <SignedNumber value={part.upnlUsd} format={fmtUsd} />
       </td>
       <td className="whitespace-nowrap text-right">
-        {/* No ✎ here: exclusions are Boros-only (his call 2026-09-09) — a
-            perp leg is never set aside from the farm, so the row offers only
-            the close. */}
         <span className="inline-flex items-center gap-1">
           {deficit && <OpenMoreButton gap={deficit} base={base} onOpen={onOpenMore} />}
           <button

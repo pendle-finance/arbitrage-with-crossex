@@ -1491,6 +1491,7 @@ export interface DealView {
   avgPrice: { a: string | null; b: string | null };
   endedAt: number | null;
   repegRefused?: string | null;
+  refusal?: string | null;
 }
 
 export interface DealReport {

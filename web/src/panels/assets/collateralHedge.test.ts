@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { AssetBorosMargin, CrossexPosition, SymbolRule } from '../../api/types';
+import { qtyGrouped } from '../../lib/fmt';
+import { roundToStep } from '../../lib/ticks';
 import { perpKey } from './assetModel';
 import {
+  addToMark,
   collateralOf,
   hedgeOffOf,
   hedgeSizeOf,
@@ -152,6 +155,26 @@ describe('hedgeStateOf', () => {
     expect(at(1.0101).level).toBe('over');
   });
 
+  it('less than one lot on Boros is nothing to hedge', () => {
+    const dust = hedgeStateOf({ ...base, borosMargin: [account('BTC', 0.00000003)], lot: 0.0001, positions: [position(GATE, -4.62)], exclusions: { [perpKey(GATE)]: { qty: 0.62, at: 90_000 } } });
+    expect(dust).toMatchObject({ collateral: 0, share: null, left: 0, level: 'over' });
+    const bare = hedgeStateOf({ ...base, borosMargin: [account('BTC', 0.00000003)], lot: 0.0001, positions: [], exclusions: {} });
+    expect(bare).toMatchObject({ collateral: 0, level: null });
+    const oneLot = hedgeStateOf({ ...base, borosMargin: [account('BTC', 0.0001)], lot: 0.0001, positions: [], exclusions: {} });
+    expect(oneLot).toMatchObject({ collateral: 0.0001, left: 0.0001, level: 'under' });
+  });
+
+  it('a Boros equity below 0 is nothing to hedge', () => {
+    const s = hedgeStateOf({ ...base, borosMargin: [account('BTC', -0.001)], positions: [position(GATE, -4.62)], exclusions: { [perpKey(GATE)]: { qty: 0.62, at: 90_000 } } });
+    expect(s).toMatchObject({ collateral: 0, share: null, left: 0, level: 'over' });
+  });
+
+  it('what is left prints as the exact size', () => {
+    const s = hedgeStateOf({ ...base, borosMargin: [account('BTC', 0.6201)], positions: [position(GATE, -4.62)], exclusions: { [perpKey(GATE)]: { qty: 0.62, at: 90_000 } } });
+    expect(s.left).toBe(0.0001);
+    expect(qtyGrouped(s.left ?? 0)).toBe('0.0001');
+  });
+
   it('holds from a $50 hedge to a $6M one', () => {
     for (const qty of [0.000617, 74.07]) {
       const s = hedgeStateOf({ coin: 'BTC', borosMargin: [account('BTC', qty)], positions: [position(GATE, -qty * 2)], exclusions: { [perpKey(GATE)]: { qty: qty / 2, at: 90_000 } } });
@@ -193,6 +216,13 @@ describe('hedgeVenueOf', () => {
 
   it('skips an exchange that does not list the coin', () => {
     expect(hedgeVenueOf('BTC', [position(GATE, 1)], [rule('GATE', 'BTC'), rule('BINANCE', 'BTC')])?.exchange).toBe('BINANCE');
+  });
+
+  it('never picks an exchange where the coin is both short and long', () => {
+    const gateUsdc = 'GATE_FUTURE_BTC_USDC';
+    expect(hedgeVenueOf('BTC', [position(GATE, -4), position(gateUsdc, 1)], rules)).toEqual({ symbol: 'HYPERLIQUID_FUTURE_BTC_USDT', exchange: 'HYPERLIQUID' });
+    expect(hedgeVenueOf('BTC', [position(GATE, -4), position(gateUsdc, 1), position(HL, -0.5)], rules)).toEqual({ symbol: HL, exchange: 'HYPERLIQUID' });
+    expect(hedgeVenueOf('BTC', [position(GATE, -4), position(gateUsdc, 1)], [rule('GATE', 'BTC')])).toBeNull();
   });
 
   it('has none when the coin is long on every exchange', () => {
@@ -297,8 +327,10 @@ describe('hedgeOffOf', () => {
   const input = (over: Partial<HedgeOffInput> = {}): HedgeOffInput => ({
     watched: false,
     sending: false,
+    closing: false,
     run: null,
     unread: null,
+    failed: { positions: false, marks: false, boros: false, rule: false },
     state: state(),
     venue: { symbol: GATE, exchange: 'GATE' },
     size: { size: 0.62, text: '0.6200', minSize: 0.0001, belowMin: false },
@@ -313,20 +345,90 @@ describe('hedgeOffOf', () => {
     expect(hedgeOffOf(input({ watched: true, sending: true }))).toEqual({ code: 'watched' });
     expect(hedgeOffOf(input({ sending: true, run: { run: 'realize', stopped: true } }))).toEqual({ code: 'sending' });
     expect(hedgeOffOf(input({ run: { run: 'realize', stopped: true }, unread: 'boros' }))).toEqual({ code: 'run', run: 'realize', stopped: true });
-    expect(hedgeOffOf(input({ unread: 'boros' }))).toEqual({ code: 'not-read', what: 'boros' });
-    expect(hedgeOffOf(input({ state: null }))).toEqual({ code: 'not-read', what: 'positions' });
+    expect(hedgeOffOf(input({ unread: 'boros' }))).toEqual({ code: 'not-read', what: 'boros', failed: false });
+    expect(hedgeOffOf(input({ state: null }))).toEqual({ code: 'not-read', what: 'positions', failed: false });
+  });
+
+  it('a hedge being closed is not a hedge being sent', () => {
+    expect(hedgeOffOf(input({ closing: true }))).toEqual({ code: 'closing' });
+    expect(hedgeOffOf(input({ sending: true, closing: true }))).toEqual({ code: 'sending' });
+  });
+
+  it('says which read failed, and only after it failed', () => {
+    const failed = { positions: false, marks: false, boros: true, rule: true };
+    expect(hedgeOffOf(input({ unread: 'boros', failed }))).toEqual({ code: 'not-read', what: 'boros', failed: true });
+    expect(hedgeOffOf(input({ size: null, failed }))).toEqual({ code: 'not-read', what: 'rule', failed: true });
+    expect(hedgeOffOf(input({ size: null }))).toEqual({ code: 'not-read', what: 'rule', failed: false });
   });
 
   it('says why nothing can be hedged', () => {
     expect(hedgeOffOf(input({ state: state({ collateral: 0, left: 0 }) }))).toEqual({ code: 'no-collateral' });
     expect(hedgeOffOf(input({ state: state({ hedged: 0.62, share: 1, left: 0, level: 'even' }) }))).toEqual({ code: 'all-hedged' });
     expect(hedgeOffOf(input({ venue: null }))).toEqual({ code: 'long-everywhere', coin: 'BTC' });
-    expect(hedgeOffOf(input({ size: null }))).toEqual({ code: 'not-read', what: 'rule' });
+    expect(hedgeOffOf(input({ size: null }))).toEqual({ code: 'not-read', what: 'rule', failed: false });
   });
 
   it('too small to hedge says so', () => {
     expect(
       hedgeOffOf(input({ venue: { symbol: 'BINANCE_FUTURE_BTC_USDT', exchange: 'BINANCE' }, size: { size: 0, text: '0.000', minSize: 0.001, belowMin: true } })),
     ).toEqual({ code: 'below-min', exchange: 'BINANCE', coin: 'BTC', minSize: 0.001 });
+  });
+});
+
+describe('addToMark', () => {
+  const short = (qty: number, entry: number) => ({ qty, entry });
+
+  it('prices the added part at the average of the part not yet marked', () => {
+    const saved = addToMark({ size: 0.2, at: 90_000 }, 0.3, short(4.5, 91_000), '0.00001');
+    expect(saved?.qty).toBeCloseTo(0.5, 12);
+    expect(saved?.at).toBeCloseTo(90_627.907, 3);
+  });
+
+  it('a marked part bought dearer does not count twice', () => {
+    const whole = (0.3 * 110_000 + 0.32 * 90_000) / 0.62;
+    const saved = addToMark({ size: 0.3, at: 110_000 }, 0.32, short(0.62, whole), '0.0001');
+    expect(saved?.qty).toBeCloseTo(0.62, 12);
+    expect(saved?.at).toBeCloseTo(whole, 6);
+  });
+
+  it('uses the entry when nothing is left unmarked or the average is not a price', () => {
+    expect(addToMark({ size: 4.5, at: 90_000 }, 0.1, short(4.5, 91_000), '0.0001')?.at).toBeCloseTo((4.5 * 90_000 + 0.1 * 91_000) / 4.6, 6);
+    expect(addToMark({ size: 1, at: 200_000 }, 0.5, short(2, 91_000), '0.0001')?.at).toBeCloseTo((200_000 + 0.5 * 91_000) / 1.5, 6);
+    expect(addToMark(undefined, 0.62, short(0.62, 91_000), '0.0001')).toEqual({ qty: 0.62, at: 91_000 });
+  });
+
+  it("floors the mark to the exchange's lot", () => {
+    expect(addToMark(undefined, 0.123456789, short(1, 91_000), '0.0001')).toEqual({ qty: 0.1234, at: 91_000 });
+    expect(addToMark({ size: 0.1, at: 90_000 }, 0.00005, short(1, 91_000), '0.0001')).toBeNull();
+    expect(addToMark(undefined, 0.00005, short(1, 91_000), '0.0001')).toBeNull();
+  });
+
+  it.each([
+    ['$50', 50],
+    ['$5,000', 5_000],
+    ['$100,000', 100_000],
+    ['$1,000,000', 1_000_000],
+    ['$6,000,000', 6_000_000],
+  ])('a hand mark of %s can be closed at its own Max', (_rung, usd) => {
+    for (const lot of ['0.0001', '0.00001', '0.001']) {
+      const onLot = Number(roundToStep(usd / 90_000, lot, 'down'));
+      for (const take of [onLot, onLot - Number(lot) * 1e-6, onLot + Number(lot) * 0.37, usd / 90_000]) {
+        if (!(take > 0)) continue;
+        const before = Number(roundToStep(take / 3, lot, 'down'));
+        for (const mark of [undefined, before > 0 ? { size: before, at: 88_000 } : undefined]) {
+          const saved = addToMark(mark, take, short(take * 4, 91_000), lot);
+          const want = Number(roundToStep((mark?.size ?? 0) + take, lot, 'down'));
+          if (want <= (mark?.size ?? 0)) {
+            expect(saved).toBeNull();
+            continue;
+          }
+          expect(saved?.qty).toBe(want);
+          expect(roundToStep(saved?.qty ?? 0, lot, 'down')).toBe(roundToStep(want, lot, 'down'));
+          expect((mark?.size ?? 0) + take - (saved?.qty ?? 0)).toBeLessThan(Number(lot));
+          expect(saved?.at).toBeGreaterThan(87_999);
+          expect(saved?.at).toBeLessThan(91_001);
+        }
+      }
+    }
   });
 });

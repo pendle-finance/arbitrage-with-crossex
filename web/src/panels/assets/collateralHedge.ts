@@ -1,5 +1,6 @@
 import type { AssetBorosMargin, CrossexPosition, RebalanceJob, SymbolRule } from '../../api/types';
-import { fmtPctTrim, parseSymbol } from '../../lib/fmt';
+import { fieldValue, fmtPctTrim, parseSymbol } from '../../lib/fmt';
+import { gateNumber } from '../../lib/liquidation';
 import { roundToStep } from '../../lib/ticks';
 import { exclusionAt, exclusionQty, perpKey, type ExclusionSlice, type Exclusions } from './assetModel';
 
@@ -7,6 +8,7 @@ const HEDGE_BUTTON_BELOW = 0.99;
 const HEDGE_WARN_ABOVE = 1.01;
 const HEDGE_VENUE_ORDER = ['GATE', 'HYPERLIQUID', 'BINANCE', 'OKX', 'LIGHTER'] as const;
 export const HEDGE_DEAL_PREFIXES = ['hc-', 'hx-'] as const;
+const QTY_DIGITS = 12;
 
 export interface HedgeMark {
   symbol: string;
@@ -37,6 +39,7 @@ export interface HedgeInput {
   borosMargin: readonly AssetBorosMargin[] | null;
   positions: readonly CrossexPosition[];
   exclusions: Exclusions;
+  lot?: number;
 }
 
 export interface HedgeVenue {
@@ -58,12 +61,9 @@ interface CoinPosition {
   qty: number;
 }
 
-const sameCoin = (a: string, b: string): boolean => a.toUpperCase() === b.toUpperCase();
+export const sameCoin = (a: string, b: string): boolean => a.toUpperCase() === b.toUpperCase();
 
-const numberOf = (raw: string | undefined): number | null => {
-  const n = Number(raw);
-  return raw !== undefined && raw !== '' && Number.isFinite(n) ? n : null;
-};
+const cleanQty = (n: number): number => Number(fieldValue(n, QTY_DIGITS));
 
 export function sideOf(position: CrossexPosition): 'LONG' | 'SHORT' {
   const named = position.positionSide.toUpperCase();
@@ -98,17 +98,17 @@ function levelOf(collateral: number | null, hedged: number): HedgeLevel | null {
   return share > HEDGE_WARN_ABOVE ? 'over' : 'even';
 }
 
-export function hedgeStateOf({ coin, borosMargin, positions, exclusions }: HedgeInput): HedgeState {
+export function hedgeStateOf({ coin, borosMargin, positions, exclusions, lot = 0 }: HedgeInput): HedgeState {
   const marks = coinPositionsOf(coin, positions).flatMap(({ position, exchange, side, qty }): HedgeMark[] => {
     const saved = exclusions[perpKey(position.symbol)];
     const markQty = exclusionQty(saved);
     if (side !== 'SHORT' || markQty === null) return [];
     const size = Math.min(markQty, qty);
-    const entry = numberOf(position.entryPrice);
+    const entry = gateNumber(position.entryPrice);
     const at = exclusionAt(saved) ?? entry;
     if (at === null) return [];
-    const markPrice = numberOf(position.markPrice);
-    const margin = numberOf(position.initialMargin);
+    const markPrice = gateNumber(position.markPrice);
+    const margin = gateNumber(position.initialMargin);
     return [
       {
         symbol: position.symbol,
@@ -122,15 +122,16 @@ export function hedgeStateOf({ coin, borosMargin, positions, exclusions }: Hedge
       },
     ];
   });
-  const hedged = marks.reduce((sum, mark) => sum + mark.size, 0);
-  const collateral = collateralOf(coin, borosMargin);
+  const hedged = cleanQty(marks.reduce((sum, mark) => sum + mark.size, 0));
+  const read = collateralOf(coin, borosMargin);
+  const collateral = read === null ? null : read > 0 && read >= lot ? read : 0;
   return {
     coin,
     collateral,
     hedged,
     share: collateral !== null && collateral > 0 ? hedged / collateral : null,
-    left: collateral === null ? null : Math.max(0, collateral - hedged),
-    over: collateral === null ? 0 : Math.max(0, hedged - collateral),
+    left: collateral === null ? null : cleanQty(Math.max(0, collateral - hedged)),
+    over: collateral === null ? 0 : cleanQty(Math.max(0, hedged - collateral)),
     level: levelOf(collateral, hedged),
     marks,
   };
@@ -146,11 +147,11 @@ export function hedgeVenueOf(
     const i = HEDGE_VENUE_ORDER.findIndex((venue) => venue === exchange);
     return i < 0 ? HEDGE_VENUE_ORDER.length : i;
   };
+  const long = new Set(held.filter((p) => p.side === 'LONG').map((p) => p.exchange));
   const largest = held
-    .filter((p) => p.side === 'SHORT')
+    .filter((p) => p.side === 'SHORT' && !long.has(p.exchange))
     .sort((a, b) => b.qty - a.qty || rank(a.exchange) - rank(b.exchange))[0];
   if (largest) return { symbol: largest.position.symbol, exchange: largest.exchange };
-  const long = new Set(held.filter((p) => p.side === 'LONG').map((p) => p.exchange));
   for (const exchange of HEDGE_VENUE_ORDER) {
     if (long.has(exchange)) continue;
     const rule = rules.find((r) => r.exchange.toUpperCase() === exchange && sameCoin(r.base, coin));
@@ -226,8 +227,9 @@ export type HedgeRead = 'positions' | 'marks' | 'boros' | 'rule';
 export type HedgeOff =
   | { code: 'watched' }
   | { code: 'sending' }
+  | { code: 'closing' }
   | { code: 'run'; run: HedgeRun; stopped: boolean }
-  | { code: 'not-read'; what: HedgeRead }
+  | { code: 'not-read'; what: HedgeRead; failed: boolean }
   | { code: 'no-collateral' }
   | { code: 'all-hedged' }
   | { code: 'long-everywhere'; coin: string }
@@ -236,30 +238,49 @@ export type HedgeOff =
 export interface HedgeOffInput {
   watched: boolean;
   sending: boolean;
+  closing: boolean;
   run: HedgeRunBlock | null;
   unread: HedgeRead | null;
+  failed: Readonly<Record<HedgeRead, boolean>>;
   state: HedgeState | null;
   venue: HedgeVenue | null;
   size: HedgeSize | null;
 }
 
-export function hedgeOffOf({ watched, sending, run, unread, state, venue, size }: HedgeOffInput): HedgeOff | null {
+export function hedgeOffOf({ watched, sending, closing, run, unread, failed, state, venue, size }: HedgeOffInput): HedgeOff | null {
+  const notRead = (what: HedgeRead): HedgeOff => ({ code: 'not-read', what, failed: failed[what] });
   if (watched) return { code: 'watched' };
   if (sending) return { code: 'sending' };
+  if (closing) return { code: 'closing' };
   if (run) return { code: 'run', ...run };
-  if (unread) return { code: 'not-read', what: unread };
-  if (!state) return { code: 'not-read', what: 'positions' };
+  if (unread) return notRead(unread);
+  if (!state) return notRead('positions');
   if (state.collateral === 0) return { code: 'no-collateral' };
-  if (state.left === null) return { code: 'not-read', what: 'boros' };
+  if (state.left === null) return notRead('boros');
   if (!(state.left > 0)) return { code: 'all-hedged' };
   if (!venue) return { code: 'long-everywhere', coin: state.coin };
-  if (!size) return { code: 'not-read', what: 'rule' };
+  if (!size) return notRead('rule');
   if (size.belowMin) return { code: 'below-min', exchange: venue.exchange, coin: state.coin, minSize: size.minSize };
   return null;
 }
 
-export function addToMark(mark: Pick<HedgeMark, 'size' | 'at'> | undefined, take: number, entry: number): ExclusionSlice {
+export interface MarkedShort {
+  qty: number;
+  entry: number;
+}
+
+export function addToMark(
+  mark: Pick<HedgeMark, 'size' | 'at'> | undefined,
+  take: number,
+  short: MarkedShort,
+  lotSize: string,
+): ExclusionSlice | null {
   const before = mark?.size ?? 0;
-  const qty = before + take;
-  return { qty, at: (before * (mark?.at ?? entry) + take * entry) / qty };
+  const qty = Number(roundToStep(before + take, lotSize, 'down'));
+  const added = qty - before;
+  if (!(added > 0)) return null;
+  const rest = short.qty - before;
+  const restAt = mark && rest >= added ? (short.qty * short.entry - before * mark.at) / rest : short.entry;
+  const at = Number.isFinite(restAt) && restAt > 0 ? restAt : short.entry;
+  return { qty, at: (before * (mark?.at ?? at) + added * at) / qty };
 }

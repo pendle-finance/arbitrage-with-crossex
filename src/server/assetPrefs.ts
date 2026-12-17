@@ -26,7 +26,7 @@ const PERP_PREFIX = 'perp:';
 
 const perpMarkKey = (symbol: string): string => `${PERP_PREFIX}${symbol}`;
 
-const writtenAt = new Map<string, number>();
+const touches = new Map<string, number>();
 
 type AllBooks = Record<string, StoredBook>;
 
@@ -127,12 +127,12 @@ export class AssetPrefsFile {
     fs.writeFileSync(this.marker, '');
   }
 
-  private readAll(): AllBooks {
+  private readBooks(): AllBooks | null {
     let text: string;
     try {
       text = fs.readFileSync(this.file, 'utf8');
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
     let parsed: unknown;
@@ -143,7 +143,7 @@ export class AssetPrefsFile {
     }
     if (!isObject(parsed)) {
       this.keepBadCopy();
-      return {};
+      return null;
     }
     const books: AllBooks = {};
     for (const [book, prefs] of Object.entries(parsed)) {
@@ -152,13 +152,20 @@ export class AssetPrefsFile {
     return books;
   }
 
-  private save(books: AllBooks): void {
-    writeOwnerOnlyJson(this.file, books);
-    writtenAt.set(this.file, Date.now());
+  private readAll(): AllBooks {
+    return this.readBooks() ?? {};
   }
 
-  get lastWriteAt(): number {
-    return writtenAt.get(this.file) ?? 0;
+  private save(books: AllBooks): void {
+    writeOwnerOnlyJson(this.file, books);
+  }
+
+  touch(symbols: readonly string[]): void {
+    for (const symbol of symbols) touches.set(`${this.file}|${symbol}`, Date.now());
+  }
+
+  touchedAt(symbol: string): number {
+    return touches.get(`${this.file}|${symbol}`) ?? 0;
   }
 
   marks(book: string): Map<string, HedgeMark> {
@@ -170,8 +177,19 @@ export class AssetPrefsFile {
     return out;
   }
 
-  hedgeDealSettled(dealId: string): boolean {
-    return Object.values(this.readAll()).some((book) => book.hedgeDeals?.includes(dealId) === true);
+  settledHedgeDeals(): Set<string> | null {
+    const books = this.readBooks();
+    return books && new Set(Object.values(books).flatMap((book) => book.hedgeDeals ?? []));
+  }
+
+  recordHedgeDeals(book: string, dealIds: string[]): void {
+    const books = this.readAll();
+    if (dealIds.length > 0) {
+      const prefs: StoredBook = books[book] ?? emptyPrefs();
+      prefs.hedgeDeals = [...(prefs.hedgeDeals ?? []), ...dealIds];
+      books[book] = prefs;
+    }
+    this.save(books);
   }
 
   updateMark(book: string, symbol: string, next: (prev: HedgeMark | null) => HedgeMark | null): void {
@@ -192,6 +210,7 @@ export class AssetPrefsFile {
     if (dealIds.length > 0) prefs.hedgeDeals = [...(prefs.hedgeDeals ?? []), ...dealIds];
     books[book] = prefs;
     this.save(books);
+    this.touch([symbol]);
   }
 
   get(book: string): AssetPrefs {
@@ -228,6 +247,13 @@ export class AssetPrefsFile {
     }
     books[book] = prefs;
     this.save(books);
+    if (isObject(body.exclusions)) {
+      this.touch(
+        Object.keys(body.exclusions)
+          .filter((key) => key.startsWith(PERP_PREFIX))
+          .map((key) => key.slice(PERP_PREFIX.length)),
+      );
+    }
     fs.rmSync(this.marker, { force: true });
     return publicPrefs(prefs);
   }

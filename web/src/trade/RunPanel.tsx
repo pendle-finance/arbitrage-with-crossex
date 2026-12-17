@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleAlert } from 'lucide-react';
 import { useAckAlert, useAlerts, useDealView, useTwap } from '../api/queries';
@@ -34,7 +34,7 @@ export function openPositionsTab() {
  * The run of a sent order, in place of the form that sent it: live while it
  * works, then a confirmation with "View position" (or `next`) once it ends. `onExit`
  * closes the host (the ticket, the close window); `onEnded` tells the host
- * the run is over, once.
+ * the run is over, and again each time its figures change after that.
  */
 export function RunPanel({
   run,
@@ -52,10 +52,12 @@ export function RunPanel({
   const allEnded = keys.every((k) => ended.has(k));
   const markEnded = (key: string, legs: RunLeg[], finished: FinishedRun) => setEnded((prev) => new Map(prev).set(key, { legs, finished }));
   const legs = [...ended.values()].flatMap((end) => end.legs);
-  useEffect(() => {
-    if (allEnded) onEnded?.(legs, joinFinished([...ended.values()].map((end) => end.finished)));
+  const finished = joinFinished([...ended.values()].map((end) => end.finished));
+  const endKey = allEnded ? JSON.stringify([legs, finished]) : '';
+  useLayoutEffect(() => {
+    if (allEnded) onEnded?.(legs, finished);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allEnded]);
+  }, [endKey]);
   return (
     <div className="flex flex-col gap-4">
       {allEnded && <RunDoneHead outcome={outcomeOf(legs)} />}
@@ -91,12 +93,25 @@ export function RunDoneHead({ outcome = 'done' }: { outcome?: Outcome }) {
 
 /** The confirmation's one way out: View position where a position changed
  * (it also closes the window), else Done. */
-export function RunDoneActions({ onExit, viewPosition = true, quiet = false }: { onExit: () => void; viewPosition?: boolean; quiet?: boolean }) {
+export function RunDoneActions({
+  onExit,
+  viewPosition = true,
+  quiet = false,
+  disabled = false,
+  beside,
+}: {
+  onExit: () => void;
+  viewPosition?: boolean;
+  quiet?: boolean;
+  disabled?: boolean;
+  beside?: ReactNode;
+}) {
   const { t } = useTranslation();
-  return (
+  const button = (
     <button
       type="button"
       className={`btn w-full ${quiet ? '' : 'btn-primary'}`}
+      disabled={disabled}
       onClick={() => {
         onExit();
         if (viewPosition) openPositionsTab();
@@ -104,6 +119,14 @@ export function RunDoneActions({ onExit, viewPosition = true, quiet = false }: {
     >
       {t(viewPosition ? 'trade.run.viewPosition' : 'trade.run.done')}
     </button>
+  );
+  return beside ? (
+    <div className="grid grid-cols-2 gap-3">
+      {button}
+      {beside}
+    </div>
+  ) : (
+    button
   );
 }
 

@@ -132,7 +132,9 @@
     "bandHint": "Max slippage from mid. Widen it for a large size or a thin book.",
     "closeNow": "Close now",
     "reduceOnlyNote": "<b>Reduce-only.</b>",
-    "heldLabel": "Position"
+    "heldLabel": "Position",
+    "hedgeNote": "{{held}} of this {{whole}} {{coin}} short is your Boros collateral hedge. The rest stays open.",
+    "hedgeNoteWhole": "This short is your Boros collateral hedge."
   },
   "execute": {
     "notSent": "not sent",
@@ -491,7 +493,13 @@
       "noCollateral": "Nothing on Boros to hedge",
       "hedging": "Hedging",
       "borosNotLoaded": "Boros did not load",
-      "readFailed": "Gate CrossEx did not answer. Nothing was sent."
+      "readFailed": "Gate CrossEx did not answer. Nothing was sent.",
+      "closing": "Closing hedge",
+      "runWorking": "{{run}} is working. Wait for it to end.",
+      "positionsNotLoaded": "Positions did not load",
+      "marksNotLoaded": "The saved hedge did not load",
+      "rulesNotLoaded": "Order rules did not load",
+      "bookTooThin": "The book is too thin for this size. Lower the size."
     },
     "runs": {
       "realize": "Realize uPnL",
@@ -519,7 +527,8 @@
       "notOffered": "Not offered",
       "checking": "Checking",
       "checkingLine": "No answer from Gate CrossEx yet. The app keeps checking the order.",
-      "sending": "Sending"
+      "sending": "Sending",
+      "partRest": "{{left}} {{coin}} was not filled."
     },
     "window": {
       "title": "Hedge Boros collateral",

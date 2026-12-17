@@ -109,11 +109,15 @@ export function finishedTwap(job: Pick<SliceRunJob, 'legs' | 'fees'>): FinishedR
   return { legs, feesUsd, slippageUsd: slippageUsdOf(long.avgPrice, short.avgPrice, Math.min(long.filled, short.filled), close) };
 }
 
+export const sumOrUnknown = (values: ReadonlyArray<number | null>): number | null =>
+  values.length > 0 && values.every((value) => value !== null && Number.isFinite(value))
+    ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+    : null;
+
 export function joinFinished(runs: readonly FinishedRun[]): FinishedRun {
-  const slips = runs.map((run) => run.slippageUsd).filter((usd): usd is number => usd !== null);
   return {
     legs: runs.flatMap((run) => run.legs),
     feesUsd: runs.reduce((sum, run) => sum + run.feesUsd, 0),
-    slippageUsd: slips.length > 0 ? slips.reduce((sum, usd) => sum + usd, 0) : null,
+    slippageUsd: sumOrUnknown(runs.map((run) => run.slippageUsd)),
   };
 }

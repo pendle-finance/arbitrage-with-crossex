@@ -7,12 +7,12 @@ import type { ResultValueTone } from '../components/ResultBox';
 import { joinSentences, localizeServerText } from '../i18n/serverMessages';
 import { fmtUsd, padTwo, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { fmtLinePrice, lineFor, liquidationLines, liquidationWithShort, type LiquidationView } from '../lib/liquidation';
-import { HEDGE_DEAL_PREFIXES, hedgeSizeOf, shareText, type HedgeOff, type HedgeRun } from '../panels/assets/collateralHedge';
+import { HEDGE_DEAL_PREFIXES, hedgeSizeOf, shareText, type HedgeOff, type HedgeRead, type HedgeRun } from '../panels/assets/collateralHedge';
 import type { CollateralHedgeView } from '../panels/assets/useCollateralHedge';
 import { ExecuteControl } from './ExecuteControl';
-import { BeforeAfter, EstimateCard, EstimateRow, fillSlippageUsd, NoticeLine, perpFundVerdict } from './PairTicketBits';
+import { BeforeAfter, EstimateCard, EstimateRow, fillSlippageUsd, NoticeLine, perpFundVerdict, ThinBookNotice } from './PairTicketBits';
 import { estFeeOf, estimateMargin } from './previewBits';
-import { hedgeIntentKey, type HedgeResult, type HedgeRunApi } from './useHedgeRun';
+import { hedgeIntentKey, settleSavedHedges, type HedgeResult, type HedgeRunApi } from './useHedgeRun';
 import { usePreviewDebounced } from './usePreview';
 
 const SCOPE = 'hedge-collateral';
@@ -26,16 +26,25 @@ const RUN_NAME: Record<HedgeRun, 'trade.hedge.runs.realize' | 'trade.hedge.runs.
   move: 'trade.hedge.runs.move',
 };
 
+const NOT_LOADED: Record<HedgeRead, 'trade.hedge.off.borosNotLoaded' | 'trade.hedge.off.positionsNotLoaded' | 'trade.hedge.off.marksNotLoaded' | 'trade.hedge.off.rulesNotLoaded'> = {
+  boros: 'trade.hedge.off.borosNotLoaded',
+  positions: 'trade.hedge.off.positionsNotLoaded',
+  marks: 'trade.hedge.off.marksNotLoaded',
+  rule: 'trade.hedge.off.rulesNotLoaded',
+};
+
 export function hedgeOffText(t: TFunction, off: HedgeOff): string {
   switch (off.code) {
     case 'watched':
       return t('common.viewOnly');
     case 'sending':
       return t('trade.hedge.off.hedging');
+    case 'closing':
+      return t('trade.hedge.off.closing');
     case 'run':
-      return t('trade.hedge.off.runUnfinished', { run: t(RUN_NAME[off.run]) });
+      return t(off.stopped ? 'trade.hedge.off.runUnfinished' : 'trade.hedge.off.runWorking', { run: t(RUN_NAME[off.run]) });
     case 'not-read':
-      return off.what === 'boros' ? t('trade.hedge.off.borosNotLoaded') : t('common.loading');
+      return off.failed ? t(NOT_LOADED[off.what]) : t('common.loading');
     case 'no-collateral':
       return t('trade.hedge.off.noCollateral');
     case 'all-hedged':
@@ -53,7 +62,7 @@ export interface HedgeResultLine {
   notes: string[];
 }
 
-export function hedgeResultLine(t: TFunction, result: HedgeResult, coin: string): HedgeResultLine | null {
+export function hedgeResultLine(t: TFunction, result: HedgeResult, coin: string, more = true): HedgeResultLine | null {
   const qty = qtyGrouped(result.size);
   switch (result.status) {
     case 'idle':
@@ -71,7 +80,7 @@ export function hedgeResultLine(t: TFunction, result: HedgeResult, coin: string)
       return {
         value: t('trade.hedge.result.part', { filled: qtyGrouped(result.filled), qty, coin }),
         valueTone: 'gold',
-        notes: [t('trade.hedge.result.partLeft', { left: qtyGrouped(result.size - result.filled), coin })],
+        notes: [t(more ? 'trade.hedge.result.partLeft' : 'trade.hedge.result.partRest', { left: qtyGrouped(result.size - result.filled), coin })],
       };
     case 'refused': {
       const reason = result.reason ?? '';
@@ -132,12 +141,16 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
     offText ??
     (view.off ? hedgeOffText(t, view.off) : null) ??
     (size > 0 ? null : t('trade.hedge.off.enterSize')) ??
-    (violation ? localizeServerText(violation.message) : null) ??
+    (violation ? (violation.code === 'exceeds-book-depth' ? t('trade.hedge.off.bookTooThin') : localizeServerText(violation.message)) : null) ??
     (marginBlocked ? t('trade.hedge.off.notEnoughMargin') : null);
 
   const beforeSend = async (): Promise<boolean> => {
     setReadFailed(false);
     setCapped(null);
+    if (!(await settleSavedHedges(coin))) {
+      setReadFailed(true);
+      return false;
+    }
     const fresh = await view.readMarks();
     if (!fresh || fresh.left === null || !view.rule) {
       setReadFailed(true);
@@ -161,7 +174,11 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
         label={t('trade.hedge.rows.share')}
         value={
           <>
-            <BeforeAfter before={shareText(hedged / collateral)} after={shareText((hedged + size) / collateral)} />
+            {size > 0 ? (
+              <BeforeAfter before={shareText(hedged / collateral)} after={shareText((hedged + size) / collateral)} />
+            ) : (
+              shareText(hedged / collateral)
+            )}
             {layout === 'step' && <span className="text-ink-400"> {t('trade.hedge.rows.shareOf', { qty: qtyGrouped(collateral), coin })}</span>}
           </>
         }
@@ -191,7 +208,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
             value={<BeforeAfter before={qtyGrouped(hedged)} after={`${qtyGrouped(hedged + size)} ${coin}`} />}
           />
           {shareRow}
-          <div className="border-t border-ink-800/80" />
+          <div className="border-t border-ink-700/60" />
         </>
       )}
       <EstimateRow
@@ -204,7 +221,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           !Number.isFinite(available) ? (
             '—'
           ) : margin?.confident && margin.gateRequired > 0 ? (
-            <BeforeAfter before={fmtUsd(available)} after={fmtUsd(available - margin.gateRequired)} tone={marginBlocked ? 'text-guava' : 'font-semibold'} />
+            <BeforeAfter before={fmtUsd(available)} after={fmtUsd(available - margin.gateRequired)} tone={marginBlocked ? 'font-semibold text-guava' : 'font-semibold'} />
           ) : (
             fmtUsd(available)
           )
@@ -234,6 +251,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           idPrefix={HEDGE_DEAL_PREFIXES[0]}
           intentKey={symbol ? hedgeIntentKey(symbol, qty) : undefined}
           offText={buttonOff}
+          working={busyText !== null}
           sendingText={sendingText}
           beforeSend={beforeSend}
           onBusyChange={run.pressing}
@@ -250,6 +268,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           onSendFailed={run.failed}
           holdMs={holdMs}
         />
+        <ThinBookNotice legs={previews ?? []} />
         {readFailed && <NoticeLine tone="block">{t('trade.hedge.off.readFailed')}</NoticeLine>}
         {children}
       </div>

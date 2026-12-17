@@ -7,7 +7,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import type { VenueFeeRow } from '../../core/estimate/fees';
-import { CoreError, type ErrorCategory } from '../../core/errors';
+import { CoreError, plainOfLabel, type ErrorCategory } from '../../core/errors';
 import { formatRestPrice, parseSymbol } from '../../core/numbers';
 import { noPriceError, openRefusal, refusalError, shrinksHeld } from '../../core/openCheck';
 import { setLeverage } from '../../core/orders';
@@ -17,7 +17,7 @@ import { resolveDeal, type DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
 import { project } from '../../engine/decide';
 import { commands } from '../../engine/loop';
-import type { PairRow } from '../../engine/types';
+import type { OrderRow, PairRow } from '../../engine/types';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
@@ -244,6 +244,24 @@ async function dealFeesFor(deps: AppDeps, pairs: PairRow[]): Promise<DealFees> {
   return { rows, read };
 }
 
+function venueAnswerOf(raw: string | null): { label: string; message: string } {
+  if (!raw) return { label: '', message: '' };
+  try {
+    const { label, message } = (JSON.parse(raw) ?? {}) as { label?: unknown; message?: unknown };
+    return { label: typeof label === 'string' ? label : '', message: typeof message === 'string' ? message : '' };
+  } catch {
+    return { label: '', message: raw };
+  }
+}
+
+function refusalTextOf(orders: OrderRow[]): string | null {
+  const order = [...orders].reverse().find((o) => o.closeReason?.startsWith('rejected:') || o.venueReason);
+  if (!order) return null;
+  const venue = venueAnswerOf(order.venueReason);
+  const label = (order.closeReason?.startsWith('rejected:') && order.closeReason.slice('rejected:'.length)) || venue.label;
+  return plainOfLabel(label) ?? (venue.message || (label ? `Gate error ${label}.` : null));
+}
+
 function dealView(store: Store, pair: PairRow, fees: DealFees) {
   const orders = store.listOrders(pair.id);
   const resolved = orders.flatMap((order) => (order.resolvedAt === null ? [] : [order.resolvedAt]));
@@ -258,6 +276,7 @@ function dealView(store: Store, pair: PairRow, fees: DealFees) {
     avgPrice: { a: store.avgFillPrice(pair.id, 'A'), b: store.avgFillPrice(pair.id, 'B') },
     endedAt: pair.mode === 'DONE' && resolved.length > 0 ? Math.max(...resolved) : null,
     repegRefused: pair.mode === 'OPENING' && repegRefusalOf(orders) ? parseSymbol(pair.a.contract).exchange : null,
+    refusal: refusalTextOf(orders),
   };
 }
 

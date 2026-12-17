@@ -285,6 +285,8 @@ function WizardBody({
   const [finishedRuns, setFinishedRuns] = useState<FinishedRun[]>([]);
   const [endStage, setEndStage] = useState<WizardEndStage>('loading');
   const marginHedge = useHedgeRun();
+  const { address } = useActiveWallet();
+  const pairContext = useBorosPairContext(address, false);
 
   const { prefillBorosOpen, closeWizard } = flow;
 
@@ -385,8 +387,10 @@ function WizardBody({
       }
     : null;
 
+  const runNo = retry?.n ?? 0;
   const endHedgeRun = (legs: RunLeg[], finished: FinishedRun) => {
-    setFinishedRuns((prev) => [...prev, finished]);
+    setFinishedRuns((prev) => [...prev.slice(0, runNo), finished]);
+    if (finishedRuns.length > runNo) return;
     setLeft((prev) => leftAfter(prev ?? { LONG: hedgeTotal, SHORT: hedgeTotal }, hedgeTotal, retry?.size ?? hedgeTotal, legs));
     const filledOn = (side: RunLeg['side']) => legs.filter((leg) => leg.side === side).reduce((sum, leg) => sum + leg.filled, 0);
     setPerpFilled((prev) => ({ LONG: prev.LONG + filledOn('LONG'), SHORT: prev.SHORT + filledOn('SHORT') }));
@@ -446,7 +450,15 @@ function WizardBody({
     .filter((p): p is string => p !== null)
     .join(' / ');
   const ended = hedgeDone && hedgeRun === 'ended';
-  const coinCollateral = book.collateral !== '' ? book.collateral.toUpperCase() === w.base.toUpperCase() : w.sizeBase !== undefined;
+  const sizeUpCollateral = w.sizeUp
+    ? [...(pairContext.data?.markets ?? []), ...(pairContext.data?.spreadMarkets ?? [])].find((m) => m.marketId === w.sizeUp?.marketIds[0])?.collateral
+    : undefined;
+  const coinCollateral =
+    book.collateral !== ''
+      ? book.collateral.toUpperCase() === w.base.toUpperCase()
+      : w.sizeUp
+        ? sizeUpCollateral?.toUpperCase() === w.base.toUpperCase()
+        : w.sizeBase !== undefined;
   const stepThree = !resuming && coinCollateral;
   const threeSteps = stepThree && !(ended && endStage === 'none');
   const finished = joinFinished(finishedRuns);
@@ -599,8 +611,8 @@ function WizardBody({
         )}
 
         {/* --- Step 2: the CrossEx perp hedge ----------------------------- */}
-        {(step === 2 || perpSeen) && !ended && (
-          <div hidden={step !== 2}>
+        {(step === 2 || perpSeen) && (
+          <div hidden={step !== 2 || ended}>
             {/* After Execute the ticket turns into the hedge's run, and
                 its confirmation is the wizard's last screen. With no hedge
                 to send (a coin collateral that is not this coin) it says so

@@ -2,6 +2,12 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { CoreError } from '../../core/errors';
 import { AssetPrefsFile, BOOK_KEY_PATTERN } from '../assetPrefs';
 import type { AppDeps } from '../app';
+import { settleEndedHedgeDeals } from '../collateralHedge';
+
+const touchesMark = (body: unknown): boolean => {
+  const exclusions = (body as { exclusions?: unknown } | null)?.exclusions;
+  return typeof exclusions === 'object' && exclusions !== null && Object.keys(exclusions).some((key) => key.startsWith('perp:'));
+};
 
 function bookOf(params: unknown): string {
   const { book } = params as { book: string };
@@ -20,13 +26,20 @@ export function assetPrefsRoutes(deps: AppDeps) {
   return async function plugin(app: FastifyInstance): Promise<void> {
     const store = new AssetPrefsFile(deps.dataDir);
 
+    const settleHedges = (): void => {
+      if (deps.engine) settleEndedHedgeDeals(deps.engine.store, deps.dataDir);
+    };
+
     app.get('/asset-prefs/:book', async (req, reply) => {
-      const prefs = store.get(bookOf(req.params));
+      const book = bookOf(req.params);
+      settleHedges();
+      const prefs = store.get(book);
       return reply.ok(store.wasUnreadable ? { ...prefs, unreadable: true } : prefs);
     });
 
     app.patch('/asset-prefs/:book', async (req, reply) => {
       const book = bookOf(req.params);
+      if (touchesMark(req.body)) settleHedges();
       try {
         return reply.ok(store.patch(book, req.body));
       } catch (err) {

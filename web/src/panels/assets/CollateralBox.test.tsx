@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -81,8 +81,9 @@ const hedgeDeal = (id: string) =>
 
 interface Book {
   positions: CrossexPosition[];
-  collateral: number | 'fail';
+  collateral: number | 'fail' | 'slow';
   marks: Exclusions;
+  prefs: 'ok' | 'fail' | 'unreadable';
   live: string[];
   job: RebalanceView['job'];
   root: string;
@@ -93,15 +94,35 @@ let patches: AssetPrefsPatch[];
 let deals: DealRequest[];
 let previews: ActionInput[][];
 let marginRead: boolean;
+let prefsReads: Book['prefs'][];
+
+async function reasonOf(name: string, text: string) {
+  const shown = () => screen.queryByRole('tooltip')?.textContent?.includes(text) === true;
+  for (let pass = 0; pass < 100 && !shown(); pass += 1) {
+    const button = screen.queryByRole('button', { name });
+    if (button) fireEvent.mouseEnter(button.parentElement as HTMLElement);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  }
+  expect(screen.getByRole('tooltip')).toHaveTextContent(text);
+}
+
+const line = (text: string) => (_: string, el: Element | null) =>
+  el !== null && el.textContent === text && ![...el.children].some((child) => child.textContent === text);
 
 function setBook(over: Partial<Book>) {
-  book = { positions: [position(HL, -4)], collateral: 0.62, marks: {}, live: [], job: null, root: ROOT, ...over };
+  book = { positions: [position(HL, -4)], collateral: 0.62, marks: {}, prefs: 'ok', live: [], job: null, root: ROOT, ...over };
 }
 
 function handlers() {
   return [
     http.get('/api/boros/agent', () => HttpResponse.json(env(agentStatus({ configured: true, root: book.root, rootMasked: '0x1111…1111' })))),
-    http.get('/api/asset-prefs/:book', () => HttpResponse.json(env({ sinceByAsset: {}, exclusions: book.marks, legSince: {} }))),
+    http.get('/api/asset-prefs/:book', () => {
+      prefsReads.push(book.prefs);
+      if (book.prefs === 'fail') {
+        return HttpResponse.json({ ok: false, error: { category: 'internal', message: 'disk', retryable: false } }, { status: 500 });
+      }
+      return HttpResponse.json(env({ sinceByAsset: {}, exclusions: book.marks, legSince: {}, ...(book.prefs === 'unreadable' ? { unreadable: true } : {}) }));
+    }),
     http.patch('/api/asset-prefs/:book', async ({ request }) => {
       const patch = (await request.json()) as AssetPrefsPatch;
       patches.push(patch);
@@ -115,6 +136,7 @@ function handlers() {
     }),
     http.get('/api/boros/margin/:address', () => {
       marginRead = true;
+      if (book.collateral === 'slow') return new Promise<Response>((resolve) => setTimeout(() => resolve(HttpResponse.json(env({ borosMargin: [margin(0.62)] }))), 1_500));
       if (book.collateral === 'fail') {
         return HttpResponse.json({ ok: false, error: { category: 'internal', message: 'boros down', retryable: false } }, { status: 500 });
       }
@@ -229,22 +251,23 @@ beforeEach(() => {
   deals = [];
   previews = [];
   marginRead = false;
+  prefsReads = [];
   setBook({});
 });
 
 describe('CollateralBox', () => {
   it('no hedge yet', async () => {
     show();
-    expect(await screen.findByText('Hedged 0 of 0.62 BTC (0%)')).toBeInTheDocument();
+    expect(await screen.findByText(line('Hedged 0 of 0.62 BTC (0%)'))).toBeInTheDocument();
     expect(screen.getByText('Boros collateral')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Hedge' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Hedge' })).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Boros collateral' })).toBeNull();
   });
 
   it('a hedge starts closed', async () => {
     hedgedBook();
     show();
-    expect(await screen.findByText('Hedged 0.62 of 0.62 BTC (100%)')).toBeInTheDocument();
+    expect(await screen.findByText(line('Hedged 0.62 of 0.62 BTC (100%)'))).toBeInTheDocument();
     expect(await arrow()).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('Avg price')).toBeNull();
   });
@@ -258,7 +281,7 @@ describe('CollateralBox', () => {
       expect(screen.getByRole('columnheader', { name: head })).toBeInTheDocument();
     }
     expect(screen.getAllByRole('row')).toHaveLength(2);
-    expect(screen.getByText('0.62 of 4.62 BTC')).toBeInTheDocument();
+    expect(screen.getByText(line('0.62 of 4.62 BTC'))).toBeInTheDocument();
   });
 
   it("the PnL uses the hedge's own price", async () => {
@@ -299,12 +322,12 @@ describe('CollateralBox', () => {
   it('Hedge shows below 99%', async () => {
     hedgedBook({ collateral: 0.66 });
     const { unmount } = show();
-    expect(await screen.findByText('Hedged 0.62 of 0.66 BTC (94%)')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Hedge' })).toBeInTheDocument();
+    expect(await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)'))).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Hedge' })).toBeInTheDocument());
     unmount();
     hedgedBook({ collateral: 0.6262 });
     show();
-    expect(await screen.findByText('Hedged 0.62 of 0.6262 BTC (99%)')).toBeInTheDocument();
+    expect(await screen.findByText(line('Hedged 0.62 of 0.6262 BTC (99%)'))).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
   });
 
@@ -312,29 +335,31 @@ describe('CollateralBox', () => {
     setBook({ positions: [position(BINANCE, -0.5)], collateral: 0.05, marks: { [perpKey(BINANCE)]: { qty: 0.0492, at: PRICE } } });
     show();
     const button = await screen.findByRole('button', { name: 'Hedge' });
-    await waitFor(() => expect(screen.getByTitle('Binance takes at least 0.001 BTC')).toContainElement(button));
+    await reasonOf('Hedge', 'Binance takes at least 0.001 BTC');
     expect(button).toBeDisabled();
   });
 
   it('above 101% the share is a warning', async () => {
     hedgedBook({ collateral: 0.57 });
     show();
-    const line = await screen.findByText('Hedged 0.62 of 0.57 BTC (109%)');
-    expect(line).toHaveClass('text-amber-400');
+    const shown = await screen.findByText(line('Hedged 0.62 of 0.57 BTC (109%)'));
+    expect(shown).not.toHaveClass('text-amber-400');
+    expect(within(shown).getByText('109%')).toHaveClass('text-amber-400');
+    expect(within(shown).getByText('0.57')).toHaveClass('text-ink-50');
     expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
   });
 
   it('the hover gives the loss in dollars', async () => {
     hedgedBook({ collateral: 0.66 });
     show();
-    await screen.findByText('Hedged 0.62 of 0.66 BTC (94%)');
+    await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)'));
     expect(screen.getByText('Boros collateral')).toHaveAttribute('title', '0.04 BTC is not hedged. If BTC falls 10%, it loses $360.');
   });
 
   it('the hover names the part that is too big', async () => {
     hedgedBook({ collateral: 0.57 });
     show();
-    await screen.findByText('Hedged 0.62 of 0.57 BTC (109%)');
+    await screen.findByText(line('Hedged 0.62 of 0.57 BTC (109%)'));
     expect(screen.getByText('Boros collateral')).toHaveAttribute(
       'title',
       'The short is 0.05 BTC too big. If BTC rises 10%, that part loses $450.',
@@ -356,6 +381,144 @@ describe('CollateralBox', () => {
     expect(await screen.findByText('Boros did not load')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
   });
+
+  it('the sizes are white and the share is dim', async () => {
+    hedgedBook({ collateral: 0.66 });
+    show();
+    const shown = await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)'));
+    expect(within(shown).getByText('0.66')).toHaveClass('text-ink-50');
+    expect(within(shown).getByText('BTC')).toHaveClass('text-ink-50');
+    expect(within(shown).getByText('94%')).not.toHaveClass('text-ink-50');
+    expect(within(shown).getByText('94%')).not.toHaveClass('text-amber-400');
+  });
+
+  it('Boros did not load is a word apart from the hedge', async () => {
+    hedgedBook({ collateral: 'fail' });
+    show();
+    await screen.findByText('Boros did not load');
+    expect(screen.getByText('Hedged 0.62 BTC').textContent).toBe('Hedged 0.62 BTC Boros did not load');
+  });
+
+  it('Boros still loading is not called a failure', async () => {
+    hedgedBook({ collateral: 'slow' });
+    show();
+    expect(await screen.findByText('Hedged 0.62 BTC')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByText('Boros did not load')).toBeNull();
+  });
+
+  it.each([
+    ['less than one lot', 0.000000003],
+    ['below 0', -0.001],
+  ])('Boros at %s is nothing to hedge', async (_case, collateral) => {
+    hedgedBook({ collateral });
+    show();
+    expect(await screen.findByText('Short 0.62 BTC, nothing on Boros to hedge', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText(/%\)/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+  });
+
+  it('dust on Boros with no hedge has no box', async () => {
+    setBook({ collateral: 0.000000003 });
+    show();
+    await waitFor(() => expect(marginRead).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.queryByText('Boros collateral')).toBeNull();
+  });
+
+  it('a failed read of the order rules says so', async () => {
+    show();
+    server.use(
+      http.get('/api/symbols/:symbol', () =>
+        HttpResponse.json({ ok: false, error: { category: 'internal', message: 'down', retryable: false } }, { status: 500 }),
+      ),
+    );
+    await screen.findByRole('button', { name: 'Hedge' });
+    await reasonOf('Hedge', 'Order rules did not load');
+  });
+
+  it('the whole head row opens the box, and Hedge does not', async () => {
+    const user = userEvent.setup();
+    hedgedBook({ collateral: 0.66 });
+    show();
+    await user.click(await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)')));
+    expect(screen.getByRole('button', { name: 'Boros collateral' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Avg price')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Boros collateral' }));
+    expect(screen.queryByText('Avg price')).toBeNull();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Hedge' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Hedge' }));
+    expect(await screen.findByText('Hedge Boros collateral')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Boros collateral' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('the keyboard opens the box', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    show();
+    (await arrow()).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('button', { name: 'Boros collateral' })).toHaveAttribute('aria-expanded', 'true');
+    await user.keyboard(' ');
+    expect(screen.getByRole('button', { name: 'Boros collateral' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('the part of the short that is not the hedge is dim', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    show();
+    await openBox(user);
+    const cell = screen.getByText(line('0.62 of 4.62 BTC'));
+    expect(cell).toHaveClass('text-ink-400');
+    expect(within(cell).getByText('0.62')).toHaveClass('text-ink-100');
+  });
+
+  it('a hedge being closed reads Closing, never Hedging', async () => {
+    const user = userEvent.setup();
+    hedgedBook({ collateral: 0.66, live: ['hx-1'] });
+    show();
+    const button = await screen.findByRole('button', { name: 'Closing' });
+    expect(button).toBeDisabled();
+    await reasonOf('Closing', 'A hedge is being closed.');
+    expect(screen.queryByRole('button', { name: 'Hedging' })).toBeNull();
+    await openBox(user);
+    expect(screen.getByRole('button', { name: 'Remove from hedge' })).toBeDisabled();
+    fireEvent.mouseLeave(screen.getByRole('button', { name: 'Closing' }).parentElement as HTMLElement);
+    await reasonOf('Remove from hedge', 'A hedge is being closed.');
+  });
+
+  it.each([
+    ['a fill', 'hc-1', 'Hedging'],
+    ['a close', 'hx-1', 'Closing'],
+  ])('after %s the button waits for one good read of the marks', async (_case, id, busy) => {
+    setBook({ live: [id] });
+    show();
+    expect(await screen.findByRole('button', { name: busy })).toBeDisabled();
+    book.prefs = 'fail';
+    book.live = [];
+    await waitFor(() => expect(prefsReads).toContain('fail'), { timeout: 8_000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.getByRole('button', { name: busy })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+    book.prefs = 'ok';
+    const button = await screen.findByRole('button', { name: 'Hedge' }, { timeout: 8_000 });
+    await waitFor(() => expect(button).toBeEnabled());
+  }, 20_000);
+
+  it('a failed read of the marks keeps the Hedge window open', async () => {
+    const user = userEvent.setup();
+    show();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Hedge' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Hedge' }));
+    expect(await screen.findByText('Hedge Boros collateral')).toBeInTheDocument();
+    book.live = ['hc-1'];
+    expect(await screen.findByText('Hedging', {}, { timeout: 8_000 })).toBeInTheDocument();
+    book.prefs = 'unreadable';
+    book.live = [];
+    await waitFor(() => expect(prefsReads).toContain('unreadable'), { timeout: 8_000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.getByText('Hedge Boros collateral')).toBeInTheDocument();
+  }, 25_000);
 
   it('a hedge with no collateral is a warning', async () => {
     hedgedBook({ collateral: 0 });
@@ -393,7 +556,7 @@ describe('CollateralBox', () => {
     book.live = [];
     const button = await screen.findByRole('button', { name: 'Hedge' }, { timeout: 8_000 });
     await waitFor(() => expect(button).toBeEnabled());
-    expect(screen.getByText('Hedged 0 of 0.62 BTC (0%)')).toBeInTheDocument();
+    expect(screen.getByText(line('Hedged 0 of 0.62 BTC (0%)'))).toBeInTheDocument();
   }, 12_000);
 
   it('a watched wallet cannot hedge', async () => {
@@ -401,7 +564,7 @@ describe('CollateralBox', () => {
     localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: OTHER, walletUpgraded: true }));
     hedgedBook({ collateral: 0.66 });
     show();
-    await screen.findByText('Hedged 0.62 of 0.66 BTC (94%)');
+    await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)'));
     expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
     await openBox(user);
     expect(screen.queryByRole('button', { name: 'Remove from hedge' })).toBeNull();
@@ -413,9 +576,7 @@ describe('CollateralBox', () => {
     setBook({ job });
     show();
     const button = await screen.findByRole('button', { name: 'Hedge' });
-    await waitFor(() =>
-      expect(screen.getByTitle('Realize uPnL has not finished. Finish or abandon it first.')).toContainElement(button),
-    );
+    await reasonOf('Hedge', 'Realize uPnL has not finished. Finish or abandon it first.');
     expect(button).toBeDisabled();
   });
 
@@ -426,7 +587,7 @@ describe('CollateralBox', () => {
     await openBox(user);
     await user.click(screen.getByRole('button', { name: 'Remove from hedge' }));
     await waitFor(() => expect(patches).toEqual([{ exclusions: { [perpKey(HL)]: null } }]));
-    expect(await screen.findByText('Hedged 0 of 0.62 BTC (0%)')).toBeInTheDocument();
+    expect(await screen.findByText(line('Hedged 0 of 0.62 BTC (0%)'))).toBeInTheDocument();
     expect(deals).toHaveLength(0);
   });
 

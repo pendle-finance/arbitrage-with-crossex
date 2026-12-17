@@ -266,6 +266,21 @@ describe('AssetCard, Use as hedge', () => {
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
   });
 
+  it('adds to a mark at the price of the part not yet marked, cut to the lot', async () => {
+    const user = userEvent.setup();
+    setBook({ positions: [position(HL, -4.5, { entryPrice: '91000' })], collateral: 0.6200049, marks: { [perpKey(HL)]: { qty: 0.2, at: PRICE } } });
+    showCard(btcGroup([perp(HL, 'HYPERLIQUID', 'SHORT', 4.5)]));
+    const item = await menuOf(user);
+    await waitFor(() => expect(item).not.toHaveAttribute('aria-disabled'));
+    await user.click(item);
+    const rest = (4.5 * 91_000 - 0.2 * PRICE) / 4.3;
+    expect(marked).toHaveLength(1);
+    const [key, mark] = marked[0] as [string, { qty: number; at: number }];
+    expect(key).toBe(perpKey(HL));
+    expect(mark.qty).toBe(0.62);
+    expect(mark.at).toBeCloseTo((0.2 * PRICE + 0.42 * rest) / 0.62, 6);
+  });
+
   it('a bigger short is marked up to the collateral', async () => {
     const user = userEvent.setup();
     setBook({ positions: [position(HL, -1)] });

@@ -361,6 +361,16 @@ describe('HedgeWindow', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
   });
 
+  it('a part fill at 99% or more does not ask for another press', async () => {
+    setBook({ fill: 0.615 });
+    open();
+    await hold('Short 0.62 BTC');
+    expect(await screen.findByText('Shorted 0.615 of 0.62 BTC', {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(await screen.findByText('Boros collateral hedged: 99.2%', {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByText('0.005 BTC was not filled.')).toBeInTheDocument();
+    expect(screen.queryByText(/Press Hedge again/)).toBeNull();
+  });
+
   it('a part fill gives the new share', async () => {
     setBook({ fill: 0.4 });
     open();
@@ -437,7 +447,33 @@ describe('HedgeWindow', () => {
     await waitFor(() => expect(patches).toHaveLength(1));
     const saved = patches[0].exclusions?.[perpKey(HL)] as { qty: number; at: number };
     expect(saved.qty).toBeCloseTo(0.5, 12);
-    expect(saved.at).toBeCloseTo(90_600, 6);
+    expect(saved.at).toBeCloseTo(90_627.907, 2);
+  });
+
+  it("a hand mark is cut to the exchange's lot", async () => {
+    setBook({ positions: [position(HL, -4.62)] });
+    open({ held: [{ symbol: HL, qty: 0.300004 }] });
+    const use = await screen.findByRole('button', { name: 'Use as hedge' });
+    await waitFor(() => expect(use).toBeEnabled());
+    expect(use).toHaveClass('btn-ghost-xs');
+    fireEvent.click(use);
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].exclusions?.[perpKey(HL)]).toEqual({ qty: 0.3, at: 91000 });
+  });
+
+  it('the exchange line sits in the title', async () => {
+    open();
+    const heading = await screen.findByRole('heading', { name: /Hedge Boros collateral/ });
+    await waitFor(() => expect(heading).toHaveTextContent('BTC · Market short on Hyperliquid'));
+  });
+
+  it('a size that is not valid shows no change', async () => {
+    open();
+    await waitFor(async () => expect((await sizeInput()).value).toBe('0.62'));
+    fireEvent.change(await sizeInput(), { target: { value: '-1' } });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.queryByText(/-\d[\d.]*%/)).toBeNull();
+    expect(screen.queryByText(/161/)).toBeNull();
   });
 
   it('goes on with what is left', async () => {

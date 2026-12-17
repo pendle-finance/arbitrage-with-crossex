@@ -10,16 +10,19 @@ import {
 } from '../../api/queries';
 import type { SymbolDetail } from '../../api/types';
 import { parseSymbol } from '../../lib/fmt';
+import { HEDGE_RESEND_MS } from '../../trade/useHedgeRun';
 import { bookKey, useBookId } from '../bookId';
 import { useActiveWallet, useTrackedAddress } from '../trackedAddress';
 import { readLegacyPrefs } from './assetPrefsStore';
 import {
+  HEDGE_DEAL_PREFIXES,
   hedgeOffOf,
   hedgeSizeOf,
   hedgeStateOf,
   hedgeVenueOf,
   liveHedgeIdsOf,
   runBlockOf,
+  sameCoin,
   type HedgeOff,
   type HedgeRead,
   type HedgeSize,
@@ -34,9 +37,15 @@ export interface CollateralHedgeView {
   size: HedgeSize | null;
   priceUsd: number | null;
   sending: boolean;
+  closing: boolean;
+  failed: Readonly<Record<HedgeRead, boolean>>;
   off: HedgeOff | null;
   readMarks: () => Promise<HedgeState | null>;
 }
+
+type Settle = 'opening' | 'closing';
+
+const [OPEN_PREFIX, CLOSE_PREFIX] = HEDGE_DEAL_PREFIXES;
 
 export function useCollateralHedge(coin: string): CollateralHedgeView {
   const { address } = useTrackedAddress();
@@ -53,21 +62,24 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
   const exclusions = prefs.data && !prefs.data.unreadable ? prefs.data.exclusions : null;
   const marginRows = margin.data?.borosMargin ?? null;
 
-  const state = useMemo(
-    () =>
-      positionRows && exclusions
-        ? hedgeStateOf({ coin, borosMargin: marginRows, positions: positionRows, exclusions })
-        : null,
-    [coin, positionRows, exclusions, marginRows],
-  );
   const venue = useMemo(
     () => (positionRows ? hedgeVenueOf(coin, positionRows, rules.data ?? []) : null),
     [coin, positionRows, rules.data],
   );
-  const rule = useSymbolDetail(venue?.symbol ?? null).data ?? null;
+  const ruleRead = useSymbolDetail(venue?.symbol ?? null);
+  const rule = ruleRead.data ?? null;
+  const lot = Number(rule?.lotSize ?? rules.data?.find((r) => r.symbol === venue?.symbol)?.lotSize) || 0;
+
+  const state = useMemo(
+    () =>
+      positionRows && exclusions
+        ? hedgeStateOf({ coin, borosMargin: marginRows, positions: positionRows, exclusions, lot })
+        : null,
+    [coin, positionRows, exclusions, marginRows, lot],
+  );
 
   const priceUsd = useMemo(() => {
-    const coinRows = (positionRows ?? []).filter((p) => parseSymbol(p.symbol).base.toUpperCase() === coin.toUpperCase());
+    const coinRows = (positionRows ?? []).filter((p) => sameCoin(parseSymbol(p.symbol).base, coin));
     const row = coinRows.find((p) => p.symbol === venue?.symbol) ?? coinRows[0];
     const price = Number(row?.markPrice);
     return Number.isFinite(price) && price > 0 ? price : null;
@@ -78,29 +90,55 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
     [rule, state?.left, priceUsd],
   );
 
-  const ids = liveHedgeIdsOf(coin, deals.data ?? []).join(',');
+  const live = liveHedgeIdsOf(coin, deals.data ?? []);
+  const ids = live.join(',');
   const lastIds = useRef(ids);
-  const [rereading, setRereading] = useState(false);
+  const [settle, setSettle] = useState<Settle | null>(null);
   const refetchPrefs = prefs.refetch;
   const refetchPositions = positions.refetch;
   useEffect(() => {
     const before = lastIds.current;
     lastIds.current = ids;
     if (before === '') return;
-    const now = new Set(ids.split(',').filter(Boolean));
-    if (!before.split(',').some((id) => !now.has(id))) return;
-    setRereading(true);
-    void Promise.all([refetchPrefs(), refetchPositions()]).finally(() => setRereading(false));
-  }, [ids, refetchPrefs, refetchPositions]);
-  const sending = ids !== '' || rereading;
+    const now = new Set(live);
+    const gone = before.split(',').filter((id) => !now.has(id));
+    if (gone.length === 0) return;
+    setSettle(gone.some((id) => id.startsWith(OPEN_PREFIX)) ? 'opening' : 'closing');
+  }, [ids]);
+  useEffect(() => {
+    if (!settle) return;
+    let left = false;
+    const read = async () => {
+      const [freshPrefs, freshPositions] = await Promise.all([refetchPrefs(), refetchPositions()]);
+      const good = !freshPrefs.isError && !freshPositions.isError && freshPrefs.data && !freshPrefs.data.unreadable && freshPositions.data;
+      if (!left && good) setSettle(null);
+    };
+    void read();
+    const timer = setInterval(() => void read(), HEDGE_RESEND_MS);
+    return () => {
+      left = true;
+      clearInterval(timer);
+    };
+  }, [settle, refetchPrefs, refetchPositions]);
+  const sending = live.some((id) => id.startsWith(OPEN_PREFIX)) || settle === 'opening';
+  const closing = live.some((id) => id.startsWith(CLOSE_PREFIX)) || settle === 'closing';
 
   const readMarks = useCallback(async (): Promise<HedgeState | null> => {
     const [freshPrefs, freshPositions] = await Promise.all([refetchPrefs(), refetchPositions()]);
     const rows = freshPositions.data?.positions;
     if (freshPrefs.isError || freshPositions.isError || !freshPrefs.data || freshPrefs.data.unreadable || !rows) return null;
-    return hedgeStateOf({ coin, borosMargin: marginRows, positions: rows, exclusions: freshPrefs.data.exclusions });
-  }, [coin, marginRows, refetchPrefs, refetchPositions]);
+    return hedgeStateOf({ coin, borosMargin: marginRows, positions: rows, exclusions: freshPrefs.data.exclusions, lot });
+  }, [coin, marginRows, lot, refetchPrefs, refetchPositions]);
 
+  const failed = useMemo(
+    () => ({
+      positions: positions.isError,
+      marks: prefs.isError || prefs.data?.unreadable === true,
+      boros: margin.isError,
+      rule: rules.isError || ruleRead.isError,
+    }),
+    [positions.isError, prefs.isError, prefs.data?.unreadable, margin.isError, rules.isError, ruleRead.isError],
+  );
   const unread: HedgeRead | null = !positionRows
     ? 'positions'
     : !exclusions
@@ -110,7 +148,7 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
         : !venue && !rules.data
           ? 'rule'
           : null;
-  const off = hedgeOffOf({ watched, sending, run: runBlockOf(coin, job), unread, state, venue, size });
+  const off = hedgeOffOf({ watched, sending, closing, run: runBlockOf(coin, job), unread, failed, state, venue, size });
 
-  return { state, venue, rule, size, priceUsd, sending, off, readMarks };
+  return { state, venue, rule, size, priceUsd, sending, closing, failed, off, readMarks };
 }

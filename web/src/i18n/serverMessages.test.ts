@@ -777,6 +777,11 @@ describe('localizeServerText in English', () => {
     await i18n.changeLanguage('en');
   });
 
+  it.each(['Realize uPnL', 'Clear debt', 'Delever'])('keeps the run name %s in the English hedge refusal', (run) => {
+    const text = `${run} has not finished. Finish or abandon it first.`;
+    expect(localizeServerText(text)).toBe(text);
+  });
+
   it.each(ENGLISH)('returns %s unchanged', (text) => {
     expect(localizeServerText(text)).toBe(text);
   });
@@ -808,6 +813,14 @@ describe('localizeServerText in Chinese', () => {
 
   it.each(CHINESE)('translates %s', (text, chinese) => {
     expect(localizeServerText(text)).toBe(chinese);
+  });
+
+  it.each([
+    ['Realize uPnL', '兑现未实现盈亏'],
+    ['Clear debt', '还清借款'],
+    ['Delever', '降规模'],
+  ])('names the unfinished run %s in Chinese inside the hedge refusal', (run, chinese) => {
+    expect(localizeServerText(`${run} has not finished. Finish or abandon it first.`)).toBe(`${chinese} 尚未完成。请先完成或放弃它。`);
   });
 
   it('maps the running TWAP lock to its trade locale text', () => {

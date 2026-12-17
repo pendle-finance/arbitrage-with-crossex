@@ -594,5 +594,6 @@
   "hedgeNoAnswer": "Gate CrossEx 没有响应。未发送任何订单。",
   "hedgeLong": "{{coin}} 现在在 {{venue}} 是多单。未发送任何订单。",
   "hedgeSize": "对冲现在是 {{qty}} {{coin}}。未发送任何订单。",
-  "hedgeRunUnfinished": "{{run}} 尚未完成。请先完成或放弃它。"
+  "hedgeRunUnfinished": "{{run}} 尚未完成。请先完成或放弃它。",
+  "hedgeNotSaved": "应用未能保存上一笔对冲。未发送任何订单。"
 }

@@ -169,7 +169,7 @@ describe('finishedDeal and joinFinished', () => {
     expect(run.slippageUsd).toBeCloseTo(-0.5, 10);
   });
 
-  it('joinFinished adds fees and slippage and keeps every leg, a pair deal with a single deal', () => {
+  it('joinFinished adds fees and keeps every leg; a run with no slippage makes the total unknown', () => {
     const pair = finishedDeal(pairView(), null);
     const single = finishedDeal(
       makeDealView({ pair: { b: null }, projection: { aFilled: '0.03' }, fees: { readUsd: 0.2, estUsd: 0.1, totalUsd: 0.3, est: true }, avgPrice: { a: '2500', b: null } }),
@@ -178,7 +178,28 @@ describe('finishedDeal and joinFinished', () => {
     const joined = joinFinished([pair, single]);
     expect(joined.legs).toHaveLength(3);
     expect(joined.feesUsd).toBeCloseTo(1.8, 10);
-    expect(joined.slippageUsd).toBeCloseTo(0.4, 10);
+    expect(joined.slippageUsd).toBeNull();
     expect(joinFinished([single, single]).slippageUsd).toBeNull();
+    expect(joinFinished([pair, pair]).slippageUsd).toBeCloseTo(0.8, 10);
+  });
+
+  it.each([50, 5_000, 100_000, 1_000_000, 6_000_000])('joinFinished adds runs of 0.7, 0.2 and 0.1 of a $%d open', (usd) => {
+    const px = 90_000;
+    const whole = usd / px;
+    const run = (share: number, slip: number | null) => ({
+      legs: [
+        { symbol: 'GATE_FUTURE_BTC_USDT', side: 'LONG' as const, filled: whole * share, avgPrice: px },
+        { symbol: 'HYPERLIQUID_FUTURE_BTC_USDT', side: 'SHORT' as const, filled: whole * share, avgPrice: px },
+      ],
+      feesUsd: usd * share * 0.0005,
+      slippageUsd: slip,
+    });
+    const joined = joinFinished([run(0.7, -0.7), run(0.2, -0.2), run(0.1, -0.1)]);
+    const filledOn = (side: 'LONG' | 'SHORT') => joined.legs.filter((leg) => leg.side === side).reduce((sum, leg) => sum + leg.filled, 0);
+    expect(filledOn('LONG') / whole).toBeCloseTo(1, 12);
+    expect(filledOn('SHORT') / whole).toBeCloseTo(1, 12);
+    expect(joined.feesUsd / usd).toBeCloseTo(0.0005, 12);
+    expect(joined.slippageUsd).toBeCloseTo(-1, 10);
+    expect(joinFinished([run(0.7, -0.7), run(0.2, null), run(0.1, -0.1)]).slippageUsd).toBeNull();
   });
 });

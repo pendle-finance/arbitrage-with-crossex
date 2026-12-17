@@ -556,6 +556,8 @@
     "useAsHedge": "Use as hedge",
     "useAsHedgeSending": "A hedge is being sent.",
     "useAsHedgeAllHedged": "All your {{coin}} on Boros is hedged.",
-    "bundlesHedgeTitle": "Boros collateral hedge"
+    "bundlesHedgeTitle": "Boros collateral hedge",
+    "closing": "Closing",
+    "useAsHedgeClosing": "A hedge is being closed."
   }
 }

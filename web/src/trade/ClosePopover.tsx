@@ -14,12 +14,14 @@
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { useSymbolDetail } from '../api/queries';
 import type { ActionInput, CrossexPosition } from '../api/types';
 import { Modal } from '../components/Modal';
 import { LegTile } from '../components/PairPicker';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { SignedNumber } from '../components/SignedNumber';
 import { SideChip } from '../components/VenueChip';
+import { localizeServerText } from '../i18n/serverMessages';
 import { fieldValue, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sig, sigGrouped } from '../lib/fmt';
 import { sizeUnitForBase } from '../lib/boros';
 import { HEDGE_DEAL_PREFIXES } from '../panels/assets/collateralHedge';
@@ -83,6 +85,8 @@ export function ClosePopover({
   const { t } = useTranslation();
   /** Once sent, the dialog shows the close's run in its place. */
   const [run, setRun] = useState<RunRef | null>(null);
+  const [sendFailed, setSendFailed] = useState<string | null>(null);
+  const marketCap = Number(useSymbolDetail(position.symbol).data?.maxMarketSize);
   const wholeQty = Math.abs(Number(position.positionQty));
   // A shared leg: this card owns less than the venue holds.
   const shared =
@@ -246,6 +250,11 @@ export function ClosePopover({
   const twapPreview = preview.data?.twap ?? null;
   const twapWait = useTwapDefault(twapState, hedge ? null : preview.data && preview.data.twapDefault, 'maker', preview.data !== undefined && !preview.isPlaceholderData);
   const twapPlan = twapOn ? (twapPreview?.plan ?? null) : null;
+  const sendQty = p && !preview.isPlaceholderData && Number(p.qty) > 0 ? Number(p.qty) : closesEverything ? posQty : qtyNum;
+  const capText =
+    !twapOn && !qtyInvalid && marketCap > 0 && sendQty > marketCap
+      ? t('errors.qtyOverVenueMax', { qty: qtyGrouped(sendQty), typeWord: t('errors.word.market'), max: qtyGrouped(marketCap) })
+      : null;
 
   const takerAfterBad = useTwapTakerAfter(taker, twapOn, twapPlan?.takerAfterSec ?? null, twapState.input);
   const dealOpts = twapOn
@@ -281,6 +290,8 @@ export function ClosePopover({
   const { exchange } = parseSymbol(position.symbol);
   const heldSide: 'LONG' | 'SHORT' = Number(position.positionQty) < 0 ? 'SHORT' : 'LONG';
   const leftAfter = Math.max(0, (hedge ? posQty : maxQtyBase) - (Number.isFinite(qtyNum) ? qtyNum : 0));
+  const hedgeHeld = hedge ? Math.min(hedge.size, posQty) : 0;
+  const hedgeWhole = hedge !== undefined && hedgeHeld >= posQty - qtyEps;
 
   // A centred dialog, not a control anchored to the button that opened it.
   // Closing one leg and closing the pair are the same decision at different
@@ -308,7 +319,9 @@ export function ClosePopover({
             venue={exchange}
             side={heldSide}
             right={[
-              `${qtyGrouped(wholeQty)} ${base}`,
+              hedge && !hedgeWhole
+                ? `${qtyGrouped(hedgeHeld)} ${t('assetCard.row.ofQty', { qty: `${qtyGrouped(wholeQty)} ${base}` })}`
+                : `${qtyGrouped(wholeQty)} ${base}`,
               ...(Number(position.initialMargin) > 0 ? [t('accounts.deleverTab.im', { usd: fmtUsd(Number(position.initialMargin), 0) })] : []),
             ].join(' · ')}
           />
@@ -318,6 +331,13 @@ export function ClosePopover({
           {shared && (
             <p className="text-[11px] leading-relaxed text-amber-400/90">
               {t('trade.close.sharedNote', { held: qtyGrouped(attributedQty ?? 0), whole: qtyGrouped(wholeQty) })}
+            </p>
+          )}
+          {hedge && (
+            <p className="text-[11px] leading-relaxed text-ink-400">
+              {hedgeWhole
+                ? t('trade.close.hedgeNoteWhole')
+                : t('trade.close.hedgeNote', { held: qtyGrouped(hedgeHeld), whole: qtyGrouped(wholeQty), coin: base })}
             </p>
           )}
           {hedgedSibling && !hedge && (
@@ -571,6 +591,9 @@ export function ClosePopover({
               twap={twapStart}
               extraDisabled={twapWait}
               idPrefix={hedge ? HEDGE_DEAL_PREFIXES[1] : undefined}
+              offText={capText}
+              onSent={() => setSendFailed(null)}
+              onSendFailed={(failure) => setSendFailed(localizeServerText(failure.message))}
               intentKey={twapOn ? JSON.stringify([action, twapState.input, taker.takerAfter, repegBehindBp]) : undefined}
               trackShown={{
                 upnlToRealizeUsd: [upnlToRealize, 'usd'],
@@ -595,6 +618,11 @@ export function ClosePopover({
                 onClosed?.(closesEverything ? wholeQty : qtyNum);
               }}
             />
+            {sendFailed && (
+              <p role="alert" className="text-[11px] leading-relaxed text-rose-300">
+                {sendFailed}
+              </p>
+            )}
             <p className="text-[11px] leading-relaxed text-ink-400">
               {twapOn ? (
                 <span className="font-medium text-ink-200">{t('accounts.closeLeg.twap.reduceOnly')}</span>
