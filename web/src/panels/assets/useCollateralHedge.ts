@@ -10,7 +10,7 @@ import {
 } from '../../api/queries';
 import type { SymbolDetail } from '../../api/types';
 import { parseSymbol } from '../../lib/fmt';
-import { HEDGE_RESEND_MS } from '../../trade/useHedgeRun';
+import { HEDGE_RESEND_MS, useHedgeLeaving } from '../../trade/useHedgeRun';
 import { bookKey, useBookId } from '../bookId';
 import { useActiveWallet, useTrackedAddress } from '../trackedAddress';
 import { readLegacyPrefs } from './assetPrefsStore';
@@ -68,7 +68,8 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
   );
   const ruleRead = useSymbolDetail(venue?.symbol ?? null);
   const rule = ruleRead.data ?? null;
-  const lot = Number(rule?.lotSize ?? rules.data?.find((r) => r.symbol === venue?.symbol)?.lotSize) || 0;
+  const lots = (rules.data ?? []).filter((r) => !venue || r.symbol === venue.symbol).map((r) => Number(r.lotSize));
+  const lot = Number(rule?.lotSize ?? (lots.length > 0 ? Math.min(...lots) : 0)) || 0;
 
   const state = useMemo(
     () =>
@@ -120,7 +121,8 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
       clearInterval(timer);
     };
   }, [settle, refetchPrefs, refetchPositions]);
-  const sending = live.some((id) => id.startsWith(OPEN_PREFIX)) || settle === 'opening';
+  const leaving = useHedgeLeaving(coin);
+  const sending = leaving || live.some((id) => id.startsWith(OPEN_PREFIX)) || settle === 'opening';
   const closing = live.some((id) => id.startsWith(CLOSE_PREFIX)) || settle === 'closing';
 
   const readMarks = useCallback(async (): Promise<HedgeState | null> => {

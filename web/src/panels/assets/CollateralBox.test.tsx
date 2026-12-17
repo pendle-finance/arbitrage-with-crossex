@@ -345,7 +345,7 @@ describe('CollateralBox', () => {
     const shown = await screen.findByText(line('Hedged 0.62 of 0.57 BTC (109%)'));
     expect(shown).not.toHaveClass('text-amber-400');
     expect(within(shown).getByText('109%')).toHaveClass('text-amber-400');
-    expect(within(shown).getByText('0.57')).toHaveClass('text-ink-50');
+    expect(within(shown).getByText('0.62 of 0.57 BTC')).toHaveClass('text-ink-50');
     expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
   });
 
@@ -386,8 +386,7 @@ describe('CollateralBox', () => {
     hedgedBook({ collateral: 0.66 });
     show();
     const shown = await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)'));
-    expect(within(shown).getByText('0.66')).toHaveClass('text-ink-50');
-    expect(within(shown).getByText('BTC')).toHaveClass('text-ink-50');
+    expect(within(shown).getByText('0.62 of 0.66 BTC')).toHaveClass('text-ink-50');
     expect(within(shown).getByText('94%')).not.toHaveClass('text-ink-50');
     expect(within(shown).getByText('94%')).not.toHaveClass('text-amber-400');
   });
@@ -548,6 +547,15 @@ describe('CollateralBox', () => {
     const button = await screen.findByRole('button', { name: 'Hedging' });
     expect(button).toBeDisabled();
   });
+
+  it('a hedge the server has not taken yet keeps the button off, for 30 s at most', async () => {
+    setBook({});
+    const intent = `hc-${JSON.stringify(['hedge', HL, '0.62'])}`;
+    localStorage.setItem('crossex.pendingBasket', JSON.stringify({ [intent]: { id: 'hc-1', ts: Date.now() - 27_000 } }));
+    show();
+    expect(await screen.findByRole('button', { name: 'Hedging' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Hedge' })).toBeEnabled(), { timeout: 8_000 });
+  }, 12_000);
 
   it('a refused hedge gives the button back', async () => {
     setBook({ live: ['hc-1'] });

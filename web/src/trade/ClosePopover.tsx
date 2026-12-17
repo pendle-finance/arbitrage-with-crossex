@@ -11,10 +11,11 @@
  * closing the whole pair are the same decision at different sizes, so they now
  * share one surface, and the anchoring machinery is gone with it.
  */
+import { useQueryClient } from '@tanstack/react-query';
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useSymbolDetail } from '../api/queries';
+import { qk, useSymbolDetail } from '../api/queries';
 import type { ActionInput, CrossexPosition } from '../api/types';
 import { Modal } from '../components/Modal';
 import { LegTile } from '../components/PairPicker';
@@ -197,7 +198,7 @@ export function ClosePopover({
    * the error message name. Sizes within rounding distance are accepted and
    * clamped to the position, so nothing can over-close.
    */
-  const qtyNum = Math.min(rawQty, posQty);
+  const qtyNum = Math.min(rawQty, maxQtyBase);
   /**
    * A relative tolerance, as in the Boros close: the field carries the max
    * `sig()`-rounded, so the round-trip of the dialog's own stated maximum
@@ -235,6 +236,7 @@ export function ClosePopover({
     };
   }, [slipInvalid, qtyInvalid, position.symbol, slip, closesEverything, qtyNum]);
 
+  const qc = useQueryClient();
   const twapState = useTwapInput();
   const twapOn = !hedge && twapState.on;
   const taker = useTakerAfter();
@@ -616,6 +618,7 @@ export function ClosePopover({
                 // A qty-less close acts on the WHOLE venue position, so it takes
                 // this card's claim with it whatever the card owns.
                 onClosed?.(closesEverything ? wholeQty : qtyNum);
+                if (hedge) void qc.invalidateQueries({ queryKey: qk.activeDeals });
               }}
             />
             {sendFailed && (

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useAccount, usePositions } from '../api/queries';
@@ -54,6 +54,10 @@ export function hedgeOffText(t: TFunction, off: HedgeOff): string {
     case 'below-min':
       return t('trade.hedge.off.belowMin', { venue: prettyVenue(off.exchange), min: qtyGrouped(off.minSize), coin: off.coin });
   }
+}
+
+function HedgeBeforeAfter({ before, ...rest }: ComponentProps<typeof BeforeAfter>) {
+  return <BeforeAfter before={<span className="text-ink-400">{before}</span>} {...rest} />;
 }
 
 export interface HedgeResultLine {
@@ -114,7 +118,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
   const account = useAccount();
   const positions = usePositions();
   const [capped, setCapped] = useState<{ qty: string; text: string } | null>(null);
-  const [readFailed, setReadFailed] = useState(false);
+  const [notSent, setNotSent] = useState<string | null>(null);
 
   const symbol = view.venue?.symbol ?? null;
   const leverage = view.rule?.leverageMax ?? 0;
@@ -145,23 +149,27 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
     (marginBlocked ? t('trade.hedge.off.notEnoughMargin') : null);
 
   const beforeSend = async (): Promise<boolean> => {
-    setReadFailed(false);
+    setNotSent(null);
     setCapped(null);
-    if (!(await settleSavedHedges(coin))) {
-      setReadFailed(true);
+    const saved = await settleSavedHedges(coin);
+    if (saved !== 'clear') {
+      setNotSent(t(saved === 'busy' ? 'errors.hedgeBusy' : 'trade.hedge.off.readFailed'));
       return false;
     }
     const fresh = await view.readMarks();
     if (!fresh || fresh.left === null || !view.rule) {
-      setReadFailed(true);
+      setNotSent(t('trade.hedge.off.readFailed'));
       return false;
     }
     const room = hedgeSizeOf(fresh.left, fresh.left, view.rule, view.priceUsd);
     if (!room.belowMin && Number(room.text) >= size) return true;
-    setCapped({
-      qty,
-      text: room.belowMin ? t('trade.hedge.off.alreadyHedged') : t('trade.hedge.off.atMost', { qty: qtyGrouped(room.text), coin }),
-    });
+    const none =
+      fresh.collateral === 0
+        ? hedgeOffText(t, { code: 'no-collateral' })
+        : fresh.level === 'under' && view.venue
+          ? hedgeOffText(t, { code: 'below-min', exchange: view.venue.exchange, coin, minSize: room.minSize })
+          : t('trade.hedge.off.alreadyHedged');
+    setCapped({ qty, text: room.belowMin ? none : t('trade.hedge.off.atMost', { qty: qtyGrouped(room.text), coin }) });
     return false;
   };
 
@@ -175,7 +183,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
         value={
           <>
             {size > 0 ? (
-              <BeforeAfter before={shareText(hedged / collateral)} after={shareText((hedged + size) / collateral)} />
+              <HedgeBeforeAfter before={shareText(hedged / collateral)} after={shareText((hedged + size) / collateral)} />
             ) : (
               shareText(hedged / collateral)
             )}
@@ -205,7 +213,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           />
           <EstimateRow
             label={t('trade.hedge.rows.position')}
-            value={<BeforeAfter before={qtyGrouped(hedged)} after={`${qtyGrouped(hedged + size)} ${coin}`} />}
+            value={<HedgeBeforeAfter before={qtyGrouped(hedged)} after={`${qtyGrouped(hedged + size)} ${coin}`} />}
           />
           {shareRow}
           <div className="border-t border-ink-700/60" />
@@ -221,7 +229,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           !Number.isFinite(available) ? (
             '—'
           ) : margin?.confident && margin.gateRequired > 0 ? (
-            <BeforeAfter before={fmtUsd(available)} after={fmtUsd(available - margin.gateRequired)} tone={marginBlocked ? 'font-semibold text-guava' : 'font-semibold'} />
+            <HedgeBeforeAfter before={fmtUsd(available)} after={fmtUsd(available - margin.gateRequired)} tone={marginBlocked ? 'font-semibold text-guava' : 'font-semibold'} />
           ) : (
             fmtUsd(available)
           )
@@ -229,7 +237,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
       />
       <EstimateRow
         label={t('trade.hedge.rows.liquidation')}
-        value={liquidationBefore === liquidationAfter ? liquidationBefore : <BeforeAfter before={liquidationBefore} after={liquidationAfter} />}
+        value={liquidationBefore === liquidationAfter ? liquidationBefore : <HedgeBeforeAfter before={liquidationBefore} after={liquidationAfter} />}
       />
       <EstimateRow label={t('trade.hedge.rows.fee')} value={fee === null ? '—' : fmtUsd(fee, 2)} />
       <EstimateRow label={t('trade.hedge.rows.slippage')} value={fillSlippageUsd(previews) ?? '—'} />
@@ -269,7 +277,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           holdMs={holdMs}
         />
         <ThinBookNotice legs={previews ?? []} />
-        {readFailed && <NoticeLine tone="block">{t('trade.hedge.off.readFailed')}</NoticeLine>}
+        {notSent && <NoticeLine tone="block">{notSent}</NoticeLine>}
         {children}
       </div>
     </div>

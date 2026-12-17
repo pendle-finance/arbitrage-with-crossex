@@ -17,6 +17,7 @@ export const HEDGE_ID = 'hc-';
 export const HEDGE_CLOSE_ID = 'hx-';
 
 export const HEDGE_BUSY_TEXT = 'A hedge is already being sent. Wait for it to finish.';
+export const HEDGE_CLOSING_TEXT = 'A hedge is being closed. Wait for it to finish.';
 export const HEDGE_NO_ANSWER_TEXT = 'Gate CrossEx did not answer. Nothing was sent.';
 export const HEDGE_SAVE_TEXT = 'The app could not save the last hedge. Nothing was sent.';
 export const MARK_QUIET_MS = 15_000;
@@ -35,7 +36,7 @@ const idStarts = (id: unknown, prefix: string): boolean => typeof id === 'string
 
 const isHedgeId = (id: unknown): boolean => idStarts(id, HEDGE_ID) || idStarts(id, HEDGE_CLOSE_ID);
 
-const fxOf = (n: number): Fx => fx(n.toFixed(12));
+const fxOf = (n: number): Fx => fx(/^-?\d+(\.\d{1,12})?$/.test(String(n)) ? String(n) : n.toFixed(12));
 
 const numOf = (x: Fx): number => Number(fxStr(x));
 
@@ -80,13 +81,22 @@ function stoppedRunText(deps: AppDeps, base: string): string | null {
   return runUnfinishedText(runName(job.kind, job.goal));
 }
 
-function openLockText(deps: AppDeps, body: HedgeBody): string | null {
+const preparing = new Set<{ id: string; base: string }>();
+
+export function holdHedge(body: HedgeBody): () => void {
+  if (!isHedgeId(body?.id)) return () => undefined;
+  assertHedgeShape(body);
+  const entry = { id: body.id, base: parseSymbol(symbolOf(body)).base };
+  preparing.add(entry);
+  return () => void preparing.delete(entry);
+}
+
+function otherHedgeText(deps: AppDeps, body: HedgeBody): string | null {
   const { base } = parseSymbol(symbolOf(body));
-  const live = deps.engine!.store.listPairs({ activeOnly: true });
-  if (live.some((pair) => pair.id !== body.id && pair.id.startsWith(HEDGE_ID) && parseSymbol(pair.a.contract).base === base)) {
-    return HEDGE_BUSY_TEXT;
-  }
-  return stoppedRunText(deps, base);
+  const live = deps.engine!.store.listPairs({ activeOnly: true }).map((pair) => ({ id: pair.id, base: parseSymbol(pair.a.contract).base }));
+  const others = [...live, ...preparing].filter((deal) => deal.id !== body.id && deal.base === base);
+  if (others.some((deal) => deal.id.startsWith(HEDGE_ID))) return HEDGE_BUSY_TEXT;
+  return body.id.startsWith(HEDGE_ID) && others.some((deal) => deal.id.startsWith(HEDGE_CLOSE_ID)) ? HEDGE_CLOSING_TEXT : null;
 }
 
 function closeLockText(deps: AppDeps, body: HedgeBody): string | null {
@@ -104,7 +114,9 @@ function closeLockText(deps: AppDeps, body: HedgeBody): string | null {
 export function hedgeLockText(deps: AppDeps, body: HedgeBody): string | null {
   if (!isHedgeId(body.id)) return null;
   if (!settleEndedHedgeDeals(deps.engine!.store, deps.dataDir, true)) return HEDGE_SAVE_TEXT;
-  return body.id.startsWith(HEDGE_ID) ? openLockText(deps, body) : closeLockText(deps, body);
+  const other = otherHedgeText(deps, body);
+  if (other) return other;
+  return body.id.startsWith(HEDGE_ID) ? stoppedRunText(deps, parseSymbol(symbolOf(body)).base) : closeLockText(deps, body);
 }
 
 export async function hedgeReadText(deps: AppDeps, body: HedgeBody): Promise<string | null> {

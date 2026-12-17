@@ -119,6 +119,8 @@ function applyFill(filled: number) {
   book.marks = { ...book.marks, [perpKey(HL)]: { qty: prev + filled, at: 89_999.5 } };
 }
 
+let dealReads = 0;
+
 type Answer = 'accept' | 'lost' | { refuse: string };
 
 function handlers(answer: Answer = 'accept') {
@@ -170,6 +172,7 @@ function handlers(answer: Answer = 'accept') {
     }),
     http.get('/api/deals/:id', ({ params }) => {
       const id = String(params.id);
+      dealReads += 1;
       if (!known.has(id)) {
         return HttpResponse.json({ ok: false, error: { category: 'validation', message: 'deal not found', retryable: false } }, { status: 404 });
       }
@@ -217,6 +220,7 @@ beforeEach(() => {
   sessionStorage.clear();
   localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: ROOT, walletUpgraded: true }));
   known.clear();
+  dealReads = 0;
   patches = [];
   deals = [];
   setBook({});
@@ -395,6 +399,18 @@ describe('HedgeWindow', () => {
       await screen.findByText('No answer from Gate CrossEx yet. The app keeps checking the order.', {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     expect(screen.getAllByText('Checking').length).toBeGreaterThan(0);
+  });
+
+  it('a window opened again while the hedge runs gives the new share once it fills', async () => {
+    const intent = `hc-${JSON.stringify(['hedge', HL, '0.62'])}`;
+    localStorage.setItem('crossex.pendingBasket', JSON.stringify({ [intent]: { id: 'hc-1', ts: Date.now() } }));
+    open();
+    expect((await screen.findAllByText('Checking')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(dealReads).toBeGreaterThan(0));
+    deals.push({ id: 'hc-1', qty: '0.62' } as DealRequest);
+    known.add('hc-1');
+    applyFill(0.62);
+    expect(await screen.findByText(/Boros collateral hedged: 100%/, {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
   it('an unsaved hedge is offered as a held short', async () => {

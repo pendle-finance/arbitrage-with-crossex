@@ -55,6 +55,7 @@ const RULES: readonly Rule[] = [
   [/^The answer stopped coming\. Ask again\.$/, 'chatStoppedComing'],
   [/^The answer ended early\. Ask again\.$/, 'chatEndedEarly'],
   [/^A hedge is already being sent\. Wait for it to finish\.$/, 'hedgeBusy'],
+  [/^A hedge is being closed\. Wait for it to finish\.$/, 'hedgeClosing'],
   [/^Gate CrossEx did not answer\. Nothing was sent\.$/, 'hedgeNoAnswer'],
   [/^(\S+) is long on (.+) now\. Nothing was sent\.$/, 'hedgeLong', ['coin', 'venue']],
   [/^The hedge is (\S+) (\S+) now\. Nothing was sent\.$/, 'hedgeSize', ['qty', 'coin']],

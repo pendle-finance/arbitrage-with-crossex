@@ -530,7 +530,7 @@
   "estEarnings": "预估到期净利润",
   "hedgeBox": {
     "title": "Boros 抵押品",
-    "hedged": "已对冲 {{hedged}} / {{collateral}} {{coin}}（{{share}}）",
+    "hedged": "已对冲 <w>{{hedged}} / {{collateral}} {{coin}}</w>（<s>{{share}}</s>）",
     "hedgedOnly": "已对冲 {{qty}} {{coin}}",
     "borosNotLoaded": "Boros 未加载",
     "nothingOnBoros": "空单 {{qty}} {{coin}}，Boros 上没有可对冲的抵押品",

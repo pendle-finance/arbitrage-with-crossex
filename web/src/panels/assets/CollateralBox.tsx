@@ -169,7 +169,7 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
                       </BlockedOpen>
                       <button
                         type="button"
-                        className="btn-ghost-xs"
+                        className="btn-ghost-xs hover:!border-guava/50 hover:!text-guava"
                         disabled={!livePosition(mark.symbol)}
                         onClick={() => {
                           const position = livePosition(mark.symbol);
@@ -219,10 +219,10 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
       <Trans
         i18nKey="assetCard.hedgeBox.hedged"
         values={{
-          hedged: `<w>${qtyGrouped(hedged)}</w>`,
-          collateral: `<w>${qtyGrouped(collateral)}</w>`,
-          coin: `<w>${coin}</w>`,
-          share: `<s>${shareText(state.share ?? 0)}</s>`,
+          hedged: qtyGrouped(hedged),
+          collateral: qtyGrouped(collateral),
+          coin,
+          share: shareText(state.share ?? 0),
         }}
         components={{ w: <span className="text-ink-50" />, s: <span className={state.level === 'over' ? 'text-amber-400' : undefined} /> }}
       />

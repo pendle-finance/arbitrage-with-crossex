@@ -341,7 +341,7 @@ export function PairTicket({
   const twapSettled = useDebounced(twapJson, 400) === twapJson;
   // The same tolerance ExecuteControl runs under, so the estimate card never
   // says "previewing…" beside an armed Execute while the maker price tracks.
-  const preview = usePreviewDebounced('ticket-pair', actions, {
+  const preview = usePreviewDebounced('ticket-pair', run ? null : actions, {
     debounceMs: 400,
     refetchInterval: QUOTE_POLL_MS,
     tolerate:

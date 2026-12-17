@@ -864,6 +864,15 @@ describe('ClosePopover: TWAP', () => {
       makeCrossexPosition({ symbol: 'BINANCE_FUTURE_BTC_USDT', positionSide: 'SHORT', positionQty: String(-qty), markPrice: '81000' });
     const capped = { ...BTC_BINANCE, maxMarketSize: '120' };
 
+    it('the largest size it shows closes exactly the hedge, when the short is larger', async () => {
+      server.use(...baseHandlers(), shortPreview());
+      renderWithClient(<ClosePopover position={btcShort(4_000)} hedge={{ size: 1_234.5678, price: 90_000 }} onDismiss={() => {}} />);
+      const box = await screen.findByLabelText('Close size');
+      await userEvent.clear(box);
+      await userEvent.type(box, '1234.57');
+      await waitFor(() => expect(asked.at(-1)).toMatchObject({ kind: 'close-position', qty: '1234.5678' }));
+    });
+
     it('says how much of the short is the hedge, in plain help text, and the tile shows the part', async () => {
       server.use(...baseHandlers(), shortPreview());
       renderWithClient(<ClosePopover position={btcShort(4.62)} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);

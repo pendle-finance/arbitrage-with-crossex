@@ -753,7 +753,7 @@ describe('the step 3 offer', () => {
       shortSymbol: 'GATE_FUTURE_BTC_USDT',
       read: 'read',
       view: {
-        state: { coin: 'BTC', collateral: over.left + over.hedged, hedged: over.hedged, share: null, left: over.left, over: 0, level: null, marks: [] },
+        state: { coin: 'BTC', collateral: over.left + over.hedged, hedged: over.hedged, share: null, left: over.left, over: 0, level: over.hedged / (over.left + over.hedged) < 0.99 ? 'under' : 'even', marks: [] },
         venue: null,
         rule: null,
         size: null,
@@ -770,10 +770,17 @@ describe('the step 3 offer', () => {
     });
   const reason = (o: Offer) => (o.kind === 'none' ? o.reason : o.kind);
 
-  it.each([50, 5_000, 100_000, 1_000_000, 6_000_000])('a $%d collateral: one lot left asks, a hair under reads Already hedged', (usd) => {
+  it.each([
+    [50, 'belowMin'],
+    [5_000, 'alreadyHedged'],
+    [100_000, 'alreadyHedged'],
+    [1_000_000, 'alreadyHedged'],
+    [6_000_000, 'alreadyHedged'],
+  ])('a $%d collateral: one lot left asks, a hair under reads %s', (usd, under) => {
     const collateral = usd / BTC_PX;
     expect(reason(offer({ left: LOT, hedged: collateral - LOT }))).toBe('ask');
-    expect(reason(offer({ left: LOT - 1e-10, hedged: collateral - LOT }))).toBe('alreadyHedged');
+    expect(reason(offer({ left: LOT - 1e-10, hedged: collateral - LOT }))).toBe(under);
+    expect(reason(offer({ left: LOT, hedged: collateral - LOT, priceUsd: 40_000 }))).toBe(under);
     expect(reason(offer({ left: 0, hedged: collateral }))).toBe('alreadyHedged');
   });
 

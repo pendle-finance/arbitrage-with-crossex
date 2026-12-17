@@ -29,7 +29,7 @@ import { cachedTradesOf, feeReadWithin, feeRowsWithin } from '../dealFees';
 import { feesOf, repegRefusalOf } from '../slices/view';
 import { positionLimitFor } from './leverage';
 import { autoMakerLeg, readChildFees } from '../childDeals';
-import { assertHedgeShape, hedgeLockText, hedgeReadText } from '../collateralHedge';
+import { hedgeLockText, hedgeReadText, holdHedge } from '../collateralHedge';
 
 const TRANSFER_SETTLE_MS = 5_000;
 const TRANSFER_SETTLING_TEXT = 'Deals wait until Gate takes the transfer. Try again in a few seconds.';
@@ -96,12 +96,20 @@ function restoresLeg(deps: AppDeps, id: string): boolean {
 }
 
 export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
+  const release = holdHedge(raw);
+  try {
+    return await placeDeal(deps, raw);
+  } finally {
+    release();
+  }
+}
+
+async function placeDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
   if (!raw?.id) throw new CoreError('deal id is required');
   if (deps.engine!.store.getPair(raw.id)) return { id: raw.id, duplicate: true };
   const locked = plainDealLock(deps, raw.id, 'start the deal');
   if (locked) return busyRefusal(locked);
   if (transferSettling(deps)) return busyRefusal(TRANSFER_SETTLING_TEXT);
-  assertHedgeShape(raw);
   const hedgeLocked = hedgeLockText(deps, raw) ?? (await hedgeReadText(deps, raw));
   if (hedgeLocked) return busyRefusal(hedgeLocked);
   const body = await withMakerLeg(deps, childCapped(deps, raw));

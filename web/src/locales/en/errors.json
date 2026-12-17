@@ -591,6 +591,7 @@
   "chatStoppedComing": "The answer stopped coming. Ask again.",
   "chatEndedEarly": "The answer ended early. Ask again.",
   "hedgeBusy": "A hedge is already being sent. Wait for it to finish.",
+  "hedgeClosing": "A hedge is being closed. Wait for it to finish.",
   "hedgeNoAnswer": "Gate CrossEx did not answer. Nothing was sent.",
   "hedgeLong": "{{coin}} is long on {{venue}} now. Nothing was sent.",
   "hedgeSize": "The hedge is {{qty}} {{coin}} now. Nothing was sent.",

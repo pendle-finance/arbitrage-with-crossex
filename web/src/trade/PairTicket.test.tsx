@@ -750,6 +750,20 @@ describe('PairTicket idempotency across remount', () => {
     expect(dealCalls[1].id).toBe(dealCalls[0].id);
   });
 
+  it('asks for no more previews once the run shows', async () => {
+    const dealCalls: DealRequest[] = [];
+    const calls: ActionInput[][] = [];
+    server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls }), dealCapture(dealCalls));
+    renderWithClient(<PairTicket />);
+    await fillTwoVenuePair();
+    await waitFor(() => expect(limitPrice()).toHaveValue('2,499.00'), { timeout: 4000 });
+    await holdExecute('Execute pair', 1, dealCalls);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Execute pair' })).toBeNull());
+    const before = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 5_600));
+    expect(calls).toHaveLength(before);
+  }, 20_000);
+
   it('mints a NEW deal id when the size UNIT changes — the same digits are a different order', async () => {
     /**
      * The mirror of the test above, and the more dangerous direction.

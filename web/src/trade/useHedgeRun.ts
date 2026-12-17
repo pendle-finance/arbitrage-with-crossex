@@ -82,16 +82,31 @@ function savedHedgesOf(coin: string): SavedHedge[] {
 
 const isUnknownDeal = (err: unknown): boolean => err instanceof ApiError && (err.httpStatus === 400 || err.httpStatus === 404);
 
-export async function settleSavedHedges(coin: string): Promise<boolean> {
+const mayStillStart = (ts: number): boolean => Date.now() - ts < HEDGE_RESEND_WINDOW_MS;
+
+const isHedgeLeaving = (coin: string): boolean => savedHedgesOf(coin).some((saved) => mayStillStart(saved.ts));
+
+export function useHedgeLeaving(coin: string): boolean {
+  const [, setLeaving] = useState(false);
+  useEffect(() => {
+    const timer = setInterval(() => setLeaving(isHedgeLeaving(coin)), 1_000);
+    return () => clearInterval(timer);
+  }, [coin]);
+  return isHedgeLeaving(coin);
+}
+
+export async function settleSavedHedges(coin: string): Promise<'clear' | 'busy' | 'failed'> {
   for (const saved of savedHedgesOf(coin)) {
     try {
-      await fetchJson<DealView>(`/deals/${encodeURIComponent(saved.id)}`);
+      const view = await fetchJson<DealView>(`/deals/${encodeURIComponent(saved.id)}`);
+      if (view.pair.mode !== 'DONE') return 'busy';
     } catch (err) {
-      if (!isUnknownDeal(err)) return false;
+      if (!isUnknownDeal(err)) return 'failed';
+      if (mayStillStart(saved.ts)) return 'busy';
     }
     clearPendingBasket(saved.intent);
   }
-  return true;
+  return 'clear';
 }
 
 const EMPTY: HedgeResult = {
@@ -134,6 +149,7 @@ export function useHedgeRun(resumeCoin?: string): HedgeRunApi {
   const [isPressing, setPressing] = useState(false);
   const resendRef = useRef<(() => void) | null>(null);
   const resending = useRef(false);
+  const followed = useRef<string | null>(null);
   const now = useNow(1_000);
 
   const followId = phase.kind === 'live' || phase.kind === 'lost' ? phase.dealId : null;
@@ -198,10 +214,17 @@ export function useHedgeRun(resumeCoin?: string): HedgeRunApi {
     void qc.invalidateQueries({ queryKey: qk.activeDeals });
   }, [seenId, seenKey, qc]);
 
+  const oldRun = phase.kind === 'lost' && phase.resumed && view?.pair.mode === 'DONE' && followed.current !== phase.dealId;
+  useEffect(() => {
+    if (phase.kind !== 'lost' || !phase.resumed) return;
+    if (oldRun) setPhase(IDLE);
+    else if (view || deal.errorUpdateCount > phase.errorsBefore) followed.current = phase.dealId;
+  }, [phase, oldRun, view, deal.errorUpdateCount]);
+
   const unknownErrors = phase.kind === 'lost' && view === null && isUnknownDeal(deal.error) ? deal.errorUpdateCount : 0;
   useEffect(() => {
     if (phase.kind !== 'lost' || unknownErrors - phase.errorsBefore < phase.need) return;
-    if (!phase.resumed && (resending.current || Date.now() - phase.at < HEDGE_RESEND_WINDOW_MS)) return;
+    if (resending.current || mayStillStart(phase.at)) return;
     const key = pendingKeyOf(phase.send.intentKey);
     if (readPendingBasket(key) === phase.dealId) clearPendingBasket(key);
     resendRef.current = null;
@@ -213,10 +236,10 @@ export function useHedgeRun(resumeCoin?: string): HedgeRunApi {
     const base = { ...EMPTY, symbol: phase.send.symbol, size: phase.send.size };
     if (phase.kind === 'refused') return { ...base, status: 'refused', reason: phase.reason };
     if (phase.kind === 'gone') return { ...base, status: 'nothing' };
-    if (view && view.pair.mode === 'DONE') return endedResult(phase.send, view);
+    if (view && view.pair.mode === 'DONE' && !oldRun) return endedResult(phase.send, view);
     const late = phase.kind === 'lost' || now - phase.at >= HEDGE_CHECKING_MS;
     return { ...base, status: late ? 'checking' : 'sending' };
-  }, [phase, view, now]);
+  }, [phase, view, oldRun, now]);
 
   const busy = isPressing || result.status === 'sending' || result.status === 'checking';
   return { result, busy, sent, accepted, failed, pressing: setPressing };

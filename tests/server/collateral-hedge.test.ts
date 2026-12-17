@@ -11,6 +11,7 @@ import { AssetPrefsFile } from '../../src/server/assetPrefs';
 import {
   HEDGE_BUSY_TEXT,
   HEDGE_CLOSE_ID,
+  HEDGE_CLOSING_TEXT,
   HEDGE_ID,
   HEDGE_NO_ANSWER_TEXT,
   HEDGE_SAVE_TEXT,
@@ -293,6 +294,78 @@ describe('the server guards a hedge before it starts', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json().error.message).toBe(HEDGE_BUSY_TEXT);
     expect(store.getPair('hc-000003')).toBeNull();
+  });
+
+  it('a second hedge is refused while the first is still being prepared', async () => {
+    const store = boot();
+    gate().get('/api/v4/crossex/positions').query(true).delay(400).reply(200, []);
+    gateReads();
+    const first = hedge('hc-000050');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(store.getPair('hc-000050')).toBeNull();
+    const second = await hedge('hc-000051');
+    expect(second.statusCode, second.body).toBe(409);
+    expect(second.json().error.message).toBe(HEDGE_BUSY_TEXT);
+    const close = await hedgeClose('hx-000050', '0.01');
+    expect(close.json().error.message).toBe(HEDGE_BUSY_TEXT);
+    expect((await first).statusCode).toBe(202);
+    expect(store.listPairs().map((pair) => pair.id)).toEqual(['hc-000050']);
+  });
+
+  it('a refused hedge frees the coin for the next one', async () => {
+    const store = boot();
+    mockGateGet('/positions', { body: null });
+    expect((await hedge('hc-000052')).statusCode).toBe(409);
+    gateReads();
+    expect((await hedge('hc-000053')).statusCode).toBe(202);
+    expect(store.getPair('hc-000053')).not.toBeNull();
+  });
+
+  it('no hedge starts while a hedge of the coin is being closed', async () => {
+    const store = boot();
+    gateReads();
+    store.createPair(pairRow('hx-000054', A_CONTRACT, 'BUY'));
+    const res = await hedge('hc-000055');
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.message).toBe(HEDGE_CLOSING_TEXT);
+  });
+
+  it('a hedge above 8,192 coins closes at its own size', () => {
+    boot();
+    const deps = { engine: { store: new Store(':memory:') }, dataDir } as unknown as AppDeps;
+    for (const qty of [1_999.98, 8_192.01, 9_000.1, 10_000.37, 40_000.03, 120_000.77, 239_999.99]) {
+      seedMarks({ [A_CONTRACT]: { qty, at: 25.123456 } });
+      const body = { id: 'hx-000056', a: { symbol: A_CONTRACT, side: 'BUY' as const, reduceOnly: true }, qty: String(qty), execution: 'taker' as const };
+      expect(hedgeLockText(deps, body), String(qty)).toBeNull();
+    }
+  });
+
+  it('a full close above 8,192 coins leaves no mark', () => {
+    const store = new Store(':memory:');
+    seedMarks({ [BTC]: { qty: 9_000.1, at: 25 } });
+    new AssetPrefsFile(dataDir).recordHedgeDeals(hedgeBook(), []);
+    endedDeal(store, 'hx-000057', { qty: '9000.1', price: '26' });
+    expect(settleEndedHedgeDeals(store, dataDir)).toBe(true);
+    expect(marksNow()).toEqual({});
+  });
+
+  it('a size set by hand is not saved when the last hedge cannot be', async () => {
+    const store = boot();
+    endedDeal(store, 'hc-000058', { qty: '0.03', price: '90000' });
+    seedMarks({});
+    new AssetPrefsFile(dataDir).recordHedgeDeals(hedgeBook(), []);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(AssetPrefsFile.prototype, 'settleHedgeDeal').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    const res = await app!.inject({
+      method: 'PATCH',
+      url: `/api/asset-prefs/${hedgeBook()}`,
+      headers: HOST,
+      payload: { exclusions: { [`perp:${BTC}`]: { qty: 1 } } },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(marksNow()).toEqual({});
   });
 
   it('never shorts into a long', async () => {

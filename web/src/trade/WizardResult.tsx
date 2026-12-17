@@ -211,7 +211,7 @@ export function stepThreeOfferOf({ margin, shortSymbol, read, view, rows, rule, 
   if (!rule) return ruleFailed ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
   if (priceUsd === null && Number(rule.minNotional) > 0) return priceGone ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
   const rest = hedgeSizeOf(state.left, state.left, rule, priceUsd);
-  if (rest.belowMin) return { kind: 'none', reason: rest.size === 0 && state.hedged > 0 ? 'alreadyHedged' : 'belowMin' };
+  if (rest.belowMin) return { kind: 'none', reason: state.hedged > 0 && state.level !== 'under' ? 'alreadyHedged' : 'belowMin' };
   const size = hedgeSizeOf(margin, state.left, rule, priceUsd);
   if (size.belowMin) return { kind: 'none', reason: 'belowMin' };
   const code = view.off?.code;

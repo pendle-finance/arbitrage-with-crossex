@@ -591,6 +591,7 @@
   "chatStoppedComing": "回答中断，请重新提问。",
   "chatEndedEarly": "回答提前结束，请重新提问。",
   "hedgeBusy": "已有一笔对冲正在发送。请等待其完成。",
+  "hedgeClosing": "正在平掉对冲单。请等待其完成。",
   "hedgeNoAnswer": "Gate CrossEx 没有响应。未发送任何订单。",
   "hedgeLong": "{{coin}} 现在在 {{venue}} 是多单。未发送任何订单。",
   "hedgeSize": "对冲现在是 {{qty}} {{coin}}。未发送任何订单。",

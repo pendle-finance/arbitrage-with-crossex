@@ -535,7 +535,7 @@
   "estEarnings": "Est. profit at maturity",
   "hedgeBox": {
     "title": "Boros collateral",
-    "hedged": "Hedged {{hedged}} of {{collateral}} {{coin}} ({{share}})",
+    "hedged": "Hedged <w>{{hedged}} of {{collateral}} {{coin}}</w> (<s>{{share}}</s>)",
     "hedgedOnly": "Hedged {{qty}} {{coin}}",
     "borosNotLoaded": "Boros did not load",
     "nothingOnBoros": "Short {{qty}} {{coin}}, nothing on Boros to hedge",

@@ -36,6 +36,7 @@ export function HedgeWindow({ coin, heldShorts, onClose }: Props) {
   const savePrefs = usePatchAssetPrefs(bookKey(useBookId(address)));
   const [typed, setTyped] = useState<string | null>(null);
   const [baseline, setBaseline] = useState<number | null>(null);
+  const [marksRead, setMarksRead] = useState(false);
 
   const { state, venue, rule } = view;
   const left = state?.left ?? null;
@@ -46,16 +47,19 @@ export function HedgeWindow({ coin, heldShorts, onClose }: Props) {
   const status = run.result.status;
   const hedged = state?.hedged ?? null;
   useEffect(() => {
-    if (status === 'sending') setBaseline(hedged);
+    if (status !== 'sending') return;
+    setBaseline(hedged);
+    setMarksRead(false);
   }, [status]);
 
   const ended = status === 'filled' || status === 'part';
-  const moved = ended && hedged !== null && baseline !== null && hedged !== baseline;
+  const moved = ended && hedged !== null && (baseline === null ? marksRead : hedged !== baseline);
   const readMarks = view.readMarks;
   useEffect(() => {
     if (!ended || moved) return;
-    void readMarks();
-    const timer = setInterval(() => void readMarks(), HEDGE_RESEND_MS);
+    const read = () => void readMarks().then((fresh) => setMarksRead(fresh !== null));
+    read();
+    const timer = setInterval(read, HEDGE_RESEND_MS);
     return () => clearInterval(timer);
   }, [ended, moved, readMarks]);
 

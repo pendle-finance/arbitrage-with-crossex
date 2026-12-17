@@ -42,7 +42,7 @@ function stateOf(collateral: number, hedged: number): HedgeState {
     share: hedged / collateral,
     left: Math.max(0, collateral - hedged),
     over: 0,
-    level: 'under',
+    level: hedged / collateral < 0.99 ? 'under' : 'even',
     marks: [],
   };
 }
@@ -89,6 +89,12 @@ function previewHandler(over: (action: ActionInput) => Partial<PreviewResult> = 
 type Answer = 'accept' | 'lost' | 'lostTaken' | { refuse: string };
 
 const known = new Set<string>();
+
+function saveHedge(symbol: string, qty: string, id: string, secondsAgo = 31) {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - secondsAgo * 1_000);
+  writePendingBasket(`hc-${hedgeIntentKey(symbol, qty)}`, id);
+  clock.mockRestore();
+}
 
 function serve(...handlers: Parameters<typeof server.use>) {
   server.use(...handlers, ...baseHandlers());
@@ -509,8 +515,8 @@ describe('HedgeOrder', () => {
 
   it('a hold settles every saved hedge id of the coin, whatever its size, known or not', async () => {
     const calls: DealRequest[] = [];
-    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.4')}`, 'hc-known');
-    writePendingBasket(`hc-${hedgeIntentKey('GATE_FUTURE_BTC_USDT', '0.2')}`, 'hc-unknown');
+    saveHedge(SYMBOL, '0.4', 'hc-known');
+    saveHedge('GATE_FUTURE_BTC_USDT', '0.2', 'hc-unknown');
     writePendingBasket(`hc-${hedgeIntentKey('GATE_FUTURE_ETH_USDT', '1')}`, 'hc-eth');
     known.add('hc-known');
     serve(previewHandler(), dealPosts(calls), dealGets());
@@ -563,20 +569,71 @@ describe('HedgeOrder', () => {
 
   it('a window opened on a coin with an unanswered hedge starts on Checking and follows that deal', async () => {
     const calls: DealRequest[] = [];
-    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`, 'hc-old');
+    saveHedge(SYMBOL, '0.03', 'hc-old', 5);
     known.add('hc-old');
-    serve(previewHandler(), dealPosts(calls), dealGets());
+    let mode: 'OPENING' | 'DONE' = 'OPENING';
+    serve(previewHandler(), dealPosts(calls), dealGets(() => ({ mode })));
     renderWithClient(<Host resumeCoin="BTC" />);
     expect(status()).toBe('checking');
-    await waitFor(() => expect(status()).toBe('filled'));
+    await waitFor(() => expect(pendingBaskets('hc-')).toHaveLength(0));
+    expect(status()).toBe('checking');
+    mode = 'DONE';
+    await waitFor(() => expect(status()).toBe('filled'), { timeout: 4_000 });
     expect(screen.getByTestId('value').textContent).toBe('Short 0.03 BTC at 89,999.50');
     expect(calls).toHaveLength(0);
+  });
+
+  it('a window opened after the unanswered hedge has ended shows the form, not the old result', async () => {
+    saveHedge(SYMBOL, '0.03', 'hc-old', 5);
+    known.add('hc-old');
+    serve(previewHandler(), dealGets());
+    const seen: string[] = [];
+    renderWithClient(<Host resumeCoin="BTC" />);
+    const watch = new MutationObserver(() => seen.push(status() ?? ''));
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    await waitFor(() => expect(status()).toBe('idle'));
+    watch.disconnect();
+    expect(seen).not.toContain('filled');
     await waitFor(() => expect(pendingBaskets('hc-')).toHaveLength(0));
+  });
+
+  it('a window opened while the server still prepares the hedge keeps Checking until 30 s after the hold', async () => {
+    const calls: DealRequest[] = [];
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    saveHedge(SYMBOL, '0.03', 'hc-old', 2);
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host resumeCoin="BTC" />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(status()).toBe('checking');
+    expect(pendingBaskets('hc-')).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_000);
+    });
+    await waitFor(() => expect(status()).toBe('idle'));
+    expect(pendingBaskets('hc-')).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['the server does not know yet', false],
+    ['is still running', true],
+  ])('a hold sends nothing while a saved hedge %s', async (_, isKnown) => {
+    const calls: DealRequest[] = [];
+    saveHedge(SYMBOL, '0.4', 'hc-old', 2);
+    if (isKnown) known.add('hc-old');
+    serve(previewHandler(), dealPosts(calls), dealGets({ mode: 'OPENING' }));
+    renderWithClient(<Host />);
+    await hold();
+    expect(await screen.findByText('A hedge is already being sent. Wait for it to finish.')).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+    expect(pendingBaskets('hc-')).toHaveLength(1);
   });
 
   it('a window opened on a coin whose saved hedge the server does not know clears it and goes idle', async () => {
     const calls: DealRequest[] = [];
-    writePendingBasket(`hc-${hedgeIntentKey(SYMBOL, '0.03')}`, 'hc-old');
+    saveHedge(SYMBOL, '0.03', 'hc-old');
     serve(previewHandler(), dealPosts(calls), dealGets());
     renderWithClient(<Host resumeCoin="BTC" />);
     expect(status()).toBe('checking');

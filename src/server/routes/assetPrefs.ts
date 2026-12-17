@@ -26,9 +26,7 @@ export function assetPrefsRoutes(deps: AppDeps) {
   return async function plugin(app: FastifyInstance): Promise<void> {
     const store = new AssetPrefsFile(deps.dataDir);
 
-    const settleHedges = (): void => {
-      if (deps.engine) settleEndedHedgeDeals(deps.engine.store, deps.dataDir);
-    };
+    const settleHedges = (): boolean => !deps.engine || settleEndedHedgeDeals(deps.engine.store, deps.dataDir);
 
     app.get('/asset-prefs/:book', async (req, reply) => {
       const book = bookOf(req.params);
@@ -39,7 +37,7 @@ export function assetPrefsRoutes(deps: AppDeps) {
 
     app.patch('/asset-prefs/:book', async (req, reply) => {
       const book = bookOf(req.params);
-      if (touchesMark(req.body)) settleHedges();
+      if (touchesMark(req.body) && !settleHedges()) return failed(null, reply);
       try {
         return reply.ok(store.patch(book, req.body));
       } catch (err) {
