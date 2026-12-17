@@ -47,20 +47,22 @@ export function EstimateRow({
   value,
   title,
   strong,
+  wrap,
 }: {
   label: ReactNode;
   sub?: ReactNode;
   value: ReactNode;
   title?: string;
   strong?: boolean;
+  wrap?: boolean;
 }) {
   return (
-    <div className="flex items-baseline justify-between gap-3">
+    <div className={`flex items-baseline justify-between ${wrap ? 'flex-wrap gap-x-3' : 'gap-3'}`}>
       <span className="flex items-baseline gap-1.5 text-[12px] text-ink-200" title={title}>
         <span>{label}</span>
         {sub && <span className="text-[11px] text-ink-400">{sub}</span>}
       </span>
-      <span className={`num text-right text-[12.5px] ${strong ? 'font-semibold text-ink-50' : 'text-ink-50'}`}>{value}</span>
+      <span className={`num text-right text-[12.5px] ${wrap ? 'ml-auto whitespace-nowrap ' : ''}${strong ? 'font-semibold text-ink-50' : 'text-ink-50'}`}>{value}</span>
     </div>
   );
 }

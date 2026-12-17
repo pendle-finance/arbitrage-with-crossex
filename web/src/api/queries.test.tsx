@@ -148,6 +148,34 @@ describe('refreshAfterTrade', () => {
     expect(urls.slice(last).every((q) => q === '')).toBe(true);
   });
 
+  it('ten coin cards share one Boros context read: a perp fill adds none, a Boros trade re-reads it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    server.use(
+      http.get('/api/boros/pair/context', () => {
+        reads += 1;
+        return HttpResponse.json(env(context()));
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    for (let card = 0; card < 10; card += 1) renderHook(() => useBorosPairContext(ADDRESS), { wrapper });
+    await waitFor(() => expect(reads).toBe(1));
+
+    const minute = async (fill: () => void) => {
+      const start = reads;
+      for (let tick = 0; tick < 60; tick += 1) {
+        if (tick % 2 === 0) act(() => fill());
+        await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      }
+      return reads - start;
+    };
+    const perpFills = await minute(() => refreshAfterTrade(client));
+    expect(perpFills).toBeLessThanOrEqual(5);
+    const borosTrades = await minute(() => refreshAfterTrade(client, true));
+    expect(borosTrades).toBeGreaterThanOrEqual(30);
+  });
+
   it('a deal that leaves the working list refreshes the position feeds', async () => {
     let active: unknown[] = [{ pair: { id: 'deal-1' } }];
     server.use(http.get('/api/deals', () => HttpResponse.json({ ok: true, data: active })));

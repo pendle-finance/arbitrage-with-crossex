@@ -2612,6 +2612,19 @@ describe('BorosPairTicket — spread ticket', () => {
       expect(box).toHaveValue('');
       expect(await screen.findByRole('button', { name: 'Enter a size to trade' })).toBeDisabled();
     });
+
+    it('shows the size held on that market before a size is typed, from the live Boros position', async () => {
+      server.use(...spreadHandlers(() => {}, { spread: { currentSize: -4 }, gateSingle: { currentSize: 0.36 } }));
+      const user = userEvent.setup();
+      renderWithClient(
+        <BorosPrefillHarness guided prefill={{ ...sizeUp, marketIds: [SPREAD_OPP_MARKET_ID], sizeBase: undefined }} sizeLabel="Size to add" />,
+      );
+      await user.click(screen.getByRole('button', { name: 'fire' }));
+      await screen.findByLabelText('Size to add');
+      await waitFor(() =>
+        expect(screen.getAllByText('Position').map((el) => el.parentElement?.textContent?.replace(/\s+/g, ''))).toEqual(['Position4ETH']),
+      );
+    });
   });
 });
 

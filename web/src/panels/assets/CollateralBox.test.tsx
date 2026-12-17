@@ -512,7 +512,7 @@ describe('CollateralBox', () => {
     await user.click(screen.getByRole('button', { name: 'Hedge' }));
     expect(await screen.findByText('Hedge Boros collateral')).toBeInTheDocument();
     book.live = ['hc-1'];
-    expect(await screen.findByText('Hedging', {}, { timeout: 8_000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('Hedging').length).toBeGreaterThan(0), { timeout: 8_000 });
     book.prefs = 'unreadable';
     book.live = [];
     await waitFor(() => expect(prefsReads).toContain('unreadable'), { timeout: 8_000 });
