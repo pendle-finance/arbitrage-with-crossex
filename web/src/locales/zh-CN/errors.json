@@ -589,5 +589,10 @@
   "chatTooMany": "一分钟内提问过多，请稍后再问。",
   "chatAnswered": "聊天服务返回 {{status}}，请重新提问。",
   "chatStoppedComing": "回答中断，请重新提问。",
-  "chatEndedEarly": "回答提前结束，请重新提问。"
+  "chatEndedEarly": "回答提前结束，请重新提问。",
+  "hedgeBusy": "已有一笔对冲正在发送。请等待其完成。",
+  "hedgeNoAnswer": "Gate CrossEx 没有响应。未发送任何订单。",
+  "hedgeLong": "{{coin}} 现在在 {{venue}} 是多单。未发送任何订单。",
+  "hedgeSize": "对冲现在是 {{qty}} {{coin}}。未发送任何订单。",
+  "hedgeRunUnfinished": "{{run}} 尚未完成。请先完成或放弃它。"
 }
