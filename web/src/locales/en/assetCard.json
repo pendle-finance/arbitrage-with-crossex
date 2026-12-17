@@ -152,7 +152,17 @@
     "rollOverTitle": "Move the Boros positions to a later maturity.",
     "rollOver": "Roll over",
     "delever": "Delever",
-    "deleverTitle": "Make this pair smaller: both perps by the same coin size, then Boros."
+    "deleverTitle": "Make this pair smaller: both perps by the same coin size, then Boros.",
+    "sizeUp": "Size up"
+  },
+  "sizeUp": {
+    "coin": "The app cannot open {{coin}} on Boros.",
+    "twoOnOneSide": "Size up needs one Boros position per side. This group has two.",
+    "isolated": "This Boros position is on isolated margin. Switch it to cross margin on Boros first.",
+    "marketsLoading": "Loading Boros markets.",
+    "marketsFailed": "Boros markets did not load.",
+    "opposite": "You hold the opposite Boros position for {{date}}.",
+    "noOrders": "Boros takes no new orders for {{date}}."
   },
   "legLetterLabel": "Market {{letter}}",
   "batch": {

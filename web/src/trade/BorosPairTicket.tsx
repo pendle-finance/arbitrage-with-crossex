@@ -161,7 +161,8 @@ export function pickOpenMarkets(
  * (see TradeRail) keeps its report and completion state but stops polling the
  * simulation — a quote nobody can see should not cost a request every 4s.
  * `onExecuted` fires on every accepted execution (full, partial, or a
- * completion) with the venue's result — the wizard advances its step off it. */
+ * completion) with the venue's result, and again on a replay of a lost answer,
+ * flagged, so the host counts each order id once. */
 export function BorosPairTicket({
   active = true,
   onExecuted,
@@ -173,6 +174,7 @@ export function BorosPairTicket({
   onModeChange,
   onExit,
   onConfirmed,
+  sizeLabel,
 }: {
   active?: boolean;
   /** Closes the host from the confirmation of a fully filled order. Without
@@ -214,7 +216,9 @@ export function BorosPairTicket({
     collateral: string,
     estimate?: BorosPairSimulation | null,
     fee?: number | null,
+    sent?: { orderIds: string[]; replayed: boolean },
   ) => void;
+  sizeLabel?: string;
   /**
    * True while an execution is in flight. The surface hosting this ticket
    * (wizard modal, order-ticket drawer) locks its close controls off it:
@@ -282,8 +286,36 @@ export function BorosPairTicket({
     // ticket) was dropped and the ticket just sat empty. `marketsReady` in the
     // deps re-runs it the moment the list is there.
     if (!openNonce || !openPrefill || !marketsReady) return;
-    const { long, short, spread, onlyOne } = pickOpenMarkets(markets, spreadMarkets, openPrefill);
     const sameVenue = (a: string, b: string | null) => b !== null && a.toUpperCase() === b.toUpperCase();
+    const fillSize = (row: BorosPairMarketRow | undefined) => {
+      const chosen = isUsdCollateral(row?.collateral) ? openPrefill.size : openPrefill.sizeBase;
+      setSizeStr(chosen !== undefined && chosen > 0 ? fieldValue(chosen) : '');
+    };
+    setBehind(null);
+    setIntent('open');
+    setReport(null);
+    setOnlyLeg(null);
+    setOverlaps(openPrefill.overlaps ?? []);
+    setPinned(openPrefill.marketIds !== undefined);
+    if (openPrefill.marketIds) {
+      const byIdNow = new Map([...markets, ...spreadMarkets].map((m) => [m.marketId, m]));
+      const rows = openPrefill.marketIds.map((id) => byIdNow.get(id));
+      const takes = rows.length > 0 && rows.every((r) => r !== undefined && !r.closeOnly);
+      const [first, second] = takes ? (rows as BorosPairMarketRow[]) : [];
+      const longRow = first && second && sameVenue(second.venue, openPrefill.longVenue) ? second : first;
+      const shortRow = longRow === first ? second : first;
+      setMode(first && !second && !first.spreadVenues ? 'single' : 'pair');
+      setMarketA(longRow?.marketId ?? null);
+      setMarketB(shortRow?.marketId ?? null);
+      setDirA(
+        longRow?.spreadVenues
+          ? sameVenue(longRow.spreadVenues[0], openPrefill.shortVenue) ? 'short' : 'long'
+          : longRow && !second && sameVenue(longRow.venue, openPrefill.shortVenue) ? 'short' : 'long',
+      );
+      fillSize(longRow);
+      return;
+    }
+    const { long, short, spread, onlyOne } = pickOpenMarkets(markets, spreadMarkets, openPrefill);
     const anyTerm = (venue: string | null) =>
       venue === null
         ? []
@@ -318,12 +350,6 @@ export function BorosPairTicket({
       // Seeding leg A is enough: the coupling above gives leg B the far side.
       setDirA('long');
     }
-    if (!spread?.spreadVenues) setBehind(null);
-    setIntent('open');
-    // A new trade: the last order's report and any completion end here.
-    setReport(null);
-    setOnlyLeg(null);
-    setOverlaps(openPrefill.overlaps ?? []);
     /**
      * A Boros size is denominated in the market's COLLATERAL, so the collateral
      * picks which figure to use — no price conversion, and nothing that can be
@@ -332,10 +358,7 @@ export function BorosPairTicket({
      *   ETH/BTC collateral   → the perp's base-coin quantity is.
      * Unknown collateral leaves the field empty rather than guessing.
      */
-    const picked = spread ?? long ?? short;
-    const usdPegged = isUsdCollateral(picked?.collateral);
-    const chosen = usdPegged ? openPrefill.size : openPrefill.sizeBase;
-    setSizeStr(chosen !== undefined && chosen > 0 ? fieldValue(chosen) : '');
+    fillSize(spread ?? long ?? short);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openNonce, marketsReady]);
   const [sharedSlip, setSharedSlip] = useState<string | null>(null);
@@ -371,6 +394,7 @@ export function BorosPairTicket({
    * markets" can put them back. Null for a spread a card or the wizard armed.
    */
   const [behind, setBehind] = useState<{ a: number; b: number; dirA: BorosLegDirection } | null>(null);
+  const [pinned, setPinned] = useState(false);
 
   const byId = useMemo(
     () => new Map([...markets, ...spreadMarkets].map((m) => [m.marketId, m])),
@@ -682,7 +706,7 @@ export function BorosPairTicket({
    * singles it does not hold) hands the pair back to its singles.
    */
   useEffect(() => {
-    if (mode !== 'pair' || onlyLeg !== null) return;
+    if (mode !== 'pair' || onlyLeg !== null || pinned) return;
     if (isSpread) {
       // Singles at another date (a spread-only date) would move the trade to
       // that date unseen; the spread stays, and its close-only line blocks.
@@ -702,7 +726,7 @@ export function BorosPairTicket({
     setMarketB(null);
     setDirA(aOnFirst ? dirA : dirA === 'short' ? 'long' : 'short');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, onlyLeg, isSpread, pairSpread?.marketId, marketA, marketB, intent, rowA?.closeOnly, rowA?.currentSize, pairSpread?.closeOnly, pairSpread?.currentSize]);
+  }, [mode, onlyLeg, pinned, isSpread, pairSpread?.marketId, marketA, marketB, intent, rowA?.closeOnly, rowA?.currentSize, pairSpread?.closeOnly, pairSpread?.currentSize]);
 
   const sizeNum = Number(sizeStr);
   const sizeErr = amountError(sizeStr);
@@ -1039,19 +1063,21 @@ export function BorosPairTicket({
       options: { mode, intent, onlyLeg: onlyLeg ?? undefined, acknowledged },
       warnings: warningLines,
     }));
+    const sentIds = request.legs.map((_, i) => orderIds[i]);
     execute.mutate(
-      { ...request, legs: request.legs.map((leg, i) => ({ ...leg, clientOrderId: orderIds[i] })) },
+      { ...request, legs: request.legs.map((leg, i) => ({ ...leg, clientOrderId: sentIds[i] })) },
       {
         onSuccess: (res) => {
           setReport(res.result);
           setReportOf(sentKey);
           setReportReplayed(Boolean(res.replayed));
-          // A replay is the EARLIER submission's result — it already fired.
           // The server's own pre-trade estimate rides along: its per-leg
           // `sizing.currentSize` is what the account held BEFORE this fill,
           // which is what tells a hedge-sizer how much of the fill is new.
-          if (!res.replayed)
-            onExecuted?.(res.result, simulation?.collateral ?? '', res.estimate ?? null, simulation?.costToCrossSize ?? null);
+          onExecuted?.(res.result, simulation?.collateral ?? '', res.estimate ?? null, simulation?.costToCrossSize ?? null, {
+            orderIds: sentIds,
+            replayed: Boolean(res.replayed),
+          });
           setAcknowledged(false);
           // This execution is DONE — the ids have served their replay-protection
           // purpose. Fresh ones now, so a later confirm of the same unchanged
@@ -1471,7 +1497,7 @@ export function BorosPairTicket({
             fields are; the free ticket keeps the label inside. */}
         {guided && (
           <label htmlFor="boros-size" className="text-[12px] leading-[18px] text-ink-300">
-            {oneMarket ? t('common.size') : t('pairTicket.boros.sizePerMarket')}
+            {sizeLabel ?? (oneMarket ? t('common.size') : t('pairTicket.boros.sizePerMarket'))}
           </label>
         )}
         <div className="relative">
@@ -1480,20 +1506,21 @@ export function BorosPairTicket({
             htmlFor="boros-size"
             className="pointer-events-none absolute inset-y-0 left-3 z-10 flex items-center text-[12px] text-ink-300"
           >
-            {oneMarket ? t('common.size') : t('pairTicket.boros.sizePerMarket')}
+            {sizeLabel ?? (oneMarket ? t('common.size') : t('pairTicket.boros.sizePerMarket'))}
           </label>
           )}
           <AffixedInput affix={rowA ? <span>{simulation?.collateral || rowA.collateral || ''}</span> : null}>
             <input
               id="boros-size"
               aria-label={
-                rowA
+                sizeLabel ??
+                (rowA
                   ? t(oneMarket ? 'pairTicket.boros.sizeAria' : 'pairTicket.boros.sizePerMarketAria', {
                       unit: simulation?.collateral || rowA.collateral || t('pairTicket.boros.collateralWord'),
                     })
                   : oneMarket
                     ? t('common.size')
-                    : t('pairTicket.boros.sizePerMarket')
+                    : t('pairTicket.boros.sizePerMarket'))
               }
               className={`input num pr-12 ${guided ? '' : 'pl-28 text-right'} ${sizeErr ? '!border-rose-500/60' : ''}`}
               inputMode="decimal"
@@ -1744,6 +1771,8 @@ export function BorosPairTicket({
                   : isSpread
                     ? t('pairTicket.boros.closeOnlyMarket')
                     : t('pairTicket.boros.closeOnlyLeg', { letter: legLetter(closeOnlyLeg) })
+                : pinned && sizeStr.trim() === '' && onlyLeg === null
+                  ? t('errors.enterSize')
                 : (
                     <>
                       {onlyLeg !== null

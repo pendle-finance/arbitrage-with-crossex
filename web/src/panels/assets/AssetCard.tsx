@@ -132,6 +132,7 @@ import {
 } from './assetModel';
 import { DUST_USD, sameSize } from './grouping';
 import { daysLeftText, openPairKey, pairKey } from './pairs';
+import { openSpreadsOf, sizeUpOf, type SizeUpChoice } from './sizeUp';
 import { useRebalanceOpener } from '../rebalanceOpener';
 import { PairTitle } from '../../components/PairTitle';
 import { DropdownMenu } from '../../components/DropdownMenu';
@@ -305,6 +306,26 @@ const sideWord = (side: string): string => t(side === 'LONG' ? 'common.long' : '
 const closeWrongSideText = (y: PendingLeg) =>
   t('assetCard.wrongSide.closeToOpen', { venue: legVenueName(y), side: sideWord(y.side), date: fmtDateShort(y.maturity) });
 const BLOCKED_OPEN = 'cursor-not-allowed !border-ink-700/60 !bg-transparent !text-ink-500';
+type SizeUpAction = { reason: string } | { open: () => void };
+const SIZE_UP_OFF_KEYS = {
+  'two-on-one-side': 'assetCard.sizeUp.twoOnOneSide',
+  isolated: 'assetCard.sizeUp.isolated',
+  'markets-loading': 'assetCard.sizeUp.marketsLoading',
+  'markets-failed': 'assetCard.sizeUp.marketsFailed',
+} as const;
+function sizeUpOffText(off: Extract<SizeUpChoice, { kind: 'off' }>): string {
+  if (off.reason === 'coin') return t('assetCard.sizeUp.coin', { coin: off.coin });
+  if (off.reason === 'opposite' || off.reason === 'no-orders') {
+    const date = fmtDateShort(off.maturity, { year: 'numeric', timeZone: 'UTC' });
+    return t(off.reason === 'opposite' ? 'assetCard.sizeUp.opposite' : 'assetCard.sizeUp.noOrders', { date });
+  }
+  return t(SIZE_UP_OFF_KEYS[off.reason]);
+}
+const isSizeUpGroup = (pair: PairEstimate): boolean => {
+  const has = (kind: 'perp' | 'yu', side: 'LONG' | 'SHORT') => pair.legs.some((l) => l.kind === kind && l.side === side);
+  const boros = pair.kind === 'spread' ? pair.legs.some((l) => l.kind === 'yu' && l.spreadVenues) : has('yu', 'LONG') && has('yu', 'SHORT');
+  return boros && has('perp', 'LONG') && has('perp', 'SHORT');
+};
 
 const LegKind = ({ boros, dim, className = '', perp = t('common.perp') }: { boros: boolean; dim?: boolean; className?: string; perp?: string }) => (
   <span
@@ -743,6 +764,7 @@ function PairCard({
   borosOpen,
   defaultOpen,
   showRollNonce = 0,
+  sizeUp,
   onDelever,
   onClosePerps,
   onCloseBoros,
@@ -765,6 +787,7 @@ function PairCard({
   /** This card is the one "Show me" scrolls to — the first that can roll,
    * with `scroll-mt-36` clearing the sticky header and the column band. */
   focusOnShow?: boolean;
+  sizeUp: SizeUpAction | null;
   onDelever: () => void;
   onClosePerps: () => void;
   onCloseBoros: () => void;
@@ -1179,6 +1202,18 @@ function PairCard({
               )}
             </span>
             <span className="inline-flex flex-wrap items-center gap-2">
+              {sizeUp && (
+                <BlockedOpen reason={'reason' in sizeUp ? sizeUp.reason : undefined}>
+                  <button
+                    type="button"
+                    className={'reason' in sizeUp ? `${pill} ${BLOCKED_OPEN}` : pill}
+                    aria-disabled={'reason' in sizeUp}
+                    onClick={'open' in sizeUp ? sizeUp.open : undefined}
+                  >
+                    {t('assetCard.actions.sizeUp')}
+                  </button>
+                </BlockedOpen>
+              )}
               <button
                 type="button"
                 className={pill}
@@ -5876,25 +5911,30 @@ export function AssetCard({
   // Several asset cards share the page, so the tab/panel ids carry the coin.
   const tabsId = `asset-${group.base}`;
   const trackedAddress = useTrackedAddressOptional()?.address ?? null;
-  const spreadCtx = useBorosPairContext(
-    derived.perpOnly.some((p) => !p.longYu && !p.shortYu && (p.missingLong > 0 || p.missingShort > 0)) ||
-      missing('boros').some((g) => pairPartner(g)) ||
-      derived.perpOnly.some((p) => p.excludedNetsLong.length + p.excludedNetsShort.length > 0)
-      ? trackedAddress
-      : null,
-  );
+  const spreadCtx = useBorosPairContext(trackedAddress);
+  const viewOnly = useActiveWallet().viewOnly;
   const spreadPending = trackedAddress !== null && spreadCtx.isPending && spreadCtx.failureCount === 0;
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const openSpreads = (longVenue: string, shortVenue: string) =>
-    (spreadCtx.data?.spreadMarkets ?? [])
-      .filter(
-        (m) =>
-          !m.closeOnly &&
-          m.maturity > nowSec &&
-          same(m.base, group.base) &&
-          (m.spreadVenues?.every((v) => same(v, longVenue) || same(v, shortVenue)) ?? false),
-      )
-      .sort((a, b) => a.maturity - b.maturity);
+    openSpreadsOf(spreadCtx.data, { base: group.base, longVenue, shortVenue }, nowSec);
+  const sizeUpFor = (p: PairEstimate): SizeUpAction | null => {
+    if (!flow || viewOnly || !isSizeUpGroup(p)) return null;
+    const choice = sizeUpOf({ group, pair: p, markets: spreadCtx, nowSec });
+    if (choice.kind === 'off') return { reason: sizeUpOffText(choice) };
+    const groupSize = p.legs.filter((l) => l.kind === 'perp' && l.side === 'LONG').reduce((sum, l) => sum + l.sizeBase, 0);
+    return {
+      open: () =>
+        flow.openWizard({
+          base: group.base,
+          borosLongVenue: p.longVenue,
+          borosShortVenue: p.shortVenue,
+          maturity: p.soonestMaturitySec,
+          crossexLongVenue: p.longVenue,
+          crossexShortVenue: p.shortVenue,
+          sizeUp: { marketIds: choice.legs.map((l) => l.marketId), groupSize },
+        }),
+    };
+  };
   const laddered = derived.pairs.map((x) => x.soonestMaturitySec).filter((m) => m > nowSec);
   const ladderMaturity = laddered.length > 0 ? Math.max(...laddered) : undefined;
   const defaultSpreadFor = (longVenue: string, shortVenue: string) => {
@@ -6481,6 +6521,7 @@ export function AssetCard({
                 defaultOpen={pairRollDue(p, nowSec)}
                 showRollNonce={showRollNonce}
                 focusOnShow={p === showTarget}
+                sizeUp={sizeUpFor(p)}
                 onDelever={() => openRebalance({ tab: 'delever', pairKey: openPairKey(group.base, p) })}
                 onClosePerps={() => setClosePerps(p)}
                 onCloseBoros={() => setCloseBoros(p)}

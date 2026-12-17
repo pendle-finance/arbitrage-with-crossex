@@ -17,7 +17,7 @@ import { baseHandlers, BTC_BINANCE, ETH_GATE, makeDealView, previewFor, symbolHa
 import { env, server } from '../test/server';
 import { pickOption } from '../test/picker';
 import { renderWithClient } from '../test/utils';
-import { PairTicket } from './PairTicket';
+import { PairTicket, type PairTicketFixed } from './PairTicket';
 import { useTradeFlow, type PairPrefill } from './TradeFlow';
 import { readFillCard } from '../test/fillCards';
 import { resultColumns, resultRow } from '../test/resultGrid';
@@ -1342,4 +1342,52 @@ describe('PairTicket layout C', () => {
     expect(screen.queryByRole('spinbutton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: /leverage/i })).toBeNull();
   });
+});
+
+describe('PairTicket, a fixed hedge shows each perp before and after', () => {
+  const BTC_GATE: SymbolRule = { ...ETH_GATE, symbol: 'GATE_FUTURE_BTC_USDT', base: 'BTC', lotSize: '0.0001', minSize: '0.0001' };
+  const BTC_HL: SymbolRule = { ...BTC_GATE, symbol: 'HYPERLIQUID_FUTURE_BTC_USDT', exchange: 'HYPERLIQUID' };
+  const leg = (rule: SymbolRule, side: 'LONG' | 'SHORT', qty: number) => ({ symbol: rule.symbol, exchange: rule.exchange, quote: 'USDT', side, qty, value: qty * 90_000 });
+  const holding = (legs: ReturnType<typeof leg>[]) =>
+    http.get('/api/positions', () =>
+      HttpResponse.json(
+        env({ positions: [], exposure: [{ base: 'BTC', legs, longValue: 0, shortValue: 0, netValue: 0, grossValue: 0, neutral: true, singleLeg: false }] }),
+      ),
+    );
+  const fixed = (over: Partial<PairTicketFixed> = {}): PairTicketFixed => ({
+    base: 'BTC',
+    longVenue: 'GATE',
+    shortVenue: 'HYPERLIQUID',
+    sizeUnit: 'base',
+    size: 1,
+    ...over,
+  });
+  const positionLines = () =>
+    within(screen.getByRole('region', { name: 'The perp hedge, set by step 1' }))
+      .queryAllByText('Position')
+      .map((el) => (el.closest('div')?.textContent ?? '').replace(/\s+/g, ''));
+
+  it('shows the group before and after', async () => {
+    server.use(holding([leg(BTC_GATE, 'LONG', 4), leg(BTC_HL, 'SHORT', 4.62)]), ...baseHandlers(), ...symbolHandlers([BTC_GATE, BTC_HL]));
+    renderWithClient(<PairTicket fixed={fixed({ groupBefore: 4 })} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position4→5BTC', 'Position4→5BTC']));
+  });
+
+  it('a size in USDT shows the group before and after in the coin', async () => {
+    server.use(
+      http.get('/api/books/:symbol', ({ params }) => HttpResponse.json(env({ symbol: String(params.symbol), bestBid: 89_999, bestAsk: 90_001, mid: 90_000 }))),
+      holding([leg(BTC_GATE, 'LONG', 4), leg(BTC_HL, 'SHORT', 4)]),
+      ...baseHandlers(),
+      ...symbolHandlers([BTC_GATE, BTC_HL]),
+    );
+    renderWithClient(<PairTicket fixed={fixed({ sizeUnit: 'usd', size: 90_000, groupBefore: 4 })} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position4→5BTC', 'Position4→5BTC']), { timeout: 4000 });
+  });
+
+  it('a normal open shows the live position on the same side only', async () => {
+    server.use(holding([leg(BTC_GATE, 'LONG', 2), leg(BTC_HL, 'LONG', 0.5)]), ...baseHandlers(), ...symbolHandlers([BTC_GATE, BTC_HL]));
+    renderWithClient(<PairTicket fixed={fixed()} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position2→3BTC']));
+  });
+
 });
