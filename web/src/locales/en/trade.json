@@ -164,6 +164,7 @@
     "venueLong": "Long {{venue}}",
     "finishTitle": "Finish this strategy",
     "openTitle": "Open this strategy",
+    "sizeUpTitle": "Size up",
     "leaveWarning": "Rate locked, perps not open: you carry price risk. The Positions tab will offer to finish the hedge.",
     "leaveShort": "Perps hedge {{done}} of {{size}}. The rest carries price risk until you hedge it.",
     "leaveShortLegs": "Still to open: {{long}} long, {{short}} short. This carries price risk until you hedge it.",

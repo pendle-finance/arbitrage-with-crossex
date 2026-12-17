@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAccount, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
-import type { ActionInput, DealRequest, PreviewResponse, RestEstimate } from '../api/types';
+import type { ActionInput, DealRequest, ExposureLeg, PreviewResponse, RestEstimate } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { Chip } from '../components/Chip';
@@ -18,7 +18,7 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, makerTwapImpact, pairModeFees, pairModeParts } from './previewBits';
-import { AffixedInput, EstimateRow, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
+import { AffixedInput, BeforeAfter, EstimateRow, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
@@ -66,6 +66,14 @@ export interface PairTicketFixed {
   /** A line under the figures: where the size came from. */
   note?: ReactNode;
   canChange?: boolean;
+  groupBefore?: number | null;
+}
+
+function livePerpBefore(legs: readonly ExposureLeg[] | undefined, symbol: string | null, side: ExposureLeg['side']): number | null {
+  if (!legs || !symbol) return null;
+  const held = legs.find((l) => l.symbol === symbol);
+  if (!held) return 0;
+  return held.side === side ? held.qty : null;
 }
 
 export function PairTicket({
@@ -519,6 +527,7 @@ export function PairTicket({
           shortSym={shortSym}
           venuesKnown={venuesKnown}
           price={coinPx}
+          exposure={positions.data?.exposure.flatMap((g) => g.legs)}
         />
       ) : (
       <>
@@ -769,16 +778,37 @@ function FixedHedge({
   shortSym,
   venuesKnown,
   price,
+  exposure,
 }: {
   fixed: PairTicketFixed;
   longSym: string | null;
   shortSym: string | null;
   venuesKnown: boolean;
   price: number | null;
+  exposure: readonly ExposureLeg[] | undefined;
 }) {
   const { t } = useTranslation();
   const unit = fixed.sizeUnit === 'base' ? fixed.base : 'USDT';
+  const inCoin = (n: number) => (fixed.sizeUnit === 'base' ? n : price !== null && price > 0 ? n / price : null);
+  const added = inCoin(fixed.size);
+  const positionLine = (dir: 'long' | 'short', sym: string | null) => {
+    const live = livePerpBefore(exposure, sym, dir === 'long' ? 'LONG' : 'SHORT');
+    const before = fixed.groupBefore !== undefined ? fixed.groupBefore : live !== null && live > 0 ? live : null;
+    if (before === null || added === null || !(fixed.size > 0)) return null;
+    return (
+      <EstimateRow
+        label={t('common.position')}
+        value={
+          <>
+            <BeforeAfter before={sigGrouped(before)} after={sigGrouped(before + added)} tone={`font-semibold ${dir === 'long' ? 'text-grass' : 'text-guava'}`} />{' '}
+            {fixed.base}
+          </>
+        }
+      />
+    );
+  };
   const leg = (dir: 'long' | 'short', venue: string | null, sym: string | null) => (
+    <span className="flex min-w-0 flex-col gap-1.5">
     <span className="flex min-w-0 items-center gap-2">
       <Chip sm tone={dir === 'long' ? 'green' : 'red'} className="font-semibold">
         {t(dir === 'long' ? 'common.longUpper' : 'common.shortUpper')}
@@ -792,6 +822,8 @@ function FixedHedge({
       ) : (
         <span className="text-[12px] text-ink-400">—</span>
       )}
+    </span>
+    {positionLine(dir, sym)}
     </span>
   );
   const missing = venuesKnown

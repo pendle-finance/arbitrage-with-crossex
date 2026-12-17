@@ -51,7 +51,7 @@ export function StrategyWizard() {
       // the same coin/venues/maturity are different flows (one mounts the
       // Boros ticket, one must not), and sharing a key would carry one's
       // state into the other instead of remounting.
-      key={`${w.base}|${w.borosLongVenue}|${w.borosShortVenue}|${w.maturity ?? ''}|${w.initialStep ?? 1}`}
+      key={`${w.base}|${w.borosLongVenue}|${w.borosShortVenue}|${w.maturity ?? ''}|${w.initialStep ?? 1}|${w.sizeUp?.marketIds.join(',') ?? ''}`}
       w={w}
       flow={flow}
     />
@@ -107,10 +107,11 @@ type StepOneBook = {
   /** What step 1 asked to put on, across its executions, in `collateral` —
    * the "of" in "Boros filled 3.2 of 5 ETH". */
   asked: number;
+  counted: readonly string[];
 };
 
 const EMPTY_SLOT: SlotFill = { size: 0, marketId: 0, execApr: null, baseline: null };
-const EMPTY_BOOK: StepOneBook = {
+export const EMPTY_BOOK: StepOneBook = {
   a: EMPTY_SLOT,
   b: EMPTY_SLOT,
   spread: EMPTY_SLOT,
@@ -119,6 +120,15 @@ const EMPTY_BOOK: StepOneBook = {
   soleClean: false,
   fee: null,
   asked: 0,
+  counted: [],
+};
+
+type BorosExecution = {
+  result: BorosPairResult;
+  collateral: string;
+  estimate?: BorosPairSimulation | null;
+  fee?: number | null;
+  orderIds?: readonly string[];
 };
 
 
@@ -181,6 +191,47 @@ function hedgeFromBook(book: StepOneBook, hedged: number, base: string): { sizeU
   return null;
 }
 
+export function bookAfter(prev: StepOneBook, { result, collateral, estimate, fee, orderIds = [] }: BorosExecution): StepOneBook {
+  if (orderIds.some((id) => prev.counted.includes(id))) return prev;
+  /**
+   * ⚠ Reset before folding when the legs stopped being the same book.
+   *
+   * The ticket's selects stay editable inside the wizard, so the user can
+   * repick both legs to a different cohort — a different market, possibly
+   * a different COLLATERAL — and execute. Summing ETH into a USDT book
+   * would produce a hedged size in no unit at all, so a submitted leg
+   * whose market differs from the slot's recorded one (or a collateral
+   * change) starts the book over from this execution alone.
+   */
+  const isSpread = result.legs.length === 1;
+  const slots = isSpread ? [prev.spread] : [prev.a, prev.b];
+  const otherKind = isSpread ? [prev.a, prev.b] : [prev.spread];
+  const marketChanged =
+    result.legs.some((leg, i) => legSubmitted(leg) && slots[i] && slots[i].marketId !== 0 && slots[i].marketId !== leg.marketId) ||
+    otherKind.some((slot) => slot.marketId !== 0);
+  const collateralChanged =
+    prev.collateral !== '' && collateral !== '' && prev.collateral !== collateral;
+  const base = marketChanged || collateralChanged ? EMPTY_BOOK : prev;
+  const wasEmpty = [base.a, base.b, base.spread].every((slot) => Math.abs(slot.size) <= EPS);
+  const fold = (slot: SlotFill, i: number) =>
+    result.legs[i] ? foldLeg(slot, result.legs[i], estimate?.legs[i]?.sizing ?? null) : slot;
+  const next = {
+    a: isSpread ? base.a : fold(base.a, 0),
+    b: isSpread ? base.b : fold(base.b, 1),
+    spread: isSpread ? fold(base.spread, 0) : base.spread,
+    collateral: collateral || base.collateral,
+    lastResult: result,
+    soleClean: wasEmpty && result.allLegsSubmitted && !result.partial,
+    fee: fee ?? null,
+    counted: [...prev.counted, ...orderIds],
+  };
+  // This execution asked for each leg's fill plus its shortfall; on top of
+  // what the book already hedged (a completion or retry tops it up).
+  const askedNow = Math.max(0, ...result.legs.filter(legSubmitted).map((l) => Math.abs(l.filledSize) + Math.abs(l.shortfallSize)));
+  const asked = Math.max(readBook(base).hedged + askedNow, readBook({ ...next, asked: 0 }).hedged);
+  return { ...next, asked };
+}
+
 function WizardBody({
   w,
   flow,
@@ -197,6 +248,7 @@ function WizardBody({
   const [perpSeen, setPerpSeen] = useState(w.initialStep === 2);
   const [hedgeRun, setHedgeRun] = useState<'form' | 'running' | 'ended'>('form');
   const [left, setLeft] = useState<LegsLeft | null>(null);
+  const [perpFilled, setPerpFilled] = useState<LegsLeft>({ LONG: 0, SHORT: 0 });
   const [retry, setRetry] = useState<{ n: number; size: number } | null>(null);
   const [sendingHedge, setSendingHedge] = useState(false);
   /** Two-click close while leaving would strand a naked rate position. */
@@ -220,6 +272,7 @@ function WizardBody({
       maturity: w.maturity,
       size: w.notionalUsd,
       sizeBase: w.sizeBase,
+      marketIds: w.sizeUp?.marketIds,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -229,52 +282,13 @@ function WizardBody({
     [w.base, w.crossexLongVenue, w.crossexShortVenue],
   );
 
-  /** Fold one accepted execution into the book. Replays never reach this —
-   * the ticket skips `onExecuted` for them. */
   const recordExecution = (
     result: BorosPairResult,
     collateral: string,
     estimate?: BorosPairSimulation | null,
     fee?: number | null,
-  ) =>
-    setBook((prev) => {
-      /**
-       * ⚠ Reset before folding when the legs stopped being the same book.
-       *
-       * The ticket's selects stay editable inside the wizard, so the user can
-       * repick both legs to a different cohort — a different market, possibly
-       * a different COLLATERAL — and execute. Summing ETH into a USDT book
-       * would produce a hedged size in no unit at all, so a submitted leg
-       * whose market differs from the slot's recorded one (or a collateral
-       * change) starts the book over from this execution alone.
-       */
-      const isSpread = result.legs.length === 1;
-      const slots = isSpread ? [prev.spread] : [prev.a, prev.b];
-      const otherKind = isSpread ? [prev.a, prev.b] : [prev.spread];
-      const marketChanged =
-        result.legs.some((leg, i) => legSubmitted(leg) && slots[i] && slots[i].marketId !== 0 && slots[i].marketId !== leg.marketId) ||
-        otherKind.some((slot) => slot.marketId !== 0);
-      const collateralChanged =
-        prev.collateral !== '' && collateral !== '' && prev.collateral !== collateral;
-      const base = marketChanged || collateralChanged ? EMPTY_BOOK : prev;
-      const wasEmpty = [base.a, base.b, base.spread].every((slot) => Math.abs(slot.size) <= EPS);
-      const fold = (slot: SlotFill, i: number) =>
-        result.legs[i] ? foldLeg(slot, result.legs[i], estimate?.legs[i]?.sizing ?? null) : slot;
-      const next = {
-        a: isSpread ? base.a : fold(base.a, 0),
-        b: isSpread ? base.b : fold(base.b, 1),
-        spread: isSpread ? fold(base.spread, 0) : base.spread,
-        collateral: collateral || base.collateral,
-        lastResult: result,
-        soleClean: wasEmpty && result.allLegsSubmitted && !result.partial,
-        fee: fee ?? null,
-      };
-      // This execution asked for each leg's fill plus its shortfall; on top of
-      // what the book already hedged (a completion or retry tops it up).
-      const askedNow = Math.max(0, ...result.legs.filter(legSubmitted).map((l) => Math.abs(l.filledSize) + Math.abs(l.shortfallSize)));
-      const asked = Math.max(readBook(base).hedged + askedNow, readBook({ ...next, asked: 0 }).hedged);
-      return { ...next, asked };
-    });
+    sent?: { orderIds: string[]; replayed: boolean },
+  ) => setBook((prev) => bookAfter(prev, { result, collateral, estimate, fee, orderIds: sent?.orderIds }));
 
   const { exposure, residualSize, hedged } = readBook(book);
   const stepOneDone = hedged > EPS && residualSize <= EPS * Math.max(1, exposure);
@@ -292,7 +306,9 @@ function WizardBody({
   const hedgeSize = resuming
     ? w.sizeBase !== undefined && w.sizeBase > 0
       ? { sizeUnit: 'base' as const, size: w.sizeBase }
-      : { sizeUnit: 'usd' as const, size: w.notionalUsd }
+      : w.notionalUsd !== undefined
+        ? { sizeUnit: 'usd' as const, size: w.notionalUsd }
+        : null
     : fromBook;
   const qty = (n: number) => `${sigGrouped(n)} ${book.collateral}`;
   const partFill = !resuming && book.lastResult?.partial === true && book.asked > hedged + EPS;
@@ -332,11 +348,18 @@ function WizardBody({
         size: retry?.size ?? hedgeSize.size,
         note: hedgeNote,
         canChange: !resuming && !stepOneDone && left === null,
+        groupBefore: w.sizeUp
+          ? sameQty(perpFilled.LONG, perpFilled.SHORT)
+            ? w.sizeUp.groupSize + perpFilled.LONG
+            : null
+          : undefined,
       }
     : null;
 
   const endHedgeRun = (legs: RunLeg[]) => {
     setLeft((prev) => leftAfter(prev ?? { LONG: hedgeTotal, SHORT: hedgeTotal }, hedgeTotal, retry?.size ?? hedgeTotal, legs));
+    const filledOn = (side: RunLeg['side']) => legs.filter((leg) => leg.side === side).reduce((sum, leg) => sum + leg.filled, 0);
+    setPerpFilled((prev) => ({ LONG: prev.LONG + filledOn('LONG'), SHORT: prev.SHORT + filledOn('SHORT') }));
     setHedgeRun('ended');
   };
   const restSize = hedgeShort && left !== null ? nextSizeOf(left) : 0;
@@ -397,7 +420,7 @@ function WizardBody({
       {/* A resume is FINISHING a position that already exists — calling that
           "Open this strategy" tells the user they are starting something they
           are half-way through. */}
-      <span>{resuming ? t('trade.wizard.finishTitle') : t('trade.wizard.openTitle')}</span>
+      <span>{w.sizeUp ? t('trade.wizard.sizeUpTitle') : resuming ? t('trade.wizard.finishTitle') : t('trade.wizard.openTitle')}</span>
       <span className="num text-[12px] font-normal leading-4 text-ink-400">
         {w.base}
         {venuePair && ` · ${venuePair}`}
@@ -477,6 +500,7 @@ function WizardBody({
                 active={step === 1}
                 onBusyChange={setExecuting}
                 onExecuted={recordExecution}
+                sizeLabel={w.sizeUp ? t('pairTicket.boros.sizeToAdd') : undefined}
               />
               {lopsided && (
                 <div className="mt-4 flex flex-col gap-2 lg:ml-auto lg:w-[460px]">

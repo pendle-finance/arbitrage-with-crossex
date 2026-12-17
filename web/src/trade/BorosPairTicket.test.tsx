@@ -1633,9 +1633,11 @@ describe('BorosPairTicket — the size unit', () => {
 function BorosPrefillHarness({
   prefill,
   guided,
+  sizeLabel,
 }: {
   prefill: Omit<BorosOpenPrefill, 'nonce'>;
   guided?: boolean;
+  sizeLabel?: string;
 }) {
   const flow = useTradeFlow();
   return (
@@ -1643,7 +1645,7 @@ function BorosPrefillHarness({
       <button type="button" onClick={() => flow.prefillBorosOpen(prefill)}>
         fire
       </button>
-      <BorosPairTicket guided={guided} />
+      <BorosPairTicket guided={guided} sizeLabel={sizeLabel} />
     </>
   );
 }
@@ -2562,6 +2564,55 @@ describe('BorosPairTicket — spread ticket', () => {
       expect((bodies[bodies.length - 1] as SimBody).legs.map((l) => l.marketId)).toEqual([221, 219]),
     );
   });
+
+  describe('a size up, armed by market id', () => {
+    const LATER = SPREAD_OPP_MATURITY + 86_400;
+    const laterMarkets = [
+      marketRow({ marketId: 219, name: 'Hyperliquid ETH 28 Nov 2026', venue: 'Hyperliquid', tokenId: 2, collateral: 'ETH', maturity: LATER }),
+      marketRow({ marketId: 221, name: 'Gate ETHUSDT 28 Nov 2026', venue: 'Gate', tokenId: 2, collateral: 'ETH', maturity: LATER }),
+    ];
+    const sizeUp = { base: 'ETH', longVenue: 'Gate', shortVenue: 'Hyperliquid', maturity: SPREAD_OPP_MATURITY, marketIds: [211, 209], sizeBase: 0.121 };
+
+    it('a size up never moves to another date', async () => {
+      const bodies: Record<string, unknown>[] = [];
+      server.use(...spreadHandlers((b) => bodies.push(b), { singles: { closeOnly: true }, spread: { closeOnly: true }, extraMarkets: laterMarkets }));
+      const user = userEvent.setup();
+      renderWithClient(<BorosPrefillHarness prefill={sizeUp} />);
+      await waitForOptions(user, 'Market A');
+      await user.click(screen.getByRole('button', { name: 'fire' }));
+
+      await waitFor(() => expect(screen.getByLabelText('Market A')).toHaveAttribute('data-value', ''));
+      expect(screen.getByLabelText('Market B')).toHaveAttribute('data-value', '');
+      expect(bodies.flatMap((b) => (b as SimBody).legs.map((l) => l.marketId))).not.toContain(219);
+      expect(bodies.flatMap((b) => (b as SimBody).legs.map((l) => l.marketId))).not.toContain(221);
+    });
+
+    it('keeps the two singles it was given while the spread at that date is open', async () => {
+      const bodies: Record<string, unknown>[] = [];
+      server.use(...spreadHandlers((b) => bodies.push(b), { available: 100 }));
+      const user = userEvent.setup();
+      renderWithClient(<BorosPrefillHarness prefill={sizeUp} />);
+      await waitForOptions(user, 'Market A');
+      await user.click(screen.getByRole('button', { name: 'fire' }));
+
+      await waitFor(() => expect(screen.getByLabelText('Market A')).toHaveAttribute('data-value', '211'));
+      expect(screen.getByLabelText('Market B')).toHaveAttribute('data-value', '209');
+      await waitFor(() => expect((bodies[bodies.length - 1] as SimBody).legs.map((l) => l.marketId)).toEqual([211, 209]));
+      expect(tradeOn()).not.toBeInTheDocument();
+    });
+
+    it('starts with no size, under the label it was given', async () => {
+      server.use(...spreadHandlers(() => {}));
+      const user = userEvent.setup();
+      renderWithClient(<BorosPrefillHarness prefill={{ ...sizeUp, marketIds: [SPREAD_OPP_MARKET_ID], sizeBase: undefined }} sizeLabel="Size to add" />);
+      await waitForOptions(user, 'Market A');
+      await user.click(screen.getByRole('button', { name: 'fire' }));
+
+      const box = await screen.findByLabelText('Size to add');
+      expect(box).toHaveValue('');
+      expect(await screen.findByRole('button', { name: 'Enter a size to trade' })).toBeDisabled();
+    });
+  });
 });
 
 describe('BorosPairTicket, a full fill with onExit', () => {
@@ -2628,5 +2679,41 @@ describe('BorosPairTicket, a full fill with onExit', () => {
     await waitFor(() => expect(screen.queryByRole('status')).toBeInTheDocument(), { timeout: 3_000 });
     expect(within(screen.getByRole('status')).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View position' })).toBeNull();
+  });
+});
+
+describe('BorosPairTicket, a replayed answer', () => {
+  it('reports a replay to onExecuted with the order ids it sent', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const replayed = () =>
+      HttpResponse.json(
+        env({
+          result: {
+            legs: [{ marketId: HL, direction: 'short', filledSize: 100_000, shortfallSize: 0, execApr: 0.09, feeSize: 4, failure: null }, { marketId: BN, direction: 'long', filledSize: 100_000, shortfallSize: 0, execApr: 0.042, feeSize: 4, failure: null }],
+            hedgedSize: 100_000,
+            unhedgedSize: 0,
+            unhedgedLeg: null,
+            realisedSpreadApr: 0.045,
+            partial: false,
+            allLegsSubmitted: true,
+          },
+          estimate: simulation(),
+          warnings: [],
+          replayed: true,
+        }),
+      );
+    server.use(...handlers({ execute: replayed, onExecute: (b) => sent.push(b) }));
+    const onExecuted = vi.fn();
+    const user = userEvent.setup();
+    renderWithClient(<BorosPairTicket onExecuted={onExecuted} />);
+    await fillTicket(user);
+    const confirm = await screen.findByRole('button', { name: /2 Boros market orders/i });
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await user.pointer({ keys: '[MouseLeft>]', target: confirm });
+
+    await waitFor(() => expect(onExecuted).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    const ids = (sent[0].legs as { clientOrderId: string }[]).map((l) => l.clientOrderId);
+    expect(ids).toHaveLength(2);
+    expect(onExecuted.mock.calls[0][4]).toEqual({ orderIds: ids, replayed: true });
   });
 });

@@ -252,6 +252,7 @@
     "confirmOne": "Confirm · 1 Boros market order",
     "confirmTwo": "Confirm · 2 Boros market orders",
     "sizePerMarket": "Size per market",
+    "sizeToAdd": "Size to add",
     "sizePerMarketAria": "Size per market ({{unit}})",
     "shareOfMax": "Share of max size"
   },
