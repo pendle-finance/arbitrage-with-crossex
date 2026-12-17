@@ -1,0 +1,493 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { AssetPrefsPatch } from '../../api/queries';
+import type {
+  ActionInput,
+  AssetBorosMargin,
+  AssetGroup,
+  AssetPerpOpen,
+  CrossexPosition,
+  DealRequest,
+  PositionsResponse,
+  PreviewResponse,
+  RebalanceView,
+  SymbolRule,
+} from '../../api/types';
+import { agentStatus, baseHandlers, makeDealView, makeRebalanceView, previewFor, symbolHandlers } from '../../test/fixtures';
+import { env, server } from '../../test/server';
+import { renderWithClient } from '../../test/utils';
+import { STRATEGY_STORAGE_KEY } from '../HomeControls';
+import { AssetCard } from './AssetCard';
+import { deriveAsset, perpKey, type Exclusions } from './assetModel';
+import { CollateralBox } from './CollateralBox';
+
+const ROOT = '0x1111111111111111111111111111111111111111';
+const OTHER = '0x2222222222222222222222222222222222222222';
+const PRICE = 90_000;
+const NOW = Math.floor(Date.UTC(2026, 11, 17) / 1000);
+const HL = 'HYPERLIQUID_FUTURE_BTC_USDT';
+const GATE = 'GATE_FUTURE_BTC_USDT';
+const BINANCE = 'BINANCE_FUTURE_BTC_USDT';
+
+const rule = (symbol: string, exchange: string, lotSize: string, minSize: string, minNotional: string | null): SymbolRule => ({
+  symbol,
+  exchange,
+  base: 'BTC',
+  quote: 'USDT',
+  tickSize: '0.5',
+  lotSize,
+  minSize,
+  minNotional,
+  maxMarketSize: null,
+  maxLimitSize: null,
+  state: 'live',
+});
+const RULES = [rule(GATE, 'GATE', '0.0001', '0.0001', null), rule(HL, 'HYPERLIQUID', '0.00001', '0.00001', '10'), rule(BINANCE, 'BINANCE', '0.0001', '0.001', '50')];
+
+const position = (symbol: string, qty: number, over: Partial<CrossexPosition> = {}): CrossexPosition => ({
+  symbol,
+  positionSide: 'NONE',
+  positionQty: String(qty),
+  positionValue: String(Math.abs(qty) * PRICE),
+  entryPrice: String(PRICE),
+  markPrice: String(PRICE),
+  leverage: '25',
+  maxLeverage: '50',
+  upnl: '0',
+  upnlRate: '0',
+  fundingFee: '0',
+  fee: '0',
+  initialMargin: '0',
+  maintenanceMargin: '0',
+  ...over,
+});
+
+const margin = (equityToken: number): AssetBorosMargin => ({
+  tokenId: 1,
+  collateral: 'BTC',
+  isCross: true,
+  healthFactor: null,
+  availableToken: 0,
+  equityToken,
+  availableUsd: null,
+  equityUsd: null,
+  maintMarginUsd: null,
+});
+
+const hedgeDeal = (id: string) =>
+  makeDealView({ pair: { id, mode: 'OPENING', a: { contract: HL, side: 'SELL', lot: '0.00001', minSize: '0.00001', minNotional: '10', tick: '0.5' }, b: null, targetQty: '0.62', limitPrice: null } });
+
+interface Book {
+  positions: CrossexPosition[];
+  collateral: number | 'fail';
+  marks: Exclusions;
+  live: string[];
+  job: RebalanceView['job'];
+  root: string;
+}
+
+let book: Book;
+let patches: AssetPrefsPatch[];
+let deals: DealRequest[];
+let previews: ActionInput[][];
+let marginRead: boolean;
+
+function setBook(over: Partial<Book>) {
+  book = { positions: [position(HL, -4)], collateral: 0.62, marks: {}, live: [], job: null, root: ROOT, ...over };
+}
+
+function handlers() {
+  return [
+    http.get('/api/boros/agent', () => HttpResponse.json(env(agentStatus({ configured: true, root: book.root, rootMasked: '0x1111…1111' })))),
+    http.get('/api/asset-prefs/:book', () => HttpResponse.json(env({ sinceByAsset: {}, exclusions: book.marks, legSince: {} }))),
+    http.patch('/api/asset-prefs/:book', async ({ request }) => {
+      const patch = (await request.json()) as AssetPrefsPatch;
+      patches.push(patch);
+      const next: Exclusions = { ...book.marks };
+      for (const [key, value] of Object.entries(patch.exclusions ?? {})) {
+        if (value === null) delete next[key];
+        else next[key] = value;
+      }
+      book.marks = next;
+      return HttpResponse.json(env({ sinceByAsset: {}, exclusions: book.marks, legSince: {} }));
+    }),
+    http.get('/api/boros/margin/:address', () => {
+      marginRead = true;
+      if (book.collateral === 'fail') {
+        return HttpResponse.json({ ok: false, error: { category: 'internal', message: 'boros down', retryable: false } }, { status: 500 });
+      }
+      return HttpResponse.json(env({ borosMargin: [margin(book.collateral)] }));
+    }),
+    http.get('/api/positions', () => HttpResponse.json(env<PositionsResponse>({ positions: book.positions, exposure: [] }))),
+    http.get('/api/deals', () => HttpResponse.json(env(book.live.map(hedgeDeal)))),
+    http.get('/api/rebalance', () => HttpResponse.json(env<RebalanceView>(makeRebalanceView({ job: book.job })))),
+    http.post('/api/preview', async ({ request }) => {
+      const { actions } = (await request.json()) as { actions: ActionInput[] };
+      previews.push(actions);
+      return HttpResponse.json(
+        env<PreviewResponse>({
+          twapDefault: null,
+          previews: actions.map((action, index) => {
+            const symbol = action.kind === 'close-position' ? action.symbol : HL;
+            const held = book.positions.find((p) => p.symbol === symbol);
+            const qty = 'qty' in action && action.qty ? action.qty : String(Math.abs(Number(held?.positionQty ?? 0)));
+            const mark = Number(held?.markPrice ?? PRICE);
+            return previewFor(action, {
+              index,
+              side: 'BUY',
+              type: 'LIMIT',
+              tif: 'IOC',
+              reduceOnly: true,
+              qty,
+              price: String(mark),
+              estNotional: Number(qty) * mark,
+              closing: { positionQty: held?.positionQty ?? '0', upnl: held?.upnl ?? '0', mark },
+            });
+          }),
+        }),
+      );
+    }),
+    http.post('/api/deals', async ({ request }) => {
+      const body = (await request.json()) as DealRequest;
+      deals.push(body);
+      return HttpResponse.json(env({ id: body.id }), { status: 202 });
+    }),
+    ...symbolHandlers(RULES),
+    ...baseHandlers(),
+  ];
+}
+
+function show() {
+  server.use(...handlers());
+  return renderWithClient(<CollateralBox coin="BTC" heldShorts={[]} onCloseHedge={() => {}} />);
+}
+
+const perp = (symbol: string, venue: string, side: 'LONG' | 'SHORT', qty: number): AssetPerpOpen => ({
+  symbol,
+  venue,
+  side,
+  qty,
+  notionalUsd: qty * PRICE,
+  entryPrice: PRICE,
+  markPrice: PRICE,
+  leverage: 10,
+  upnlUsd: 0,
+  fundingUsd: 0,
+  feesUsd: 0,
+  imUsd: qty * 100,
+  openedAt: NOW - 86_400,
+});
+
+const btcGroup = (perpOpen: AssetPerpOpen[]): AssetGroup => ({
+  base: 'BTC',
+  supported: true,
+  priceUsd: PRICE,
+  earliestSec: NOW - 864_000,
+  perpOpen,
+  perpClosed: [],
+  borosOpen: [],
+  borosHistory: [],
+});
+
+function showCard(group: AssetGroup) {
+  server.use(...handlers());
+  const collateral = typeof book.collateral === 'number' ? book.collateral : null;
+  return renderWithClient(
+    <AssetCard
+      group={group}
+      derived={deriveAsset(group, book.marks, 0, NOW)}
+      sinceSec={0}
+      windowPending={false}
+      storedSinceSec={undefined}
+      defaultSinceSec={null}
+      backfilling={false}
+      supportedCoins={['BTC']}
+      onChangeSince={() => {}}
+      exclusions={book.marks}
+      onExclude={() => {}}
+      borosMargin={collateral === null ? null : [margin(collateral)]}
+    />,
+  );
+}
+
+const hedgedBook = (over: Partial<Book> = {}) =>
+  setBook({ positions: [position(HL, -4.62)], marks: { [perpKey(HL)]: { qty: 0.62, at: PRICE } }, ...over });
+
+const arrow = () => screen.findByRole('button', { name: 'Boros collateral', expanded: false });
+
+async function openBox(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await arrow());
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: ROOT, walletUpgraded: true }));
+  patches = [];
+  deals = [];
+  previews = [];
+  marginRead = false;
+  setBook({});
+});
+
+describe('CollateralBox', () => {
+  it('no hedge yet', async () => {
+    show();
+    expect(await screen.findByText('Hedged 0 of 0.62 BTC (0%)')).toBeInTheDocument();
+    expect(screen.getByText('Boros collateral')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Hedge' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Boros collateral' })).toBeNull();
+  });
+
+  it('a hedge starts closed', async () => {
+    hedgedBook();
+    show();
+    expect(await screen.findByText('Hedged 0.62 of 0.62 BTC (100%)')).toBeInTheDocument();
+    expect(await arrow()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Avg price')).toBeNull();
+  });
+
+  it('opens to the hedge row', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    show();
+    await openBox(user);
+    for (const head of ['Hedge', 'Size', 'Avg price', 'Initial margin', 'Price PnL']) {
+      expect(screen.getByRole('columnheader', { name: head })).toBeInTheDocument();
+    }
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+    expect(screen.getByText('0.62 of 4.62 BTC')).toBeInTheDocument();
+  });
+
+  it("the PnL uses the hedge's own price", async () => {
+    const user = userEvent.setup();
+    hedgedBook({ positions: [position(HL, -4.62, { entryPrice: '98658', markPrice: '81000' })] });
+    show();
+    await openBox(user);
+    expect(screen.getByText('$5,580')).toBeInTheDocument();
+    expect(screen.getByText('$90,000.00')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['$50', 0.00056, 4, '$5'],
+    ['$6M', 66.6667, 200, '$600,000'],
+  ])('the PnL at %s', async (_rung, size, short, pnl) => {
+    const user = userEvent.setup();
+    setBook({
+      positions: [position(HL, -short, { markPrice: '81000' })],
+      collateral: size,
+      marks: { [perpKey(HL)]: { qty: size, at: PRICE } },
+    });
+    show();
+    await openBox(user);
+    expect(screen.getByText(pnl)).toBeInTheDocument();
+  });
+
+  it('shows on both tabs', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    showCard(btcGroup([perp(GATE, 'GATE', 'LONG', 4), perp(HL, 'HYPERLIQUID', 'SHORT', 4.62)]));
+    expect(await screen.findByText('Boros collateral')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /Funding Bundles/ }));
+    expect(screen.getByText('Boros collateral')).toBeVisible();
+    await user.click(screen.getByRole('tab', { name: /Fixed Rate Pairs/ }));
+    expect(screen.getByText('Boros collateral')).toBeVisible();
+  });
+
+  it('Hedge shows below 99%', async () => {
+    hedgedBook({ collateral: 0.66 });
+    const { unmount } = show();
+    expect(await screen.findByText('Hedged 0.62 of 0.66 BTC (94%)')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Hedge' })).toBeInTheDocument();
+    unmount();
+    hedgedBook({ collateral: 0.6262 });
+    show();
+    expect(await screen.findByText('Hedged 0.62 of 0.6262 BTC (99%)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+  });
+
+  it('too small to hedge says so', async () => {
+    setBook({ positions: [position(BINANCE, -0.5)], collateral: 0.05, marks: { [perpKey(BINANCE)]: { qty: 0.0492, at: PRICE } } });
+    show();
+    const button = await screen.findByRole('button', { name: 'Hedge' });
+    await waitFor(() => expect(screen.getByTitle('Binance takes at least 0.001 BTC')).toContainElement(button));
+    expect(button).toBeDisabled();
+  });
+
+  it('above 101% the share is a warning', async () => {
+    hedgedBook({ collateral: 0.57 });
+    show();
+    const line = await screen.findByText('Hedged 0.62 of 0.57 BTC (109%)');
+    expect(line).toHaveClass('text-amber-400');
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+  });
+
+  it('the hover gives the loss in dollars', async () => {
+    hedgedBook({ collateral: 0.66 });
+    show();
+    await screen.findByText('Hedged 0.62 of 0.66 BTC (94%)');
+    expect(screen.getByText('Boros collateral')).toHaveAttribute('title', '0.04 BTC is not hedged. If BTC falls 10%, it loses $360.');
+  });
+
+  it('the hover names the part that is too big', async () => {
+    hedgedBook({ collateral: 0.57 });
+    show();
+    await screen.findByText('Hedged 0.62 of 0.57 BTC (109%)');
+    expect(screen.getByText('Boros collateral')).toHaveAttribute(
+      'title',
+      'The short is 0.05 BTC too big. If BTC rises 10%, that part loses $450.',
+    );
+  });
+
+  it('no collateral, no box', async () => {
+    setBook({ collateral: 0 });
+    show();
+    await waitFor(() => expect(marginRead).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText('Boros collateral')).toBeNull();
+  });
+
+  it('a hedge always has a box', async () => {
+    hedgedBook({ collateral: 'fail' });
+    show();
+    expect(await screen.findByText('Hedged 0.62 BTC')).toBeInTheDocument();
+    expect(await screen.findByText('Boros did not load')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+  });
+
+  it('a hedge with no collateral is a warning', async () => {
+    hedgedBook({ collateral: 0 });
+    show();
+    const line = await screen.findByText('Short 0.62 BTC, nothing on Boros to hedge');
+    expect(line).toHaveClass('text-amber-400');
+    expect(screen.getByText('Boros collateral')).toHaveAttribute('title', 'If BTC rises 10%, it loses $5,580.');
+  });
+
+  it('the hedge is not in Excluded', async () => {
+    hedgedBook();
+    showCard(btcGroup([perp(GATE, 'GATE', 'LONG', 4), perp(HL, 'HYPERLIQUID', 'SHORT', 4.62)]));
+    expect(await screen.findByText('Boros collateral')).toBeInTheDocument();
+    expect(screen.queryByText('Excluded')).toBeNull();
+  });
+
+  it('a lone hedge is not called hedged perps', async () => {
+    setBook({ positions: [position(HL, -0.62)], marks: { [perpKey(HL)]: { qty: 0.62, at: PRICE } } });
+    showCard(btcGroup([perp(HL, 'HYPERLIQUID', 'SHORT', 0.62)]));
+    expect(await screen.findByText('Boros collateral')).toBeInTheDocument();
+    expect(screen.queryByText(/Perps hedged/)).toBeNull();
+  });
+
+  it('off until the mark is read', async () => {
+    hedgedBook({ collateral: 0.66, live: ['hc-1'] });
+    show();
+    const button = await screen.findByRole('button', { name: 'Hedging' });
+    expect(button).toBeDisabled();
+  });
+
+  it('a refused hedge gives the button back', async () => {
+    setBook({ live: ['hc-1'] });
+    show();
+    expect(await screen.findByRole('button', { name: 'Hedging' })).toBeDisabled();
+    book.live = [];
+    const button = await screen.findByRole('button', { name: 'Hedge' }, { timeout: 8_000 });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(screen.getByText('Hedged 0 of 0.62 BTC (0%)')).toBeInTheDocument();
+  }, 12_000);
+
+  it('a watched wallet cannot hedge', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: OTHER, walletUpgraded: true }));
+    hedgedBook({ collateral: 0.66 });
+    show();
+    await screen.findByText('Hedged 0.62 of 0.66 BTC (94%)');
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+    await openBox(user);
+    expect(screen.queryByRole('button', { name: 'Remove from hedge' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close position' })).toBeNull();
+  });
+
+  it('no hedge while a run is stopped', async () => {
+    const job = { status: 'halted', paused: false, kind: 'realize', goal: 'realize', realize: { legs: [{ base: 'BTC' }] } } as unknown as RebalanceView['job'];
+    setBook({ job });
+    show();
+    const button = await screen.findByRole('button', { name: 'Hedge' });
+    await waitFor(() =>
+      expect(screen.getByTitle('Realize uPnL has not finished. Finish or abandon it first.')).toContainElement(button),
+    );
+    expect(button).toBeDisabled();
+  });
+
+  it('Remove from hedge closes nothing', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    show();
+    await openBox(user);
+    await user.click(screen.getByRole('button', { name: 'Remove from hedge' }));
+    await waitFor(() => expect(patches).toEqual([{ exclusions: { [perpKey(HL)]: null } }]));
+    expect(await screen.findByText('Hedged 0 of 0.62 BTC (0%)')).toBeInTheDocument();
+    expect(deals).toHaveLength(0);
+  });
+
+  it('the hedge row has two buttons', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    show();
+    await openBox(user);
+    const row = screen.getAllByRole('row')[1];
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Remove from hedge', 'Close position']);
+  });
+
+  it('a hedge close always sends its size', async () => {
+    const user = userEvent.setup();
+    setBook({ positions: [position(HL, -0.62)], marks: { [perpKey(HL)]: { qty: 0.62, at: PRICE } } });
+    showCard(btcGroup([perp(HL, 'HYPERLIQUID', 'SHORT', 0.62)]));
+    await openBox(user);
+    await user.click(screen.getByRole('button', { name: 'Close position' }));
+    const hold = await screen.findByRole('button', { name: 'Close now' });
+    await waitFor(() => expect(hold).toBeEnabled(), { timeout: 3_000 });
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(deals).toHaveLength(1), { timeout: 3_000 });
+    expect(deals[0].id).toMatch(/^hx-/);
+    expect(deals[0].qty).toBe('0.62');
+  });
+
+  it('the close window shows the same profit', async () => {
+    const user = userEvent.setup();
+    hedgedBook({ positions: [position(HL, -4.62, { entryPrice: '98658', markPrice: '81000', upnl: '81580' })] });
+    showCard(btcGroup([perp(HL, 'HYPERLIQUID', 'SHORT', 4.62)]));
+    await openBox(user);
+    await user.click(screen.getByRole('button', { name: 'Close position' }));
+    await screen.findByRole('button', { name: 'Close now' });
+    await waitFor(() => expect(screen.getAllByText(/\$5,580/).length).toBeGreaterThan(1));
+  });
+
+  it('the hedge close is one market order', async () => {
+    const user = userEvent.setup();
+    hedgedBook({ positions: [position(HL, -4.62, { markPrice: '81000' })] });
+    showCard(btcGroup([perp(HL, 'HYPERLIQUID', 'SHORT', 4.62)]));
+    await openBox(user);
+    await user.click(screen.getByRole('button', { name: 'Close position' }));
+    const hold = await screen.findByRole('button', { name: 'Close now' });
+    expect(screen.queryByText(/TWAP/)).toBeNull();
+    await waitFor(() => expect(hold).toBeEnabled(), { timeout: 3_000 });
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(deals).toHaveLength(1), { timeout: 3_000 });
+    expect(deals[0].b).toBeNull();
+    expect(deals[0]).not.toHaveProperty('twap');
+    expect(deals[0].qty).toBe('0.62');
+  });
+
+  it('the close window stays open when the whole short is gone', async () => {
+    const user = userEvent.setup();
+    setBook({ collateral: 0, positions: [position(HL, -0.62)], marks: { [perpKey(HL)]: { qty: 0.62, at: PRICE } } });
+    showCard(btcGroup([perp(HL, 'HYPERLIQUID', 'SHORT', 0.62)]));
+    await openBox(user);
+    await user.click(screen.getByRole('button', { name: 'Close position' }));
+    await screen.findByRole('button', { name: 'Close now' });
+    book.positions = [];
+    await waitFor(() => expect(screen.queryByText('Boros collateral')).toBeNull(), { timeout: 12_000 });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  }, 20_000);
+});

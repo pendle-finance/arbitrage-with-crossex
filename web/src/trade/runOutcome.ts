@@ -7,7 +7,7 @@ export type Outcome = 'done' | 'part' | 'stopped';
 
 export type RunLeg = { side: 'LONG' | 'SHORT'; asked: number; filled: number };
 
-export interface FinishedLeg {
+interface FinishedLeg {
   symbol: string;
   side: RunLeg['side'];
   filled: number;
@@ -36,6 +36,8 @@ export function outcomeOf(legs: readonly RunLeg[]): Outcome {
   if (!legs.some((leg) => leg.filled > 0)) return 'stopped';
   return legs.every(isFull) ? 'done' : 'part';
 }
+
+export const reportOf = (reportJson: string | null | undefined): DealReport | null => (reportJson ? (JSON.parse(reportJson) as DealReport) : null);
 
 export const positionSide = (leg: { side: 'BUY' | 'SELL'; reduceOnly?: boolean }): RunLeg['side'] =>
   (leg.side === 'BUY') !== (leg.reduceOnly === true) ? 'LONG' : 'SHORT';

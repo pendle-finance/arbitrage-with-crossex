@@ -2,13 +2,12 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleAlert } from 'lucide-react';
 import { useAckAlert, useAlerts, useDealView, useTwap } from '../api/queries';
-import type { DealReport } from '../api/types';
 import { Modal } from '../components/Modal';
 import { Spinner } from '../components/Spinner';
 import { localizeServerText } from '../i18n/serverMessages';
 import { useNow } from '../lib/useNow';
 import { dealRunProps, dealTitle } from './DealModalBits';
-import { dealLegs, finishedDeal, finishedTwap, type FinishedRun, joinFinished, type Outcome, outcomeOf, type RunLeg, twapLegs } from './runOutcome';
+import { dealLegs, finishedDeal, finishedTwap, type FinishedRun, joinFinished, type Outcome, outcomeOf, reportOf, type RunLeg, twapLegs } from './runOutcome';
 import { RunView, twapRunProps } from './RunView';
 import { stoppingTwap } from './twapJob';
 
@@ -25,8 +24,6 @@ interface EndedRun {
 }
 
 type OnRunEnded = (legs: RunLeg[], finished: FinishedRun) => void;
-
-const reportOf = (reportJson: string | null | undefined): DealReport | null => (reportJson ? (JSON.parse(reportJson) as DealReport) : null);
 
 /** The Positions tab, from anywhere: App listens for this. */
 export function openPositionsTab() {

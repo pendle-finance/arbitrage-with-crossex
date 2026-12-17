@@ -10,12 +10,15 @@ import type { PairRow, Side } from '../../src/engine/types';
 import { AssetPrefsFile } from '../../src/server/assetPrefs';
 import {
   HEDGE_BUSY_TEXT,
+  HEDGE_CLOSE_ID,
+  HEDGE_ID,
   HEDGE_NO_ANSWER_TEXT,
   hedgeBook,
   onHedgeDealEnd,
   settleEndedHedgeDeals,
 } from '../../src/server/collateralHedge';
 import { JobFile, newJob, type Job } from '../../src/server/rebalanceJob';
+import { HEDGE_DEAL_PREFIXES } from '../../web/src/panels/assets/collateralHedge';
 import { A_CONTRACT, B_CONTRACT, FakeVenue, legSpec, VirtualClock } from '../unit/engine-sim';
 import { gate, HOST, makeTestApp, mockGateGet } from './helpers/gate-nock';
 import { mockVenueBooks } from './helpers/venue-books';
@@ -86,6 +89,10 @@ function endedDeal(store: Store, id: string, fill: { qty: string; price: string 
   }
   store.updatePair(id, { mode: over?.mode ?? 'DONE' });
 }
+
+it('the page and the server use the same hedge id prefixes', () => {
+  expect(HEDGE_DEAL_PREFIXES).toEqual([HEDGE_ID, HEDGE_CLOSE_ID]);
+});
 
 describe('a finished hedge deal moves the mark', () => {
   it('saves what filled at the fill price', () => {

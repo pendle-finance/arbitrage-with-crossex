@@ -22,6 +22,7 @@ import {
   pairPerpCloseLegs,
   pairRollDue,
   perpKey,
+  shortMarksOnly,
   SECONDS_IN_YEAR,
 } from './assetModel';
 
@@ -1496,6 +1497,13 @@ describe('Total PnL with an open hedge', () => {
     const d = hedgeBook(1, { qty: 0.62 });
     const avg = (4 * 100_000 + 0.62 * 90_000) / 4.62;
     expect(d.totals.pnlUsd).toBeCloseTo(4 * (avg - 81_000), 6);
+  });
+
+  it('a mark on a leg that is now long counts for nothing', () => {
+    const leg = { symbol: 'GATE_FUTURE_BTC_USDT', venue: 'GATE', qty: 1 };
+    const marks = { [perpKey('GATE_FUTURE_BTC_USDT')]: { qty: 0.62, at: 90_000 }, [perpKey('OKX_FUTURE_BTC_USDT')]: { qty: 0.1, at: 90_000 } };
+    expect(shortMarksOnly(marks, [perp({ ...leg, side: 'SHORT' })])).toBe(marks);
+    expect(shortMarksOnly(marks, [perp({ ...leg, side: 'LONG' })])).toEqual({ [perpKey('OKX_FUTURE_BTC_USDT')]: { qty: 0.1, at: 90_000 } });
   });
 
   it('a mark larger than the live short drops only the short', () => {

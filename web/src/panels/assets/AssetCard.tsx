@@ -13,6 +13,7 @@ import type {
   ActionInput,
   CrossexPosition,
   AssetBorosHistory,
+  AssetBorosMargin,
   AssetBorosOpen,
   AssetGroup,
   AssetPerpClosedRow,
@@ -129,6 +130,7 @@ import {
   pairPerpCloseLegs,
   type BorosOnlyPair,
   sizeIn,
+  unhedgedPartOf,
 } from './assetModel';
 import { DUST_USD, sameSize } from './grouping';
 import { daysLeftText, openPairKey, pairKey } from './pairs';
@@ -144,6 +146,8 @@ import { AssetBars, pnlParts } from './AssetBars';
 import { PnlBreakdown } from '../../components/PnlBreakdown';
 import { CountBadge } from '../../components/CountBadge';
 import { SinceChip } from './SinceChip';
+import { CollateralBox, UseAsHedgeMenu } from './CollateralBox';
+import { collateralOf, type HedgeMark } from './collateralHedge';
 import {
   ROLL_OPPORTUNITY_SHARE,
   exitLegBodies,
@@ -194,6 +198,7 @@ interface Props {
    * liquidates it, 'unknown' = Gate sent no margin figures, null = not loaded
    * or this coin has no priced leg in the connected account. */
   liquidation?: LiquidationLine | StaleLeg | 'far' | 'unknown' | null;
+  borosMargin?: readonly AssetBorosMargin[] | null;
 }
 
 type StaleLeg = { base: string; venue: string; sinceMs: number };
@@ -3994,6 +3999,11 @@ type CloseLegTarget =
   | { kind: 'perp'; leg: AssetPerpOpen; qty?: number }
   | { kind: 'boros'; leg: AssetBorosOpen; slice?: { sizeToken: number; notionalUsd: number; share: number } };
 
+function perpCloseOf(leg: AssetPerpOpen, exclusions: Exclusions): CloseLegTarget {
+  const part = unhedgedPartOf(leg, exclusions);
+  return part.keep < 1 ? { kind: 'perp', leg, qty: part.qty } : { kind: 'perp', leg };
+}
+
 function rowSlice(leg: AssetBorosOpen, row: PendingLeg): { sizeToken: number; notionalUsd: number; share: number } | undefined {
   if (row.rowSizeToken === leg.sizeToken) return undefined;
   return { sizeToken: row.rowSizeToken, notionalUsd: row.notionalUsd, share: leg.sizeToken > 0 ? row.rowSizeToken / leg.sizeToken : 0 };
@@ -4017,6 +4027,7 @@ function UngroupedCard({
   livePositions,
   excludeMenu,
   onCloseLeg,
+  hedgeMenu,
 }: {
   perps: UnpairedPerp[];
   yus: PendingLeg[];
@@ -4027,6 +4038,7 @@ function UngroupedCard({
   livePositions: Map<string, CrossexPosition>;
   excludeMenu: ExcludeMenu;
   onCloseLeg: (target: CloseLegTarget) => void;
+  hedgeMenu?: (perp: UnpairedPerp) => ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const notionalUsd = perps.reduce((t, l) => t + l.notionalUsd, 0) + yus.reduce((t, l) => t + l.notionalUsd, 0);
@@ -4168,15 +4180,18 @@ function UngroupedCard({
                       {fmtUsdCompact(l.imUsd)}
                     </td>
                     <td className="whitespace-nowrap text-right">
-                      {closeBtn(
-                        t('assetCard.ungrouped.closePerpAria', { venue: prettyVenue(l.venue), side: sideWord(l.side) }),
-                        can ? () => onCloseLeg({ kind: 'perp', leg, qty: whole(l.share) ? undefined : l.sizeBase }) : undefined,
-                        !live
-                          ? t('assetCard.ungrouped.notLoaded')
-                          : whole(l.share)
-                            ? t('assetCard.ungrouped.closePerpWhole')
-                            : t('assetCard.ungrouped.closePerpSlice'),
-                      )}
+                      <span className="inline-flex items-center gap-1">
+                        {closeBtn(
+                          t('assetCard.ungrouped.closePerpAria', { venue: prettyVenue(l.venue), side: sideWord(l.side) }),
+                          can ? () => onCloseLeg({ kind: 'perp', leg, qty: whole(l.share) ? undefined : l.sizeBase }) : undefined,
+                          !live
+                            ? t('assetCard.ungrouped.notLoaded')
+                            : whole(l.share)
+                              ? t('assetCard.ungrouped.closePerpWhole')
+                              : t('assetCard.ungrouped.closePerpSlice'),
+                        )}
+                        {hedgeMenu?.(l)}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -4733,7 +4748,9 @@ function PerpRow({
 }) {
   const key = perpKey(leg.symbol);
   const slice = keptSlice(exclusions, key, leg.qty, leg.entryPrice);
+  const part = unhedgedPartOf(leg, exclusions);
   const exFrac = 1 - slice.keep;
+  const hedgeTitle = t('assetCard.hedgeBox.bundlesHedgeTitle');
   return (
     <tr className="group">
       <td className="whitespace-nowrap">
@@ -4749,10 +4766,10 @@ function PerpRow({
       </td>
       {/* The KEPT slice: the farm's size and its entry once any excluded
           slice is carved out at its own price. The whole leg is on hover. */}
-      <td className="num text-right" title={exFrac > 0 ? t('assetCard.row.wholeLegTitle', { qty: fmtTokenQty(leg.qty, base), usd: fmtUsdCompact(leg.notionalUsd), excluded: fmtTokenQty(exFrac * leg.qty, base) }) : undefined}>
-        {fmtTokenQty(leg.qty * slice.keep, base)}
-        <span className="ml-1 text-ink-500">({fmtUsdCompact(leg.notionalUsd * slice.keep)})</span>
-        {exFrac > 0 && <span className="ml-1 text-gold" title={t('assetCard.row.partExcludedTitle')}>{t('assetCard.row.ofQty', { qty: fmtTokenQty(leg.qty, base) })}</span>}
+      <td className="num text-right" title={exFrac > 0 ? `${hedgeTitle}\t${fmtTokenQty(exFrac * leg.qty, base)}` : undefined}>
+        {fmtTokenQty(part.qty, base)}
+        <span className="ml-1 text-ink-500">({fmtUsdCompact(part.notionalUsd)})</span>
+        {exFrac > 0 && <span className="ml-1 text-gold" title={hedgeTitle}>{t('assetCard.row.ofQty', { qty: fmtTokenQty(leg.qty, base) })}</span>}
       </td>
       <td className="num text-right text-ink-100" title={slice.at !== null && slice.entry !== leg.entryPrice ? t('assetCard.row.venueAvgTitle', { avg: fmtUsd(leg.entryPrice), qty: fmtTokenQty(exFrac * leg.qty, base), at: fmtUsd(slice.at) }) : undefined}>
         {leg.entryPrice > 0 && leg.markPrice > 0
@@ -4761,12 +4778,12 @@ function PerpRow({
       </td>
       <td
         className="num text-right"
-        title={t('assetCard.row.perpFundingTitle', { funding: fmtUsd(leg.fundingUsd), fees: fmtUsd(leg.feesUsd), im: fmtUsd(leg.imUsd) })}
+        title={t('assetCard.row.perpFundingTitle', { funding: fmtUsd(part.fundingUsd), fees: fmtUsd(part.feesUsd), im: fmtUsd(part.imUsd) })}
       >
-        <SignedNumber value={leg.fundingUsd} format={fmtUsd} />
+        <SignedNumber value={part.fundingUsd} format={fmtUsd} />
       </td>
       <td className="num text-right" title={t('assetCard.row.upnlTitle')}>
-        <SignedNumber value={leg.upnlUsd} format={fmtUsd} />
+        <SignedNumber value={part.upnlUsd} format={fmtUsd} />
       </td>
       <td className="whitespace-nowrap text-right">
         {/* No ✎ here: exclusions are Boros-only (his call 2026-09-09) — a
@@ -5360,7 +5377,7 @@ function BundleCard({
                   leg={l}
                   base={base}
                   exclusions={exclusions}
-                  onClose={livePositions.has(l.symbol) ? () => onCloseLeg({ kind: 'perp', leg: l }) : undefined}
+                  onClose={livePositions.has(l.symbol) ? () => onCloseLeg(perpCloseOf(l, exclusions)) : undefined}
                   deficit={i === 0 ? deficitFor(l.venue, 'perp') : undefined}
                   onOpenMore={(() => { const g = i === 0 ? deficitFor(l.venue, 'perp') : undefined; return g ? armGap(g) : undefined; })()}
                 />
@@ -5525,6 +5542,7 @@ export function AssetCard({
   onLegSince,
   onWindow,
   liquidation = null,
+  borosMargin = null,
 }: Props) {
   useTranslation();
   const { totals, gaps, venues } = derived;
@@ -5653,7 +5671,8 @@ export function AssetCard({
   const [rollOver, setRollOver] = useState<PairEstimate | null>(null);
   /** One leg's close, from its row's ✕. */
   const [closeLeg, setCloseLeg] = useState<CloseLegTarget | null>(null);
-  const windowOpen = [closePerps, closePerpOnly, closeBoros, closeBorosOnly, rollOver, closeLeg].some((w) => w !== null);
+  const [closeHedge, setCloseHedge] = useState<{ position: CrossexPosition; mark: HedgeMark } | null>(null);
+  const windowOpen = [closePerps, closePerpOnly, closeBoros, closeBorosOnly, rollOver, closeLeg, closeHedge].some((w) => w !== null);
   useEffect(() => onWindow?.(windowOpen), [windowOpen]);
   const excludedRef = useRef<HTMLDivElement>(null);
   // The close form realises each leg's uPnL off the live position.
@@ -5700,7 +5719,6 @@ export function AssetCard({
     .filter((l) => excludedFraction(exclusions, borosKey(l.marketId), l.sizeToken) < 1)
     .sort(byVenue);
   const venueHedge = new Map(venues.map((v) => [v.venue, v]));
-  // Boros legs only — a perp is never excluded (his call 2026-09-09).
   const excludedRows = [
     ...borosVisible.map((l) => ({
       leg: l,
@@ -5713,6 +5731,20 @@ export function AssetCard({
       frac: excludedFraction(exclusions, borosKey(l.marketId), l.sizeToken),
     })),
   ].filter((r) => r.frac > 0);
+  const hedgeOnly = group.perpOpen.length > 0 && perpSorted.length === 0;
+  const hasHedgeMark = group.perpOpen.some((l) => exclusionQty(exclusions[perpKey(l.symbol)]) !== null);
+  const canHaveBox = hasHedgeMark || (collateralOf(group.base, borosMargin) ?? 0) > 0;
+  const hedgeMenu = (p: UnpairedPerp) =>
+    p.side === 'SHORT' ? (
+      <UseAsHedgeMenu
+        coin={group.base}
+        symbol={p.symbol}
+        free={p.sizeBase}
+        entry={Number(livePositions.get(p.symbol)?.entryPrice ?? group.perpOpen.find((l) => l.symbol === p.symbol)?.entryPrice)}
+        onMark={(symbol, mark) => onExclude(perpKey(symbol), mark)}
+      />
+    ) : null;
+  const heldShorts = derived.unpairedPerps.filter((p) => p.side === 'SHORT').map((p) => ({ symbol: p.symbol, qty: p.sizeBase }));
 
   // Completed legs — matured Boros markets and closed perps — rendered inside
   // CARRY beside the open legs: same kind of fact, same ledger.
@@ -5849,23 +5881,24 @@ export function AssetCard({
         yuNotional += n;
         yuQty += l.sizeToken * slice.keep;
       }
-      const perpNotional = perps.reduce((t, l) => t + l.notionalUsd, 0);
-      const perpQty = perps.reduce((t, l) => t + l.qty, 0);
+      const perpParts = group.perpOpen.filter((l) => l.venue === venue).map((l) => unhedgedPartOf(l, exclusions));
+      const perpNotional = perpParts.reduce((t, l) => t + l.notionalUsd, 0);
+      const perpQty = perpParts.reduce((t, l) => t + l.qty, 0);
       // Known, not positive: a negative-funding market has a real float too.
       const floatingApr = boros.find((l) => knownRate(l.floatingApr))?.floatingApr ?? null;
       const hist = group.borosHistory.filter((h) => h.venue === venue);
       // Per-symbol AGGREGATES for the closed side, exactly as the model sums
       // them — so the bundles foot to the totals to the cent.
       const settleUsd =
-        perps.reduce((t, l) => t + l.fundingUsd, 0) +
+        perpParts.reduce((t, l) => t + l.fundingUsd, 0) +
         closedAgg.reduce((t, r) => t + r.fundingUsd, 0) +
         hist.reduce((t, h) => t + h.settleUsd * histKeep(h), 0);
       const tradePnlUsd =
         hist.reduce((t, h) => t + (h.tradePnlUsd + h.tradeFeeUsd) * histKeep(h), 0) +
         closedAgg.reduce((t, r) => t + r.closedPnlUsd, 0) +
-        perps.reduce((t, l) => t + l.upnlUsd, 0);
+        perpParts.reduce((t, l) => t + l.upnlUsd, 0);
       const feesUsd =
-        perps.reduce((t, l) => t + l.feesUsd, 0) +
+        perpParts.reduce((t, l) => t + l.feesUsd, 0) +
         closedAgg.reduce((t, r) => t + r.feesUsd, 0) +
         hist.reduce((t, h) => t + h.tradeFeeUsd * histKeep(h), 0);
       if (!active && inactiveBoros.length === 0 && closedPerps.length === 0 && gapsHere.length === 0) continue;
@@ -6136,7 +6169,7 @@ export function AssetCard({
           <span className="num text-[12px] text-ink-300">{fmtUsd(group.priceUsd)}</span>
         )}
         {hasLegs &&
-          (derived.perfect ? (
+          (derived.perfect && hedgeOnly ? null : derived.perfect ? (
             // Neutral with its tick: being hedged is the normal state, and
             // green is kept for a long and for profit.
             <Chip
@@ -6150,7 +6183,7 @@ export function AssetCard({
                   : t('assetCard.head.hedgedExact')
               }
             >
-              {t('assetCard.head.hedged')} <Check size={12} aria-hidden className="inline" />
+              {t('assetCard.hedgeBox.perpsHedged')} <Check size={12} aria-hidden className="inline" />
             </Chip>
           ) : gaps.length > 0 ? (
             <Chip
@@ -6581,6 +6614,7 @@ export function AssetCard({
                 livePositions={livePositions}
                 excludeMenu={excludeMenu}
                 onCloseLeg={setCloseLeg}
+                hedgeMenu={canHaveBox ? hedgeMenu : undefined}
               />
             )}
           </div>
@@ -6591,6 +6625,9 @@ export function AssetCard({
         )}
       </div>
 
+        {canHaveBox && (
+          <CollateralBox coin={group.base} heldShorts={heldShorts} onCloseHedge={(position, mark) => setCloseHedge({ position, mark })} />
+        )}
         {excludedRows.length > 0 && (
           <div ref={excludedRef} className="mb-3 overflow-hidden rounded border border-ink-700">
             <div className="flex flex-wrap items-center gap-2 border-b border-ink-850 bg-wash/[0.04] px-3.5 py-2">
@@ -6681,6 +6718,13 @@ export function AssetCard({
             return other ? { venue: other.venue, side: other.side } : null;
           })()}
           onDismiss={() => setCloseLeg(null)}
+        />
+      )}
+      {closeHedge && (
+        <ClosePopover
+          position={livePositions.get(closeHedge.mark.symbol) ?? closeHedge.position}
+          hedge={{ size: closeHedge.mark.size, price: closeHedge.mark.at }}
+          onDismiss={() => setCloseHedge(null)}
         />
       )}
       {closeLeg?.kind === 'boros' && (

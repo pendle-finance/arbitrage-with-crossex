@@ -2,12 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { Trans, useTranslation } from 'react-i18next';
 import { useBorosMargin, usePositions, useSymbolDetail } from '../api/queries';
-import type { CrossexPosition } from '../api/types';
 import { Chip } from '../components/Chip';
 import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { Spinner } from '../components/Spinner';
 import { fmtPct, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
-import { hedgeSizeOf } from '../panels/assets/collateralHedge';
+import { hedgeSizeOf, sideOf } from '../panels/assets/collateralHedge';
 import { useCollateralHedge, type CollateralHedgeView } from '../panels/assets/useCollateralHedge';
 import { useTrackedAddress } from '../panels/trackedAddress';
 import { HedgeOrder, hedgeResultLine } from './HedgeOrder';
@@ -167,11 +166,6 @@ export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy 
   );
 }
 
-const isLong = (position: CrossexPosition): boolean => {
-  const named = position.positionSide.toUpperCase();
-  return named === 'LONG' || (named !== 'SHORT' && Number(position.positionQty) > 0);
-};
-
 type Offer = { kind: 'loading' } | { kind: 'none'; reason: HedgeSkipReason } | { kind: 'ask'; view: CollateralHedgeView; qty: string };
 
 function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: number | null): Offer {
@@ -209,7 +203,7 @@ function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: num
     if (read === 'failed' || !state || state.left === null || !(state.collateral !== null && state.collateral > 0) || !rows) {
       return { kind: 'none', reason: 'notOffered' };
     }
-    if (rows.some((position) => position.symbol === shortSymbol && isLong(position))) return { kind: 'none', reason: 'notOffered' };
+    if (rows.some((position) => position.symbol === shortSymbol && sideOf(position) === 'LONG')) return { kind: 'none', reason: 'notOffered' };
     if (!rule.data) return rule.isError ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
     const mark = Number(rows.find((position) => position.symbol === shortSymbol)?.markPrice);
     const priceUsd = Number.isFinite(mark) && mark > 0 ? mark : view.priceUsd;

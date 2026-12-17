@@ -352,6 +352,41 @@ export function keptSlice(
   return { keep, entry: (entry - f * at) / keep, at };
 }
 
+export function shortMarksOnly(exclusions: Exclusions, perpOpen: readonly AssetPerpOpen[]): Exclusions {
+  const longs = perpOpen.filter((l) => l.side === 'LONG' && exclusions[perpKey(l.symbol)] !== undefined);
+  if (longs.length === 0) return exclusions;
+  const kept = { ...exclusions };
+  for (const l of longs) delete kept[perpKey(l.symbol)];
+  return kept;
+}
+
+export interface UnhedgedPart {
+  keep: number;
+  qty: number;
+  notionalUsd: number;
+  fundingUsd: number;
+  feesUsd: number;
+  imUsd: number;
+  upnlUsd: number;
+}
+
+export function unhedgedPartOf(leg: AssetPerpOpen, exclusions: Exclusions): UnhedgedPart {
+  const mark = exclusions[perpKey(leg.symbol)];
+  const slice = keptSlice(exclusions, perpKey(leg.symbol), leg.qty, leg.entryPrice);
+  const { keep } = slice;
+  const at = slice.at ?? (typeof mark === 'object' ? leg.entryPrice : null);
+  const sign = leg.side === 'LONG' ? 1 : -1;
+  return {
+    keep,
+    qty: leg.qty * keep,
+    notionalUsd: leg.notionalUsd * keep,
+    fundingUsd: leg.fundingUsd * keep,
+    feesUsd: leg.feesUsd * keep,
+    imUsd: leg.imUsd * keep,
+    upnlUsd: at !== null && leg.markPrice > 0 ? leg.upnlUsd - sign * (1 - keep) * leg.qty * (leg.markPrice - at) : leg.upnlUsd * keep,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Derived shapes
 // ---------------------------------------------------------------------------
@@ -1027,19 +1062,13 @@ export function deriveAsset(
   let capitalUsd = 0;
   let mtmUsd = 0;
   for (const l of group.perpOpen) {
-    const mark = exclusions[perpKey(l.symbol)];
-    const { keep, at } = keptSlice(exclusions, perpKey(l.symbol), l.qty, l.entryPrice);
-    const sliceAt = at ?? (typeof mark === 'object' ? l.entryPrice : null);
-    if (keep <= 0 && sliceAt === null) continue;
+    const part = unhedgedPartOf(l, exclusions);
     // A slice carved out at its own price hands back exactly ITS
     // mark-to-market, not a pro-rata share of the venue's blended figure.
-    perpUpnlUsd +=
-      sliceAt !== null && l.markPrice > 0
-        ? l.upnlUsd - (l.side === 'LONG' ? 1 : -1) * (1 - keep) * l.qty * (l.markPrice - sliceAt)
-        : l.upnlUsd * keep;
-    perpFundingUsd += l.fundingUsd * keep;
-    perpFeesUsd += l.feesUsd * keep;
-    capitalUsd += l.imUsd * keep;
+    perpUpnlUsd += part.upnlUsd;
+    perpFundingUsd += part.fundingUsd;
+    perpFeesUsd += part.feesUsd;
+    capitalUsd += part.imUsd;
   }
   // Closed rows and history sums cannot be split pro-rata (nothing attributes
   // a fraction of a finished position), so only a FULL exclusion of the same

@@ -1,11 +1,11 @@
 import type { AssetBorosMargin, CrossexPosition, RebalanceJob, SymbolRule } from '../../api/types';
 import { fmtPctTrim, parseSymbol } from '../../lib/fmt';
 import { roundToStep } from '../../lib/ticks';
-import { exclusionAt, exclusionQty, perpKey, type Exclusions } from './assetModel';
+import { exclusionAt, exclusionQty, perpKey, type ExclusionSlice, type Exclusions } from './assetModel';
 
-export const HEDGE_BUTTON_BELOW = 0.99;
-export const HEDGE_WARN_ABOVE = 1.01;
-export const HEDGE_VENUE_ORDER = ['GATE', 'HYPERLIQUID', 'BINANCE', 'OKX', 'LIGHTER'] as const;
+const HEDGE_BUTTON_BELOW = 0.99;
+const HEDGE_WARN_ABOVE = 1.01;
+const HEDGE_VENUE_ORDER = ['GATE', 'HYPERLIQUID', 'BINANCE', 'OKX', 'LIGHTER'] as const;
 export const HEDGE_DEAL_PREFIXES = ['hc-', 'hx-'] as const;
 
 export interface HedgeMark {
@@ -65,14 +65,17 @@ const numberOf = (raw: string | undefined): number | null => {
   return raw !== undefined && raw !== '' && Number.isFinite(n) ? n : null;
 };
 
+export function sideOf(position: CrossexPosition): 'LONG' | 'SHORT' {
+  const named = position.positionSide.toUpperCase();
+  return named === 'LONG' || named === 'SHORT' ? named : Number(position.positionQty) > 0 ? 'LONG' : 'SHORT';
+}
+
 function coinPositionsOf(coin: string, positions: readonly CrossexPosition[]): CoinPosition[] {
   return positions.flatMap((position) => {
     const { exchange, base } = parseSymbol(position.symbol);
     const qty = Number(position.positionQty);
     if (!sameCoin(base, coin) || !Number.isFinite(qty) || qty === 0) return [];
-    const named = position.positionSide.toUpperCase();
-    const side = named === 'LONG' || named === 'SHORT' ? named : qty > 0 ? 'LONG' : 'SHORT';
-    return [{ position, exchange: exchange.toUpperCase(), side, qty: Math.abs(qty) }];
+    return [{ position, exchange: exchange.toUpperCase(), side: sideOf(position), qty: Math.abs(qty) }];
   });
 }
 
@@ -179,7 +182,7 @@ export function hedgeSizeOf(
   return { size, text, minSize, belowMin: !(size > 0) || size < minSize };
 }
 
-export const isHedgeDealId = (id: string): boolean => HEDGE_DEAL_PREFIXES.some((prefix) => id.startsWith(prefix));
+const isHedgeDealId = (id: string): boolean => HEDGE_DEAL_PREFIXES.some((prefix) => id.startsWith(prefix));
 
 export function liveHedgeIdsOf(coin: string, deals: readonly { pair: { id: string; a: { contract: string } } }[]): string[] {
   return deals
@@ -253,4 +256,10 @@ export function hedgeOffOf({ watched, sending, run, unread, state, venue, size }
   if (!size) return { code: 'not-read', what: 'rule' };
   if (size.belowMin) return { code: 'below-min', exchange: venue.exchange, coin: state.coin, minSize: size.minSize };
   return null;
+}
+
+export function addToMark(mark: Pick<HedgeMark, 'size' | 'at'> | undefined, take: number, entry: number): ExclusionSlice {
+  const before = mark?.size ?? 0;
+  const qty = before + take;
+  return { qty, at: (before * (mark?.at ?? entry) + take * entry) / qty };
 }

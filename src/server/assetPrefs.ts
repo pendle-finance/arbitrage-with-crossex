@@ -24,7 +24,7 @@ type StoredBook = AssetPrefs & { restored?: Partial<Record<Section, string[]>>; 
 
 const PERP_PREFIX = 'perp:';
 
-export const perpMarkKey = (symbol: string): string => `${PERP_PREFIX}${symbol}`;
+const perpMarkKey = (symbol: string): string => `${PERP_PREFIX}${symbol}`;
 
 const writtenAt = new Map<string, number>();
 

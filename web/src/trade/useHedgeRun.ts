@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDealView } from '../api/queries';
-import type { DealReport, DealView } from '../api/types';
+import type { DealView } from '../api/types';
 import { localizeServerText } from '../i18n/serverMessages';
 import { useNow } from '../lib/useNow';
 import { HEDGE_DEAL_PREFIXES } from '../panels/assets/collateralHedge';
 import type { SendFailure } from './ExecuteControl';
 import { readPendingBasket } from './pendingBasket';
 import type { RunRef } from './RunPanel';
-import { dealLegs, finishedDeal, outcomeOf } from './runOutcome';
+import { dealLegs, finishedDeal, outcomeOf, reportOf } from './runOutcome';
 
 export const HEDGE_CHECKING_MS = 10_000;
 export const HEDGE_RESEND_MS = 5_000;
@@ -52,8 +52,6 @@ type Phase =
 export const hedgeIntentKey = (symbol: string, qty: string): string => JSON.stringify(['hedge', symbol, qty]);
 
 const pendingIdOf = (intentKey: string): string | null => readPendingBasket(`${HEDGE_DEAL_PREFIXES[0]}${intentKey}`);
-
-const reportOf = (reportJson: string | null): DealReport | null => (reportJson ? (JSON.parse(reportJson) as DealReport) : null);
 
 function venueReasonOf(view: DealView): string | null {
   const raw = [...view.orders].sort((x, y) => y.createdAt - x.createdAt).find((order) => order.venueReason)?.venueReason ?? null;

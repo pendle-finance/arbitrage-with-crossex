@@ -105,6 +105,12 @@ beforeEach(() => {
 });
 
 describe('the card, by the grouping DoD', () => {
+  it('the title tag says Perps hedged', async () => {
+    renderCard(groupOf(['G L 10', 'H S 10', 'G LONG 10 O', 'H SHORT 10 O']));
+    expect(await screen.findByText(/Perps hedged/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Hedged$/)).toBeNull();
+  });
+
   it('half roll: the open goes while the old leg is held, and the ticket learns of it', async () => {
     const user = userEvent.setup();
     renderCard(groupOf(B15_HELD_TEN));

@@ -17,9 +17,9 @@ export const HEDGE_CLOSE_ID = 'hx-';
 
 export const HEDGE_BUSY_TEXT = 'A hedge is already being sent. Wait for it to finish.';
 export const HEDGE_NO_ANSWER_TEXT = 'Gate CrossEx did not answer. Nothing was sent.';
-export const hedgeLongText = (coin: string, venue: string): string => `${coin} is long on ${venue} now. Nothing was sent.`;
-export const hedgeSizeText = (qty: string, coin: string): string => `The hedge is ${qty} ${coin} now. Nothing was sent.`;
-export const runUnfinishedText = (run: string): string => `${run} has not finished. Finish or abandon it first.`;
+const hedgeLongText = (coin: string, venue: string): string => `${coin} is long on ${venue} now. Nothing was sent.`;
+const hedgeSizeText = (qty: string, coin: string): string => `The hedge is ${qty} ${coin} now. Nothing was sent.`;
+const runUnfinishedText = (run: string): string => `${run} has not finished. Finish or abandon it first.`;
 
 const HEDGE_SHAPE_TEXT = 'A hedge is one market sell, and a hedge close one reduce-only market buy with a size.';
 
@@ -176,7 +176,7 @@ function liveSymbols(deps: AppDeps): Set<string> {
   return new Set(pairs.flatMap((pair) => [pair.a.contract, ...(pair.b ? [pair.b.contract] : [])]));
 }
 
-export interface MarkReadWatch {
+interface MarkReadWatch {
   start(): void;
   correct(positions: readonly PositionRow[]): void;
 }

@@ -746,7 +746,11 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(await screen.findByRole('button', { name: 'View position' })).toBeInTheDocument();
     expect(head('Done')).toBeInTheDocument();
     expect(head('Partly filled')).toBeNull();
-    expect(onEnded).toHaveBeenCalledWith([{ side: 'SHORT', asked: 0.05, filled: 0.05 }]);
+    expect(onEnded).toHaveBeenCalledWith([{ side: 'SHORT', asked: 0.05, filled: 0.05 }], {
+      legs: [{ symbol: 'GATE_FUTURE_ETH_USDT', side: 'SHORT', filled: 0.05, avgPrice: null }],
+      feesUsd: 0,
+      slippageUsd: null,
+    });
   });
 
   it('a split close with one leg closed and the other not is headed Partly filled', async () => {

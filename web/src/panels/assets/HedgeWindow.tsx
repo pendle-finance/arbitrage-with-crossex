@@ -12,7 +12,7 @@ import { HEDGE_RESEND_MS, useHedgeRun } from '../../trade/useHedgeRun';
 import { bookKey, useBookId } from '../bookId';
 import { useTrackedAddress } from '../trackedAddress';
 import { perpKey } from './assetModel';
-import { hedgeSizeOf, shareText } from './collateralHedge';
+import { addToMark, hedgeSizeOf, shareText } from './collateralHedge';
 import { useCollateralHedge } from './useCollateralHedge';
 
 export interface HeldShort {
@@ -86,12 +86,9 @@ export function HedgeWindow({ coin, heldShorts, onClose }: Props) {
   const useAsHedge = () => {
     if (!offered || !canUse || left === null) return;
     const mark = state?.marks.find((m) => m.symbol === offered.symbol);
-    const prevQty = mark?.size ?? 0;
-    const prevAt = mark?.at ?? entry;
-    const next = prevQty + take;
     const closes = take >= left;
     savePrefs.mutate(
-      { exclusions: { [perpKey(offered.symbol)]: { qty: next, at: (prevQty * prevAt + take * entry) / next } } },
+      { exclusions: { [perpKey(offered.symbol)]: addToMark(mark, take, entry) } },
       {
         onSuccess: () => {
           if (closes) onClose();
@@ -128,7 +125,7 @@ export function HedgeWindow({ coin, heldShorts, onClose }: Props) {
         {showOffer && offered && (
           <div className="flex items-center justify-between gap-3 rounded-md border border-ink-700 px-3 py-2 text-xs text-ink-200">
             <span className="num">{t('trade.hedge.window.heldShort', { qty: qtyGrouped(offered.qty), coin })}</span>
-            <button type="button" className="btn-ghost-xs" disabled={!canUse} onClick={useAsHedge}>
+            <button type="button" className="btn-link" disabled={!canUse} onClick={useAsHedge}>
               {t('trade.hedge.window.useAsHedge')}
             </button>
           </div>
