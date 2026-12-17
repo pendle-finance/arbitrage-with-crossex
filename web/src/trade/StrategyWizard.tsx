@@ -1,9 +1,10 @@
 /**
- * Guided open-a-strategy wizard: one modal, two steps, one full strategy.
+ * Guided open-a-strategy wizard: one modal, up to three steps, one full strategy.
  *
  *   Step 1 — lock the rate   (both Boros legs, one atomic batch)
  *   Step 2 — hedge the perps (both CrossEx legs)
- *   Done   — hand off to the Positions page
+ *   Step 3 — optional short for the Boros margin, on a coin-collateral market
+ *   Done   — one result card, then the Positions page
  *
  * The four legs were always opened as exactly these two executions; the wizard
  * exists to SAY so. Two side-by-side card buttons styled primary/secondary read
@@ -25,7 +26,7 @@
 import { Check, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BorosLegFill, BorosLegSizing, BorosPairResult, BorosPairSimulation } from '../api/types';
+import type { BorosLegFill, BorosPairResult, BorosPairSimulation, BorosSimulatedLeg } from '../api/types';
 import { useBorosPairContext } from '../api/queries';
 import { Modal } from '../components/Modal';
 import { StepStrip } from '../components/StepStrip';
@@ -35,8 +36,10 @@ import { useActiveWallet } from '../panels/trackedAddress';
 import { BorosPairTicket } from './BorosPairTicket';
 import { PairResultReport, legSubmitted, marketName } from './BorosPairBits';
 import { PairTicket, type PairTicketFixed } from './PairTicket';
-import { leftAfter, type LegsLeft, nextSizeOf, type RunLeg, sameQty } from './runOutcome';
+import { type FinishedRun, joinFinished, leftAfter, type LegsLeft, nextSizeOf, type RunLeg, sameQty } from './runOutcome';
 import { useTradeFlow, type StrategyWizardIntent, type TradeFlowApi } from './TradeFlow';
+import { useHedgeRun } from './useHedgeRun';
+import { type HedgeEnd, type LockedRate, WizardEnd, type WizardEndStage, WizardResult } from './WizardResult';
 
 export function StrategyWizard() {
   const flow = useTradeFlow();
@@ -74,6 +77,7 @@ type SlotFill = {
    * named it. With it, `size` is the exposure this session is responsible
    * for; without it, the signed sum of fills. */
   baseline: number | null;
+  marginPerUnit: number | null;
 };
 
 /**
@@ -110,7 +114,7 @@ type StepOneBook = {
   counted: readonly string[];
 };
 
-const EMPTY_SLOT: SlotFill = { size: 0, marketId: 0, execApr: null, baseline: null };
+const EMPTY_SLOT: SlotFill = { size: 0, marketId: 0, execApr: null, baseline: null, marginPerUnit: null };
 export const EMPTY_BOOK: StepOneBook = {
   a: EMPTY_SLOT,
   b: EMPTY_SLOT,
@@ -132,8 +136,18 @@ type BorosExecution = {
 };
 
 
-const foldLeg = (slot: SlotFill, leg: BorosLegFill, sizing: BorosLegSizing | null): SlotFill => {
+type QuotedLeg = Partial<Pick<BorosSimulatedLeg, 'marginRequired' | 'sizing'>>;
+
+const marginPerUnitOf = (quote: QuotedLeg | null): number | null => {
+  const margin = quote?.marginRequired;
+  const resulting = Math.abs(quote?.sizing?.resultingSize ?? 0);
+  return typeof margin === 'number' && Number.isFinite(margin) && margin >= 0 && resulting > EPS ? margin / resulting : null;
+};
+
+const foldLeg = (slot: SlotFill, leg: BorosLegFill, quote: QuotedLeg | null): SlotFill => {
   if (!legSubmitted(leg)) return slot;
+  const sizing = quote?.sizing ?? null;
+  const marginPerUnit = marginPerUnitOf(quote) ?? slot.marginPerUnit;
   // The venue's own defence: never trust the raw sign of filledSize.
   const signedFill = (leg.direction === 'long' ? 1 : -1) * Math.abs(leg.filledSize);
   const execApr = leg.execApr ?? slot.execApr;
@@ -149,9 +163,9 @@ const foldLeg = (slot: SlotFill, leg: BorosLegFill, sizing: BorosLegSizing | nul
     const after = sizing.currentSize + signedFill;
     const sameSide = baseline !== 0 && Math.sign(after) === Math.sign(baseline);
     const owned = sameSide ? Math.sign(after) * Math.max(0, Math.abs(after) - Math.abs(baseline)) : after;
-    return { size: owned, marketId: leg.marketId, execApr, baseline };
+    return { size: owned, marketId: leg.marketId, execApr, baseline, marginPerUnit };
   }
-  return { size: slot.size + signedFill, marketId: leg.marketId, execApr, baseline: slot.baseline };
+  return { size: slot.size + signedFill, marketId: leg.marketId, execApr, baseline: slot.baseline, marginPerUnit };
 };
 
 /** Fills round-trip 18-decimal venue values through float64, so exact-zero
@@ -214,7 +228,7 @@ export function bookAfter(prev: StepOneBook, { result, collateral, estimate, fee
   const base = marketChanged || collateralChanged ? EMPTY_BOOK : prev;
   const wasEmpty = [base.a, base.b, base.spread].every((slot) => Math.abs(slot.size) <= EPS);
   const fold = (slot: SlotFill, i: number) =>
-    result.legs[i] ? foldLeg(slot, result.legs[i], estimate?.legs[i]?.sizing ?? null) : slot;
+    result.legs[i] ? foldLeg(slot, result.legs[i], estimate?.legs[i] ?? null) : slot;
   const next = {
     a: isSpread ? base.a : fold(base.a, 0),
     b: isSpread ? base.b : fold(base.b, 1),
@@ -230,6 +244,18 @@ export function bookAfter(prev: StepOneBook, { result, collateral, estimate, fee
   const askedNow = Math.max(0, ...result.legs.filter(legSubmitted).map((l) => Math.abs(l.filledSize) + Math.abs(l.shortfallSize)));
   const asked = Math.max(readBook(base).hedged + askedNow, readBook({ ...next, asked: 0 }).hedged);
   return { ...next, asked };
+}
+
+export function marginOfOpen(book: StepOneBook, coin: string): number | null {
+  if (book.collateral.toUpperCase() !== coin.toUpperCase()) return null;
+  const slots = [book.a, book.b, book.spread].filter((slot) => Math.abs(slot.size) > EPS);
+  if (slots.length === 0) return null;
+  let sum = 0;
+  for (const slot of slots) {
+    if (slot.marginPerUnit === null) return null;
+    sum += Math.abs(slot.size) * slot.marginPerUnit;
+  }
+  return sum;
 }
 
 function WizardBody({
@@ -256,6 +282,9 @@ function WizardBody({
   /** A Boros execution is in flight — the modal must not be closable: the
    * response (and a partial fill's remediation) dies with the ticket. */
   const [executing, setExecuting] = useState(false);
+  const [finishedRuns, setFinishedRuns] = useState<FinishedRun[]>([]);
+  const [endStage, setEndStage] = useState<WizardEndStage>('loading');
+  const marginHedge = useHedgeRun();
 
   const { prefillBorosOpen, closeWizard } = flow;
 
@@ -356,7 +385,8 @@ function WizardBody({
       }
     : null;
 
-  const endHedgeRun = (legs: RunLeg[]) => {
+  const endHedgeRun = (legs: RunLeg[], finished: FinishedRun) => {
+    setFinishedRuns((prev) => [...prev, finished]);
     setLeft((prev) => leftAfter(prev ?? { LONG: hedgeTotal, SHORT: hedgeTotal }, hedgeTotal, retry?.size ?? hedgeTotal, legs));
     const filledOn = (side: RunLeg['side']) => legs.filter((leg) => leg.side === side).reduce((sum, leg) => sum + leg.filled, 0);
     setPerpFilled((prev) => ({ LONG: prev.LONG + filledOn('LONG'), SHORT: prev.SHORT + filledOn('SHORT') }));
@@ -415,6 +445,24 @@ function WizardBody({
   ]
     .filter((p): p is string => p !== null)
     .join(' / ');
+  const ended = hedgeDone && hedgeRun === 'ended';
+  const coinCollateral = book.collateral !== '' ? book.collateral.toUpperCase() === w.base.toUpperCase() : w.sizeBase !== undefined;
+  const stepThree = !resuming && coinCollateral;
+  const threeSteps = stepThree && !(ended && endStage === 'none');
+  const finished = joinFinished(finishedRuns);
+  const shortSymbol = finished.legs.find((leg) => leg.side === 'SHORT')?.symbol ?? null;
+  const realised = book.soleClean ? (book.lastResult?.realisedSpreadApr ?? null) : null;
+  const rate: LockedRate | null = !resuming && realised !== null ? { apr: realised, size: hedged, unit: book.collateral } : null;
+  const plainEnd: HedgeEnd = resuming && hedgeSize?.sizeUnit === 'base' ? { kind: 'reason', reason: 'notOffered' } : { kind: 'none' };
+  const steps = (
+    <WizardSteps
+      step={step}
+      locked={stepOneDone}
+      hedged={hedgeDone}
+      third={threeSteps ? { done: marginHedge.result.status === 'filled', active: ended && (endStage === 'loading' || endStage === 'ask') } : null}
+    />
+  );
+
   const title = (
     <span className="flex flex-col gap-1">
       {/* A resume is FINISHING a position that already exists — calling that
@@ -434,13 +482,29 @@ function WizardBody({
     // once. Capped to the viewport so a narrow window still stacks.
     <Modal
       title={title}
-      aside={<WizardSteps step={step} locked={stepOneDone} hedged={hedgeDone} />}
+      aside={threeSteps ? undefined : steps}
       roomy
       locked={executing || sendingHedge}
       onClose={requestClose}
       widthClass="w-[1000px] max-w-[calc(100vw-32px)]"
     >
       <div className="flex flex-col gap-6">
+        {threeSteps && steps}
+        {ended &&
+          (stepThree ? (
+            <WizardEnd
+              coin={w.base}
+              shortSymbol={shortSymbol}
+              margin={marginOfOpen(book, w.base)}
+              finished={finished}
+              rate={rate}
+              run={marginHedge}
+              onExit={closeWizard}
+              onStage={setEndStage}
+            />
+          ) : (
+            <WizardResult coin={w.base} finished={finished} rate={rate} hedge={plainEnd} onExit={closeWizard} />
+          ))}
         {(hedgeShort || (leaveArmed && hedgeRun === 'form')) && (
           <div className="wiz-alert flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <span>
@@ -466,7 +530,7 @@ function WizardBody({
         {/* --- Step 1: the Boros rate legs. Not mounted at all on a resume
             (initialStep 2): those rate legs already exist as a position, and
             an idle ticket for them would only poll a quote nobody wants. --- */}
-        {!resuming && (
+        {!resuming && !ended && (
         <div hidden={step !== 1}>
           {/**
            * ⚠ A SUCCEEDED step is a receipt, not a form — and "succeeded"
@@ -535,7 +599,7 @@ function WizardBody({
         )}
 
         {/* --- Step 2: the CrossEx perp hedge ----------------------------- */}
-        {(step === 2 || perpSeen) && (
+        {(step === 2 || perpSeen) && !ended && (
           <div hidden={step !== 2}>
             {/* After Execute the ticket turns into the hedge's run, and
                 its confirmation is the wizard's last screen. With no hedge
@@ -636,7 +700,17 @@ function StepOneReceipt({ book, hedged }: { book: StepOneBook; hedged: number })
 }
 
 /** 1 ── 2 ── ✓, with the active step lit and finished steps checked. */
-function WizardSteps({ step, locked, hedged }: { step: Step; locked: boolean; hedged: boolean }) {
+function WizardSteps({
+  step,
+  locked,
+  hedged,
+  third,
+}: {
+  step: Step;
+  locked: boolean;
+  hedged: boolean;
+  third: { done: boolean; active: boolean } | null;
+}) {
   const { t } = useTranslation();
   // The current step's venue stays loud: two traders took step 1's Gate and
   // Hyperliquid markets for perps.
@@ -645,6 +719,7 @@ function WizardSteps({ step, locked, hedged }: { step: Step; locked: boolean; he
       items={[
         { label: t('trade.wizard.lockRate'), sub: t('trade.wizard.onVenue', { venue: 'Boros' }), done: locked || step === 2, active: step === 1 },
         { label: t('trade.wizard.hedgePerps'), sub: t('trade.wizard.onVenue', { venue: 'Gate CrossEx' }), done: hedged, active: step === 2 && !hedged },
+        ...(third ? [{ label: t('trade.hedge.step.name'), sub: t('trade.hedge.step.optional'), done: third.done, active: third.active }] : []),
       ]}
     />
   );
