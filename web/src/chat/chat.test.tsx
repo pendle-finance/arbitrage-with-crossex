@@ -239,7 +239,10 @@ describe('Settings section', () => {
     await user.click(await screen.findByRole('switch', { name: 'Off' }));
     const dialog = await screen.findByRole('dialog');
     expect(
-      within(dialog).getByText("Each question goes to Google's AI model with your Boros address, positions and balances"),
+      within(dialog).getByText("Each question goes to Google's AI model with your positions, balances and Boros address"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('Pendle keeps your questions, the answers, your ratings and your Boros address'),
     ).toBeInTheDocument();
   });
 
