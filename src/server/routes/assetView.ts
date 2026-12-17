@@ -33,6 +33,7 @@ import {
   settlementWindow,
   syncSettlementLedger,
   type BorosSettlementLedger,
+  decodeMarketAcc,
   norm18,
   readSettlementHead,
   resolveBorosFetch,
@@ -258,6 +259,7 @@ export interface AssetBorosMarginOut {
   isCross: boolean;
   /** The market an isolated bucket backs; absent for the cross bucket. */
   marketId?: number;
+  accountMarketId?: number;
   /** equity / maintenance margin; above 1 is safe. Null when nothing is at
    * risk (no maintenance margin posted). */
   healthFactor: number | null;
@@ -327,10 +329,12 @@ export interface AssetViewOut {
   };
   warnings: string[];
   unpricedZones?: number;
+  unlistedBoros?: number;
+  perpAvailable?: boolean;
   reads?: AssetViewReads;
 }
 
-export interface AssetViewReads {
+interface AssetViewReads {
   positions: number | null;
   closedPositions: number | null;
   borosMarkets: number | null;
@@ -603,11 +607,13 @@ export function borosMarginOf(
           : equityToken - usedToken;
       const marketId = isCross ? undefined : group.marketPositions[0]?.marketId;
       const market = marketId !== undefined ? marketById.get(marketId) : undefined;
+      const accountMarketId = isCross ? undefined : decodeMarketAcc(group.marketAcc)?.marketId;
       borosMargin.push({
         tokenId: zone.tokenId,
         collateral,
         isCross,
         ...(marketId !== undefined ? { marketId } : {}),
+        ...(accountMarketId !== undefined ? { accountMarketId } : {}),
         ...(market ? { marketVenue: market.venue, marketBase: market.base } : {}),
         healthFactor: borosHealthFactor(equityToken, maintToken),
         availableToken,
@@ -1257,6 +1263,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     // Open Boros legs.
     let unpricedZones = 0;
+    let unlistedBoros = 0;
     for (const zone of zones) {
       const px = tokenPrice(zone.tokenId);
       const zoneGroups = [...(zone.cross ? [zone.cross] : []), ...zone.isolated];
@@ -1270,7 +1277,10 @@ export function createAssetViewBuilder(deps: AppDeps) {
           const sizeSigned = norm18(p.notionalSize);
           if (sizeSigned === 0) continue;
           const market = marketById.get(p.marketId);
-          if (!market) continue;
+          if (!market) {
+            unlistedBoros += 1;
+            continue;
+          }
           const g = groupFor(market.base);
           if (g.priceUsd === 0 && market.assetMarkPriceUsd > 0) g.priceUsd = market.assetMarkPriceUsd;
           const liquidationApr = p.liquidationApr ?? null;
@@ -1526,6 +1536,8 @@ export function createAssetViewBuilder(deps: AppDeps) {
       },
       warnings,
       unpricedZones,
+      unlistedBoros,
+      perpAvailable,
       reads,
     };
     return out;

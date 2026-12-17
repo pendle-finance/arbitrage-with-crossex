@@ -216,9 +216,9 @@ trade journal out from under a live process that is still placing orders.
   Telegram link key, the local API token or Gate account IDs. Like any web request,
   each one shows your IP address to the server. While sharing is on, each **Ask AI**
   question goes with your Boros address, positions and balances to
-  `api-v2.pendle.finance`, which passes it to Google's AI model; Pendle keeps your questions, the answers and your
-  ratings. Turn it off any time: sending stops at once, and Pendle keeps what it
-  already received.
+  `api-v2.pendle.finance`, which passes it to Google's AI model; Pendle keeps your
+  questions, the answers and your ratings. Turn it off any time: sending stops at
+  once, and Pendle keeps what it already received.
 - **Other accounts on your computer can't drive it.** Binding to loopback stops the
   network; it does not stop another local process from simply calling the API. So every
   request that can read your account or trade must carry a random token, created on

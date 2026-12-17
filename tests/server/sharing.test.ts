@@ -23,11 +23,11 @@ import {
 import { borosEvent } from '../../src/server/sharing/borosEvents';
 import { baselineCursor, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
 import { sharingHook } from '../../src/server/routes/sharing';
-import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from '../../src/server/sharing/fit';
+import { fitSnapshot, SNAPSHOT_BUDGET_BYTES, sizeOf } from '../../src/server/sharing/fit';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import type { SharingEvent } from '../../src/server/sharing/types';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
-import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, type SnapshotReads, type SnapshotSources, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
+import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, readsOf, type SnapshotReads, type SnapshotSources, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
 import { SharingSwitch } from '../../src/server/sharing/store';
 import type { Snapshot } from '../../src/server/sharing/types';
 import { deleteTelegramKey, newTelegramKey, writeTelegramKey } from '../../src/server/telegram/keyFile';
@@ -1140,7 +1140,7 @@ describe('chat route', () => {
 describe('Ask AI request body', () => {
   const NOW = Date.parse('2026-12-17T08:00:00.000Z');
   const APP = { version: '1.8.2', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null };
-  const FRESH: SnapshotReads = { account: NOW, positions: NOW, closedPositions: NOW, borosMarkets: NOW, borosCollaterals: NOW, unpricedZones: 0 };
+  const FRESH: SnapshotReads = { account: NOW, positions: NOW, closedPositions: NOW, borosMarkets: NOW, borosCollaterals: NOW, borosLeftOut: 0 };
   const IDS = { userId: 'arb_test', wallet: WALLET };
   const ASK = { question: 'How many perps do I hold?', history: [] };
   const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
@@ -1435,7 +1435,9 @@ describe('Ask AI request body', () => {
     const at25 = chatClientContext(accountOf(book, { borosMarkets: NOW - 25_000, borosCollaterals: NOW - 25_000 }));
     expect(at25.stale).toEqual({});
     const at31 = chatClientContext(accountOf(book, { borosMarkets: NOW - 31_000, borosCollaterals: NOW - 25_000 }));
-    expect(at31.stale).toEqual({ boros: { age_sec: 31 }, borosAccounts: { age_sec: 31 }, deals: { age_sec: 31 } });
+    expect(at31.stale).toEqual({ boros: { age_sec: 31 }, borosAccounts: { age_sec: 31 }, deals: { age_sec: 31 }, pnl: { age_sec: 31 } });
+    const closed31 = chatClientContext(accountOf(book, { closedPositions: NOW - 31_000 }));
+    expect(closed31.stale).toEqual({ perps: { age_sec: 31 }, pnl: { age_sec: 31 } });
     const later = chatClientContext(accountOf(book, { account: NOW + 5_000, positions: NOW + 5_000 }));
     expect(later.stale).toEqual({});
   });
@@ -1470,9 +1472,103 @@ describe('Ask AI request body', () => {
     expect(context.omitted.boros).toEqual({ kept: 0, total: null });
     expect(context.omitted.deals).toEqual({ kept: 0, total: null });
     expect(context.omitted.borosAccounts).toBeUndefined();
+    expect(context.snapshot!.boros).toBeNull();
+    expect(context.snapshot!.deals).toBeNull();
 
-    const priced = chatClientContext(accountOf(pairBook(3), { unpricedZones: 1 }));
+    const priced = chatClientContext(accountOf(pairBook(3), { borosLeftOut: 1 }));
     expect(priced.omitted).toEqual({ boros: { kept: 3, total: null }, deals: { kept: 3, total: null } });
+    expect(priced.snapshot!.boros).toHaveLength(3);
+
+    const unlisted = await readerWith({ readView: async () => ({ ...view, warnings: [], unpricedZones: 0, unlistedBoros: 1 }) })(WALLET);
+    const counted = chatClientContext(accountOf(unlisted, readsOf(unlisted)));
+    expect(counted.omitted.boros).toEqual({ kept: 0, total: null });
+    expect(counted.snapshot!.boros).toBeNull();
+  });
+
+  const viewOf = (over: Partial<AssetViewOut> = {}): AssetViewOut => ({
+    sinceSec: 0, nowSec: 0, defaultSinceSec: null, assets: [], borosMargin: [], supportedCoins: [], earliestSec: null,
+    coverage: { settlementsFromSec: 0, perpClosedFromSec: 0, borosTxnsComplete: true, backfilling: false },
+    interest: { paidUsd: 0, byCoin: {}, coversFromSec: 0, available: true },
+    convertLoss: { lossUsd: 0, count: 0, coversFromSec: 0, available: true },
+    warnings: [],
+    ...over,
+  });
+  const snapshotWith = (input: Partial<Parameters<typeof buildSnapshot>[0]>): Snapshot =>
+    buildSnapshot({ now: NOW, app: APP, account: null, positions: null, tiers: {}, view: null, exclusions: {}, rebate: null, ...input });
+  const gatePerp = (coin: string, qty: string, mark: string, mm = '30000'): CrossexPosition =>
+    ({
+      symbol: `GATE_FUTURE_${coin}_USDT`, positionSide: 'LONG', positionQty: qty, markPrice: mark, entryPrice: mark,
+      positionValue: String(Number(qty) * Number(mark)), leverage: '10', initialMargin: '600000', maintenanceMargin: mm, upnl: '0',
+    }) as unknown as CrossexPosition;
+
+  it('a fee the trader paid goes to the chat as a negative number, and to the backend as a cost', () => {
+    const open = (coin: string, feesUsd: number) => ({
+      symbol: `GATE_FUTURE_${coin}_USDT`, venue: 'GATE', side: 'LONG', qty: 60, notionalUsd: 6_000_000, entryPrice: 100_000, markPrice: 100_000,
+      leverage: 10, upnlUsd: 0, fundingUsd: -120, feesUsd, imUsd: 600_000, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null,
+    });
+    const group = (base: string, feesUsd: number) => ({ base, supported: true, priceUsd: 100_000, earliestSec: null, perpOpen: [open(base, feesUsd)], perpClosed: [], borosOpen: [], borosHistory: [] });
+    const snapshot = snapshotWith({
+      positions: [gatePerp('BTC', '60', '100000'), gatePerp('ETH', '2000', '3000'), gatePerp('SOL', '10', '200')],
+      view: viewOf({ assets: [group('BTC', 3000), group('ETH', 0)] as unknown as AssetViewOut['assets'] }),
+    });
+    expect(snapshot.perps!.map((p) => p.feesUsd)).toEqual([3000, 0, null]);
+    const sent = chatClientContext(accountOf(snapshot)).snapshot!.perps!.map((p) => p.feesUsd);
+    expect(sent).toEqual([-3000, 0, null]);
+    expect(Object.is(sent[1], 0)).toBe(true);
+  });
+
+  it('deals are null when the Gate positions read failed, and kept when old rows were served', () => {
+    expect(snapshotWith({ view: viewOf({ perpAvailable: false }) }).deals).toBeNull();
+    expect(snapshotWith({ view: viewOf({ perpAvailable: true }) }).deals).toEqual([]);
+  });
+
+  it('an isolated Boros account with cash and no position names its market', () => {
+    const margin = { tokenId: 3, collateral: 'USDT', isCross: false, accountMarketId: 155, healthFactor: null, availableToken: 500, equityToken: 500, availableUsd: 500, equityUsd: 500, maintMarginUsd: 0 };
+    const cross = { ...margin, isCross: true, accountMarketId: undefined };
+    const snapshot = snapshotWith({ view: viewOf({ borosMargin: [margin, cross] }) });
+    expect(snapshot.borosAccounts!.map((a) => a.marketId)).toEqual([155, null]);
+  });
+
+  it('a coin whose maintenance margin cannot be read has no known liquidation', () => {
+    const account = { marginBalance: '2000000', availableMargin: '1000000', initialMargin: '700000', maintenanceMargin: '60000', assets: [] } as unknown as CrossexAccount;
+    const snapshot = snapshotWith({ account, positions: [gatePerp('BTC', '60', '100000'), gatePerp('ETH', '100', '3000', 'n/a')] });
+    const eth = snapshot.liquidation!.find((l) => l.coin === 'ETH');
+    expect(eth).toEqual({ coin: 'ETH', known: false, down: null, up: null });
+  });
+
+  it('stops trimming when no row is left to cut', () => {
+    const line = (i: number, pad = '') => ({ coin: `C${i}${pad}`, known: true, down: { price: 2100.12, move: -0.312345, venue: 'GATE' }, up: { price: 4200.12, move: 0.412345, venue: 'HYPERLIQUID' } });
+    const bookOf = (pad: string): Snapshot => ({ ...emptySnapshot(), liquidation: Array.from({ length: 300 }, (_, i) => line(i, i === 0 ? pad : '')) });
+    const base = bytes(chatClientContext(accountOf(bookOf(''))));
+    const book = bookOf('X'.repeat(CHAT_CONTEXT_BUDGET_BYTES + 20 - base));
+    expect(bytes(chatClientContext(accountOf(book)))).toBe(CHAT_CONTEXT_BUDGET_BYTES + 20);
+    let reads = 0;
+    const account = accountOf(book);
+    const counted: ChatAccount = { ...account, get snapshot() { reads += 1; return book; } };
+    chatUpstreamBody(ASK, counted, IDS);
+    expect(reads).toBeLessThanOrEqual(10);
+  });
+
+  it('cuts a position or account with no readable dollar value after every priced one', () => {
+    const book = pairBook(10);
+    book.perps![19] = { ...book.perps![19], notionalUsd: null, markPrice: null };
+    book.perps![18] = { ...book.perps![18], notionalUsd: 0, markPrice: 0 };
+    book.boros![9] = { ...book.boros![9], notionalUsd: 0 };
+    const kept = fitSnapshot(book, sizeOf(book) - 50).snapshot;
+    expect(kept.perps).toHaveLength(20);
+    expect(kept.boros).toHaveLength(10);
+    expect(kept.deals).toHaveLength(9);
+
+    const usdt = { collateral: 'USDT', marketId: null, equity: 50, available: 50, equityUsd: 50, maintenanceMarginUsd: 0, healthFactor: null };
+    const accounts = { ...emptySnapshot(), borosAccounts: [usdt, { ...usdt, collateral: 'BTC', equity: 60, equityUsd: null }, { ...usdt, collateral: 'ETH', equity: 2000, equityUsd: 0 }] };
+    const fitted = fitSnapshot(accounts, sizeOf(accounts) - 10).snapshot;
+    expect(fitted.borosAccounts!.map((a) => a.collateral)).toEqual(['BTC', 'ETH']);
+
+    const perp = { ...book.perps![0], coin: 'ETH', markPrice: 0, notionalUsd: 0 };
+    const balance = { coin: 'USDT', venue: 'GATE', cash: 10, equity: 10, upnl: 0, borrowed: 0 };
+    const balances = { ...emptySnapshot(), perps: [perp], balances: [balance, { ...balance, coin: 'ETH', equity: 100 }] };
+    const cut = fitSnapshot(balances, sizeOf(balances) - sizeOf(perp) - 2).snapshot;
+    expect(cut.balances!.map((b) => b.coin)).toEqual(['ETH']);
   });
 
   it('no snapshot still sends the app version', async () => {

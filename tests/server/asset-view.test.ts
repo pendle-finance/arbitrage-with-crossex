@@ -342,14 +342,46 @@ describe('GET /api/asset-view/:address', () => {
     const view = async (query: string) => {
       const res = await get(`/api/asset-view/${ADDR}?since=0${query}`);
       expect(res.statusCode).toBe(200);
-      const data = res.json().data as { assets: { perpOpen: unknown[] }[]; warnings: string[] };
-      return { perps: data.assets.flatMap((a) => a.perpOpen), warnings: data.warnings.join(' ') };
+      const data = res.json().data as { assets: { perpOpen: unknown[] }[]; warnings: string[]; perpAvailable: boolean };
+      return { perps: data.assets.flatMap((a) => a.perpOpen), warnings: data.warnings.join(' '), perpAvailable: data.perpAvailable };
     };
     const before = await view('');
     expect(before.perps).toHaveLength(gatePositions.length);
     const limited = await view('&fresh=live');
     expect(limited.perps).toEqual(before.perps);
     expect(limited.warnings).not.toContain('Gate positions');
+    expect(limited.perpAvailable).toBe(true);
+  });
+
+  it.each([
+    ['a 500', 500, { label: 'INTERNAL', message: 'down' }],
+    ['a 429 with nothing cached', 429, { label: 'TOO_MANY_REQUESTS', message: 'too many requests' }],
+  ])('says the Gate positions were not read after %s', async (_name, status, body) => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { status, body }).persist();
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+    const res = await get(`/api/asset-view/${ADDR}?since=0`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.perpAvailable).toBe(false);
+  });
+
+  it('counts a held Boros position in a market the app cannot find, without the unpriced warning', async () => {
+    const bodies = borosBodies();
+    const markets = bodies['/apis/v1/markets'] as { results: Array<{ marketId: number }>; total: number };
+    markets.results = markets.results.filter((m) => m.marketId !== 158);
+    markets.total = 1;
+    app = makeTestApp({ borosFetch: borosStub(bodies) });
+    mockGateGet('/positions', { body: [] });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
+    const { data } = (await get(`/api/asset-view/${ADDR}?since=0`)).json();
+    expect(data.assets.flatMap((a: { borosOpen: unknown[] }) => a.borosOpen)).toHaveLength(1);
+    expect(data.unlistedBoros).toBe(1);
+    expect(data.unpricedZones).toBe(0);
+    expect(data.warnings.join(' ')).not.toMatch(/collateral zone/);
   });
 
   it('shares one build between the same view asked twice while it builds', async () => {
@@ -509,7 +541,8 @@ describe('GET /api/asset-view/:address', () => {
     const { data } = res.json();
     expect(data.borosMargin).toHaveLength(1);
     const b = data.borosMargin[0];
-    expect(b).toMatchObject({ tokenId: 3, collateral: 'USDT', isCross: false });
+    expect(b).toMatchObject({ tokenId: 3, collateral: 'USDT', isCross: false, accountMarketId: 155 });
+    expect(b.marketId).toBeUndefined();
     // No position, so no maintenance margin → nothing to liquidate against.
     expect(b.healthFactor).toBeNull();
     // No venue availableInitialMargin here → netBalance minus committed (0).

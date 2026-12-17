@@ -28,7 +28,7 @@ const TURN_MAX = 20_000;
 const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const APP_VERSION = /^[0-9A-Za-z.+-]{1,32}$/;
 
-export const CHAT_SCHEMA_VERSION = 1;
+const CHAT_SCHEMA_VERSION = 1;
 export const CHAT_CONTEXT_BUDGET_BYTES = 45_000;
 const CONTEXT_ENVELOPE_BYTES = 1_000;
 export const CHAT_BODY_BUDGET_BYTES = 95_000;
@@ -42,7 +42,7 @@ export type StreamFetch = (
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-export type ChatAsk = Omit<ChatRequest, 'conversationId'> & { conversationId?: string };
+type ChatAsk = Omit<ChatRequest, 'conversationId'> & { conversationId?: string };
 
 export function parseChatRequest(body: unknown): ChatAsk {
   if (!isRecord(body)) throw new CoreError('body must be an object', 'validation');
@@ -72,11 +72,11 @@ export function parseChatVote(body: unknown): { requestId: string; kind: ChatVot
   return { requestId, kind: found };
 }
 
-export type ChatSection = 'deals' | 'perps' | 'boros' | 'liquidation' | 'balances' | 'borosAccounts' | 'account' | 'pnl';
-export type ChatStale = Partial<Record<ChatSection, { age_sec: number }>>;
-export type ChatOmitted = Partial<Record<ChatSection, { kept: number; total: number | null }>>;
+type ChatSection = 'deals' | 'perps' | 'boros' | 'liquidation' | 'balances' | 'borosAccounts' | 'account' | 'pnl';
+type ChatStale = Partial<Record<ChatSection, { age_sec: number }>>;
+type ChatOmitted = Partial<Record<ChatSection, { kept: number; total: number | null }>>;
 
-type ReadName = Exclude<keyof SnapshotReads, 'unpricedZones'>;
+type ReadName = Exclude<keyof SnapshotReads, 'borosLeftOut'>;
 
 const REUSE_MS: Record<ReadName, number> = {
   account: TTL.live,
@@ -89,15 +89,15 @@ const REUSE_MS: Record<ReadName, number> = {
 const SECTION_READS: Record<ChatSection, readonly ReadName[]> = {
   account: ['account'],
   balances: ['account'],
-  perps: ['positions'],
+  perps: ['positions', 'closedPositions'],
   liquidation: ['account', 'positions'],
   boros: ['borosMarkets', 'borosCollaterals'],
   borosAccounts: ['borosMarkets', 'borosCollaterals'],
   deals: ['positions', 'borosMarkets', 'borosCollaterals'],
-  pnl: ['positions', 'closedPositions'],
+  pnl: ['positions', 'closedPositions', 'borosMarkets'],
 };
 
-export function staleSections(reads: SnapshotReads, readAt: number): ChatStale {
+function staleSections(reads: SnapshotReads, readAt: number): ChatStale {
   const out: ChatStale = {};
   for (const section of Object.keys(SECTION_READS) as ChatSection[]) {
     const ages = SECTION_READS[section].flatMap((read) => {
@@ -141,6 +141,7 @@ function leanOf(snapshot: Snapshot): ChatSnapshot {
     ...snapshot,
     app: { version, latestVersion, updateAvailable },
     deals: snapshot.deals && snapshot.deals.map((d) => ({ ...d, maturity: d.maturity > 0 ? d.maturity : null })),
+    perps: snapshot.perps && snapshot.perps.map((p) => ({ ...p, feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd })),
   };
   return JSON.parse(JSON.stringify(lean, roundNumbers)) as ChatSnapshot;
 }
@@ -156,14 +157,14 @@ export function chatClientContext(account: ChatAccount, snapshotBudget = CHAT_CO
   const fitted = fitSnapshot(lean, snapshotBudget);
   const sent: ChatSnapshot = { ...fitted.snapshot };
   const omitted: ChatOmitted = { ...fitted.omitted };
-  for (const section of FIT_SECTIONS) {
-    if (fitted.omitted[section]?.kept === 0) sent[section] = null;
-  }
   const { reads } = account;
-  if (reads && reads.unpricedZones > 0) {
+  if (reads && reads.borosLeftOut > 0) {
     for (const section of ['boros', 'deals'] as const) {
       if (lean[section] !== null) omitted[section] = { kept: sent[section]?.length ?? 0, total: null };
     }
+  }
+  for (const section of FIT_SECTIONS) {
+    if (omitted[section]?.kept === 0) sent[section] = null;
   }
   const stale: ChatStale = {};
   for (const [section, age] of Object.entries(reads ? staleSections(reads, account.readAt) : {}) as Array<[ChatSection, { age_sec: number }]>) {
@@ -175,9 +176,12 @@ export function chatClientContext(account: ChatAccount, snapshotBudget = CHAT_CO
 function contextWithin(account: ChatAccount, limit: number): ChatClientContext {
   let budget = limit - CONTEXT_ENVELOPE_BYTES;
   let context = chatClientContext(account, budget);
-  while (sizeOf(context) > limit && budget > 0) {
-    budget -= sizeOf(context) - limit;
-    context = chatClientContext(account, budget);
+  while (sizeOf(context) > limit) {
+    const rows = sizeOf(context.snapshot);
+    budget = Math.min(budget, rows) - (sizeOf(context) - limit);
+    const next = chatClientContext(account, budget);
+    if (sizeOf(next.snapshot) >= rows) break;
+    context = next;
   }
   return context;
 }

@@ -6,7 +6,7 @@
 import * as os from 'node:os';
 import type { AssetGroup, CrossexAccount, CrossexPosition, PositionsResponse, Rebate } from '../../../web/src/api/types';
 import { deriveAsset, entryAprOf, type Exclusions } from '../../../web/src/panels/assets/assetModel';
-import { gateNumber, liquidationSides, type MarginTiers } from '../../../web/src/lib/liquidation';
+import { gateNumber, liquidationLines, liquidationSides, type MarginTiers } from '../../../web/src/lib/liquidation';
 import { rememberMarks } from '../../core/marks';
 import { parseSymbol } from '../../core/numbers';
 import { direction } from '../../core/orders';
@@ -99,12 +99,13 @@ function liquidationOf(acc: CrossexAccount, positions: CrossexPosition[], tiers:
   const crossex: PositionsResponse = { positions: rows, exposure };
   const sideOf = (s: { price: number; move: number; exchange: string } | null): SnapshotLiquidationSide | null =>
     s === null ? null : { price: s.price, move: s.move, venue: s.exchange };
+  const unpriced = new Set(liquidationLines(acc, crossex, {}, tiers)?.unknown.map((u) => u.base.toUpperCase()));
   const out: SnapshotLiquidation[] = [];
   for (const group of exposure) {
     const legs = group.legs.filter((l) => l.value > 0);
     if (legs.length === 0) continue;
     const sides = liquidationSides(acc, crossex, group.base, tiers);
-    const known = sides !== null && !legs.some((l) => unknown.has(l.symbol));
+    const known = sides !== null && !unpriced.has(group.base.toUpperCase()) && !legs.some((l) => unknown.has(l.symbol));
     out.push({
       coin: group.base,
       known,
@@ -164,7 +165,7 @@ function borosAccountsOf(view: AssetViewOut): SnapshotBorosAccount[] | null {
   if (!view.borosMargin) return null;
   return view.borosMargin.map((m) => ({
     collateral: m.collateral,
-    marketId: m.marketId ?? null,
+    marketId: m.isCross ? null : (m.marketId ?? m.accountMarketId ?? null),
     equity: m.equityToken,
     available: m.availableToken,
     equityUsd: m.equityUsd,
@@ -226,7 +227,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
   const { account, positions, view } = input;
   const nowSec = Math.floor(input.now / 1000);
   let deals: SnapshotDeal[] | null = null;
-  if (view) {
+  if (view && view.perpAvailable !== false) {
     try {
       deals = dealsOf(view, input.exclusions, input.rebate, nowSec);
     } catch {
@@ -300,7 +301,7 @@ function within<T>(read: () => Promise<T>, ms: number): Promise<T | null> {
   });
 }
 
-export interface TimedRead<T> {
+interface TimedRead<T> {
   value: T;
   readAt: number;
 }
@@ -311,7 +312,7 @@ export interface SnapshotReads {
   closedPositions: number | null;
   borosMarkets: number | null;
   borosCollaterals: number | null;
-  unpricedZones: number;
+  borosLeftOut: number;
 }
 
 const readsBySnapshot = new WeakMap<Snapshot, SnapshotReads>();
@@ -360,7 +361,7 @@ export function createSnapshotReader(src: SnapshotSources): SnapshotReader {
       closedPositions: view?.reads?.closedPositions ?? null,
       borosMarkets: view?.reads?.borosMarkets ?? null,
       borosCollaterals: view?.reads?.borosCollaterals ?? null,
-      unpricedZones: view?.unpricedZones ?? 0,
+      borosLeftOut: (view?.unpricedZones ?? 0) + (view?.unlistedBoros ?? 0),
     });
     return snapshot;
   };
