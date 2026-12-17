@@ -176,8 +176,9 @@ function borosAccountsOf(view: AssetViewOut): SnapshotBorosAccount[] | null {
 
 /** The deals as the Positions page groups them: each 4-leg unit with its
  * share of every position, under the trader's saved exclusions. */
-function dealsOf(view: AssetViewOut, exclusions: Exclusions, rebate: Rebate | null, nowSec: number): SnapshotDeal[] {
+function dealsOf(view: AssetViewOut, exclusions: Exclusions, rebate: Rebate | null, nowSec: number): { deals: SnapshotDeal[]; perpPairs: SnapshotDeal[] } {
   const deals: SnapshotDeal[] = [];
+  const perpPairs: SnapshotDeal[] = [];
   for (const group of view.assets) {
     const derived = deriveAsset(group as unknown as AssetGroup, exclusions, view.sinceSec, nowSec, undefined, rebate);
     for (const pair of derived.pairs) {
@@ -201,9 +202,33 @@ function dealsOf(view: AssetViewOut, exclusions: Exclusions, rebate: Rebate | nu
           })),
       });
     }
+    for (const pair of derived.perpOnly) {
+      const held = pair.longYu ?? pair.shortYu;
+      perpPairs.push({
+        coin: group.base,
+        longVenue: pair.longVenue,
+        shortVenue: pair.shortVenue,
+        notionalUsd: pair.notionalUsd,
+        maturity: held?.maturity ?? 0,
+        fixedApr: null,
+        perps: [pair.long, pair.short].map((p) => ({ symbol: p.symbol, qty: p.sizeBase, notionalUsd: p.notionalUsd })),
+        boros: held
+          ? [{
+              marketId: held.marketId,
+              size: held.rowSizeToken,
+              notionalUsd: held.notionalUsd,
+              entryApr: held.lockedApr === null ? null : entryAprOf(held.side, held.lockedApr),
+            }]
+          : [],
+      });
+    }
   }
-  return deals;
+  return { deals, perpPairs };
 }
+
+const perpPairsBySnapshot = new WeakMap<Snapshot, SnapshotDeal[]>();
+
+export const perpPairsOf = (snapshot: Snapshot): SnapshotDeal[] => perpPairsBySnapshot.get(snapshot) ?? [];
 
 /** Null unless every source was read in full: a partial sum would read as a loss. */
 function realisedOf(view: AssetViewOut, nowSec: number): number | null {
@@ -227,9 +252,10 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
   const { account, positions, view } = input;
   const nowSec = Math.floor(input.now / 1000);
   let deals: SnapshotDeal[] | null = null;
+  let perpPairs: SnapshotDeal[] = [];
   if (view && view.perpAvailable !== false) {
     try {
-      deals = dealsOf(view, input.exclusions, input.rebate, nowSec);
+      ({ deals, perpPairs } = dealsOf(view, input.exclusions, input.rebate, nowSec));
     } catch {
       deals = null;
     }
@@ -251,7 +277,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       realisedUsd = null;
     }
   }
-  return {
+  const snapshot: Snapshot = {
     takenAt: new Date(input.now).toISOString(),
     app: {
       version: input.app.version,
@@ -281,6 +307,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
       since: view && realisedUsd !== null ? isoOfSec(view.sinceSec) : null,
     },
   };
+  perpPairsBySnapshot.set(snapshot, perpPairs);
+  return snapshot;
 }
 
 /** Resolves to null when the read fails or takes longer than `ms`. */

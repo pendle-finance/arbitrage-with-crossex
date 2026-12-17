@@ -1517,6 +1517,26 @@ describe('Ask AI request body', () => {
     expect(Object.is(sent[1], 0)).toBe(true);
   });
 
+  it('two perps grouped with no Boros leg go to the chat as a deal, and not to the backend', () => {
+    const perp = (venue: string, side: 'LONG' | 'SHORT') => ({
+      symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1, notionalUsd: 100_000, entryPrice: 100_000, markPrice: 100_000,
+      leverage: 10, upnlUsd: 0, fundingUsd: 0, feesUsd: 0, imUsd: 10_000, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null,
+    });
+    const group = { base: 'BTC', supported: true, priceUsd: 100_000, earliestSec: null, perpOpen: [perp('GATE', 'LONG'), perp('OKX', 'SHORT')], perpClosed: [], borosOpen: [], borosHistory: [] };
+    const snapshot = snapshotWith({ view: viewOf({ assets: [group] as unknown as AssetViewOut['assets'] }) });
+    expect(snapshot.deals).toEqual([]);
+    expect(chatClientContext(accountOf(snapshot)).snapshot!.deals).toEqual([
+      {
+        coin: 'BTC', longVenue: 'GATE', shortVenue: 'OKX', notionalUsd: 200_000, maturity: null, fixedApr: null,
+        perps: [
+          { symbol: 'GATE_FUTURE_BTC_USDT', qty: 1, notionalUsd: 100_000 },
+          { symbol: 'OKX_FUTURE_BTC_USDT', qty: 1, notionalUsd: 100_000 },
+        ],
+        boros: [],
+      },
+    ]);
+  });
+
   it('deals are null when the Gate positions read failed, and kept when old rows were served', () => {
     expect(snapshotWith({ view: viewOf({ perpAvailable: false }) }).deals).toBeNull();
     expect(snapshotWith({ view: viewOf({ perpAvailable: true }) }).deals).toEqual([]);

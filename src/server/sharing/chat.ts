@@ -9,7 +9,7 @@ import { CoreError } from '../../core/errors';
 import { TTL } from '../cache';
 import { FIT_SECTIONS, fitSnapshot, sizeOf } from './fit';
 import type { AbortReason } from './service';
-import type { SnapshotReads } from './snapshot';
+import { perpPairsOf, type SnapshotReads } from './snapshot';
 import type { Snapshot, SnapshotDeal } from './types';
 
 /** The chat product the answers come from; the bot team set it up for this terminal, and it is also the platform. */
@@ -140,7 +140,7 @@ function leanOf(snapshot: Snapshot): ChatSnapshot {
   const lean: ChatSnapshot = {
     ...snapshot,
     app: { version, latestVersion, updateAvailable },
-    deals: snapshot.deals && snapshot.deals.map((d) => ({ ...d, maturity: d.maturity > 0 ? d.maturity : null })),
+    deals: snapshot.deals && [...snapshot.deals, ...perpPairsOf(snapshot)].map((d) => ({ ...d, maturity: d.maturity > 0 ? d.maturity : null })),
     perps: snapshot.perps && snapshot.perps.map((p) => ({ ...p, feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd })),
   };
   return JSON.parse(JSON.stringify(lean, roundNumbers)) as ChatSnapshot;
