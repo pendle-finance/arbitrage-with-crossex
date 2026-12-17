@@ -6,17 +6,16 @@ import { Chip } from '../components/Chip';
 import { ResultBox } from '../components/ResultBox';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { Spinner } from '../components/Spinner';
-import { fmtPct, fmtUsd, num, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
+import { num, parseSymbol, prettyVenue, sigGrouped } from '../lib/fmt';
 import { decimalsOf, formatRestPrice } from '../lib/ticks';
 import { useTrackSubmit } from '../lib/track';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
-import { dealSlippage } from './dealSlippage';
 import { LimitPriceBox } from './LimitPriceBox';
 import { DealBookImpact } from './PriceImpactGraph';
 import { dealLegs, OUTCOME_TONE, outcomeOf, positionSide } from './runOutcome';
 import { toResultRows, type RunRow, type RunViewProps } from './RunView';
-import { clockSpan, feeText, padTwo, qtyText, sideWord, SideText, SlipLabel, usdText } from './RunViewBits';
+import { clockSpan, feeText, padTwo, qtyText, sideWord, SideText, slippageRow, usdText } from './RunViewBits';
 
 function venueReasonText(raw: string | null): string | null {
   if (!raw) return null;
@@ -189,17 +188,11 @@ export function dealRunProps(
     legs
       .filter((leg) => Number.isFinite(leg.avg))
       .map((leg) => ({ label: t('trade.twap.run.avgVenue', { venue: leg.name }), value: padTwo(sigGrouped(leg.avg)) }));
-  const slippageRow = (label: string): RunRow[] => {
+  const slipRow = (label: string): RunRow[] => {
     const qty = Math.min(aFilled, bFilled);
     const buyIsA = pair.a.side === 'BUY';
-    const slip = b ? dealSlippage({ longAvg: buyIsA ? avgA : avgB, shortAvg: buyIsA ? avgB : avgA, qty, close }) : null;
-    if (!slip) return [];
-    const sign = slip.usd >= 0 ? '+' : '−';
-    // Both legs together, in dollars: the price gap times the matched size.
-    // Green is in your favor, red against; the colour says it, no word.
-    const amount = `${sign}${fmtUsd(Math.abs(slip.usd))}`;
-    const pct = `${sign}${fmtPct(Math.abs(slip.pct), 3)}`;
-    return [{ label: <SlipLabel label={label} />, value: t('trade.twap.run.slippageValue', { amount, pct }), tone: slip.usd >= 0 ? 'gain' : 'loss' }];
+    if (!b) return [];
+    return slippageRow(label, { longAvg: buyIsA ? avgA : avgB, shortAvg: buyIsA ? avgB : avgA, qty, close });
   };
   const gapRow = (qty: number): RunRow[] =>
     b ? [{ label: t('trade.twap.run.notHedged'), value: qty > 0 ? `${qtyText(qty)} ${coin}${usdOf(qty) ? ` (${usdOf(qty)})` : ''}` : `0 ${coin}` }] : [];
@@ -276,7 +269,7 @@ export function dealRunProps(
         : t(`trade.twap.run.${close ? 'doneClosed' : 'doneOpened'}${b ? '' : 'One'}${usd ? '' : 'NoUsd'}`, { qty: qtyText(aFilled), coin, usd });
     const rows: RunRow[] = [
       ...avgRows(),
-      ...slippageRow(t('trade.deal.slippage')),
+      ...slipRow(t('trade.deal.slippage')),
       ...(unhedged > 0 ? gapRow(unhedged) : []),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
       { label: t('trade.twap.run.took'), value: clockSpan(Math.max(0, (view.endedAt ?? pair.createdAt) - pair.createdAt) / 1000) },
@@ -293,7 +286,7 @@ export function dealRunProps(
   } else if (opening) {
     rows.push({ label: t(refused ? 'trade.twap.run.noMarketOrder' : 'trade.twap.run.noMarket'), value: '' });
   }
-  rows.push(...filledRows(), ...avgRows(), ...slippageRow(t('trade.twap.run.slippageSoFar')), ...gapRow(unhedged), {
+  rows.push(...filledRows(), ...avgRows(), ...slipRow(t('trade.twap.run.slippageSoFar')), ...gapRow(unhedged), {
     label: t('trade.twap.run.feeSoFar'),
     value: feeText(fees),
   });

@@ -1451,3 +1451,55 @@ describe('sizes at scale', () => {
     }
   });
 });
+
+describe('Total PnL with an open hedge', () => {
+  const hedgeBook = (scale: number, mark: { qty: number; at?: number }) => {
+    const pairQty = 4 * scale;
+    const hedgeQty = 0.62 * scale;
+    const avg = (pairQty * 100_000 + hedgeQty * 90_000) / (pairQty + hedgeQty);
+    const g = group({
+      base: 'BTC',
+      priceUsd: 81_000,
+      perpOpen: [
+        perp({
+          symbol: 'GATE_FUTURE_BTC_USDT',
+          venue: 'GATE',
+          side: 'SHORT',
+          qty: hedgeQty,
+          entryPrice: avg,
+          markPrice: 81_000,
+          upnlUsd: hedgeQty * (avg - 81_000),
+          imUsd: 1_000 * scale,
+          fundingUsd: 0,
+        }),
+      ],
+      perpClosed: [
+        { symbol: 'GATE_FUTURE_BTC_USDT', venue: 'GATE', closedPnlUsd: pairQty * (avg - 81_000), fundingUsd: 0, feesUsd: 0, count: 1, lastClosedAt: NOW - DAY, rows: [] },
+      ],
+    });
+    return deriveAsset(g, { [perpKey('GATE_FUTURE_BTC_USDT')]: { ...mark, qty: mark.qty * scale } }, 0, NOW);
+  };
+
+  it('an open hedge leaves Total PnL exact', () => {
+    const d = hedgeBook(1, { qty: 0.62, at: 90_000 });
+    expect(d.totals.pnlUsd).toBeCloseTo(76_000, 6);
+    expect(d.totals.capitalUsd).toBe(0);
+  });
+
+  it('holds from a $50 hedge to a $6M one', () => {
+    for (const scale of [0.001, 120]) {
+      expect(hedgeBook(scale, { qty: 0.62, at: 90_000 }).totals.pnlUsd).toBeCloseTo(76_000 * scale, 4);
+    }
+  });
+
+  it('a mark with no price counts at the average entry price', () => {
+    const d = hedgeBook(1, { qty: 0.62 });
+    const avg = (4 * 100_000 + 0.62 * 90_000) / 4.62;
+    expect(d.totals.pnlUsd).toBeCloseTo(4 * (avg - 81_000), 6);
+  });
+
+  it('a mark larger than the live short drops only the short', () => {
+    const d = hedgeBook(1, { qty: 0.9, at: 90_000 });
+    expect(d.totals.pnlUsd).toBeCloseTo(76_000, 6);
+  });
+});

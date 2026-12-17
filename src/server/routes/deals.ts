@@ -29,6 +29,7 @@ import { cachedTradesOf, feeReadWithin, feeRowsWithin } from '../dealFees';
 import { feesOf, repegRefusalOf } from '../slices/view';
 import { positionLimitFor } from './leverage';
 import { autoMakerLeg, readChildFees } from '../childDeals';
+import { assertHedgeShape, hedgeLockText, hedgeReadText } from '../collateralHedge';
 
 const TRANSFER_SETTLE_MS = 5_000;
 const TRANSFER_SETTLING_TEXT = 'Deals wait until Gate takes the transfer. Try again in a few seconds.';
@@ -100,6 +101,9 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
   const locked = plainDealLock(deps, raw.id, 'start the deal');
   if (locked) return busyRefusal(locked);
   if (transferSettling(deps)) return busyRefusal(TRANSFER_SETTLING_TEXT);
+  assertHedgeShape(raw);
+  const hedgeLocked = hedgeLockText(deps, raw) ?? (await hedgeReadText(deps, raw));
+  if (hedgeLocked) return busyRefusal(hedgeLocked);
   const body = await withMakerLeg(deps, childCapped(deps, raw));
   const clients = deps.getClients();
   const getAccount = async () =>
@@ -215,6 +219,11 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
     return busyRefusal(`A close on ${busy} is still running. Wait for it to finish or stop it, then try again.`);
   }
   if (deps.engine!.store.getPair(row.id)) return { id: row.id, duplicate: true };
+  const hedgeLockedNow = hedgeLockText(deps, raw);
+  if (hedgeLockedNow) {
+    await restoreLeverage();
+    return busyRefusal(hedgeLockedNow);
+  }
   deps.engine!.store.createPair(row);
   deps.cache.bust('account');
   deps.engine!.wake?.();

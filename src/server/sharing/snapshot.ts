@@ -333,7 +333,7 @@ export function createSnapshotReader(src: SnapshotSources): SnapshotReader {
 }
 
 /** The Positions page keys exclusions by wallet and the masked Gate key. */
-function bookKeyOf(wallet: string): string {
+export function bookKeyOf(wallet: string): string {
   const key = process.env.GATE_API_KEY;
   const masked = key ? `${key.slice(0, 4)}…${key.slice(-4)}` : 'none';
   return `${wallet}|${masked}`.toLowerCase();

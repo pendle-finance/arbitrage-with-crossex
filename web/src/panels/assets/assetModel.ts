@@ -1027,13 +1027,15 @@ export function deriveAsset(
   let capitalUsd = 0;
   let mtmUsd = 0;
   for (const l of group.perpOpen) {
+    const mark = exclusions[perpKey(l.symbol)];
     const { keep, at } = keptSlice(exclusions, perpKey(l.symbol), l.qty, l.entryPrice);
-    if (keep <= 0) continue;
+    const sliceAt = at ?? (typeof mark === 'object' ? l.entryPrice : null);
+    if (keep <= 0 && sliceAt === null) continue;
     // A slice carved out at its own price hands back exactly ITS
     // mark-to-market, not a pro-rata share of the venue's blended figure.
     perpUpnlUsd +=
-      at !== null && l.markPrice > 0
-        ? l.upnlUsd - (l.side === 'LONG' ? 1 : -1) * (1 - keep) * l.qty * (l.markPrice - at)
+      sliceAt !== null && l.markPrice > 0
+        ? l.upnlUsd - (l.side === 'LONG' ? 1 : -1) * (1 - keep) * l.qty * (l.markPrice - sliceAt)
         : l.upnlUsd * keep;
     perpFundingUsd += l.fundingUsd * keep;
     perpFeesUsd += l.feesUsd * keep;

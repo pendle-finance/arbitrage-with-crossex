@@ -9,11 +9,10 @@ import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtAbout, fmtClock, fmtDateShort, fmtPct, fmtUsd, sigGrouped } from '../lib/fmt';
+import { fmtAbout, fmtClock, fmtDateShort, fmtUsd, sigGrouped } from '../lib/fmt';
 import { ProgressBar, VerdictAlert } from '../panels/RebalanceBits';
 import { spanText } from '../lib/span';
 import { useTrackSubmit } from '../lib/track';
-import { dealSlippage } from './dealSlippage';
 import { FoldRow } from './FoldRow';
 import { EstimateRow } from './PairTicketBits';
 import { OUTCOME_TONE, outcomeOf, sameQty, twapLegs } from './runOutcome';
@@ -28,8 +27,8 @@ import {
   sideWord,
   SideText,
   SliceGraph,
-  SlipLabel,
   SlicePriceBox,
+  slippageRow,
   TwapActs,
   usdText,
 } from './RunViewBits';
@@ -246,19 +245,12 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     legs
       .filter((leg) => leg.avgPrice !== null)
       .map((leg) => ({ label: t('trade.twap.run.avgVenue', { venue: leg.name }), value: padTwo(sigGrouped(leg.avgPrice ?? '')) }));
-  const slippageRow = (label: string): RunRow[] => {
+  const slipRow = (label: string): RunRow[] => {
     if (!pair || !maker || !hedge) return [];
     const long = maker.side === 'LONG' ? maker : hedge;
     const short = maker.side === 'LONG' ? hedge : maker;
     const qty = Math.min(filled[0] ?? 0, filled[1] ?? 0);
-    const slip = dealSlippage({ longAvg: Number(long.avgPrice), shortAvg: Number(short.avgPrice), qty, close });
-    if (!slip) return [];
-    const sign = slip.usd >= 0 ? '+' : '−';
-    // Both legs together, in dollars: the price gap times the matched size.
-    // Green is in your favor, red against; the colour says it, no word.
-    const amount = `${sign}${fmtUsd(Math.abs(slip.usd))}`;
-    const pct = `${sign}${fmtPct(Math.abs(slip.pct), 3)}`;
-    return [{ label: <SlipLabel label={label} />, value: t('trade.twap.run.slippageValue', { amount, pct }), tone: slip.usd >= 0 ? 'gain' : 'loss' }];
+    return slippageRow(label, { longAvg: Number(long.avgPrice), shortAvg: Number(short.avgPrice), qty, close });
   };
   const costRows = (part: boolean): RunRow[] => {
     if (job.kind !== 'delever' || job.totalCostUsd == null) return [];
@@ -356,7 +348,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     const doneTitle = gap > 0 ? legs.map(legFill).join(' / ') : t(`trade.twap.run.${close ? 'doneClosed' : 'doneOpened'}${pair ? '' : 'One'}${usd ? '' : 'NoUsd'}`, { qty: qtyText(makerFilled), coin, usd });
     const doneRows: RunRow[] = [
       ...avgRows(),
-      ...slippageRow(t('trade.deal.slippage')),
+      ...slipRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
       ...borosFeeRows(),
       ...costRows(false),
@@ -390,7 +382,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
       { label: t('common.stopped'), value: fmtClock(job.updatedAt) },
       ...sizeRows,
       ...avgRows(),
-      ...slippageRow(t('trade.deal.slippage')),
+      ...slipRow(t('trade.deal.slippage')),
       { label: t('trade.twap.run.fees'), value: usdText(fees.readUsd + fees.estUsd) },
       ...borosFeeRows(),
       ...costRows(true),
@@ -534,7 +526,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     const restQty = qtyText(Math.max(0, total - makerFilled));
     rows.push({ label: t('trade.twap.run.rest'), value: t(refusedNow ? 'trade.twap.run.qtyValue' : 'trade.twap.run.restResting', { qty: restQty, coin }) });
   }
-  rows.push(...avgRows(), ...slippageRow(t('trade.twap.run.slippageSoFar')), ...borosRow(), ...notHedgedRow(), feeRow, ...borosFeeRows());
+  rows.push(...avgRows(), ...slipRow(t('trade.twap.run.slippageSoFar')), ...borosRow(), ...notHedgedRow(), feeRow, ...borosFeeRows());
   return { ...base, firstLine: null, sliceRows, rows, acts: <TwapActs {...press} state="running" holds={null} borosHold={null} /> };
 }
 
