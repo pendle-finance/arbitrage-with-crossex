@@ -182,17 +182,9 @@ function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: num
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    let live = true;
     void Promise.all([refetchMargin(), readMarks()])
-      .then(([fresh, marks]) => {
-        if (live) setRead(fresh.isError || !fresh.data || marks === null ? 'failed' : 'read');
-      })
-      .catch(() => {
-        if (live) setRead('failed');
-      });
-    return () => {
-      live = false;
-    };
+      .then(([fresh, marks]) => setRead(fresh.isError || !fresh.data || marks === null ? 'failed' : 'read'))
+      .catch(() => setRead('failed'));
   }, [refetchMargin, readMarks]);
 
   const rows = positions.data?.positions ?? null;

@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { useEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ActionInput, CrossexAccount, CrossexPosition, DealRequest, ExposureGroup, PreviewResponse } from '../api/types';
@@ -70,6 +70,7 @@ interface Flow {
   size?: number;
   marginEach?: number | null;
   equity?: number;
+  equityBeforePair?: number;
   hedgedMark?: number;
   gateSide?: 'SHORT' | 'LONG';
   available?: string;
@@ -233,11 +234,12 @@ function handlers(flow: Flow, pairs: DealRequest[], hedges: DealRequest[]) {
         }),
       ),
     ),
-    http.get('/api/asset-prefs/:book', () =>
-      HttpResponse.json(env({ sinceByAsset: {}, exclusions: flow.hedgedMark ? { [`perp:${GATE_ETH}`]: { qty: flow.hedgedMark, at: PX } } : {}, legSince: {} })),
-    ),
+    http.get('/api/asset-prefs/:book', async () => {
+      if (flow.equityBeforePair !== undefined) await delay(300);
+      return HttpResponse.json(env({ sinceByAsset: {}, exclusions: flow.hedgedMark ? { [`perp:${GATE_ETH}`]: { qty: flow.hedgedMark, at: PX } } : {}, legSince: {} }));
+    }),
     http.get('/api/boros/margin/:address', () =>
-      HttpResponse.json(env({ borosMargin: [{ tokenId: 3, collateral: 'ETH', isCross: true, healthFactor: null, availableToken: 0, equityToken: flow.equity ?? 0.6 }] })),
+      HttpResponse.json(env({ borosMargin: [{ tokenId: 3, collateral: 'ETH', isCross: true, healthFactor: null, availableToken: 0, equityToken: pairs.length === 0 && flow.equityBeforePair !== undefined ? flow.equityBeforePair : (flow.equity ?? 0.6) }] })),
     ),
     http.get('/api/account', () => HttpResponse.json(env(pairs.length > 0 && flow.book ? flow.book.account : { ...account, availableMargin: pairs.length > 0 && flow.available ? flow.available : '4200' }))),
     ...symbolHandlers([ETH_GATE, OKX_ETH]),
@@ -315,6 +317,13 @@ describe('StrategyWizard, step 3', () => {
     expect(screen.getByText(/if you are happy to hold ETH./)).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Short 0.03 ETH' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Skip' })).toBeInTheDocument();
+  }, 30_000);
+
+  it('step 3 opens when the Boros collateral changed while it was read', async () => {
+    await openToStepThree({ equityBeforePair: 0.5 });
+    await stepThree();
+    const row = screen.getByText('Boros collateral hedged').closest('div')!;
+    await waitFor(() => expect(row.textContent).toMatch(/of 0\.6 ETH/));
   }, 30_000);
 
   it('step 3 shows only step 3', async () => {
