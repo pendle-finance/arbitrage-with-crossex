@@ -6,6 +6,7 @@ import { generatePrivateKey } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CrossexAccount, CrossexPosition } from '../../web/src/api/types';
 import type { FetchLike } from '../../src/core/boros/client';
+import { BOROS_NETWORK } from '../../web/src/lib/borosNetwork';
 import { Store } from '../../src/engine/db';
 import type { AssetViewOut } from '../../src/server/routes/assetView';
 import { TTL, TtlCache } from '../../src/server/cache';
@@ -1509,6 +1510,23 @@ describe('Ask AI request body', () => {
       expect(body.user_id).toBe(`synth_${terminalId}`);
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('a build on a non-production Boros host asks as synth_', async () => {
+    const network: { apiBase: string } = BOROS_NETWORK;
+    const production = network.apiBase;
+    network.apiBase = 'https://api-staging.boros.test/apis';
+    try {
+      const api = backend();
+      const service = makeService({ fetchImpl: api.fetchImpl });
+      service.setOn(true);
+      await service.tick();
+      const terminalId = String(api.calls[0].body.terminalId);
+      const { body } = await askRoute(service);
+      expect(body.user_id).toBe(`synth_${terminalId}`);
+    } finally {
+      network.apiBase = production;
     }
   });
 
