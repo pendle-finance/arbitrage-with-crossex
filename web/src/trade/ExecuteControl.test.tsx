@@ -1113,3 +1113,147 @@ describe('ExecuteControl with TWAP', () => {
     expect(onRun).toHaveBeenCalledWith({ kind: 'deal', ids: deals.map((d) => d.id) });
   });
 });
+
+const refuse = (calls: DealRequest[], status = 409) =>
+  http.post('/api/deals', async ({ request }) => {
+    calls.push((await request.json()) as DealRequest);
+    return HttpResponse.json({ ok: false, error: { category: 'validation', message: 'no', retryable: false } }, { status });
+  });
+
+describe('ExecuteControl hedge ids and send hooks', () => {
+  it('a hedge id carries its prefix and a plain control has none', async () => {
+    const hedge: DealRequest[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(hedge));
+    const first = renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" />);
+    await hold();
+    await waitFor(() => expect(hedge).toHaveLength(1));
+    expect(hedge[0].id).toMatch(/^hc-[0-9a-f-]{36}$/);
+    first.unmount();
+
+    const plain: DealRequest[] = [];
+    server.use(dealHandler(plain));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
+    await hold();
+    await waitFor(() => expect(plain).toHaveLength(1));
+    expect(plain[0].id).not.toMatch(/^hc-/);
+    expect(plain[0].id).not.toBe(hedge[0].id);
+  });
+
+  it('a plain control keeps the same id after a 409', async () => {
+    const calls: DealRequest[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), refuse(calls));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} />);
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].id).toBe(calls[0].id);
+  });
+
+  it('a hedge control reports a 409 as refused and mints a new id on the next hold', async () => {
+    const calls: DealRequest[] = [];
+    const onSendFailed = vi.fn();
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), refuse(calls));
+    renderWithClient(
+      <ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" onSendFailed={onSendFailed} />,
+    );
+    await hold();
+    await waitFor(() => expect(onSendFailed).toHaveBeenCalledTimes(1));
+    expect(onSendFailed.mock.calls[0][0]).toMatchObject({ kind: 'refused', message: 'no' });
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].id).not.toBe(calls[0].id);
+    expect(calls[1].id).toMatch(/^hc-/);
+  });
+
+  it('a 500 is lost: the id stays and resend posts the same id', async () => {
+    const calls: DealRequest[] = [];
+    const onSendFailed = vi.fn();
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls, true));
+    renderWithClient(
+      <ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" onSendFailed={onSendFailed} />,
+    );
+    await hold();
+    await waitFor(() => expect(onSendFailed).toHaveBeenCalledTimes(1));
+    const failure = onSendFailed.mock.calls[0][0];
+    expect(failure.kind).toBe('lost');
+    failure.resend();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].id).toBe(calls[0].id);
+  });
+
+  it('a dropped connection is lost, not refused', async () => {
+    const onSendFailed = vi.fn();
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), http.post('/api/deals', () => HttpResponse.error()));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} onSendFailed={onSendFailed} />);
+    await hold();
+    await waitFor(() => expect(onSendFailed).toHaveBeenCalledTimes(1));
+    expect(onSendFailed.mock.calls[0][0].kind).toBe('lost');
+  });
+
+  it('beforeSend false sends nothing and the next hold still posts', async () => {
+    const calls: DealRequest[] = [];
+    const beforeSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" beforeSend={beforeSend} />);
+    await hold();
+    await waitFor(() => expect(beforeSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Execute' })).toBeEnabled());
+    expect(calls).toHaveLength(0);
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(beforeSend).toHaveBeenCalledTimes(2);
+  });
+
+  it('the button is off while beforeSend runs', async () => {
+    let release: (ok: boolean) => void = () => {};
+    const beforeSend = () => new Promise<boolean>((resolve) => (release = resolve));
+    const calls: DealRequest[] = [];
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls));
+    renderWithClient(
+      <ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} beforeSend={beforeSend} sendingText="Checking" />,
+    );
+    await hold();
+    const btn = await screen.findByRole('button', { name: /Checking/ });
+    expect(btn).toBeDisabled();
+    release(true);
+    await waitFor(() => expect(calls).toHaveLength(1));
+  });
+
+  it('beforeSend is skipped when an unanswered id is pending', async () => {
+    const calls: DealRequest[] = [];
+    const beforeSend = vi.fn().mockResolvedValue(true);
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls, true));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} beforeSend={beforeSend} />);
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+    expect(calls[1].id).toBe(calls[0].id);
+  });
+
+  it('offText turns the button off and is its label', async () => {
+    server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }));
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} offText="Not enough cash" />);
+    const btn = await screen.findByRole('button', { name: 'Not enough cash' });
+    expect(btn).toBeDisabled();
+  });
+
+  it('sendingText replaces Executing while a send waits', async () => {
+    let answer: () => void = () => {};
+    const waiting = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      ...baseHandlers(),
+      echoPreviewHandler({ overrides: { qty: '0.4' } }),
+      http.post('/api/deals', async () => {
+        await waiting;
+        return HttpResponse.json(env({ id: 'd1' }), { status: 202 });
+      }),
+    );
+    renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} sendingText="Placing hedge" />);
+    await hold();
+    expect(await screen.findByText(/Placing hedge/)).toBeInTheDocument();
+    answer();
+  });
+});

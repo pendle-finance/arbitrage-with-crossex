@@ -802,4 +802,62 @@ describe('ClosePopover: TWAP', () => {
     expect(deals).toHaveLength(0);
     expect(starts).toHaveLength(0);
   }, 15_000);
+  describe('a hedge close', () => {
+    const shortPosition = () => makeCrossexPosition({ positionQty: '-0.62', markPrice: '81000' });
+    const asked: ActionInput[] = [];
+    const shortPreview = () =>
+      http.post('/api/preview', async ({ request }) => {
+        const { actions } = (await request.json()) as { actions: ActionInput[] };
+        const a = actions[0];
+        asked.push(a);
+        return HttpResponse.json(
+          env<PreviewResponse>({
+            twapDefault: TWAP_OFF,
+            previews: [
+              previewFor(a, {
+                side: 'BUY',
+                type: 'LIMIT',
+                tif: 'IOC',
+                reduceOnly: true,
+                qty: a.kind === 'close-position' && a.qty ? a.qty : '0.62',
+                price: '81010',
+                closing: { positionQty: '-0.62', upnl: '-1', mark: 81000 },
+              }),
+            ],
+          }),
+        );
+      });
+
+    it('at the full size of the short sends the qty, reduce-only, side BUY and an hx- id', async () => {
+      const deals: DealRequest[] = [];
+      server.use(
+        ...baseHandlers(),
+        shortPreview(),
+        http.post('/api/deals', async ({ request }) => {
+          deals.push((await request.json()) as DealRequest);
+          return HttpResponse.json(env({ id: deals[0].id }), { status: 202 });
+        }),
+      );
+      renderWithClient(<ClosePopover position={shortPosition()} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);
+
+      const btn = await screen.findByRole('button', { name: 'Close now' });
+      await waitFor(() => expect(btn).toBeEnabled());
+      fireEvent.pointerDown(btn);
+      await waitFor(() => expect(deals).toHaveLength(1), { timeout: 2_000 });
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.every((a) => a.kind === 'close-position' && a.qty === '0.62')).toBe(true);
+      expect(deals[0].id).toMatch(/^hx-/);
+      expect(deals[0]).toMatchObject({ qty: '0.62', execution: 'taker', a: { side: 'BUY', reduceOnly: true } });
+    });
+
+    it('shows no TWAP switch and refuses a size above the hedge', async () => {
+      server.use(...baseHandlers(), shortPreview());
+      renderWithClient(<ClosePopover position={shortPosition()} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);
+      const box = await screen.findByLabelText('Close size');
+      expect(screen.queryByText(/TWAP/)).toBeNull();
+      await userEvent.clear(box);
+      await userEvent.type(box, '0.63');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Close now' })).toBeDisabled());
+    });
+  });
 });

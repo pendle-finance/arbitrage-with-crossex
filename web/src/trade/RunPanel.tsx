@@ -8,7 +8,7 @@ import { Spinner } from '../components/Spinner';
 import { localizeServerText } from '../i18n/serverMessages';
 import { useNow } from '../lib/useNow';
 import { dealRunProps, dealTitle } from './DealModalBits';
-import { dealLegs, type Outcome, outcomeOf, type RunLeg, twapLegs } from './runOutcome';
+import { dealLegs, finishedDeal, finishedTwap, type FinishedRun, joinFinished, type Outcome, outcomeOf, type RunLeg, twapLegs } from './runOutcome';
 import { RunView, twapRunProps } from './RunView';
 import { stoppingTwap } from './twapJob';
 
@@ -18,6 +18,15 @@ import { stoppingTwap } from './twapJob';
  * after its button and shows the run in its own place.
  */
 export type RunRef = { kind: 'deal'; ids: string[] } | { kind: 'twap'; jobId: string };
+
+interface EndedRun {
+  legs: RunLeg[];
+  finished: FinishedRun;
+}
+
+type OnRunEnded = (legs: RunLeg[], finished: FinishedRun) => void;
+
+const reportOf = (reportJson: string | null | undefined): DealReport | null => (reportJson ? (JSON.parse(reportJson) as DealReport) : null);
 
 /** The Positions tab, from anywhere: App listens for this. */
 export function openPositionsTab() {
@@ -38,25 +47,25 @@ export function RunPanel({
 }: {
   run: RunRef;
   onExit: () => void;
-  onEnded?: (legs: RunLeg[]) => void;
+  onEnded?: (legs: RunLeg[], finished: FinishedRun) => void;
   next?: ReactNode;
 }) {
-  const [ended, setEnded] = useState<ReadonlyMap<string, RunLeg[]>>(new Map());
+  const [ended, setEnded] = useState<ReadonlyMap<string, EndedRun>>(new Map());
   const keys = run.kind === 'deal' ? run.ids : [run.jobId];
   const allEnded = keys.every((k) => ended.has(k));
-  const markEnded = (key: string, legs: RunLeg[]) => setEnded((prev) => new Map(prev).set(key, legs));
-  const legs = [...ended.values()].flat();
+  const markEnded = (key: string, legs: RunLeg[], finished: FinishedRun) => setEnded((prev) => new Map(prev).set(key, { legs, finished }));
+  const legs = [...ended.values()].flatMap((end) => end.legs);
   useEffect(() => {
-    if (allEnded) onEnded?.(legs);
+    if (allEnded) onEnded?.(legs, joinFinished([...ended.values()].map((end) => end.finished)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allEnded]);
   return (
     <div className="flex flex-col gap-4">
       {allEnded && <RunDoneHead outcome={outcomeOf(legs)} />}
       {run.kind === 'deal' ? (
-        run.ids.map((id) => <DealRun key={id} dealId={id} onEnded={(l) => markEnded(id, l)} />)
+        run.ids.map((id) => <DealRun key={id} dealId={id} onEnded={(l, f) => markEnded(id, l, f)} />)
       ) : (
-        <TwapRun jobId={run.jobId} onEnded={(l) => markEnded(run.jobId, l)} />
+        <TwapRun jobId={run.jobId} onEnded={(l, f) => markEnded(run.jobId, l, f)} />
       )}
       {allEnded && (next ?? <RunDoneActions onExit={onExit} />)}
     </div>
@@ -112,7 +121,7 @@ function Sending() {
 }
 
 /** One deal, live from the engine: the same view the deal window had. */
-function DealRun({ dealId, onEnded }: { dealId: string; onEnded: (legs: RunLeg[]) => void }) {
+function DealRun({ dealId, onEnded }: { dealId: string; onEnded: OnRunEnded }) {
   const { t } = useTranslation();
   const view = useDealView(dealId);
   const alerts = useAlerts();
@@ -120,10 +129,11 @@ function DealRun({ dealId, onEnded }: { dealId: string; onEnded: (legs: RunLeg[]
   const now = useNow(1_000);
   const done = view.data?.pair.mode === 'DONE';
   const legs = view.data ? dealLegs(view.data) : [];
+  const finished = view.data ? finishedDeal(view.data, reportOf(view.data.pair.reportJson)) : null;
   useEffect(() => {
-    if (done) onEnded(legs);
+    if (done && finished) onEnded(legs, finished);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [done, JSON.stringify(legs)]);
+  }, [done, JSON.stringify(legs), JSON.stringify(finished)]);
   if (!view.data) {
     return view.isError ? (
       <span role="alert" className="py-6 text-center text-xs text-rose-300">
@@ -133,7 +143,7 @@ function DealRun({ dealId, onEnded }: { dealId: string; onEnded: (legs: RunLeg[]
       <Sending />
     );
   }
-  const report: DealReport | null = view.data.pair.reportJson ? (JSON.parse(view.data.pair.reportJson) as DealReport) : null;
+  const report = reportOf(view.data.pair.reportJson);
   const alertLines: ReactNode[] = (alerts.data ?? [])
     .filter((a) => a.pairId === dealId)
     .map((a) => (
@@ -161,17 +171,18 @@ function DealRun({ dealId, onEnded }: { dealId: string; onEnded: (legs: RunLeg[]
 
 /** A TWAP, live from its job. A stopped one ends once its last slice has
  * hedged what filled. */
-function TwapRun({ jobId, onEnded }: { jobId: string; onEnded: (legs: RunLeg[]) => void }) {
+function TwapRun({ jobId, onEnded }: { jobId: string; onEnded: OnRunEnded }) {
   const { t } = useTranslation();
   const view = useTwap(jobId);
   const now = useNow(1_000);
   const job = view.data?.id === jobId ? view.data : null;
   const ended = job !== null && (job.status === 'done' || (job.status === 'abandoned' && !stoppingTwap(job)));
   const legs = job ? twapLegs(job) : [];
+  const finished = job ? finishedTwap(job) : null;
   useEffect(() => {
-    if (ended) onEnded(legs);
+    if (ended && finished) onEnded(legs, finished);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ended, JSON.stringify(legs)]);
+  }, [ended, JSON.stringify(legs), JSON.stringify(finished)]);
   if (!job) {
     return view.isError ? (
       <span role="alert" className="py-6 text-center text-xs text-rose-300">

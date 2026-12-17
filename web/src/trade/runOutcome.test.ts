@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RunLegView } from '../api/types';
 import { makeDealView } from '../test/fixtures';
-import { dealLegs, leftAfter, nextSizeOf, outcomeOf, type RunLeg, sameQty, twapLegs } from './runOutcome';
+import { dealLegs, finishedDeal, joinFinished, leftAfter, nextSizeOf, outcomeOf, type RunLeg, sameQty, twapLegs } from './runOutcome';
 
 const legs = (...rows: [asked: number, filled: number][]): RunLeg[] =>
   rows.map(([asked, filled], i) => ({ side: i === 0 ? 'LONG' : 'SHORT', asked, filled }));
@@ -117,5 +117,68 @@ describe('the hedge still to open', () => {
   it('float noise in the fills leaves no crumb', () => {
     const sum = 0.1 + 0.2;
     expect(run({ LONG: 0.3, SHORT: 0.3 }, 0.3, 0.3, [sum, 0.3], [0.3, sum])).toEqual({ LONG: 0, SHORT: 0 });
+  });
+});
+
+describe('finishedDeal and joinFinished', () => {
+  const pairView = () =>
+    makeDealView({
+      projection: { aFilled: '0.05', bFilled: '0.04' },
+      fees: { readUsd: 1, estUsd: 0.5, totalUsd: 1.5, est: true },
+      avgPrice: { a: '2500', b: '2510' },
+    });
+
+  it('a pair deal gives each filled size, its average price, the fees and the slippage', () => {
+    const run = finishedDeal(pairView(), null);
+    expect(run.legs).toEqual([
+      { symbol: 'GATE_FUTURE_ETH_USDT', side: 'LONG', filled: 0.05, avgPrice: 2500 },
+      { symbol: 'BINANCE_FUTURE_ETH_USDT', side: 'SHORT', filled: 0.04, avgPrice: 2510 },
+    ]);
+    expect(run.feesUsd).toBeCloseTo(1.5, 10);
+    expect(run.slippageUsd).toBeCloseTo(0.4, 10);
+  });
+
+  it('the report average fill wins over the live average', () => {
+    const run = finishedDeal(pairView(), { aAvgFill: '2505', bAvgFill: '2515' });
+    expect(run.legs.map((leg) => leg.avgPrice)).toEqual([2505, 2515]);
+    expect(run.slippageUsd).toBeCloseTo(0.4, 10);
+  });
+
+  it('a single deal gives its one leg and no slippage', () => {
+    const view = makeDealView({
+      pair: { b: null },
+      projection: { aFilled: '0.03' },
+      fees: { readUsd: 0.2, estUsd: 0.1, totalUsd: 0.3, est: true },
+      avgPrice: { a: '2500', b: null },
+    });
+    const run = finishedDeal(view, null);
+    expect(run.legs).toEqual([{ symbol: 'GATE_FUTURE_ETH_USDT', side: 'LONG', filled: 0.03, avgPrice: 2500 }]);
+    expect(run.feesUsd).toBeCloseTo(0.3, 10);
+    expect(run.slippageUsd).toBeNull();
+  });
+
+  it('a close flips the sign, as the done card does', () => {
+    const base = makeDealView();
+    const view = makeDealView({
+      pair: { a: { ...base.pair.a, side: 'SELL', reduceOnly: true }, b: { ...base.pair.b!, side: 'BUY', reduceOnly: true } },
+      projection: { aFilled: '0.05', bFilled: '0.05' },
+      avgPrice: { a: '2510', b: '2500' },
+    });
+    const run = finishedDeal(view, null);
+    expect(run.legs.map((leg) => leg.side)).toEqual(['LONG', 'SHORT']);
+    expect(run.slippageUsd).toBeCloseTo(-0.5, 10);
+  });
+
+  it('joinFinished adds fees and slippage and keeps every leg, a pair deal with a single deal', () => {
+    const pair = finishedDeal(pairView(), null);
+    const single = finishedDeal(
+      makeDealView({ pair: { b: null }, projection: { aFilled: '0.03' }, fees: { readUsd: 0.2, estUsd: 0.1, totalUsd: 0.3, est: true }, avgPrice: { a: '2500', b: null } }),
+      null,
+    );
+    const joined = joinFinished([pair, single]);
+    expect(joined.legs).toHaveLength(3);
+    expect(joined.feesUsd).toBeCloseTo(1.8, 10);
+    expect(joined.slippageUsd).toBeCloseTo(0.4, 10);
+    expect(joinFinished([single, single]).slippageUsd).toBeNull();
   });
 });

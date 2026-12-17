@@ -22,6 +22,7 @@ import { SignedNumber } from '../components/SignedNumber';
 import { SideChip } from '../components/VenueChip';
 import { fieldValue, fmtUsd, parseSymbol, prettyVenue, qtyGrouped, sig, sigGrouped } from '../lib/fmt';
 import { sizeUnitForBase } from '../lib/boros';
+import { HEDGE_DEAL_PREFIXES } from '../panels/assets/collateralHedge';
 import type { DealOpts } from './deal';
 import { EstimateHeadline } from './EstimateHeadline';
 import { ExecuteControl } from './ExecuteControl';
@@ -62,7 +63,13 @@ interface Props {
    * this row-level control did not, and said nothing about the consequence.
    */
   hedgedSibling?: { venue: string; side: 'LONG' | 'SHORT' } | null;
+  hedge?: HedgeClose;
   onDismiss: () => void;
+}
+
+export interface HedgeClose {
+  size: number;
+  price: number;
 }
 
 export function ClosePopover({
@@ -70,6 +77,7 @@ export function ClosePopover({
   attributedQty,
   onClosed,
   hedgedSibling,
+  hedge,
   onDismiss,
 }: Props) {
   const { t } = useTranslation();
@@ -115,7 +123,7 @@ export function ClosePopover({
    * the toggle converts the figure with it.
    */
   const [unit, setUnit] = useState<'base' | 'usd'>(() =>
-    shared ? 'base' : sizeUnitForBase(base),
+    shared || hedge ? 'base' : sizeUnitForBase(base),
   );
   /**
    * ⚠ LATCHED at dialog open, not read live. The `position` prop refreshes
@@ -162,7 +170,8 @@ export function ClosePopover({
    * share of it, one close per position (his call 2026-09-09) — there is no
    * "flatten the whole venue leg" path here.
    */
-  const maxQtyBase = shared ? (attributedQty as number) : posQty;
+  const maxQtyBase = hedge ? Math.min(hedge.size, posQty) : shared ? (attributedQty as number) : posQty;
+  const ownsPart = shared || hedge !== undefined;
   const slip = Number(slipStr);
   const slipInvalid = !Number.isFinite(slip) || slip <= 0 || slip > 10;
   // The cap in whatever unit the box is currently in — what the "max" hint
@@ -210,7 +219,7 @@ export function ClosePopover({
     rawQty > maxQtyBase + qtyEps;
   // Below the cap ⇒ a reduce-only partial; at the cap on an UNSHARED leg it is
   // the whole venue position, which the server closes best by qty-less action.
-  const closesEverything = !shared && rawQty >= posQty - qtyEps;
+  const closesEverything = !ownsPart && rawQty >= posQty - qtyEps;
 
   const action = useMemo<ActionInput | null>(() => {
     if (slipInvalid || qtyInvalid) return null;
@@ -223,7 +232,7 @@ export function ClosePopover({
   }, [slipInvalid, qtyInvalid, position.symbol, slip, closesEverything, qtyNum]);
 
   const twapState = useTwapInput();
-  const twapOn = twapState.on;
+  const twapOn = !hedge && twapState.on;
   const taker = useTakerAfter();
   const [repegBehindBp, setRepegBehindBp] = useState<DealOpts['repegBehindBp']>(REPEG_DEFAULT_BP);
 
@@ -235,7 +244,7 @@ export function ClosePopover({
   const p = preview.previews?.[0];
   const estimating = preview.estimating;
   const twapPreview = preview.data?.twap ?? null;
-  const twapWait = useTwapDefault(twapState, preview.data && preview.data.twapDefault, 'maker', preview.data !== undefined && !preview.isPlaceholderData);
+  const twapWait = useTwapDefault(twapState, hedge ? null : preview.data && preview.data.twapDefault, 'maker', preview.data !== undefined && !preview.isPlaceholderData);
   const twapPlan = twapOn ? (twapPreview?.plan ?? null) : null;
 
   const takerAfterBad = useTwapTakerAfter(taker, twapOn, twapPlan?.takerAfterSec ?? null, twapState.input);
@@ -254,7 +263,12 @@ export function ClosePopover({
   const makerFee = p?.fees && restPrice > 0 ? Number(p.qty) * restPrice * p.fees.makerRate : null;
 
   // Partial closes realize a proportional share of the position's uPnL.
-  const upnlToRealize = p?.closing
+  const liveMark = Number(position.markPrice);
+  const upnlToRealize = hedge
+    ? p && Number.isFinite(liveMark) && liveMark > 0
+      ? Number(p.qty) * (hedge.price - liveMark)
+      : null
+    : p?.closing
     ? Number(p.closing.upnl) *
       (Number(p.closing.positionQty) !== 0 ? Math.min(1, Number(p.qty) / Math.abs(Number(p.closing.positionQty))) : 1)
     : null;
@@ -266,7 +280,7 @@ export function ClosePopover({
   const [showBook, setShowBook] = useState(false);
   const { exchange } = parseSymbol(position.symbol);
   const heldSide: 'LONG' | 'SHORT' = Number(position.positionQty) < 0 ? 'SHORT' : 'LONG';
-  const leftAfter = Math.max(0, maxQtyBase - (Number.isFinite(qtyNum) ? qtyNum : 0));
+  const leftAfter = Math.max(0, (hedge ? posQty : maxQtyBase) - (Number.isFinite(qtyNum) ? qtyNum : 0));
 
   // A centred dialog, not a control anchored to the button that opened it.
   // Closing one leg and closing the pair are the same decision at different
@@ -306,7 +320,7 @@ export function ClosePopover({
               {t('trade.close.sharedNote', { held: qtyGrouped(attributedQty ?? 0), whole: qtyGrouped(wholeQty) })}
             </p>
           )}
-          {hedgedSibling && (
+          {hedgedSibling && !hedge && (
             /* The consequence, not the mechanics: this pair earns because the
                two floating legs cancel, and closing one end leaves the other
                running as a directional funding bet. */
@@ -325,7 +339,7 @@ export function ClosePopover({
               <button
                 type="button"
                 className="num text-[11px] text-ink-400 transition-colors hover:text-ink-100"
-                title={shared ? t('trade.close.maxOwnedTitle') : t('trade.close.maxWholeTitle')}
+                title={ownsPart ? t('trade.close.maxOwnedTitle') : t('trade.close.maxWholeTitle')}
                 onClick={() => setQtyEdited(fieldValue(maxInUnit))}
               >
                 <Trans
@@ -381,7 +395,7 @@ export function ClosePopover({
               <span className="text-[11px] text-rose-300">
                 {(() => {
                   const max = effUnit === 'usd' ? `${qtyGrouped(maxInUnit)} USDT` : `${qtyGrouped(maxInUnit)} ${base}`;
-                  return shared ? t('trade.close.exceedsShare', { max }) : t('trade.close.exceedsPosition', { max });
+                  return ownsPart ? t('trade.close.exceedsShare', { max }) : t('trade.close.exceedsPosition', { max });
                 })()}
               </span>
             ) : (
@@ -414,15 +428,18 @@ export function ClosePopover({
             )}
           </div>
 
-          <TwapArea
-            on={twapOn}
-            onToggle={twapState.setOn}
-            input={twapState.input}
-            onInput={twapState.setInput}
-            preview={twapOn && action ? twapPreview : null}
-            impact={preview.data?.priceImpact ?? null}          waiting={twapWait}
-            coin={base}
-          />
+          {!hedge && (
+            <TwapArea
+              on={twapOn}
+              onToggle={twapState.setOn}
+              input={twapState.input}
+              onInput={twapState.setInput}
+              preview={twapOn && action ? twapPreview : null}
+              impact={preview.data?.priceImpact ?? null}
+              waiting={twapWait}
+              coin={base}
+            />
+          )}
           {twapOn && (
             <MakerSettings
               legs={null}
@@ -553,6 +570,7 @@ export function ClosePopover({
               dealOpts={dealOpts}
               twap={twapStart}
               extraDisabled={twapWait}
+              idPrefix={hedge ? HEDGE_DEAL_PREFIXES[1] : undefined}
               intentKey={twapOn ? JSON.stringify([action, twapState.input, taker.takerAfter, repegBehindBp]) : undefined}
               trackShown={{
                 upnlToRealizeUsd: [upnlToRealize, 'usd'],
