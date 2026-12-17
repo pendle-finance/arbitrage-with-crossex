@@ -391,6 +391,25 @@ describe('HedgeOrder', () => {
     expect(status()).toBe('idle');
   });
 
+  it('sends the collateral it hedges with the order', async () => {
+    const calls: DealRequest[] = [];
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host />);
+    await hold();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(Number(calls[0].collateral)).toBe(0.62);
+  });
+
+  it('a collateral that fell under the smallest order is not called hedged', async () => {
+    const calls: DealRequest[] = [];
+    serve(previewHandler(), dealPosts(calls), dealGets());
+    renderWithClient(<Host view={viewOf({ readMarks: () => Promise.resolve(stateOf(0.00001, 0)) })} />);
+    await hold();
+    expect(await screen.findByRole('button', { name: /takes at least/ })).toBeDisabled();
+    expect(screen.queryByText('Already hedged')).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
   it('sends nothing when the marks leave less room than the size, and shows the new cap', async () => {
     const calls: DealRequest[] = [];
     serve(previewHandler(), dealPosts(calls), dealGets());

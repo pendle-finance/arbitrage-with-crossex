@@ -23,14 +23,15 @@ export const HEDGE_SAVE_TEXT = 'The app could not save the last hedge. Nothing w
 export const MARK_QUIET_MS = 15_000;
 const bootAt = Date.now();
 const hedgeLongText = (coin: string, venue: string): string => `${coin} is long on ${venue} now. Nothing was sent.`;
+const hedgedText = (qty: string, coin: string): string => `${qty} ${coin} is already hedged. Nothing was sent.`;
 const hedgeSizeText = (qty: string, coin: string): string => `The hedge is ${qty} ${coin} now. Nothing was sent.`;
 const runUnfinishedText = (run: string): string => `${run} has not finished. Finish or abandon it first.`;
 
-const HEDGE_SHAPE_TEXT = 'A hedge is one market sell, and a hedge close one reduce-only market buy with a size.';
+const HEDGE_SHAPE_TEXT = 'A hedge is one market sell with the collateral it hedges, and a hedge close one reduce-only market buy with a size.';
 
 type PositionRow = { symbol?: string; positionQty?: string; positionSide?: string };
 
-type HedgeBody = Pick<DealRequest, 'id' | 'a' | 'b' | 'qty' | 'execution'>;
+type HedgeBody = Pick<DealRequest, 'id' | 'a' | 'b' | 'qty' | 'execution'> & { collateral?: string };
 
 const idStarts = (id: unknown, prefix: string): boolean => typeof id === 'string' && id.startsWith(prefix);
 
@@ -65,7 +66,8 @@ export function assertHedgeShape(body: HedgeBody): void {
     body.execution === 'taker' &&
     typeof leg?.symbol === 'string' &&
     leg.side === (opening ? 'SELL' : 'BUY') &&
-    (leg.reduceOnly === true) === !opening;
+    (leg.reduceOnly === true) === !opening &&
+    (!opening || sizeOf(body.collateral) !== null);
   if (!fits) throw new CoreError(HEDGE_SHAPE_TEXT, 'validation');
 }
 
@@ -140,7 +142,12 @@ export async function hedgeReadText(deps: AppDeps, body: HedgeBody): Promise<str
         return parts.exchange === exchange && parts.base === base;
       }),
   );
-  return [...coinSymbols].some((symbol) => heldQty(positions, symbol) > 0) ? hedgeLongText(base, prettyVenue(exchange)) : null;
+  if ([...coinSymbols].some((symbol) => heldQty(positions, symbol) > 0)) return hedgeLongText(base, prettyVenue(exchange));
+  const hedged = [...new AssetPrefsFile(deps.dataDir).marks(hedgeBook())]
+    .filter(([symbol]) => parseSymbol(symbol).base === base && heldQty(positions, symbol) <= 0)
+    .reduce((sum, [, mark]) => sum + fxOf(mark.qty), FX_ZERO);
+  const most = fxMul(sizeOf(body.collateral) ?? FX_ZERO, fx('1.01'));
+  return hedged + (sizeOf(body.qty) ?? FX_ZERO) > most ? hedgedText(fxStr(hedged), base) : null;
 }
 
 function addedMark(prev: HedgeMark | null, filled: Fx, price: string | null): HedgeMark {

@@ -2,7 +2,7 @@ import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useAccount, usePositions } from '../api/queries';
-import type { ActionInput } from '../api/types';
+import type { ActionInput, DealRequest } from '../api/types';
 import type { ResultValueTone } from '../components/ResultBox';
 import { joinSentences, localizeServerText } from '../i18n/serverMessages';
 import { fmtUsd, padTwo, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
@@ -148,21 +148,21 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
     (violation ? (violation.code === 'exceeds-book-depth' ? t('trade.hedge.off.bookTooThin') : localizeServerText(violation.message)) : null) ??
     (marginBlocked ? t('trade.hedge.off.notEnoughMargin') : null);
 
-  const beforeSend = async (): Promise<boolean> => {
+  const beforeSend = async (): Promise<Pick<DealRequest, 'collateral'> | null> => {
     setNotSent(null);
     setCapped(null);
     const saved = await settleSavedHedges(coin);
     if (saved !== 'clear') {
       setNotSent(t(saved === 'busy' ? 'errors.hedgeBusy' : 'trade.hedge.off.readFailed'));
-      return false;
+      return null;
     }
     const fresh = await view.readMarks();
-    if (!fresh || fresh.left === null || !view.rule) {
+    if (!fresh || fresh.left === null || fresh.collateral === null || !view.rule) {
       setNotSent(t('trade.hedge.off.readFailed'));
-      return false;
+      return null;
     }
     const room = hedgeSizeOf(fresh.left, fresh.left, view.rule, view.priceUsd);
-    if (!room.belowMin && Number(room.text) >= size) return true;
+    if (!room.belowMin && Number(room.text) >= size) return { collateral: fresh.collateral.toFixed(12) };
     const none =
       fresh.collateral === 0
         ? hedgeOffText(t, { code: 'no-collateral' })
@@ -170,7 +170,7 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
           ? hedgeOffText(t, { code: 'below-min', exchange: view.venue.exchange, coin, minSize: room.minSize })
           : t('trade.hedge.off.alreadyHedged');
     setCapped({ qty, text: room.belowMin ? none : t('trade.hedge.off.atMost', { qty: qtyGrouped(room.text), coin }) });
-    return false;
+    return null;
   };
 
   const state = view.state;

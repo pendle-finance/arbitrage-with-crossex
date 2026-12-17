@@ -39,6 +39,7 @@ const usd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
 export type DealBody = Omit<DealRequest, 'makerLeg'> & {
   makerLeg?: 'auto' | 'a' | 'b';
   leverage?: { a?: number; b?: number };
+  collateral?: string;
 };
 
 export interface DealRefusal {

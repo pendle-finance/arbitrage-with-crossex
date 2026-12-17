@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../../src/engine/db';
 import { tickPair, type LoopDeps } from '../../src/engine/loop';
 import type { PairRow, Side } from '../../src/engine/types';
+import { parseSymbol } from '../../src/core/numbers';
 import { AssetPrefsFile } from '../../src/server/assetPrefs';
 import {
   HEDGE_BUSY_TEXT,
@@ -264,7 +265,7 @@ describe('the server guards a hedge before it starts', () => {
       method: 'POST',
       url: '/api/deals',
       headers: HOST,
-      payload: { id, a: { symbol: A_CONTRACT, side: 'SELL' }, qty: '0.03', execution: 'taker', ...over },
+      payload: { id, a: { symbol: A_CONTRACT, side: 'SELL' }, qty: '0.03', execution: 'taker', collateral: '1', ...over },
     });
 
   const hedgeClose = (id: string, qty?: string) =>
@@ -310,6 +311,35 @@ describe('the server guards a hedge before it starts', () => {
     expect(close.json().error.message).toBe(HEDGE_BUSY_TEXT);
     expect((await first).statusCode).toBe(202);
     expect(store.listPairs().map((pair) => pair.id)).toEqual(['hc-000050']);
+  });
+
+  it.each(['0.0006', '0.0556', '1.112', '66.667'])('a late second hedge of %s is refused once the first has filled', async (qty) => {
+    const store = boot();
+    gateReads();
+    seedMarks({});
+    new AssetPrefsFile(dataDir).recordHedgeDeals(hedgeBook(), []);
+    store.createPair(pairRow('hc-000060', A_CONTRACT, 'SELL'));
+    const order = store.insertPendingOrder({ pairId: 'hc-000060', leg: 'A', kind: 'taker', side: 'SELL', qty, price: null, tif: 'ioc', now: 1 });
+    store.updateOrder('hc-000060', 'A', order.seq, { state: 'CLOSED', cumQty: qty, avgFillPrice: '90000', resolvedAt: 2 });
+    store.updatePair('hc-000060', { mode: 'DONE' });
+    const late = await hedge('hc-000061', { qty, collateral: qty });
+    expect(late.statusCode, late.body).toBe(409);
+    expect(late.json().error.message).toBe(`${qty} ${parseSymbol(A_CONTRACT).base} is already hedged. Nothing was sent.`);
+    expect(store.getPair('hc-000061')).toBeNull();
+  });
+
+  it('a second hedge for the rest of the collateral goes through, on any exchange', async () => {
+    const store = boot();
+    gateReads();
+    seedMarks({ [B_CONTRACT]: { qty: 0.4, at: 2_500 } });
+    expect((await hedge('hc-000062', { qty: '0.6', collateral: '1' })).statusCode).toBe(202);
+    expect(store.getPair('hc-000062')).not.toBeNull();
+  });
+
+  it('a hedge without its collateral is a bad request', async () => {
+    boot();
+    gateReads();
+    for (const collateral of [undefined, '0', 'x']) expect((await hedge('hc-000063', { collateral })).statusCode).toBe(400);
   });
 
   it('a refused hedge frees the coin for the next one', async () => {

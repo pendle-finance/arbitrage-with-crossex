@@ -82,12 +82,12 @@ function savedHedgesOf(coin: string): SavedHedge[] {
 
 const isUnknownDeal = (err: unknown): boolean => err instanceof ApiError && (err.httpStatus === 400 || err.httpStatus === 404);
 
-const mayStillStart = (ts: number): boolean => Date.now() - ts < HEDGE_RESEND_WINDOW_MS;
+const mayStillStart = (ts: number): boolean => Math.abs(Date.now() - ts) < HEDGE_RESEND_WINDOW_MS;
 
 const isHedgeLeaving = (coin: string): boolean => savedHedgesOf(coin).some((saved) => mayStillStart(saved.ts));
 
 export function useHedgeLeaving(coin: string): boolean {
-  const [, setLeaving] = useState(false);
+  const [, setLeaving] = useState(() => isHedgeLeaving(coin));
   useEffect(() => {
     const timer = setInterval(() => setLeaving(isHedgeLeaving(coin)), 1_000);
     return () => clearInterval(timer);
@@ -218,8 +218,8 @@ export function useHedgeRun(resumeCoin?: string): HedgeRunApi {
   useEffect(() => {
     if (phase.kind !== 'lost' || !phase.resumed) return;
     if (oldRun) setPhase(IDLE);
-    else if (view || deal.errorUpdateCount > phase.errorsBefore) followed.current = phase.dealId;
-  }, [phase, oldRun, view, deal.errorUpdateCount]);
+    else if (view || (deal.errorUpdateCount > phase.errorsBefore && isUnknownDeal(deal.error))) followed.current = phase.dealId;
+  }, [phase, oldRun, view, deal.error, deal.errorUpdateCount]);
 
   const unknownErrors = phase.kind === 'lost' && view === null && isUnknownDeal(deal.error) ? deal.errorUpdateCount : 0;
   useEffect(() => {

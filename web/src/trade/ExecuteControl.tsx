@@ -168,7 +168,7 @@ interface Props {
   offText?: string | null;
   working?: boolean;
   sendingText?: ReactNode;
-  beforeSend?: () => Promise<boolean>;
+  beforeSend?: () => Promise<Pick<DealRequest, 'collateral'> | null>;
   onSendFailed?: (failure: SendFailure) => void;
 }
 
@@ -485,17 +485,17 @@ export function ExecuteControl({
     }
     setChecking(true);
     void beforeSend()
-      .catch(() => false)
-      .then((ok) => {
+      .catch(() => null)
+      .then((more) => {
         if (!mounted.current) return;
         setChecking(false);
-        if (!ok) return;
+        if (!more) return;
         basketIdRef.current = null;
-        send(previews);
+        send(previews, more);
       });
   };
 
-  const send = (previews: PreviewResult[]) => {
+  const send = (previews: PreviewResult[], more: Pick<DealRequest, 'collateral'> = {}) => {
     if (!basketIdRef.current) basketIdRef.current = `${idPrefix ?? ''}${uuid()}`;
     // Persist BEFORE the request leaves: the response is exactly what can go
     // missing, so the id has to survive independently of it.
@@ -505,7 +505,8 @@ export function ExecuteControl({
     // (pegToTouch), then map the confirmed intent onto the deal contract.
     const base = finalizeActions(previews);
     const decorated = decorate ? decorate(base) : base;
-    const deal = dealFromActions(basketIdRef.current, decorated, previews, dealOpts);
+    const mapped = dealFromActions(basketIdRef.current, decorated, previews, dealOpts);
+    const deal = mapped && { ...mapped, ...more };
     const press = (sent: DealRequest) =>
       track(() => ({
         action: twap ? 'twap' : sent.a.reduceOnly ? 'close' : 'open',

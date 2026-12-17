@@ -1,9 +1,11 @@
+import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionInput, CrossexPosition, DealRequest, PreviewResponse, TwapStartBody } from '../api/types';
+import { qk } from '../api/queries';
 import { sig } from '../lib/fmt';
 import { baseHandlers, BTC_BINANCE, ETH_GATE, ethPosition, makeCrossexPosition, previewFor, symbolHandlers, TWAP_OFF } from '../test/fixtures';
 import { env, server } from '../test/server';
@@ -838,6 +840,7 @@ describe('ClosePopover: TWAP', () => {
           return HttpResponse.json(env({ id: deals[0].id }), { status: 202 });
         }),
       );
+      const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
       renderWithClient(<ClosePopover position={shortPosition()} hedge={{ size: 0.62, price: 90_000 }} onDismiss={() => {}} />);
 
       const btn = await screen.findByRole('button', { name: 'Close now' });
@@ -847,6 +850,7 @@ describe('ClosePopover: TWAP', () => {
       expect(asked.length).toBeGreaterThan(0);
       expect(asked.every((a) => a.kind === 'close-position' && a.qty === '0.62')).toBe(true);
       expect(deals[0].id).toMatch(/^hx-/);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.activeDeals });
       expect(deals[0]).toMatchObject({ qty: '0.62', execution: 'taker', a: { side: 'BUY', reduceOnly: true } });
     });
 

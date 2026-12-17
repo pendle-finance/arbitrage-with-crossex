@@ -58,6 +58,7 @@ const RULES: readonly Rule[] = [
   [/^A hedge is being closed\. Wait for it to finish\.$/, 'hedgeClosing'],
   [/^Gate CrossEx did not answer\. Nothing was sent\.$/, 'hedgeNoAnswer'],
   [/^(\S+) is long on (.+) now\. Nothing was sent\.$/, 'hedgeLong', ['coin', 'venue']],
+  [/^(\S+) (\S+) is already hedged\. Nothing was sent\.$/, 'hedgedAlready', ['qty', 'coin']],
   [/^The hedge is (\S+) (\S+) now\. Nothing was sent\.$/, 'hedgeSize', ['qty', 'coin']],
   [/^The app could not save the last hedge\. Nothing was sent\.$/, 'hedgeNotSaved'],
   [/^(Realize uPnL|Clear debt|Delever) has not finished\. Finish or abandon it first\.$/, 'hedgeRunUnfinished', ['run']],

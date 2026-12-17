@@ -1193,7 +1193,7 @@ describe('ExecuteControl hedge ids and send hooks', () => {
 
   it('beforeSend false sends nothing and the next hold still posts', async () => {
     const calls: DealRequest[] = [];
-    const beforeSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const beforeSend = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({});
     server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls));
     renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" beforeSend={beforeSend} />);
     await hold();
@@ -1206,8 +1206,8 @@ describe('ExecuteControl hedge ids and send hooks', () => {
   });
 
   it('the button is off while beforeSend runs', async () => {
-    let release: (ok: boolean) => void = () => {};
-    const beforeSend = () => new Promise<boolean>((resolve) => (release = resolve));
+    let release: (more: { collateral: string }) => void = () => {};
+    const beforeSend = () => new Promise<{ collateral: string }>((resolve) => (release = resolve));
     const calls: DealRequest[] = [];
     server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls));
     renderWithClient(
@@ -1216,13 +1216,13 @@ describe('ExecuteControl hedge ids and send hooks', () => {
     await hold();
     const btn = await screen.findByRole('button', { name: /Checking/ });
     expect(btn).toBeDisabled();
-    release(true);
+    release({ collateral: '0.62' });
     await waitFor(() => expect(calls).toHaveLength(1));
   });
 
   it('beforeSend runs on every hold, and the send after it takes a new id', async () => {
     const calls: DealRequest[] = [];
-    const beforeSend = vi.fn().mockResolvedValue(true);
+    const beforeSend = vi.fn().mockResolvedValue({ collateral: '0.62' });
     server.use(...baseHandlers(), echoPreviewHandler({ overrides: { qty: '0.4' } }), dealHandler(calls, true));
     renderWithClient(<ExecuteControl scope="t" actions={[notionalAction]} label="Execute" holdMs={50} idPrefix="hc-" beforeSend={beforeSend} />);
     await hold();
@@ -1230,6 +1230,7 @@ describe('ExecuteControl hedge ids and send hooks', () => {
     await hold();
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(beforeSend).toHaveBeenCalledTimes(2);
+    expect(calls.map((c) => c.collateral)).toEqual(['0.62', '0.62']);
     expect(calls[1].id).not.toBe(calls[0].id);
   });
 

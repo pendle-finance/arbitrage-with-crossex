@@ -1529,6 +1529,7 @@ export interface DealRequest {
   maxClip?: string;
   clipBandPct?: number;
   leverage?: { a?: number; b?: number };
+  collateral?: string;
 }
 
 export type DealBody = DealRequest;
