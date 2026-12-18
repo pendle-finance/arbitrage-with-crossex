@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import nock from 'nock';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as childDeals from '../../src/server/childDeals';
+import { sleepHaltSliced } from '../../src/server/rebalance/legSlices';
+import { mockRealizeAccount, ownerAccount, PERP_RULE_ROWS } from './rebalanceWorld';
 import { makeClients } from '../../src/core/clients';
 import type { EvenPlan, PlannedStep } from '../../src/core/rebalance/plan';
 import type { RealizeLeg } from '../../src/core/rebalance/realize';
@@ -615,6 +618,41 @@ describe('POST /api/rebalance refusals kept from 1.6.0', () => {
 });
 
 describe('POST /api/rebalance/:id/resume and /abandon', () => {
+  it('a delayed fee read cannot overwrite a new job after a sleep halt and Abandon', async () => {
+    gate().persist().get(`${API}/crossex/rule/symbols`).query(true).reply(200, PERP_RULE_ROWS.map((row) => ({ ...row, tick_size: '0.1' })));
+    mockRealizeAccount(ownerAccount());
+    const h = boot();
+    let release!: () => void;
+    const fees = new Promise<void>((resolve) => { release = resolve; });
+    const engineOf = childDeals.sliceEngineOf;
+    const readFees = vi.fn(async ([id]: string[]) => {
+      await fees;
+      return { [id]: -1.5 };
+    });
+    const engine = vi.spyOn(childDeals, 'sliceEngineOf').mockImplementation((deps) => ({ ...engineOf(deps), readFees }));
+    const ask = { kind: 'realize', realizeTarget: 'all', exec: 'market', twap: { durationSec: 3600, slices: 12 }, costUsd: 1000 };
+    try {
+      const start = await h.post('/api/rebalance', ask);
+      expect(start.statusCode, start.body).toBe(202);
+      await waitFor(() => readFees.mock.calls.length > 0 || h.file().status === 'halted', 'fee read');
+      const job = h.jobs.read()!;
+      expect(job.status, job.haltReason ?? '').toBe('running');
+      sleepHaltSliced({ store: h.store, jobs: h.jobs, engineWake: settleAll }, job, { fromMs: t, toMs: t + 60_000 });
+      const abandon = await h.post(`/api/rebalance/${job.id}/abandon`);
+      expect(abandon.statusCode, abandon.body).toBe(200);
+      const second = await h.post('/api/rebalance', ask);
+      expect(second.statusCode, second.body).toBe(409);
+      expect(second.json().error.message).toBe(`rebalance ${job.id} is running`);
+      expect(h.file().id).toBe(job.id);
+      release();
+      await waitFor(() => h.file().feeSoFarUsd > 0, 'old fee');
+      expect(h.file()).toMatchObject({ status: 'abandoned', feeSoFarUsd: 1.5 });
+    } finally {
+      release();
+      engine.mockRestore();
+    }
+  });
+
   it('resume runs a halted job at its step, abandon ends it, both refuse a done job', async () => {
     const job = haltedLoopJob(1, { venueId: 'x1' });
     mockGateGet('/transfers', { body: [transferRow('x1', 'SUCCESS', { actual_receive: BOUGHT })] });

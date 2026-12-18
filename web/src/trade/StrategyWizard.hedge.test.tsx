@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { configure, fireEvent, screen, waitFor } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ActionInput, CrossexAccount, CrossexPosition, DealRequest, ExposureGroup, PreviewResponse, SymbolDetail } from '../api/types';
 import { fmtLinePrice, lineFor, liquidationLines, liquidationWithShort, type LiquidationView } from '../lib/liquidation';
@@ -282,10 +282,17 @@ async function holdButton(name: string | RegExp) {
 
 function ReadDeals() {
   const qc = useQueryClient();
+  const [refreshed, setRefreshed] = useState(false);
   return (
-    <button type="button" onClick={() => void qc.invalidateQueries({ queryKey: ['deal'] })}>
-      read deals again
-    </button>
+    <>
+      <button type="button" onClick={async () => {
+        await qc.refetchQueries({ queryKey: ['borosMargin'] });
+        setRefreshed(true);
+      }}>{refreshed ? 'Balance refreshed' : 'refresh balance'}</button>
+      <button type="button" onClick={() => void qc.invalidateQueries({ queryKey: ['deal'] })}>
+        read deals again
+      </button>
+    </>
   );
 }
 
@@ -504,6 +511,17 @@ describe('StrategyWizard, no step 3', () => {
 });
 
 describe('StrategyWizard, the offer ends while step 3 is open', () => {
+  it('stops before sending when Boros returns an old balance at confirmation', async () => {
+    const { hedges } = await openToStepThree();
+    await stepThree();
+    server.use(http.get('/api/boros/margin/:address', () =>
+      HttpResponse.json(env({ stale: true, borosMargin: [{ collateral: 'ETH', equityToken: 0.6 }] })),
+    ));
+    await holdButton('Short 0.03 ETH');
+    await cardLine('Not offered');
+    expect(hedges).toHaveLength(0);
+  }, 30_000);
+
   it('another tab hedges the rest: the card says Already hedged', async () => {
     const flow: Flow = {};
     await openToStepThree(flow);
@@ -640,6 +658,20 @@ describe('StrategyWizard, the one card', () => {
     expect(screen.getAllByText('A hedge is already being sent. Wait for it to finish.').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     expect(screen.queryByText('Done')).toBeNull();
+  }, 30_000);
+
+  it('Try again keeps the confirmed size when the uncovered balance grows', async () => {
+    const flow: Flow = { equity: 0.01, hedgeAnswers: [{ refuse: 'Order refused.' }, 'accept'] };
+    const { hedges } = await openToStepThree(flow);
+    await stepThree();
+    await holdButton('Short 0.01 ETH');
+    await screen.findByRole('button', { name: 'Try again' }, { timeout: 6000 });
+    flow.equity = 0.6;
+    fireEvent.click(screen.getByRole('button', { name: 'refresh balance' }));
+    await screen.findByText('Balance refreshed');
+    await holdButton('Try again');
+    await waitFor(() => expect(hedges).toHaveLength(2), { timeout: 6000 });
+    expect(hedges.map((h) => h.qty)).toEqual(['0.01', '0.01']);
   }, 30_000);
 
   it('Try again sends one new order', async () => {

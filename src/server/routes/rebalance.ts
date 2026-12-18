@@ -807,9 +807,15 @@ export function rebalanceRoutes(deps: AppDeps) {
 
     // A start checks here first, and again on the built job's contracts right
     // before it writes, with no await between that check and the write.
-    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols });
+    // A sleep halt can leave the runner saving a slice fee even after
+    // Abandon. It still owns the job file until its last write finishes.
+    const runnerLock = (): string | null => {
+      const job = inflight && jobs?.read();
+      return job ? `rebalance ${job.id} is running` : null;
+    };
+    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols }) ?? runnerLock();
 
-    const resumeLock = (): string | null => resumeLockOf(deps);
+    const resumeLock = (): string | null => resumeLockOf(deps) ?? runnerLock();
 
     // A halted Clear debt (a Move or a Realize) resumes only with no TWAP
     // live, as it starts. A fix still runs: it only closes a gap.

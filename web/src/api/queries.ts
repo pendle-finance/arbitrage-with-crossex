@@ -87,6 +87,7 @@ export const qk = {
   assetView: (address: string, since: number | undefined, legSince = '') =>
     ['assetView', address, since, legSince] as const,
   assetPrefs: (book: string) => ['assetPrefs', book] as const,
+  borosMargin: (address: string) => ['borosMargin', address] as const,
   borosAgent: ['boros', 'agent'] as const,
   rebate: ['boros', 'rebate'] as const,
   borosPairContext: (address: string) => ['boros', 'pair', 'context', address] as const,
@@ -233,11 +234,16 @@ function assetViewSearch(since: number | undefined, legSince: string): string {
  * Just the Boros accounts' margin, for the header's account status on every
  * tab — the asset view carries the same rows but is far heavier to poll.
  */
+export function fetchBorosMargin(address: string, fresh = false) {
+  return fetchJson<{ borosMargin: AssetBorosMargin[]; stale?: boolean }>(
+    `/boros/margin/${encodeURIComponent(address)}${fresh ? '?fresh=1' : ''}`,
+  );
+}
+
 export function useBorosMargin(address: string | null) {
   return useQuery({
-    queryKey: ['borosMargin', address ?? ''] as const,
-    queryFn: () =>
-      fetchJson<{ borosMargin: AssetBorosMargin[] }>(`/boros/margin/${encodeURIComponent(address ?? '')}`),
+    queryKey: qk.borosMargin(address ?? ''),
+    queryFn: () => fetchBorosMargin(address ?? ''),
     enabled: Boolean(address),
     refetchInterval: 30_000,
   });

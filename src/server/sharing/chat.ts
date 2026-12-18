@@ -82,6 +82,10 @@ const REUSE_MS: Record<ReadName, number> = {
   account: TTL.live,
   positions: TTL.live,
   closedPositions: TTL.boros,
+  fundingWindow: TTL.boros,
+  feesWindow: TTL.boros,
+  interest: TTL.trades,
+  convertLoss: TTL.trades,
   borosMarkets: TTL.boros,
   borosCollaterals: TTL.boros,
 };
@@ -89,12 +93,12 @@ const REUSE_MS: Record<ReadName, number> = {
 const SECTION_READS: Record<ChatSection, readonly ReadName[]> = {
   account: ['account'],
   balances: ['account'],
-  perps: ['positions', 'closedPositions'],
+  perps: ['positions', 'closedPositions', 'fundingWindow', 'feesWindow'],
   liquidation: ['account', 'positions'],
   boros: ['borosMarkets', 'borosCollaterals'],
   borosAccounts: ['borosMarkets', 'borosCollaterals'],
   deals: ['positions', 'borosMarkets', 'borosCollaterals'],
-  pnl: ['positions', 'closedPositions', 'borosMarkets'],
+  pnl: ['positions', 'closedPositions', 'borosMarkets', 'fundingWindow', 'feesWindow', 'interest', 'convertLoss'],
 };
 
 function staleSections(reads: SnapshotReads, readAt: number): ChatStale {

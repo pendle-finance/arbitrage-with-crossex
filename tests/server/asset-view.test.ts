@@ -6,7 +6,7 @@
  * nock — same harness as the strategy route tests.
  */
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CoreError } from '../../src/core/errors';
 import { Store } from '../../src/engine/db';
 import type { PairRow, VenuePort } from '../../src/engine/types';
@@ -289,6 +289,20 @@ describe('GET /api/asset-view/:address', () => {
     expect(full.json().data.borosMargin).toEqual(rows);
 
     expect((await get('/api/boros/margin/nonsense')).statusCode).toBe(400);
+  });
+
+  it('flags cached margin during a 429 and reads the account again for a hedge', async () => {
+    const cache = new TtlCache();
+    const key = `boros:collaterals:${ADDR.toLowerCase()}`;
+    await cache.get(key, 0, async () => []);
+    await cache.get(key, 0, async () => Promise.reject({ response: { status: 429 } }));
+    app = makeTestApp({ cache, borosFetch: borosStub(borosBodies()) });
+    const path = `/api/boros/margin/${ADDR}`;
+    expect((await get(path)).json().data).toEqual({ stale: true, borosMargin: [] });
+    expect((await get(`${path}?fresh=1`)).json().data).toMatchObject({
+      stale: false,
+      borosMargin: [{ equityToken: 20_000 }],
+    });
   });
 
   it('keys the header margin by the lowercase address, as the asset view and the trades do', async () => {
@@ -848,6 +862,36 @@ describe('GET /api/asset-view/:address', () => {
     );
     expect(allSettle.reduce((s: number, v: number) => s + v, 0)).toBeCloseTo(160, 6);
     expect(data.warnings.join(' ')).toMatch(/no longer listed/);
+  });
+
+  it('keeps the original interest read time through a 429 until the next successful read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = NOW * 1000;
+      vi.setSystemTime(start);
+      app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+      mockGateGet('/positions', { body: gatePositions }).persist();
+      mockGateGet('/history_positions', { body: [] }).persist();
+      mockGateGet('/account_book', { body: [] }).persist();
+      mockGateGet('/history_trades', { body: [] }).persist();
+      mockGateGet('/history_margin_interests', { body: [] });
+      mockGateGet('/history_margin_interests', { status: 429, body: { label: 'TOO_MANY_REQUESTS' } });
+      mockGateGet('/history_margin_interests', {
+        body: [{ interest: '100', liability_coin: 'USDT', create_time: String(start + 1000) }],
+      });
+      const url = `/api/asset-view/${ADDR}?since=${NOW - DAY}`;
+      expect((await get(url)).json().data.interest.paidUsd).toBe(0);
+      vi.setSystemTime(start + 6000);
+      const cached = (await get(url)).json().data;
+      expect(cached.interest).toMatchObject({ available: true, paidUsd: 0 });
+      expect(cached.reads).toMatchObject({ interest: start, convertLoss: start + 6000, fundingWindow: start, feesWindow: start });
+      vi.setSystemTime(start + 9000);
+      const updated = (await get(url)).json().data;
+      expect(updated.interest.paidUsd).toBe(100);
+      expect(updated.reads.interest).toBe(start + 9000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sums the Convert loss of stable Convert fills inside the window, from $50 to $6M', async () => {

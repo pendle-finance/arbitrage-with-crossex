@@ -347,6 +347,13 @@ describe('the server guards a hedge before it starts', () => {
     expect((await hedge('hc-000065', { qty: '0.63', collateral: '0.62' })).statusCode).toBe(409);
     expect((await hedge('hc-000066', { qty, collateral: '0.62' })).statusCode).toBe(202);
     expect(store.getPair('hc-000066')).not.toBeNull();
+    const order = store.insertPendingOrder({ pairId: 'hc-000066', leg: 'A', kind: 'taker', side: 'SELL', qty, price: null, tif: 'ioc', now: 1 });
+    store.updateOrder('hc-000066', 'A', order.seq, { state: 'CLOSED', cumQty: qty, avgFillPrice: '3000', resolvedAt: 2 });
+    store.updatePair('hc-000066', { mode: 'DONE' });
+    onHedgeDealEnd(store, dataDir, 'hc-000066');
+    const saved = marksNow()[`perp:${A_CONTRACT}`];
+    expect(saved).toMatchObject({ qty: 0.62 });
+    expect(saved).toMatchObject({ at: expect.closeTo(((0.62 - Number(qty)) * 2500 + Number(qty) * 3000) / 0.62, 6) });
   });
 
   it('a hedge without its collateral is a bad request', async () => {
