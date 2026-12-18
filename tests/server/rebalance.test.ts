@@ -8,7 +8,7 @@ import { makeClients } from '../../src/core/clients';
 import { roundToStep } from '../../src/core/numbers';
 import type { NormalizedBook } from '../../src/core/estimate/books';
 import { DEBT_STAYS_REASON, type EvenPlan, type PlannedStep, type RoutePlan } from '../../src/core/rebalance/plan';
-import { type RealizeLeg, type RealizePlan, slicedEstimateOf } from '../../src/core/rebalance/realize';
+import { driftUsdOf, type RealizeLeg, type RealizePlan, slicedEstimateOf } from '../../src/core/rebalance/realize';
 import type { SliceOption } from '../../src/core/rebalance/slices';
 import { HL_BTC, HL_ETH as HL_ETH_BOOK, OWNER_HL_ETH, ownerBook, perp, PERP_RULES, realizeBook, twoLegs, type RealizeBook } from '../unit/fixtures/realize-books';
 import { Store } from '../../src/engine/db';
@@ -61,6 +61,9 @@ vi.mock(import('../../src/core/rebalance/plan'), async (importOriginal) => {
 const API = '/api/v4';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NO_ESTIMATES = { maker: { feeUsd: 0, impactUsd: 0, totalUsd: 0 }, market: { feeUsd: 0, impactUsd: 0, totalUsd: 0 } };
+
+/** The Total cost the Realize form shows, and sends, for Maker + taker. */
+const makerCost = (plan: RealizePlan, estimates = plan.estimates): number => estimates.maker.totalUsd + driftUsdOf(plan, 'maker');
 
 let t: number;
 let apps: FastifyInstance[];
@@ -891,17 +894,18 @@ describe('POST /api/rebalance with a close and reopen', () => {
     mockAccount(ownerAccount());
     refuseSends();
     const h = boot();
-    const twap = (await h.get(TWAP_QUERY)).json().data.realizeTwap.clearDebt;
+    const { realize, realizeTwap } = (await h.get(TWAP_QUERY)).json().data;
+    const twap = realizeTwap.clearDebt;
     const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', twap: { ...REALIZE_TWAP, takerAfterSec: 120, repegBehindBp: 2 }, maker: { takerAfterSec: 600, repegBehindBp: 5 } };
 
-    const res = await h.post('/api/rebalance', { ...ask, costUsd: twap.estimates.maker.totalUsd });
+    const res = await h.post('/api/rebalance', { ...ask, costUsd: makerCost(realize.clearDebt, twap.estimates) });
 
     expect(res.statusCode, res.body).toBe(202);
     const job = h.file();
     expect(job.deleverTwap).toEqual({ durationSec: 3600, intervalSec: 300, slices: 12, takerAfterSec: 120, repegBehindBp: 2, legs: [{ symbol: HL_ETH, slices: 12 }] });
     expect(job.maker ?? null).toBeNull();
     expect(job.slice).toMatchObject({ count: 12 });
-    expect(job.estimate?.totalUsd).toBeCloseTo(twap.estimates.maker.totalUsd, 6);
+    expect(job.estimate?.totalUsd).toBeCloseTo(makerCost(realize.clearDebt, twap.estimates), 6);
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
 
@@ -1087,7 +1091,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
       const data = (await h.get(`${TWAP_QUERY}&realizeExec=maker`)).json().data;
       const legs = data.realize.clearDebt.legs as RealizeLeg[];
       const shown = shownOf(legs);
-      const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', twap: REALIZE_TWAP, costUsd: data.realizeTwap.clearDebt.estimates.maker.totalUsd };
+      const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', twap: REALIZE_TWAP, costUsd: makerCost(data.realize.clearDebt, data.realizeTwap.clearDebt.estimates) };
       const res = await h.post('/api/rebalance', shown === undefined ? ask : { ...ask, realizeShown: shown });
       return { h, legs, res };
     };
@@ -1232,9 +1236,11 @@ describe('POST /api/rebalance with a close and reopen', () => {
 
     expect(res.statusCode).toBe(200);
     const { fullPlan, realize, imUsed, plans } = res.json().data;
-    expect(fullPlan.costUsd).toBeGreaterThanOrEqual(40);
-    expect(fullPlan.costUsd).toBeLessThanOrEqual(42);
-    expect(fullPlan).toMatchObject({ days: 36, clearsBorrow: true, needsRealize: true });
+    const driftUsd = driftUsdOf(realize.clearDebt, 'maker');
+    expect(driftUsd).toBeGreaterThan(5);
+    expect(fullPlan.costUsd - driftUsd).toBeGreaterThanOrEqual(40);
+    expect(fullPlan.costUsd - driftUsd).toBeLessThanOrEqual(42);
+    expect(fullPlan).toMatchObject({ days: 42, clearsBorrow: true, needsRealize: true });
     expect(realize.clearDebt.legs[0]).toMatchObject({ symbol: HL_ETH, side: 'SHORT' });
     expect(imUsed).toEqual([{ account: 'CROSSEX', pct: expect.any(Number) }]);
     expect(plans.repay.realize).toBeNull();
@@ -1265,7 +1271,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
       kind: 'realize',
       realizeTarget: 'clear-debt',
       exec: 'maker',
-      costUsd: plan.estimates.maker.totalUsd,
+      costUsd: makerCost(plan),
       realizeQty: [{ symbol: HL_ETH, qty: 999 }],
     });
 
@@ -1282,7 +1288,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    const costUsd = realize.clearDebt.estimates.maker.totalUsd;
+    const costUsd = makerCost(realize.clearDebt);
     const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd };
 
     const res = await h.post('/api/rebalance', { ...ask, maker: { takerAfterSec: 600, repegBehindBp: 2 } });
@@ -1297,7 +1303,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd };
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost(realize.clearDebt) };
 
     const { costUsd, moveUsd } = realize.transfers.clearDebt.routes.convert;
 
@@ -1317,7 +1323,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const { costUsd } = custom.transfers.custom.routes.convert;
     expect(costUsd).toBeGreaterThan(2);
     expect(custom.transfers.custom.routes.mix).toBeUndefined();
-    const ask = { kind: 'realize', realizeTarget: 'custom', realizeUsd: customUsd, exec: 'maker', costUsd: custom.custom.estimates.maker.totalUsd };
+    const ask = { kind: 'realize', realizeTarget: 'custom', realizeUsd: customUsd, exec: 'maker', costUsd: makerCost(custom.custom) };
 
     for (const then of [{ route: 'convert', thenCostUsd: costUsd / 2 }, { route: 'mix', thenCostUsd: costUsd }]) {
       const res = await h.post('/api/rebalance', { ...ask, ...then });
@@ -1332,7 +1338,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd };
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost(realize.clearDebt) };
 
     const unknown = await h.post('/api/rebalance', { ...ask, route: 'teleport', thenCostUsd: 1 });
     expect(unknown.statusCode).toBe(400);
@@ -1351,7 +1357,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const h = boot();
     const { realize } = (await h.view()).data;
 
-    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd });
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost(realize.clearDebt) });
 
     expect(res.statusCode).toBe(202);
     expect(h.file().then ?? null).toBeNull();
@@ -1363,7 +1369,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     refuseSends();
     const h = boot();
     const { realize } = (await h.view()).data;
-    const ask = { kind: 'realize', realizeTarget: 'clear-debt', costUsd: realize.clearDebt.estimates.maker.totalUsd };
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', costUsd: makerCost(realize.clearDebt) };
 
     const short = await h.post('/api/rebalance', { ...ask, exec: 'maker', maker: { takerAfterSec: 10, repegBehindBp: 5 } });
     const repeg = await h.post('/api/rebalance', { ...ask, exec: 'maker', maker: { takerAfterSec: 300, repegBehindBp: 3 } });
@@ -1383,7 +1389,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const h = boot();
     const { realize } = (await h.view()).data;
 
-    const bare = await h.post('/api/rebalance', { kind: 'realize', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd });
+    const bare = await h.post('/api/rebalance', { kind: 'realize', exec: 'maker', costUsd: makerCost(realize.clearDebt) });
     const custom = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'custom', exec: 'maker', costUsd: 1 });
 
     expect(bare.statusCode).toBe(400);
@@ -1392,7 +1398,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     expect(custom.json().error.message).toBe('Enter the Custom amount before you realize.');
     expect(existsSync(path.join(h.dataDir, 'rebalance.json'))).toBe(false);
 
-    const all = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd: realize.all.estimates.maker.totalUsd });
+    const all = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd: makerCost(realize.all) });
 
     expect(all.statusCode).toBe(202);
     expect(h.file().realize!.legs.map((leg) => leg.qty)).toEqual(realize.all.legs.map((leg: RealizeLeg) => leg.qty));
@@ -1407,7 +1413,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const option = realize.slices.custom as SliceOption;
     expect(realize.custom.legs.length).toBeGreaterThan(0);
     expect(option.notHedgedMaxQty).toBeLessThanOrEqual(realize.custom.legs[0].qty + 1e-9);
-    const costUsd = slicedEstimateOf(realize.custom, 'maker', option).totalUsd;
+    const costUsd = slicedEstimateOf(realize.custom, 'maker', option).totalUsd + driftUsdOf(realize.custom, 'maker');
 
     const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'custom', realizeUsd: 500, exec: 'maker', costUsd });
 
@@ -1428,7 +1434,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const view = await h.get('/api/rebalance?realizeExchange=LIGHTER');
     const bad = await h.get('/api/rebalance?realizeExchange=binance%20futures');
     const start = await h.post('/api/rebalance', {
-      kind: 'realize', realizeTarget: 'all', realizeExchange: 'LIGHTER', exec: 'maker', costUsd: realize.all.estimates.maker.totalUsd,
+      kind: 'realize', realizeTarget: 'all', realizeExchange: 'LIGHTER', exec: 'maker', costUsd: makerCost(realize.all),
     });
 
     expect(view.json().data.realize.exchange).toBe('HYPERLIQUID');
@@ -1438,10 +1444,74 @@ describe('POST /api/rebalance with a close and reopen', () => {
     expect(existsSync(path.join(h.dataDir, 'rebalance.json'))).toBe(false);
 
     const own = await h.post('/api/rebalance', {
-      kind: 'realize', realizeTarget: 'all', realizeExchange: 'HYPERLIQUID', exec: 'maker', costUsd: realize.all.estimates.maker.totalUsd,
+      kind: 'realize', realizeTarget: 'all', realizeExchange: 'HYPERLIQUID', exec: 'maker', costUsd: makerCost(realize.all),
     });
     expect(own.statusCode).toBe(202);
     expect(h.file().realize!.legs.every((leg) => leg.pool === 'HYPERLIQUID')).toBe(true);
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
+  const mockMinutes = (moveBp: number) => {
+    let price = 2_000;
+    const candles = Array.from({ length: 61 }, (_, i) => ({ c: String((price *= Math.exp(((i % 2 ? 1 : -1) * moveBp) / 10_000))) }));
+    const read = vi.fn(() => candles);
+    nock('https://api.hyperliquid.xyz')
+      .persist()
+      .post('/info', (body) => body.type === 'candleSnapshot' && body.req.coin === 'ETH')
+      .reply(200, read);
+    return read;
+  };
+
+  it('a maker realize counts the price drift of the last hour in the cost it checks and stores', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    const read = mockMinutes(9);
+    const h = boot();
+    const plan = (await h.view()).data.realize.clearDebt;
+    const [leg] = plan.legs;
+    expect(plan.legs).toHaveLength(1);
+    expect(leg.driftUsd).toBeCloseTo((leg.qty * OWNER_MARK * 3 * 0.549) / 10_000, 4);
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker' };
+
+    const short = await h.post('/api/rebalance', { ...ask, costUsd: plan.estimates.maker.totalUsd });
+    expect(short.statusCode).toBe(409);
+    expect(short.json().error.label).toBe('PLAN_CHANGED');
+
+    const res = await h.post('/api/rebalance', { ...ask, costUsd: makerCost(plan) });
+    expect(res.statusCode, res.body).toBe(202);
+    expect(h.file().estimate).toEqual({ ...plan.estimates.maker, totalUsd: makerCost(plan) });
+    expect(h.file().costUsd).toBeCloseTo(makerCost(plan), 9);
+    // One read a minute serves every screen poll and the start.
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
+  it('a Taker + taker realize counts no drift', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    mockMinutes(9);
+    const h = boot();
+    const plan = (await h.view()).data.realize.clearDebt;
+
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'market', costUsd: plan.estimates.market.totalUsd });
+
+    expect(res.statusCode, res.body).toBe(202);
+    expect(h.file().estimate).toEqual(plan.estimates.market);
+    await waitFor(() => h.file().status === 'halted', 'the halt');
+  });
+
+  it('with no minute prices to read, the drift is the usual one and the start still goes', async () => {
+    mockAccount(ownerAccount());
+    refuseSends();
+    nock('https://api.hyperliquid.xyz').persist().post('/info', (body) => body.type === 'candleSnapshot').reply(500, 'null');
+    const h = boot();
+    const plan = (await h.view()).data.realize.clearDebt;
+    const [leg] = plan.legs;
+    expect(leg.driftUsd! / ((leg.qty * OWNER_MARK) / 10_000)).toBeCloseTo(1.53, 2);
+
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost(plan) });
+
+    expect(res.statusCode, res.body).toBe(202);
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
 
@@ -1754,7 +1824,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const h = boot();
     const { realize } = (await h.view()).data;
     expect((realize.slices.all as SliceOption).pastBook).toBe(true);
-    const costUsd = realize.all.estimates.maker.totalUsd;
+    const costUsd = makerCost(realize.all);
 
     const refused = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd });
 
@@ -1775,7 +1845,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     expect((realize.slices.all as SliceOption).count).toBe(1);
     const plan = realize.all;
 
-    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd: plan.estimates.maker.totalUsd });
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'all', exec: 'maker', costUsd: makerCost(plan) });
 
     expect(res.statusCode, res.body).toBe(202);
     expect(h.file().slice).toMatchObject({ count: 1, sizeUsd: 0 });
@@ -1790,10 +1860,10 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const plan = (await h.view()).data.realize.clearDebt;
     const gross = plan.legs.reduce((total: number, leg: RealizeLeg) => total + leg.realizedUsd, 0);
 
-    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: plan.estimates.maker.totalUsd });
+    const res = await h.post('/api/rebalance', { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost(plan) });
 
     expect(res.statusCode).toBe(202);
-    expect(gross).toBeGreaterThan(plan.estimates.maker.totalUsd);
+    expect(gross).toBeGreaterThan(makerCost(plan));
     expect(Math.abs(h.file().amount - gross)).toBeLessThanOrEqual(0.005 + 1e-9);
     await waitFor(() => h.file().status === 'halted', 'the halt');
   });
@@ -1805,7 +1875,7 @@ describe('POST /api/rebalance with a close and reopen', () => {
     const h = boot();
     const body =
       kind === 'realize'
-        ? { kind, realizeTarget: 'clear-debt', exec: 'maker', costUsd: (await h.view()).data.realize.clearDebt.estimates.maker.totalUsd }
+        ? { kind, realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost((await h.view()).data.realize.clearDebt) }
         : { kind, exec: 'maker', costUsd: (await h.post('/api/rebalance/delever/plan', DELEVER_ASK)).json().data.estimates.maker.totalUsd, delever: DELEVER_ASK };
 
     const [a, b] = await Promise.all([h.post('/api/rebalance', body), h.post('/api/rebalance', body)]);
@@ -2513,7 +2583,7 @@ describe('the transfer a Realize hands on to', () => {
     const h = boot();
     const { realize } = (await h.view()).data;
     const { costUsd } = realize.transfers.clearDebt.routes.convert;
-    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: realize.clearDebt.estimates.maker.totalUsd, route: 'convert', thenCostUsd: costUsd };
+    const ask = { kind: 'realize', realizeTarget: 'clear-debt', exec: 'maker', costUsd: makerCost(realize.clearDebt), route: 'convert', thenCostUsd: costUsd };
     expect((await h.post('/api/rebalance', ask)).statusCode).toBe(202);
     await waitFor(() => h.file().status === 'halted', 'the halt');
     const job = h.jobs.read()!;

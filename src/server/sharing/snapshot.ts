@@ -4,8 +4,8 @@
  * account ID a venue adds to its answer can never ride along.
  */
 import * as os from 'node:os';
-import type { AssetGroup, CrossexAccount, CrossexPosition, PositionsResponse, Rebate } from '../../../web/src/api/types';
-import { deriveAsset, entryAprOf, type Exclusions } from '../../../web/src/panels/assets/assetModel';
+import type { AssetGroup, AssetPerpOpen, CrossexAccount, CrossexPosition, PositionsResponse, Rebate } from '../../../web/src/api/types';
+import { deriveAsset, entryAprOf, shortMarksOnly, type Exclusions } from '../../../web/src/panels/assets/assetModel';
 import { gateNumber, liquidationLines, liquidationSides, type MarginTiers } from '../../../web/src/lib/liquidation';
 import { rememberMarks } from '../../core/marks';
 import { parseSymbol } from '../../core/numbers';
@@ -255,7 +255,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
   let perpPairs: SnapshotDeal[] = [];
   if (view && view.perpAvailable !== false) {
     try {
-      ({ deals, perpPairs } = dealsOf(view, input.exclusions, input.rebate, nowSec));
+      ({ deals, perpPairs } = dealsOf(view, shortMarksOnly(input.exclusions, view.assets.flatMap((g) => g.perpOpen) as unknown as AssetPerpOpen[]), input.rebate, nowSec));
     } catch {
       deals = null;
     }
@@ -396,7 +396,7 @@ export function createSnapshotReader(src: SnapshotSources): SnapshotReader {
 }
 
 /** The Positions page keys exclusions by wallet and the masked Gate key. */
-function bookKeyOf(wallet: string): string {
+export function bookKeyOf(wallet: string): string {
   const key = process.env.GATE_API_KEY;
   const masked = key ? `${key.slice(0, 4)}…${key.slice(-4)}` : 'none';
   return `${wallet}|${masked}`.toLowerCase();

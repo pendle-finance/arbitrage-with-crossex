@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { EvenPlan, GoalKind, RebalanceBucket, RebalanceView } from '../api/types';
 import { rebalanceViews, rebased } from '../test/fixtures';
-import { borrowFacts, clearedShareOf, defaultGoal, Facts, isNotWorthIt, isWorthIt, paybackDays, pickedRoute, realizeFeeUsd, realizeImpactUsd } from './RebalanceHovers';
+import { borrowFacts, clearedShareOf, defaultGoal, Facts, hasGain, isNotWorthIt, isWorthIt, paybackDays, pickedRoute, realizeFeeUsd, realizeImpactUsd } from './RebalanceHovers';
 import { fmtUsd } from '../lib/fmt';
 import { costPartsUsd } from './RebalanceHovers';
 import { RebalanceInfo, roundOf, RouteRow, stopsPerDayOf, totalCostUsd, worthChip, worthLine } from './RebalanceHovers';
@@ -446,6 +446,27 @@ describe('the fee cell', () => {
     const flat = rebalanceViews.accountA.plans.even;
     render(<RouteRow route="convert" plan={flat} checked={false} onPick={() => {}} />);
     expect(screen.getByText(/Price impact \$0\.00/)).toBeInTheDocument();
+  });
+
+  it.each([
+    [13.11, 3, '+$10.11', 'Fee $3.00 · Price impact +$13.11', 'text-emerald-400'],
+    [13.09, 23.85, '−$10.76', 'Fee $23.85 · Price impact +$13.09', 'text-rose-400'],
+  ])('a price gain of %d on a fee of %d reads as %s', (priceGainUsd, costUsd, total, parts, tone) => {
+    const base = rebalanceViews.accountA.plans.even;
+    const plan = { ...base, realize: null, routes: { ...base.routes, convert: { ...base.routes.convert, available: true, reason: null, costUsd, priceImpactUsd: 0, priceGainUsd } } };
+    const { container } = render(<RouteRow route="convert" plan={plan} checked={false} signs onPick={() => {}} />);
+    expect(container.textContent).toContain(total);
+    expect(container.textContent).toContain(parts);
+    expect(screen.getByText(total)).toHaveClass(tone);
+    expect(hasGain({ ...plan, routes: { ...plan.routes, mix: null, loop: null } })).toBe(priceGainUsd > costUsd);
+    expect(totalCostUsd(plan, plan.routes.convert)).toBe(costUsd);
+  });
+
+  it('a route that gains is worth it, and reads no days of interest', () => {
+    const { plan, route, buckets } = { plan: rebalanceViews.twoBorrows.plans.repay, route: rebalanceViews.twoBorrows.plans.repay.routes.convert, buckets: rebalanceViews.twoBorrows.buckets };
+    const gains = { ...route, priceGainUsd: route.costUsd + 5 };
+    expect(isWorthIt(plan, gains, buckets)).toBe(true);
+    expect(worthLine(plan, gains, buckets)).toEqual({ text: 'Clear debt recommended.', tone: 'act', advice: 'worth' });
   });
 });
 

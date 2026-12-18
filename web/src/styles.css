@@ -231,7 +231,7 @@
 
   /* PpUnderlineButton, `pastel-blue`. */
   .btn-link {
-    @apply w-fit text-left text-[12px] text-pastel-blue underline underline-offset-[3px] transition-colors hover:text-pastel-blue/80;
+    @apply w-fit text-left text-[12px] text-pastel-blue underline underline-offset-[3px] transition-colors hover:text-pastel-blue/80 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-pastel-blue;
   }
 
   /* The mock's table header is a plain 12px sentence-case grey label — no

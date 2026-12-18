@@ -150,6 +150,26 @@ describe('POST /api/deals', () => {
     expect(await refusedOf()).toBeNull();
   });
 
+  it.each([
+    ['rejected:INSUFFICIENT_MARGIN', null, 'Not enough free margin on CrossEx. Add margin or lower the size.'],
+    ['rejected:SOMETHING_NEW', null, 'Gate error SOMETHING_NEW.'],
+    [null, JSON.stringify({ label: 'Refused', message: 'The order is too large for this market.' }), 'The order is too large for this market.'],
+    [null, 'plain words', 'plain words'],
+    [null, 'null', null],
+    [null, null, null],
+  ])('a refused order gives its reason in words on the deal view (%s, %s)', async (closeReason, venueReason, text) => {
+    const w = mkApp();
+    app = w.app;
+    mockGateGet('/rule/symbols', { body: simRules() });
+    mockGateGet('/accounts', { fixture: 'account.json' });
+    capReads();
+    await app.inject({ method: 'POST', url: '/api/deals', headers: HOST, payload: makerPayload() });
+    const pair = w.store.getPair('deal-000001')!;
+    const order = w.store.insertPendingOrder({ pairId: pair.id, leg: 'A', kind: 'maker', side: pair.a.side, qty: pair.targetQty, price: '2400', tif: 'poc', now: 1 });
+    w.store.updateOrder(pair.id, 'A', order.seq, { state: 'DEAD', closeReason, venueReason, resolvedAt: 2 });
+    expect((await app.inject({ method: 'GET', url: '/api/deals/deal-000001', headers: HOST })).json().data.refusal).toBe(text);
+  });
+
   it('refuses to start or resume a deal while a rebalance is running, and not while one is halted', async () => {
     const jobs = new JobFile(mkdtempSync(path.join(tmpdir(), 'rebalance-')));
     const store = new Store(':memory:');

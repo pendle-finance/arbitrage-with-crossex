@@ -867,6 +867,21 @@ describe('snapshot allow-list', () => {
     expect(snapshot.balances).toEqual([{ coin: 'USDC', venue: 'HYPERLIQUID', cash: 1000, equity: 1100, upnl: 100, borrowed: 0 }]);
   });
 
+  it('ignores a hedge mark on a long, as the page does', () => {
+    const app = { version: '1.9.0', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null };
+    const long = view.assets[0].perpOpen[0];
+    const short = { ...long, symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'SHORT' };
+    const yu = view.assets[0].borosOpen[0];
+    const borosOpen = [{ ...yu, side: 'LONG' }, { ...yu, marketId: 102, venue: 'GATE', side: 'SHORT' }];
+    const twoLegs = { ...view, assets: [{ ...view.assets[0], perpOpen: [long, short], borosOpen }] } as unknown as AssetViewOut;
+    const dealsWith = (exclusions: Parameters<typeof buildSnapshot>[0]['exclusions']) =>
+      buildSnapshot({ now: Date.now(), app, account, positions: [position], tiers: {}, view: twoLegs, exclusions, rebate: null }).deals;
+    const plain = dealsWith({});
+    expect(plain?.length).toBeGreaterThan(0);
+    expect(dealsWith({ 'perp:HYPERLIQUID_FUTURE_ETH_USDC': { qty: 10, at: 2990 } })).toEqual(plain);
+    expect(dealsWith({ 'perp:GATE_FUTURE_ETH_USDT': { qty: 10, at: 2990 } })).not.toEqual(plain);
+  });
+
   describe('PnL already taken', () => {
     const SINCE = 1_792_044_289;
     const HL = 'HYPERLIQUID_FUTURE_ETH_USDC';

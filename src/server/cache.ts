@@ -48,6 +48,8 @@ export const TTL = {
   borosQuote: 5_000,
   /** Public venue-book touch for the re-peg UI — price display, not a feed. */
   book: 2_000,
+  /** How fast a coin's price moves: one-minute prices, so nothing new sooner. */
+  priceSpeed: 60_000,
   /** Fee rates, symbol rules, risk limits — effectively static. */
   static: 600_000,
   /** Executed fills, read to split a shared venue leg between strategies. A

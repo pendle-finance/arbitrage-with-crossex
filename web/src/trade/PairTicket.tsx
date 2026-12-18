@@ -1,8 +1,8 @@
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useAccount, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
-import type { ActionInput, DealRequest, PreviewResponse, RestEstimate } from '../api/types';
+import { useAccount, useAssetPrefs, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
+import type { ActionInput, CrossexPosition, DealRequest, ExposureLeg, PreviewResponse, RestEstimate } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { Chip } from '../components/Chip';
@@ -18,13 +18,17 @@ import { ExecuteControl } from './ExecuteControl';
 import { LimitPriceBox } from './LimitPriceBox';
 import { MakerSettings, REPEG_DEFAULT_BP } from './MakerSettings';
 import { estimateMargin, makerTwapImpact, pairModeFees, pairModeParts } from './previewBits';
-import { AffixedInput, EstimateRow, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
+import { AffixedInput, BeforeAfter, EstimateRow, PairEstimate, PairVenues, perpFundVerdict, type ExecMode } from './PairTicketBits';
 import { CoinCombobox, FieldLabel } from './SymbolCombobox';
 import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
 import { usePreviewDebounced } from './usePreview';
 import { useTakerAfter, useTwapTakerAfter } from './useTwapTakerAfter';
-import type { RunLeg } from './runOutcome';
+import type { FinishedRun, RunLeg } from './runOutcome';
+import { hedgeStateOf } from '../panels/assets/collateralHedge';
+import { readLegacyPrefs } from '../panels/assets/assetPrefsStore';
+import { bookKey, useBookId } from '../panels/bookId';
+import { useTrackedAddressOptional } from '../panels/trackedAddress';
 import { RunPanel, type RunRef } from './RunPanel';
 import { TRACKED_PRICE_TOLERANCE, withinTrackedDrift } from './trackedPriceDrift';
 
@@ -66,6 +70,26 @@ export interface PairTicketFixed {
   /** A line under the figures: where the size came from. */
   note?: ReactNode;
   canChange?: boolean;
+  groupBefore?: number | null;
+}
+
+function livePerpBefore(legs: readonly ExposureLeg[] | undefined, symbol: string | null, side: ExposureLeg['side']): number | null {
+  if (!legs || !symbol) return null;
+  const held = legs.find((l) => l.symbol === symbol);
+  if (!held) return 0;
+  return held.side === side ? held.qty : null;
+}
+
+function useHedgeSizes(coin: string, positions: readonly CrossexPosition[] | undefined): ReadonlyMap<string, number> | null {
+  const address = useTrackedAddressOptional()?.address ?? null;
+  const book = bookKey(useBookId(address));
+  const prefs = useAssetPrefs(book, address !== null && readLegacyPrefs() === null);
+  return useMemo(() => {
+    if (address === null) return new Map();
+    if (!positions || !prefs.data || prefs.data.unreadable) return null;
+    const { marks } = hedgeStateOf({ coin, borosMargin: null, positions, exclusions: prefs.data.exclusions });
+    return new Map(marks.map((mark) => [mark.symbol, mark.size]));
+  }, [address, coin, positions, prefs.data]);
 }
 
 export function PairTicket({
@@ -81,7 +105,7 @@ export function PairTicket({
 }: {
   onExecuted?: () => void;
   /** The sent order's run ended (done or stopped). */
-  onRunEnded?: (legs: RunLeg[]) => void;
+  onRunEnded?: (legs: RunLeg[], finished: FinishedRun) => void;
   /** Closes the host from the run's confirmation. Without it, Done brings
    * the form back. */
   onExit?: () => void;
@@ -317,7 +341,7 @@ export function PairTicket({
   const twapSettled = useDebounced(twapJson, 400) === twapJson;
   // The same tolerance ExecuteControl runs under, so the estimate card never
   // says "previewing…" beside an armed Execute while the maker price tracks.
-  const preview = usePreviewDebounced('ticket-pair', actions, {
+  const preview = usePreviewDebounced('ticket-pair', run ? null : actions, {
     debounceMs: 400,
     refetchInterval: QUOTE_POLL_MS,
     tolerate:
@@ -519,6 +543,8 @@ export function PairTicket({
           shortSym={shortSym}
           venuesKnown={venuesKnown}
           price={coinPx}
+          exposure={positions.data?.exposure.flatMap((g) => g.legs)}
+          positions={positions.data?.positions}
         />
       ) : (
       <>
@@ -769,16 +795,48 @@ function FixedHedge({
   shortSym,
   venuesKnown,
   price,
+  exposure,
+  positions,
 }: {
   fixed: PairTicketFixed;
   longSym: string | null;
   shortSym: string | null;
   venuesKnown: boolean;
   price: number | null;
+  exposure: readonly ExposureLeg[] | undefined;
+  positions: readonly CrossexPosition[] | undefined;
 }) {
   const { t } = useTranslation();
+  const hedges = useHedgeSizes(fixed.base, positions);
   const unit = fixed.sizeUnit === 'base' ? fixed.base : 'USDT';
+  const inCoin = (n: number) => (fixed.sizeUnit === 'base' ? n : price !== null && price > 0 ? n / price : null);
+  const added = inCoin(fixed.size);
+  const unhedged = (dir: 'long' | 'short', live: number | null, sym: string | null): number | null => {
+    if (live === null || !(live > 0) || !sym) return null;
+    if (dir === 'long') return live;
+    if (hedges === null) return null;
+    const rest = live - (hedges.get(sym) ?? 0);
+    return rest > 0 ? rest : null;
+  };
+  const positionLine = (dir: 'long' | 'short', sym: string | null) => {
+    const live = livePerpBefore(exposure, sym, dir === 'long' ? 'LONG' : 'SHORT');
+    const before = fixed.groupBefore !== undefined ? fixed.groupBefore : unhedged(dir, live, sym);
+    if (before === null || added === null || !(fixed.size > 0)) return null;
+    return (
+      <EstimateRow
+        wrap
+        label={t('common.position')}
+        value={
+          <>
+            <BeforeAfter before={sigGrouped(before)} after={sigGrouped(before + added)} tone={`font-semibold ${dir === 'long' ? 'text-grass' : 'text-guava'}`} />{' '}
+            {fixed.base}
+          </>
+        }
+      />
+    );
+  };
   const leg = (dir: 'long' | 'short', venue: string | null, sym: string | null) => (
+    <span className="flex min-w-0 flex-col gap-1.5">
     <span className="flex min-w-0 items-center gap-2">
       <Chip sm tone={dir === 'long' ? 'green' : 'red'} className="font-semibold">
         {t(dir === 'long' ? 'common.longUpper' : 'common.shortUpper')}
@@ -792,6 +850,8 @@ function FixedHedge({
       ) : (
         <span className="text-[12px] text-ink-400">—</span>
       )}
+    </span>
+    {positionLine(dir, sym)}
     </span>
   );
   const missing = venuesKnown

@@ -24,9 +24,9 @@ import { planRows } from './rebalanceStepRows';
 import { RebalanceModalFooter } from './RebalanceModalFooter';
 import { HOLD_LABEL, HOVER, nothingToMove, PAYS_BACK, poolCoin, poolKey, waitsForDeal, waitsForTransfer } from './rebalanceCopy';
 import { crossexImFull } from './rebalanceImStop';
-import { daysText, defaultGoal, DUST, fmtCoinOrUsd, isCashLimitedEven, keyOf, movesOf, paybackDays, pickedRoute } from './RebalanceHovers';
+import { daysText, defaultGoal, DUST, fmtCoinOrUsd, hasGain, isCashLimitedEven, keyOf, movesOf, paybackDays, pickedRoute } from './RebalanceHovers';
 import { costPartsUsd, planSteps, receivingBorrow, receivingHeld, ROUTE_NAME_CELL, RouteRow, sharedCoin, SpotLines } from './RebalanceHovers';
-import { adviceTone, ROUTE_LABEL, Term, worthLine } from './RebalanceHovers';
+import { adviceTone, ROUTE_LABEL, Term, totalCostUsd, worthLine } from './RebalanceHovers';
 import { acceptedOf, cashLimitedText, canClearDebt, CUSTOM_DEBOUNCE_MS, initialGoal, isStale, parsedAmount, PLAN_CHANGED_LABEL, plainOf, presetOffText, shownOrder } from './rebalanceModalPlan';
 import type { Accepted } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
@@ -246,11 +246,11 @@ export function MoveCashTab({
                 <span className="w-3.5 shrink-0" />
                 <span className={ROUTE_NAME_CELL} />
                 <span className="flex-1">{t('accounts.rebalanceModal.time')}</span>
-                <span className="text-right">{t('accounts.moveCash.feeHead')}</span>
+                <span className="text-right">{t(hasGain(plan) ? 'accounts.moveCash.feeHeadGain' : 'accounts.moveCash.feeHead')}</span>
               </div>
               <div role="radiogroup" aria-label={t('accounts.rebalanceModal.route')} className="flex flex-col gap-1.5">
                 {shownOrder(plan, accepted).map((name) => (
-                  <RouteRow key={name} route={name} plan={plan} checked={chosen === name} onPick={() => choose(name)} />
+                  <RouteRow key={name} route={name} plan={plan} checked={chosen === name} signs={hasGain(plan)} onPick={() => choose(name)} />
                 ))}
               </div>
             </>
@@ -312,7 +312,7 @@ export function MoveCashTab({
                 warnings: [worth?.tone === 'warn' && worth.text],
               }));
               start.mutate(
-                { kind: 'move', goal, route: chosen, costUsd: parts.totalUsd, ...(goal === 'custom' && customMove ? customMove : {}) },
+                { kind: 'move', goal, route: chosen, costUsd: totalCostUsd(plan, route), ...(goal === 'custom' && customMove ? customMove : {}) },
                 { onSuccess: onStarted, onError: onStartError },
               );
             }}

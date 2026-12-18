@@ -5,6 +5,7 @@ import { usePopoverPlacement } from './usePopoverPlacement';
 export interface DropdownMenuItem {
   label: string;
   onSelect: () => void;
+  disabledReason?: string;
 }
 
 type FocusOnOpen = 'first' | 'last' | 'menu';
@@ -21,6 +22,7 @@ export function DropdownMenu({
   items: DropdownMenuItem[];
 }) {
   const [open, setOpen] = useState<FocusOnOpen | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const fired = useRef(false);
@@ -36,6 +38,7 @@ export function DropdownMenu({
   const hide = (refocus: boolean) => {
     if (refocus) button.current?.focus();
     setOpen(null);
+    setReason(null);
     stop();
   };
 
@@ -49,7 +52,7 @@ export function DropdownMenu({
   }, [open]);
 
   const select = (item: DropdownMenuItem) => {
-    if (fired.current) return;
+    if (item.disabledReason || fired.current) return;
     fired.current = true;
     hide(true);
     item.onSelect();
@@ -141,13 +144,17 @@ export function DropdownMenu({
                 type="button"
                 role="menuitem"
                 tabIndex={-1}
+                aria-disabled={item.disabledReason ? true : undefined}
+                onFocus={() => setReason(item.disabledReason ?? null)}
+                onBlur={() => setReason(null)}
                 onMouseEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
                 onClick={() => select(item)}
-                className="flex w-full cursor-pointer select-none items-center whitespace-nowrap rounded px-2 py-1 text-left text-[12px] text-ink-50 outline-none transition-colors hover:bg-info/25 focus:bg-info/25"
+                className={`flex w-full select-none items-center whitespace-nowrap rounded px-2 py-1 text-left text-[12px] outline-none ${item.disabledReason ? 'cursor-not-allowed text-ink-400' : 'cursor-pointer text-ink-50'} transition-colors hover:bg-info/25 focus:bg-info/25`}
               >
                 {item.label}
               </button>
             ))}
+            {reason && <p className="max-w-56 whitespace-normal px-2 py-1 text-[12px] text-ink-300">{reason}</p>}
           </div>,
           document.body,
         )}

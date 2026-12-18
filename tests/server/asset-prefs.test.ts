@@ -68,6 +68,29 @@ describe('asset prefs', () => {
     expect(res.json().data.exclusions).toEqual({ 'boros:1': { qty: 3, at: -0.01 } });
   });
 
+  it('keeps a perp mark with a size', async () => {
+    start();
+    await patch(BOOK_A, { exclusions: { 'perp:GATE_FUTURE_BTC_USDT': { qty: 0.62, at: 89999.5 }, 'perp:OKX_FUTURE_BTC_USDT': { qty: 0.1 } } });
+    expect((await get(BOOK_A)).json().data.exclusions).toEqual({
+      'perp:GATE_FUTURE_BTC_USDT': { qty: 0.62, at: 89999.5 },
+      'perp:OKX_FUTURE_BTC_USDT': { qty: 0.1 },
+    });
+  });
+
+  it('a perp mark needs a size', async () => {
+    start();
+    const res = await patch(BOOK_A, {
+      exclusions: { 'perp:A': 'all', 'perp:B': 5, 'perp:C': { qty: 0, at: 1 }, 'perp:D': { at: 1 }, 'perp:E': { qty: '1' } },
+    });
+    expect(res.json().data.exclusions).toEqual({});
+  });
+
+  it('an import still drops perp keys', async () => {
+    start();
+    await importAll({ [BOOK_A]: { exclusions: { 'perp:GATE_FUTURE_BTC_USDT': { qty: 0.62, at: 89999.5 }, 'boros:1': 'all' } } });
+    expect((await get(BOOK_A)).json().data.exclusions).toEqual({ 'boros:1': 'all' });
+  });
+
   it('since dates validated as today', async () => {
     start();
     const res = await patch(BOOK_A, { sinceByAsset: { eth: 1760000000, btc: -1, sol: 0 } });
