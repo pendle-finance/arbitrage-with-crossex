@@ -350,6 +350,7 @@ export function routeAfterRealize(plan: EvenPlan, then: Pick<JobThen, 'route' | 
     debtLeftUsd: plan.shortOfEven,
     target: picked.after,
     routeImpactUsd: picked.priceImpactUsd,
+    priceGainUsd: picked.priceGainUsd,
     idleSaleUsd: picked.idleSale?.usdc ?? 0,
   };
 }
@@ -1177,6 +1178,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           userId,
           before: { buckets, perps: livePerps },
           routeImpactUsd: picked.priceImpactUsd,
+          priceGainUsd: picked.priceGainUsd,
           openGaps: gapsLeftBy(store.read(), livePerps),
           idleSaleUsd: picked.idleSale?.usdc ?? 0,
         },

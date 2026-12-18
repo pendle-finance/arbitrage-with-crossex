@@ -230,6 +230,10 @@ export interface RoutePlan {
    * sold below it, and depth walked past the top of the book. Shown apart so
    * the fee reads as what Gate and the venues charge. */
   priceImpactUsd: number;
+  /** What a USDC price on the route's side of $1 earns. `costUsd` leaves it
+   * out, so a small price move never fails the start check; what the trader
+   * sees is `netCostUsd`. */
+  priceGainUsd: number;
   seconds: number;
   rounds: number;
   oneMoreRoundCostUsd: number | null;
@@ -555,6 +559,7 @@ interface Run extends Wallets {
   costUsd: number;
   /** The share of costUsd that is price impact, not fee. */
   impactUsd: number;
+  gainUsd: number;
   steps: PlannedStep[];
   idleSale: IdleSale | null;
   cashLimited: boolean;
@@ -673,6 +678,7 @@ function roundInto(book: Book, run: Run, move: Move, size: number): void {
   const impact = buy * Math.max(0, book.ask - 1) + Math.max(0, paid.usdt - buy * book.ask);
   run.costUsd += VENUE[venue].inFeeUsd + impact + paid.usdt * book.takerRate;
   run.impactUsd += impact;
+  run.gainUsd += Math.max(0, impact - (paid.usdt - buy));
   pushRound(book, run, move, { buy, move: size, arrives });
 }
 
@@ -689,6 +695,7 @@ function sellUsdc(book: Book, run: Run, move: Move, arrived: number): void {
   const impact = sold * Math.max(0, 1 - book.bid) + Math.max(0, sold * book.bid - sale.usdt);
   run.costUsd += impact + sale.usdt * book.takerRate;
   run.impactUsd += impact;
+  run.gainUsd += Math.max(0, impact - (sold - sale.usdt));
 }
 
 function roundOut(book: Book, run: Run, move: Move, size: number): void {
@@ -740,6 +747,7 @@ function convertRest(book: Book, run: Run, move: Move, left: number): void {
   const impact = size * kept * (1 - convertPrice(move, Math.max(1, ask), Math.min(1, bid)));
   run.costUsd += fee + impact;
   run.impactUsd += impact;
+  run.gainUsd += Math.max(0, impact - size * kept * (1 - convertPrice(move, ask, bid)));
   run.steps.push({
     round: null,
     kind: 'convert',
@@ -762,6 +770,7 @@ function startRun(book: Book): Run {
     received: { CROSSEX: 0, HYPERLIQUID: 0, LIGHTER: 0 },
     costUsd: 0,
     impactUsd: 0,
+    gainUsd: 0,
     steps: [],
     idleSale: null,
     cashLimited: false,
@@ -862,6 +871,7 @@ function routePlan(book: Book, run: Run, reason: string | null): RoutePlan {
     reason,
     costUsd: nearestCents(run.costUsd),
     priceImpactUsd: Math.min(nearestCents(run.costUsd), nearestCents(run.impactUsd)),
+    priceGainUsd: nearestCents(run.gainUsd),
     seconds: run.steps.reduce((total, step) => total + step.seconds, 0),
     rounds: run.steps.filter((step) => step.kind === 'round').length,
     oneMoreRoundCostUsd: null,
@@ -873,6 +883,10 @@ function routePlan(book: Book, run: Run, reason: string | null): RoutePlan {
     idleSale: run.idleSale,
   };
 }
+
+/** What the route is expected to cost once the USDC price counts both ways;
+ * below 0, the route is expected to gain. */
+export const netCostUsd = (route: Pick<RoutePlan, 'costUsd' | 'priceGainUsd'>): number => nearestCents(route.costUsd - route.priceGainUsd);
 
 const cheaper = (best: RoutePlan, next: RoutePlan): RoutePlan =>
   next.costUsd < best.costUsd || (next.costUsd === best.costUsd && next.seconds < best.seconds) ? next : best;
@@ -1179,7 +1193,7 @@ function planAfterRealize(
   // route only: no second realize in another wallet is planned on top.
   const plan = planMoves(next.buckets, next.account, { ...inputs, perps: [], availableMargin: num(next.account.availableMargin) }, REPAY_GOAL);
   const restOf = (route: RoutePlan): RoutePlan =>
-    restated(plan.balanced ? { ...route, available: true, reason: null, costUsd: 0, steps: [], idleSale: null } : route, buckets);
+    restated(plan.balanced ? { ...route, available: true, reason: null, costUsd: 0, priceGainUsd: 0, steps: [], idleSale: null } : route, buckets);
   const routes = {
     mix: plan.routes.mix && restOf(plan.routes.mix),
     loop: plan.routes.loop && restOf(plan.routes.loop),
@@ -1285,6 +1299,7 @@ export function planFor(buckets: Bucket[], account: AccountLike, inputs: PlanInp
 
 const MONTH_DAYS = 30;
 
+/** Every cost here counts the expected price gain; below 0 is a gain. */
 export interface FullPlan {
   costUsd: number;
   days: number | null;
@@ -1305,7 +1320,7 @@ export type RealizeTarget = 'clearDebt' | 'all' | 'custom';
 
 export interface RealizeTransfer {
   recommended: RouteName | null;
-  routes: Partial<Record<RouteName, { costUsd: number; moveUsd: number }>>;
+  routes: Partial<Record<RouteName, { costUsd: number; priceGainUsd: number; moveUsd: number }>>;
 }
 
 /** An exchange with a winning leg: a realize closes on one at a time. */
@@ -1364,7 +1379,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
   const route = plan.routes[routeName] ?? plan.routes.convert;
   const refused = plan.realize?.refused ?? null;
   const realizeLegs = refused === null ? (plan.realize?.legs ?? []) : [];
-  const moveCostUsd = nearestCents(route.costUsd);
+  const moveCostUsd = netCostUsd(route);
   const realizePlan = realizePlanOf(realizeLegs, null);
   const realizeCostUsd = nearestCents(realizeCostOf(realizePlan, 'maker', plain, chosen.slices).totalUsd);
   const costUsd = nearestCents(moveCostUsd + realizeCostUsd);
@@ -1385,7 +1400,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
         const each = plan.routes[name];
         if (!each?.available) return [];
         const pays = repaidBy(each, buckets);
-        const eachCostUsd = nearestCents(each.costUsd + realizeCostUsd);
+        const eachCostUsd = nearestCents(netCostUsd(each) + realizeCostUsd);
         return [[name, { costUsd: eachCostUsd, debtLeftUsd: nearestCents(pays.leftUsd), days: interestDaysOf(eachCostUsd, pays.savesPerDayUsd) }]];
       }),
     ),
@@ -1393,7 +1408,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
 }
 
 const interestDaysOf = (costUsd: number, savesPerDayUsd: number): number | null =>
-  savesPerDayUsd > 0 ? Math.ceil(Math.round((costUsd / savesPerDayUsd) * 1e6) / 1e6) : null;
+  savesPerDayUsd > 0 ? Math.max(0, Math.ceil(Math.round((costUsd / savesPerDayUsd) * 1e6) / 1e6)) : null;
 
 const ROUTE_ORDER: readonly RouteName[] = ['loop', 'mix', 'convert'];
 
@@ -2072,7 +2087,7 @@ export function realizeTabOf(
       routes: Object.fromEntries(
         ROUTE_ORDER.flatMap((name) => {
           const route = routes[name];
-          return route?.available ? [[name, { costUsd: nearestCents(route.costUsd), moveUsd: floorCents(sum(route.steps.map((step) => step.move))) }]] : [];
+          return route?.available ? [[name, { costUsd: nearestCents(route.costUsd), priceGainUsd: route.priceGainUsd, moveUsd: floorCents(sum(route.steps.map((step) => step.move))) }]] : [];
         }),
       ),
     };

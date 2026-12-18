@@ -48,6 +48,7 @@ import {
   type BookLevel,
   type CoinRuleLike,
   EVEN_GOAL,
+  netCostUsd,
   type EvenPlan,
   type Goal,
   type PlannedStep,
@@ -1573,6 +1574,48 @@ const targetOf = (plan: EvenPlan, venue: string): number => {
 };
 
 const sumMoved = (route: RoutePlan): number => floorCents(route.steps.reduce((total, step) => total + step.move, 0));
+
+describe('a route counts the USDC price both ways', () => {
+  const PRICES = { above: { ask: 1.0012, bid: 1.0011 }, below: { ask: 0.9991, bid: 0.999 }, across: { ask: 1.0002, bid: 0.9998 } };
+  const SIDES = [
+    ['HYPERLIQUID', 'CROSSEX'],
+    ['CROSSEX', 'HYPERLIQUID'],
+    ['HYPERLIQUID', 'LIGHTER'],
+  ] as const;
+  const equityIn = (rows: readonly { equity: number }[]): number => rows.reduce((total, row) => total + row.equity, 0);
+
+  for (const [name, prices] of Object.entries(PRICES)) {
+    for (const [from, to] of SIDES) {
+      it.each([50, 11_924, 6_000_000])(`${from} to ${to} with USDC ${name} $1: the shown cost is the equity the wallets lose, %d`, (amount) => {
+        const wallets = { usdt: amount * 2, hyperliquid: amount * 2, lighter: 0, positionIm: 0 };
+        const before = equityIn(bucketsFrom(threeWallets(wallets), BOTH_RATES, {}));
+        const plan = goalPlan(wallets, { kind: 'custom', from, to, amount }, {}, { ...prices, spotTakerRate: 0.0002 });
+        const routes = Object.values(plan.routes).filter((route): route is RoutePlan => route?.available === true);
+        expect(routes.length).toBeGreaterThan(0);
+        for (const route of routes) {
+          expect(Math.abs(netCostUsd(route) - (before - equityIn(route.after)))).toBeLessThan(0.05 + 0.02 * route.steps.length);
+          expect(route.priceGainUsd).toBeGreaterThanOrEqual(0);
+        }
+      });
+    }
+  }
+
+  it('11,925 USDC sold at 1.0011: the Spot loop gains and the instant route costs its fee less the same gain', () => {
+    const wallets = { usdt: 20_000, hyperliquid: 14_000, lighter: 0, positionIm: 0 };
+    const { loop, convert } = goalPlan(wallets, { kind: 'custom', from: 'HYPERLIQUID', to: 'CROSSEX', amount: 11_925 }, {}, { ask: 1.0012, bid: 1.0011, spotTakerRate: 0 }).routes;
+    expect(convert.costUsd).toBeCloseTo(23.85, 2);
+    expect(netCostUsd(convert)).toBeCloseTo(23.85 - 11_925 * 0.998 * 0.0011, 1);
+    expect(loop!.costUsd).toBeGreaterThan(0);
+    expect(netCostUsd(loop!)).toBeLessThan(-8);
+  });
+
+  it('a price on the costly side of $1 is no gain', () => {
+    const wallets = { usdt: 0, hyperliquid: 20_000, lighter: 0, positionIm: 0 };
+    const { convert } = goalPlan(wallets, { kind: 'custom', from: 'HYPERLIQUID', to: 'CROSSEX', amount: 10_000 }, {}, { ask: 0.9991, bid: 0.999 }).routes;
+    expect(convert.priceGainUsd).toBe(0);
+    expect(netCostUsd(convert)).toBe(convert.costUsd);
+  });
+});
 
 describe('planFor even targets', () => {
   it('reports each pool at its share of total equity', () => {

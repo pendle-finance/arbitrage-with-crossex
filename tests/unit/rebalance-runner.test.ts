@@ -10653,7 +10653,7 @@ describe('golden: Realize and Delever slices', () => {
 describe('Realize, then the transfer it hands on to', () => {
   const THEN: NonNullable<Job['then']> = { goal: 'repay', route: 'convert', shownCostUsd: 0.3, state: 'pending' };
   const routeSteps: PlannedStep[] = [{ ...convert(100), from: 'HYPERLIQUID', to: 'CROSSEX' }];
-  const planned: PlanNext = { kind: 'steps', route: 'convert', steps: routeSteps, costUsd: 0.2, amount: 100, debtLeftUsd: 25, target: [], routeImpactUsd: 0, idleSaleUsd: 0 };
+  const planned: PlanNext = { kind: 'steps', route: 'convert', steps: routeSteps, costUsd: 0.2, amount: 100, debtLeftUsd: 25, target: [], routeImpactUsd: 0, priceGainUsd: 0, idleSaleUsd: 0 };
   const thenRun = (planNext?: RunnerDeps['planNext'], venue = sliceVenue()) => {
     const h = sliceRun(venue, {
       exec: 'market',

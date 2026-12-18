@@ -368,6 +368,7 @@
     "none": "无借款",
     "free": "低于 {{amount}} USDC 免息",
     "recommended": "建议还清借款 · 总成本 {{cost}} = {{days}}利息",
+    "recommendedGain": "建议还清借款 · 总收益 {{gain}}",
     "notRecommended": "不建议：成本 {{cost}}，相当于 {{days}}利息",
     "lineRealizeThenMove": "兑现未实现盈亏，再移动现金",
     "lineMove": "移动现金",
@@ -413,7 +414,8 @@
     "showFewer": "收起",
     "notInPlan": "当前方案不含此方式",
     "recommended": "推荐",
-    "interestDays": "相当于 {{days}}利息"
+    "interestDays": "相当于 {{days}}利息",
+    "estGain": "预估收益"
   },
   "resize": {
     "title": "降规模",
@@ -440,7 +442,8 @@
   "moveCash": {
     "goal": "目标",
     "feeHead": "预估成本",
-    "feeImpact": "费用 {{fee}} · 价格冲击 {{impact}}",
+    "feeHeadGain": "预估收益 / 成本",
+    "feeImpact": "费用 {{fee}} · 价格冲击 <impact/>",
     "started": "{{age}}前开始。可以关闭此窗口，移动会继续。",
     "from": "转出",
     "to": "转入",
@@ -484,6 +487,7 @@
     "priceImpact": "价格冲击",
     "totalCost": "总成本",
     "totalWithTransfer": "总成本（兑现 + 划转）",
+    "totalGainWithTransfer": "总收益（兑现 + 划转）",
     "holdRealize": "长按兑现",
     "holdRealizeTwap": "长按兑现 · TWAP {{duration}}",
     "twapLeg": "{{coin}} · {{venue}}",
@@ -577,8 +581,8 @@
     "notHedgedMaxStep": "当前未对冲，每步最多 {{qty}} {{coin}}（{{usd}}）",
     "imNowEnd": "现在 {{a}}% · 结束时 {{b}}%",
     "imDone": "{{a}}% → {{b}}%",
-    "totalCost": "{{real}}（预估 {{est}}）",
-    "totalCostPart": "{{real}}（已完成部分预估 {{est}}）",
+    "totalCost": "<real/>（预估 <est/>）",
+    "totalCostPart": "<real/>（已完成部分预估 <est/>）",
     "realized": "已兑现 {{amount}} {{coin}}",
     "realizedStopped": "已停止 · 已兑现 {{amount}} {{coin}}",
     "thenPlanning": "兑现已完成。正在规划划转（{{route}}）…",
@@ -610,6 +614,7 @@
     "borosLabel": "Boros",
     "imLabel": "初始保证金占用 · {{account}}",
     "totalCostLabel": "总成本",
+    "totalGainLabel": "总收益",
     "realizedLabel": "已兑现",
     "movedOfTitle": "已转移 {{amount}}，共 {{planned}}"
   },

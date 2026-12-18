@@ -374,6 +374,7 @@
     "none": "No debt",
     "free": "Interest-free under {{amount}} USDC",
     "recommended": "Clearing debt recommended · Total cost {{cost}} = {{days}} of interest",
+    "recommendedGain": "Clearing debt recommended · Total gain {{gain}}",
     "notRecommended": "Not recommended: costs {{cost}}, {{days}} of interest",
     "lineRealizeThenMove": "Realize uPnL, then Move cash",
     "lineMove": "Move cash",
@@ -419,7 +420,8 @@
     "showFewer": "Show fewer",
     "notInPlan": "Not in this plan",
     "recommended": "Recommended",
-    "interestDays": "{{days}} of interest"
+    "interestDays": "{{days}} of interest",
+    "estGain": "est. gain"
   },
   "resize": {
     "title": "Delever",
@@ -446,7 +448,8 @@
   "moveCash": {
     "goal": "Goal",
     "feeHead": "Est. cost",
-    "feeImpact": "Fee {{fee}} · Price impact {{impact}}",
+    "feeHeadGain": "Est. gain / cost",
+    "feeImpact": "Fee {{fee}} · Price impact <impact/>",
     "started": "Started {{age}} ago. You can close this. The move keeps going.",
     "from": "From",
     "to": "To",
@@ -490,6 +493,7 @@
     "priceImpact": "Price impact",
     "totalCost": "Total cost",
     "totalWithTransfer": "Total cost, realize + transfer",
+    "totalGainWithTransfer": "Total gain, realize + transfer",
     "holdRealize": "Hold to realize",
     "holdRealizeTwap": "Hold to realize · TWAP {{duration}}",
     "twapLeg": "{{coin}} · {{venue}}",
@@ -583,8 +587,8 @@
     "notHedgedMaxStep": "Not hedged now max {{qty}} {{coin}} ({{usd}}) per step",
     "imNowEnd": "{{a}}% now · {{b}}% at end",
     "imDone": "{{a}}% → {{b}}%",
-    "totalCost": "{{real}} (est. {{est}})",
-    "totalCostPart": "{{real}} (est. {{est}} for the part done)",
+    "totalCost": "<real/> (est. <est/>)",
+    "totalCostPart": "<real/> (est. <est/> for the part done)",
     "realized": "Realized {{amount}} {{coin}}",
     "realizedStopped": "Stopped · realized {{amount}} {{coin}}",
     "thenPlanning": "Realize done. Planning the transfer ({{route}})…",
@@ -616,6 +620,7 @@
     "borosLabel": "Boros",
     "imLabel": "IM used · {{account}}",
     "totalCostLabel": "Total cost",
+    "totalGainLabel": "Total gain",
     "realizedLabel": "Realized",
     "movedOfTitle": "Moved {{amount}} of {{planned}}"
   },
