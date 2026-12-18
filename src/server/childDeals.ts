@@ -150,6 +150,7 @@ export function sliceEngineOf(deps: AppDeps, createChild: (req: DealRequest) => 
     createChild,
     now: () => deps.engine!.clock.now(),
     readFees: (dealIds) => readChildFees(deps.engine!.store, cachedTrades, dealIds),
+    feeRows: () => feeRowsWithin(deps),
   };
 }
 

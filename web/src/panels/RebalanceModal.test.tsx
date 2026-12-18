@@ -1675,6 +1675,14 @@ describe('RebalanceModal flow', () => {
     expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent(new RegExp(`${days} days of interest$`));
   });
 
+  it('when one way gains, every way shows its sign, and the gain reads no days of interest', () => {
+    const full = owner.fullPlan!;
+    showOn({ ...owner, fullPlan: { ...full, routes: { ...full.routes, convert: { ...full.routes!.convert!, costUsd: -10.11, days: 0 } } } });
+    showAllMethods();
+    expect(methodRadio('Realize uPnL, then Convert')).toHaveTextContent(/\+\$10\.11est\. gain$/);
+    expect(methodRadio('Convert')).toHaveTextContent(/−\$[\d,.]+(\d+ days?|less than a day) of interest$/);
+  });
+
   it('a refused realize says why in the row, under its name', () => {
     showOn(extraRebalanceViews.refusedNoFeeRate);
     const realize = methodRadio('Realize uPnL, then Convert');

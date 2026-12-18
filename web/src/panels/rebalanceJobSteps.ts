@@ -51,6 +51,7 @@ export function routePartOf(job: RebalanceJob): RebalanceJob {
     stepIndex: Math.max(0, job.stepIndex - at),
     amount: job.then?.amount ?? 0,
     costUsd: job.then?.costUsd ?? null,
+    priceGainUsd: job.then?.priceGainUsd,
     totalCostUsd: job.routeCostUsd ?? null,
     realize: null,
     createdAt: job.steps[at]?.startedAt ?? job.createdAt,

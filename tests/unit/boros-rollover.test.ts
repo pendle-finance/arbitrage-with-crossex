@@ -131,7 +131,7 @@ describe('evaluateRollGate', () => {
     const g = evaluateRollGate({ ...rollInput(), venue: venueOk() });
     expect(g.blockers).toEqual([]);
     expect(g.warnings).toEqual([]);
-    expect(g.margin).toEqual({ need: 700, availableBefore: 5_000, availableAfter: 4_100, availableAfterExit: 5_300, shortfall: 0, suggestedTopUp: 0, marginRefused: false });
+    expect(g.margin).toEqual({ need: 700, availableBefore: 5_000, availableAfter: 4_100, availableAfterExit: 5_300, openFees: expect.any(Number), shortfall: 0, suggestedTopUp: 0, marginRefused: false });
   });
 
   it('keeps every exit blocker, drops the entry margin blockers, and prefixes both', () => {
@@ -154,7 +154,7 @@ describe('evaluateRollGate', () => {
   it('blocks when the venue could not preview the batch — nothing else can vouch for it', () => {
     const g = evaluateRollGate({ ...rollInput(), venue: null });
     expect(g.blockers.map((b) => b.code)).toEqual(['roll-unpriced']);
-    expect(g.margin).toEqual({ need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, shortfall: 0, suggestedTopUp: null, marginRefused: false });
+    expect(g.margin).toEqual({ need: null, availableBefore: null, availableAfter: null, availableAfterExit: null, openFees: null, shortfall: 0, suggestedTopUp: null, marginRefused: false });
   });
 
   it('a new market whose book has no price on the open side: its own blocker says why, not "waiting for a quote"', () => {
@@ -400,6 +400,8 @@ describe('evaluateRollGate', () => {
     const g = evaluateRollGate({ ...input, venue });
     expect(g.blockers[0].message).toMatch(/^Cross margin is short [\d.,]+ \w+ to roll this position\.$/);
     expect(g.margin).toMatchObject({ need: 1_000, availableBefore: 5_000, availableAfter: null, availableAfterExit: 700 });
+    expect(g.margin.openFees).toBeCloseTo(openCost, 9);
+    expect(g.margin.need! + g.margin.openFees! - g.margin.availableAfterExit!).toBeCloseTo(g.margin.shortfall, 9);
     expect(g.margin.shortfall).toBeCloseTo(300 + openCost, 9);
     expect(g.margin.suggestedTopUp).toBeGreaterThanOrEqual(300 + openCost - 1e-9);
   });

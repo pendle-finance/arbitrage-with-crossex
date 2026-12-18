@@ -1,5 +1,6 @@
 import type { Clients } from '../../core/clients';
 import { classifyGateError, CoreError } from '../../core/errors';
+import type { VenueFeeRow } from '../../core/estimate/fees';
 import { roundToStep, stripZeros } from '../../core/numbers';
 import { positiveOf } from '../../core/rebalance/realize';
 import type { DealRequest } from '../../engine/create';
@@ -19,6 +20,8 @@ export interface SliceEngine {
   createChild: (req: DealRequest) => Promise<void>;
   now: () => number;
   readFees: (dealIds: string[]) => Promise<Record<string, number>>;
+  /** The account's fee rates, to estimate a fee `readFees` leaves out. */
+  feeRows?: () => Promise<VenueFeeRow[]>;
 }
 
 /** What a fix needs to send and settle one-leg orders: the order engine, the

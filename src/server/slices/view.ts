@@ -1,6 +1,6 @@
 import { prettyVenue } from '../../../web/src/lib/fmt';
 import { dealSlippage } from '../../../web/src/trade/dealSlippage';
-import { resolveFeeRates, type VenueFeeRow } from '../../core/estimate/fees';
+import type { VenueFeeRow } from '../../core/estimate/fees';
 import { parseSymbol } from '../../core/numbers';
 import { takerAfterCapSec } from '../../core/twap';
 import { project } from '../../engine/decide';
@@ -10,7 +10,7 @@ import { type OrderRow, type PairMode, type PairRow, type Side } from '../../eng
 import { childIdFor, isChildOf, type Job, type JobTwap, SLICE_STEP } from '../rebalanceJob';
 import type { TwapJob } from '../twap/twapJob';
 import { childrenOf, type SliceEngine } from './child';
-import { MAKER_FEE_BP, TAKER_FEE_BP } from './cost';
+import { estimateFeeUsd } from './cost';
 
 /** The run view: what a TWAP, or a sliced Realize or Delever, shows while it
  * runs, read from its children. */
@@ -191,25 +191,12 @@ function deleverLegPlans(job: Job): LegPlan[] {
   }));
 }
 
-function feeRateOf(feeRows: VenueFeeRow[], contract: string | undefined, kind: OrderRow['kind']): number {
-  const rates = contract === undefined ? null : resolveFeeRates(feeRows, contract);
-  const rate = rates === null ? NaN : kind === 'maker' ? rates.makerRate : rates.takerRate;
-  if (Number.isFinite(rate)) return rate;
-  return (kind === 'maker' ? MAKER_FEE_BP : TAKER_FEE_BP) / 10_000;
-}
-
 export function feesOf(children: (Pick<ChildDealView, 'orders' | 'feeUsd'> & { pair?: PairRow })[], feeRows: VenueFeeRow[] = []): TwapJobView['fees'] {
   let readUsd = 0;
   let estUsd = 0;
   for (const view of children) {
-    if (view.feeUsd !== null) {
-      readUsd += view.feeUsd;
-      continue;
-    }
-    for (const order of view.orders) {
-      const contract = order.leg === 'A' ? view.pair?.a.contract : view.pair?.b?.contract;
-      estUsd += Number(order.cumQty) * Number(order.avgFillPrice) * feeRateOf(feeRows, contract, order.kind);
-    }
+    if (view.feeUsd !== null) readUsd += view.feeUsd;
+    else estUsd += estimateFeeUsd(view.pair, view.orders, feeRows);
   }
   return { readUsd, estUsd, totalUsd: readUsd + estUsd, est: estUsd > 0 };
 }
