@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { liveTwapsOf, usePositions, useRebalance, useTransfer, useTwaps } from '../api/queries';
 import type { FullPlan, RebalanceJob, RebalanceView } from '../api/types';
 import { Chip } from '../components/Chip';
+import { isGain } from '../components/CostResult';
 import { FreshnessButton } from '../components/FreshnessIndicator';
 import { t } from '../i18n';
 import { borrowingBuckets, borrowTotalUsd } from '../lib/borrow';
@@ -99,7 +100,7 @@ function borrowVerdict(view: RebalanceView, onDelever: () => void): CardVerdict 
   const cost = fmtUsd(plan.costUsd);
   if (plan.days <= WORTH_IT_DAYS) {
     // The house scheme: worth doing now = amber, not worth it yet = blue.
-    return { tone: 'recommend', text: t('accounts.borrowCard.recommended', { cost, days }), sub: planLine(plan), primary: true };
+    return { tone: 'recommend', text: isGain(plan.costUsd) ? t('accounts.borrowCard.recommendedGain', { gain: fmtUsd(-plan.costUsd) }) : t('accounts.borrowCard.recommended', { cost, days }), sub: planLine(plan), primary: true };
   }
   return {
     tone: 'info',

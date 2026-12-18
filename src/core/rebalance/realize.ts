@@ -76,6 +76,9 @@ export interface RealizeLeg {
   closeImpactUsd: number;
   reopenImpactUsd: number;
   impactBp: number;
+  /** What the price usually moves against a maker close before its reopen.
+   * Shown and checked at the start, never used to size or pick a run. */
+  driftUsd?: number;
   takerRate?: number;
   makerRate?: number;
 }
@@ -125,6 +128,7 @@ export interface RealizeInput {
   books: Record<string, NormalizedBook | null>;
   feeRows: VenueFeeRow[];
   rules: Record<string, PerpRule>;
+  driftBp?: Record<string, number>;
   twapSlices?: number;
   twapSliceSec?: number;
   convertCashUsd?: number;
@@ -150,6 +154,7 @@ interface Paying {
   book: NormalizedBook | null;
   capUsd: number;
   split: Pick<RealizeInput, 'twapSlices'>;
+  driftBp: number | undefined;
   sliceSec: number;
   nakedSec: number;
   exposureUsd: number;
@@ -415,6 +420,7 @@ function payingLegs(input: RealizeInput): { legs: Paying[]; feeMissing: boolean 
         book: input.books[symbol] ?? null,
         capUsd: marketCapUsd(perp, rule, exchange, mark),
         split: { twapSlices: input.twapSlices },
+        driftBp: input.driftBp?.[symbol],
         sliceSec: closeSecondsOf(closeTimeOf(input)),
         nakedSec: nakedSecondsOf(closeTimeOf(input)),
         exposureUsd: exposureUsdOf({ legImUsd: positionQty * marginPerCoin, hedgeImUsd, notionalUsd: positionQty * mark, debtRate }),
@@ -681,6 +687,7 @@ function legOf(pool: Pool, leg: Paying, order: Order): RealizeLeg {
     closeImpactUsd: order.priced.closeImpactUsd,
     reopenImpactUsd: order.priced.reopenImpactUsd,
     impactBp: order.priced.impactBp,
+    ...(leg.driftBp === undefined ? {} : { driftUsd: (order.qty * leg.mark * leg.driftBp) / 10_000 }),
     takerRate: leg.takerRate,
     makerRate: leg.makerRate,
   };
@@ -784,6 +791,10 @@ export function twapEstimateOf(
   impactUsd = Math.max(0, impactUsd);
   return { feeUsd: estimate.feeUsd, impactUsd, totalUsd: estimate.feeUsd + impactUsd };
 }
+
+/** Only a maker close drifts: a taker close and its reopen go out together. */
+export const driftUsdOf = (plan: Pick<RealizePlan, 'legs'>, exec: RealizeExec): number =>
+  exec === 'maker' ? plan.legs.reduce((total, leg) => total + (leg.driftUsd ?? 0), 0) : 0;
 
 export const realizePlanOf = (legs: RealizeLeg[], refused: RealizeRefusal | null): RealizePlan => ({
   legs,

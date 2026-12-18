@@ -3,6 +3,7 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EvenPlan, RebalanceView, RouteName } from '../api/types';
 import { Chip } from '../components/Chip';
+import { GainOrCost, isGain } from '../components/CostResult';
 import { fmtUsd, num } from '../lib/fmt';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
@@ -143,6 +144,7 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
   // One stop in the tab order: the picked row, or the first that can run.
   const live = rows.filter((row) => !isOff(row));
   const stop = live.find((row) => same(row, value)) ?? live[0];
+  const signs = all.some((row) => row.costUsd !== null && isGain(row.costUsd));
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = STEP[e.key];
     if (step === undefined || live.length === 0) return;
@@ -214,9 +216,12 @@ export function DebtOptions({ view, plan, value, onChange }: { view: RebalanceVi
                     )}
                   </span>
                   <span className="flex items-baseline gap-2 whitespace-nowrap sm:w-36 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0">
-                    <span className="num text-[13px] font-semibold text-ink-50">{row.costUsd !== null ? fmtUsd(row.costUsd) : '—'}</span>
-                    {row.costUsd !== null && row.days !== null && (
-                      <span className="num text-[11px] text-ink-400">{t('accounts.rebalanceFlow.interestDays', { days: daysText(row.days) })}</span>
+                    <span className="num text-[13px] font-semibold text-ink-50">{row.costUsd === null ? '—' : signs ? <GainOrCost costUsd={row.costUsd} signs /> : fmtUsd(row.costUsd)}</span>
+                    {row.costUsd !== null && isGain(row.costUsd) ? (
+                      <span className="text-[11px] text-ink-400">{t('accounts.rebalanceFlow.estGain')}</span>
+                    ) : (
+                      row.costUsd !== null &&
+                      row.days !== null && <span className="num text-[11px] text-ink-400">{t('accounts.rebalanceFlow.interestDays', { days: daysText(row.days) })}</span>
                     )}
                   </span>
                 </span>

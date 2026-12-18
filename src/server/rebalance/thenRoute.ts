@@ -60,6 +60,6 @@ export async function planRoute(ctx: RunCtx): Promise<void> {
   if (next.idleSaleUsd > 0) job.idleSaleUsd = next.idleSaleUsd;
   else delete job.idleSaleUsd;
   job.routeCostUsd = 0;
-  job.then = { ...shown, route: next.route, state: 'started', costUsd: next.costUsd, amount: next.amount, debtLeftUsd: next.debtLeftUsd };
+  job.then = { ...shown, route: next.route, state: 'started', costUsd: next.costUsd, priceGainUsd: next.priceGainUsd, amount: next.amount, debtLeftUsd: next.debtLeftUsd };
   deps.jobs.write(job);
 }

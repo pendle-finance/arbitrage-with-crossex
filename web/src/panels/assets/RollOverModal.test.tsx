@@ -1119,6 +1119,23 @@ describe('RollOverModal — the review page', () => {
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  for (const [label, margin, fees, need] of [
+    ['the open fees explain a shortfall', { need: 0.00098552, availableBefore: 0.00081451, availableAfter: null, availableAfterExit: 0.00099395, openFees: 0.0000191, shortfall: 0.00001067 }, '0.0000191', '0.00098552'],
+    ['rows that rounding would make look enough show every decimal', { need: 1, availableBefore: 0.5, availableAfter: null, availableAfterExit: 1.01906, openFees: 0.01908, shortfall: 0.00002 }, '0.01908', '1'],
+  ] as const) {
+    it(`Roll over margin card: ${label}`, async () => {
+      install({ gate: () => rollGate({ blockers: [{ code: 'venue-refused', message: 'Not enough margin' }], margin: { ...margin } }) });
+      renderWithClient(<RollOverModal pair={pair} base="ETH" nowSec={NOW} onClose={() => {}} />);
+      const dialog = await screen.findByRole('dialog');
+      await toReview(dialog);
+      const fund = await within(dialog).findByRole('region', { name: MARGIN_CARD });
+      await within(fund).findByText(/ short — the venue refuses the roll\./, undefined, { timeout: 4_000 });
+      expect(rowText(fund, 'Open fees')).toContain(`Open fees${fees} ETH`);
+      expect(rowText(fund, 'Margin required')).toContain(`${need} ETH`);
+      expect(rowText(fund, 'Available margin')).toContain(`${margin.availableAfterExit} ETH`);
+    });
+  }
+
   it('a margin refusal with no figure for the account still shows the cross and one plain sentence', async () => {
     install({
       gate: () =>

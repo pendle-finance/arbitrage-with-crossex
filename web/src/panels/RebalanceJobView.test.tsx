@@ -152,7 +152,7 @@ describe('RebalanceJobView, sliced runs', () => {
     const net = job.realize!.legs.reduce((sum, leg) => sum + leg.realizedUsd, 0) - job.totalCostUsd!;
     expect(screen.getByText(`Realized ${num(net, 0)} USDC`)).toBeInTheDocument();
     expect(screen.getByText('Total cost')).toBeInTheDocument();
-    expect(screen.getByText(`${fmtUsd(job.totalCostUsd!)} (est. ${fmtUsd(job.estimate!.totalUsd)})`)).toBeInTheDocument();
+    expect(screen.getByText('Total cost').closest('div')).toHaveTextContent(`${fmtUsd(job.totalCostUsd!)} (est. ${fmtUsd(job.estimate!.totalUsd)})`);
   });
 
   it('realize done headline is the cash credited: the price gap is in the cost, not taken from the cash', () => {
@@ -160,7 +160,7 @@ describe('RebalanceJobView, sliced runs', () => {
     const gross = job.realize!.legs.reduce((sum, leg) => sum + leg.realizedUsd, 0);
     show(rebalanceViews.ownerRealizeDone, { totalCostUsd: 38.81, priceCostUsd: 7.14, feeSoFarUsd: 31.67 });
     expect(screen.getByText(`Realized ${num(gross - 31.67, 0)} USDC`)).toBeInTheDocument();
-    expect(screen.getByText(`${fmtUsd(38.81)} (est. ${fmtUsd(job.estimate!.totalUsd)})`)).toBeInTheDocument();
+    expect(screen.getByText('Total cost').closest('div')).toHaveTextContent(`${fmtUsd(38.81)} (est. ${fmtUsd(job.estimate!.totalUsd)})`);
   });
 
   it('realize done shows no Pair PnL row', () => {
@@ -237,7 +237,7 @@ describe('RebalanceJobView, sliced runs', () => {
     expect(screen.getByText('91.2% → 74.2%')).toBeInTheDocument();
     expect(screen.getByText('Delevered 20.0%')).toBeInTheDocument();
     expect(screen.getByText('Total cost')).toBeInTheDocument();
-    expect(screen.getByText(`${fmtUsd(job.totalCostUsd!)} (est. ${fmtUsd(job.estimate!.totalUsd)})`)).toBeInTheDocument();
+    expect(screen.getByText('Total cost').closest('div')).toHaveTextContent(`${fmtUsd(job.totalCostUsd!)} (est. ${fmtUsd(job.estimate!.totalUsd)})`);
   });
 
   it('delever done after an add back shows the size held now', () => {
