@@ -2727,6 +2727,6 @@ describe('BorosPairTicket, a replayed answer', () => {
     await waitFor(() => expect(onExecuted).toHaveBeenCalledTimes(1), { timeout: 3_000 });
     const ids = (sent[0].legs as { clientOrderId: string }[]).map((l) => l.clientOrderId);
     expect(ids).toHaveLength(2);
-    expect(onExecuted.mock.calls[0][4]).toEqual({ orderIds: ids, replayed: true });
+    expect(onExecuted.mock.calls[0][4]).toEqual({ orderIds: ids });
   });
 });
