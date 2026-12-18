@@ -152,7 +152,17 @@
     "rollOverTitle": "将 Boros 仓位移至更晚的到期日。",
     "rollOver": "展期",
     "delever": "降规模",
-    "deleverTitle": "缩小本组合：两条永续按相同币数量减少，然后减少 Boros。"
+    "deleverTitle": "缩小本组合：两条永续按相同币数量减少，然后减少 Boros。",
+    "sizeUp": "加仓"
+  },
+  "sizeUp": {
+    "coin": "本应用无法在 Boros 开 {{coin}}。",
+    "twoOnOneSide": "加仓要求每一边只有一个 Boros 仓位。本组合有两个。",
+    "isolated": "此 Boros 仓位使用逐仓保证金。请先在 Boros 上切换为全仓。",
+    "marketsLoading": "正在加载 Boros 市场。",
+    "marketsFailed": "Boros 市场未能加载。",
+    "opposite": "你持有 {{date}} 的反向 Boros 仓位。",
+    "noOrders": "Boros 不接受 {{date}} 的新订单。"
   },
   "legLetterLabel": "市场 {{letter}}",
   "batch": {
