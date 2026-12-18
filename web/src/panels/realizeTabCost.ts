@@ -56,10 +56,14 @@ function slicesWalkUsd(lead: RealizeLeg, exec: RealizeExec, slice: Slice, evenUs
 
 export const netOf = (plan: RealizePlan, cost: Cost): number => sum(plan.legs.map((leg) => leg.realizedUsd)) - cost.totalUsd;
 
-export function legCostsOf(plan: RealizePlan, exec: RealizeExec, cost: Cost): number[] {
-  const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + leadWalkUsd(leg, exec));
+export const withImpact = (cost: Cost, impactUsd: number): Cost => ({ ...cost, impactUsd, totalUsd: cost.totalUsd - cost.impactUsd + impactUsd });
+
+/** `shown` is `live` with its price impact averaged: each leg takes its share of the change. */
+export function legCostsOf(plan: RealizePlan, exec: RealizeExec, live: Cost, shown: Cost = live): number[] {
+  const scale = live.impactUsd > 0 ? shown.impactUsd / live.impactUsd : 1;
+  const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + scale * leadWalkUsd(leg, exec));
   const rest = sum(own.slice(1)) + sum(plan.legs.map((leg) => leg.convert?.feeUsd ?? 0));
-  return [cost.totalUsd - rest, ...own.slice(1)];
+  return [shown.totalUsd - rest, ...own.slice(1)];
 }
 
 export const hasPlan = (plan: RealizePlan | null): plan is RealizePlan => plan !== null && (plan.legs.length > 0 || plan.refused !== null);
