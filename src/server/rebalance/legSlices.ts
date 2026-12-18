@@ -91,22 +91,28 @@ export function creditSliceChild(job: Job, store: Store, pair: PairRow): void {
   hedge.credited = followNow;
 }
 
+/** Slice orders already charged, or being charged. A pass can still wait on
+ * the fee read when a wake halts the job and the trader presses Abandon. */
+const chargedLeads = new WeakSet<PerpOrder>();
+
 /** Adds an ended slice child's fee, price cost and realized profit to the
- * job. Each child is charged once: the pass clears `step.lead` after it. */
+ * job, once for each child. */
 async function costSliceChild(deps: FixDeps, job: Job, step: Step, leg: RealizeJobLeg, pair: PairRow): Promise<void> {
   const { store } = engineOf(deps);
-  const mid = step.lead?.mid ?? 0;
+  const { lead } = step;
+  if (!lead || chargedLeads.has(lead)) return;
+  chargedLeads.add(lead);
+  const mid = lead.mid ?? 0;
   await chargeJobCost(deps, job, pair, mid, step.hedge ? (step.hedge.mid ?? 0) : mid);
   const avgA = positiveOf(store.avgFillPrice(pair.id, 'A') ?? '');
-  const entry = step.lead?.entry ?? 0;
+  const entry = lead.entry ?? 0;
   if (avgA > 0 && entry > 0 && pair.a.contract === leg.symbol) {
     leg.realizedUsd += filledOf(store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry);
   }
 }
 
 /** Charges the slice child an abandoned run leaves behind: no pass runs
- * after an Abandon to charge it. Call it last before the job is saved as
- * abandoned: an Abandon that fails part way runs again and would charge twice. */
+ * after an Abandon to charge it. */
 export async function costLeftChild(deps: RunnerDeps, job: Job): Promise<void> {
   const step = sliceStepBehind(job);
   const leg = step ? legFor(job, step) : undefined;

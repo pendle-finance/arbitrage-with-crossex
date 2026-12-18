@@ -6216,6 +6216,20 @@ describe('slices: pause, boot and fix', () => {
     expect(Math.abs(job.realize!.legs[0].realizedUsd - before.gained)).toBeCloseTo(2 * Math.abs(3_100 - avg), 6);
   });
 
+  it('a slice still waiting on its fee read when Abandon is pressed is charged once', async () => {
+    const { h, id } = await childAtBoot(false, { a: '2', b: '0', mode: 'HALTED', haltKind: 'hedge-margin' });
+    let answer = (_fees: Record<string, number>): void => undefined;
+    const slowRead = new Promise<Record<string, number>>((resolve) => (answer = resolve));
+    Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees: () => slowRead });
+    const job = h.jobs.read()!;
+    await endHaltedChildren(h.deps, job);
+    const fee = job.feeSoFarUsd;
+    const charges = [costLeftChild(h.deps, job), costLeftChild(h.deps, job)];
+    answer({ [id]: -1.5 });
+    await Promise.all(charges);
+    expect(job.feeSoFarUsd - fee).toBeCloseTo(1.5, 9);
+  });
+
   it('Abandon charges nothing when the last slice was charged already', async () => {
     const { h, id } = await childAtBoot(false, { a: '2', b: '0', mode: 'HALTED', haltKind: 'hedge-margin' });
     Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees: async () => ({ [id]: -1.5 }) });
