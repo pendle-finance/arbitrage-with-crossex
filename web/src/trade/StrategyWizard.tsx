@@ -318,7 +318,7 @@ function WizardBody({
     collateral: string,
     estimate?: BorosPairSimulation | null,
     fee?: number | null,
-    sent?: { orderIds: string[]; replayed: boolean },
+    sent?: { orderIds: string[] },
   ) => setBook((prev) => bookAfter(prev, { result, collateral, estimate, fee, orderIds: sent?.orderIds }));
 
   const { exposure, residualSize, hedged } = readBook(book);

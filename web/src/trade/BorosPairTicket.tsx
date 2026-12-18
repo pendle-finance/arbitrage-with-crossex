@@ -162,7 +162,7 @@ export function pickOpenMarkets(
  * simulation — a quote nobody can see should not cost a request every 4s.
  * `onExecuted` fires on every accepted execution (full, partial, or a
  * completion) with the venue's result, and again on a replay of a lost answer,
- * flagged, so the host counts each order id once. */
+ * with the same order ids, so the host counts each order once. */
 export function BorosPairTicket({
   active = true,
   onExecuted,
@@ -216,7 +216,7 @@ export function BorosPairTicket({
     collateral: string,
     estimate?: BorosPairSimulation | null,
     fee?: number | null,
-    sent?: { orderIds: string[]; replayed: boolean },
+    sent?: { orderIds: string[] },
   ) => void;
   sizeLabel?: string;
   /**
@@ -1076,7 +1076,6 @@ export function BorosPairTicket({
           // which is what tells a hedge-sizer how much of the fill is new.
           onExecuted?.(res.result, simulation?.collateral ?? '', res.estimate ?? null, simulation?.costToCrossSize ?? null, {
             orderIds: sentIds,
-            replayed: Boolean(res.replayed),
           });
           setAcknowledged(false);
           // This execution is DONE — the ids have served their replay-protection
