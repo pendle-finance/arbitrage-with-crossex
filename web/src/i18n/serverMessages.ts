@@ -516,6 +516,8 @@ const RULES: readonly Rule[] = [
   [/^share-link needs a base64url `d` payload$/, 'shareLinkPayload'],
   [/^Send liquidation, interest, maturity or rollover as true or false\.$/, 'telegramSettings'],
   [/^Telegram alerts are not set up on this server\.$/, 'telegramOff'],
+  [/^Log in again, then set up Telegram\.$/, 'telegramLogInAgain'],
+  [/^Check this computer's clock, then set up Telegram again\.$/, 'telegramClockOff'],
   [/^(\S+) must be true or false$/, 'boolField', ['field']],
   [/^invalid notionalUsd \(expected (\S+)–(\S+)\)$/, 'notionalRange', ['min', 'max']],
   [/^invalid capitalUsd \(expected (\S+)–(\S+)\)$/, 'capitalRange', ['min', 'max']],

@@ -65,6 +65,15 @@ describe('useSetupState', () => {
     expect(result.current.steps.telegram).toBe('done');
   });
 
+  it('telegram is not done for a wallet the bot has no link for', async () => {
+    localStorage.setItem('crossex.strategy.v1', JSON.stringify({ address: WALLET }));
+    mockWorld({ telegram: telegramInfo({ connected: true, state: 'connected', unlinkedWallet: WALLET }) });
+    const { result } = renderHook(() => useSetupState(), { wrapper: hookWrapper() });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.steps.telegram).toBe('missing');
+  });
+
   it('telegram linked to another wallet is not done for the viewed one', async () => {
     localStorage.setItem('crossex.strategy.v1', JSON.stringify({ address: WALLET }));
     mockWorld({ telegram: telegramInfo({ connected: true, state: 'connected', alertWallet: `0x${'1'.repeat(40)}` }) });

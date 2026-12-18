@@ -42,7 +42,7 @@ import { assetViewBuilderFor } from './routes/assetView';
 import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
 import { readAgentApproval } from './borosAgentApproval';
-import { createSharingService } from './sharing/service';
+import { createSharingService, currentBorosLogin } from './sharing/service';
 import { createReconciler, type Reconciler } from './sharing/reconcile';
 import { reconcileSources } from './sharing/reconcileSources';
 import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
@@ -276,6 +276,7 @@ const telegramLink = createTelegramLink({
     telegramSync.requestSync('linked');
   },
   onRestored: () => telegramSync.requestSync('restored'),
+  agent: currentBorosLogin,
 });
 
 const transferJobs = new TransferFile(dataDir);
@@ -374,7 +375,10 @@ const appDeps = {
       telegramSync.requestSync('login');
       sharing.loginChanged();
     },
-    onLoginChanged: () => sharing.loginChanged(),
+    onLoginChanged: () => {
+      sharing.loginChanged();
+      void telegramLink.cancel();
+    },
   },
   credentials: {
     envPath,

@@ -4,7 +4,7 @@ import type { TelegramInfo } from '../../../web/src/api/types';
 import { CoreError } from '../../core/errors';
 import type { AppDeps } from '../app';
 import { refuse } from '../errorReply';
-import { BotAuthError, botBaseUrl, type TelegramSettings } from '../telegram/botClient';
+import { BotAuthError, type BotAuthReason, botBaseUrl, type TelegramSettings } from '../telegram/botClient';
 import { deleteTelegramKey, readTelegramKey } from '../telegram/keyFile';
 import type { TelegramAuth } from '../telegram/status';
 
@@ -12,6 +12,10 @@ const BOT_NOT_AVAILABLE = 'Telegram alerts are not available yet. Try again late
 const BOT_SILENT = 'The Telegram bot did not answer. Try again later.';
 const NOT_CONNECTED = 'This terminal is not connected to Telegram alerts. Click Set up to connect it.';
 const BOT_UNREACHABLE = 'Could not reach the bot. Try again, or remove this terminal on the Boros alerts page.';
+const LINK_REFUSALS: Partial<Record<BotAuthReason, string>> = {
+  'agent-not-approved': 'Log in again, then set up Telegram.',
+  stale: "Check this computer's clock, then set up Telegram again.",
+};
 const SETTING_NAMES = ['liquidation', 'interest', 'maturity', 'rollover'] as const;
 const FIRST_SYNC_WAIT_MS = 5_000;
 
@@ -102,10 +106,17 @@ export function telegramRoutes(deps: AppDeps) {
 
     app.post('/telegram/link', async (req, reply) => {
       const t = telegram();
-      const addWallet = (req.body as { addWallet?: unknown } | null)?.addWallet === true;
+      const body = req.body as { addWallet?: unknown; wallet?: unknown } | null;
+      const wallet = t.wallet?.();
+      if (wallet && body?.wallet !== undefined &&
+          (typeof body.wallet !== 'string' || body.wallet.toLowerCase() !== wallet.toLowerCase())) {
+        return refuse(reply, { code: 409, category: 'validation', message: 'Log in again, then set up Telegram.', retryable: false });
+      }
       try {
-        return reply.ok(await t.link.start({ addWallet }));
-      } catch {
+        return reply.ok(await t.link.start({ addWallet: body?.addWallet === true }));
+      } catch (err) {
+        const message = err instanceof BotAuthError ? LINK_REFUSALS[err.reason] : undefined;
+        if (message !== undefined) return refuse(reply, { code: 409, category: 'validation', message, retryable: false });
         return refuse(reply, { code: 503, category: 'network', message: BOT_NOT_AVAILABLE, retryable: true });
       }
     });
@@ -164,7 +175,7 @@ export function telegramRoutes(deps: AppDeps) {
       }
       deleteTelegramKey(deps.dataDir);
       t.status.setAuth(null);
-      t.status.setSettings(null);
+      t.status.clearSync();
       t.status.setUnlinkedWallet(null);
       return reply.ok(info(t));
     });

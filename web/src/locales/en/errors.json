@@ -401,6 +401,8 @@
   "shareLinkPayload": "share-link needs a base64url `d` payload",
   "telegramSettings": "Send liquidation, interest, maturity or rollover as true or false.",
   "telegramOff": "Telegram alerts are not set up on this server.",
+  "telegramLogInAgain": "Log in again, then set up Telegram.",
+  "telegramClockOff": "Check this computer's clock, then set up Telegram again.",
   "boolField": "{{field}} must be true or false",
   "notionalRange": "invalid notionalUsd (expected {{min}}–{{max}})",
   "capitalRange": "invalid capitalUsd (expected {{min}}–{{max}})",
