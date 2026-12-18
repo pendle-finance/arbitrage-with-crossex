@@ -273,6 +273,17 @@ const telegramLink = createTelegramLink({
     telegramSync.requestSync('linked');
   },
   onRestored: () => telegramSync.requestSync('restored'),
+  signer: {
+    agent: () => {
+      try {
+        return readBorosAgentConfig();
+      } catch {
+        return null;
+      }
+    },
+    approval: async (agent) => (await readAgentApproval(resolveBorosFetch(), agent, { timeoutMs: 4_000 })).state,
+    botHost: () => new URL(botBaseUrl(process.env)).host,
+  },
 });
 
 const transferJobs = new TransferFile(dataDir);
@@ -371,7 +382,10 @@ const appDeps = {
       telegramSync.requestSync('login');
       sharing.loginChanged();
     },
-    onLoginChanged: () => sharing.loginChanged(),
+    onLoginChanged: () => {
+      sharing.loginChanged();
+      void telegramLink.cancel();
+    },
   },
   credentials: {
     envPath,

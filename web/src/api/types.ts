@@ -2268,10 +2268,9 @@ export interface TelegramInfo {
   floors?: InterestFloor[];
 }
 
-export interface TelegramLinkStart {
-  url: string;
-  expiresAt: number;
-}
+export type TelegramLinkStart =
+  | { status: 'confirmed'; url: null; expiresAt: null }
+  | { status: 'pending'; destination: 'telegram' | 'website'; url: string; expiresAt: number };
 
 export interface TelegramLinkStatus {
   status: 'none' | 'pending' | 'confirmed' | 'expired';

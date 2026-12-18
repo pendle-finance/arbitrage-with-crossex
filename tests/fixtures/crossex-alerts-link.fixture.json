@@ -1,0 +1,52 @@
+{
+  "note": "Shared EIP-712 vector for CrossexAlertsLink. Private key is Hardhat test account 0 (public).",
+  "privateKey": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+  "domain": {
+    "name": "Boros Alerts",
+    "version": "1",
+    "chainId": 42161
+  },
+  "types": {
+    "CrossexAlertsLink": [
+      {
+        "name": "root",
+        "type": "address"
+      },
+      {
+        "name": "accountId",
+        "type": "uint8"
+      },
+      {
+        "name": "agent",
+        "type": "address"
+      },
+      {
+        "name": "keyHash",
+        "type": "bytes32"
+      },
+      {
+        "name": "botHost",
+        "type": "string"
+      },
+      {
+        "name": "issuedAt",
+        "type": "uint64"
+      },
+      {
+        "name": "nonce",
+        "type": "bytes32"
+      }
+    ]
+  },
+  "primaryType": "CrossexAlertsLink",
+  "message": {
+    "root": "0xab18000000000000000000000000000000000001",
+    "accountId": 0,
+    "agent": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "keyHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+    "botHost": "boros-bot-notification.pendle.finance",
+    "issuedAt": 1797500000,
+    "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "signature": "0x86b59e70230ce5e62a38cfadf262cde9750be24da61e14c2fa96d496e21e73335acd77829b04e9d7bf95639861d914558764521a9a248bd105b3f6207942a5111b"
+}

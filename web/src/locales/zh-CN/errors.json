@@ -401,6 +401,8 @@
   "shareLinkPayload": "分享链接需要 base64url 格式的 `d` 参数",
   "telegramSettings": "请将 liquidation、interest、maturity 或 rollover 设为 true 或 false。",
   "telegramOff": "此服务器未设置 Telegram 提醒。",
+  "telegramLogInAgain": "请重新登录，然后设置 Telegram。",
+  "telegramClockOff": "请检查此电脑的时钟，然后重新设置 Telegram。",
   "boolField": "{{field}} 必须是 true 或 false",
   "notionalRange": "名义规模无效（应为 {{min}}–{{max}}）",
   "capitalRange": "本金无效（应为 {{min}}–{{max}}）",

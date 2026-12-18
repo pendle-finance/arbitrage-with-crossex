@@ -23,6 +23,13 @@ export class TelegramStatus {
     this.lastSyncError = { at, message };
   }
 
+  /** A new key has no sync yet: what the last key left would read as its own. */
+  clearSync(): void {
+    this.lastSyncAt = null;
+    this.lastSyncError = null;
+    this.settings = null;
+  }
+
   setUnlinkedWallet(wallet: string | null): void {
     this.unlinkedWallet = wallet;
   }

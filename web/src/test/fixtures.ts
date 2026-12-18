@@ -4206,12 +4206,15 @@ export const telegramBodies = {
   removed: telegramInfo({ state: 'removed', lastSyncAt: REBALANCE_NOW - 26 * 60 * MIN_MS }),
 } satisfies Record<string, TelegramInfo>;
 
-export const telegramLinkStart: TelegramLinkStart = { url: LINK_URL, expiresAt: REBALANCE_NOW + 10 * MIN_MS };
+const LINK_EXPIRES_AT = REBALANCE_NOW + 10 * MIN_MS;
+export const telegramLinkStart: TelegramLinkStart = {
+  status: 'pending', destination: 'website', url: LINK_URL, expiresAt: LINK_EXPIRES_AT,
+};
 
 export const telegramLinkBodies = {
   none: { status: 'none', url: null, expiresAt: null },
-  pending: { status: 'pending', ...telegramLinkStart },
-  confirmed: { status: 'confirmed', ...telegramLinkStart },
+  pending: { status: 'pending', url: LINK_URL, expiresAt: LINK_EXPIRES_AT },
+  confirmed: { status: 'confirmed', url: LINK_URL, expiresAt: LINK_EXPIRES_AT },
   expired: { status: 'expired', url: LINK_URL, expiresAt: REBALANCE_NOW - MIN_MS },
 } satisfies Record<string, TelegramLinkStatus>;
 

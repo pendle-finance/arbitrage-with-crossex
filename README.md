@@ -196,7 +196,8 @@ trade journal out from under a live process that is still placing orders.
   not have it, and downloads that commit's install script. Nothing is sent, and
   `UPDATE_CHECK=0` disables the check. If you link Telegram
   alerts, the app also sends your wallet address and the price levels to alert on to
-  `boros-bot-notification.pendle.finance`. Your browser itself calls only
+  `boros-bot-notification.pendle.finance`. Your Boros agent key signs the link request,
+  and only its address is sent. Your browser itself calls only
   `raw.githubusercontent.com` (the user guide) and `storage.googleapis.com` (token icons).
   The installer downloads only from `nodejs.org` (Node.js), `github.com` and
   `codeload.github.com` (the app), `raw.githubusercontent.com` (the install script), and

@@ -182,7 +182,9 @@ describe('telegram hooks', () => {
         return HttpResponse.json(env(telegramOff));
       }),
       http.post('/api/telegram/link', () =>
-        HttpResponse.json(env({ url: 'https://example.test/alerts?crossex=abc', expiresAt: 1_760_000_600_000 })),
+        HttpResponse.json(
+          env({ status: 'pending', destination: 'website', url: 'https://example.test/alerts?crossex=abc', expiresAt: 1_760_000_600_000 }),
+        ),
       ),
     );
     const { wrapper } = hookWrapper();
