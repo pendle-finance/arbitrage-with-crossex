@@ -6843,18 +6843,22 @@ export function AssetCard({
             const cell = 'px-2 py-1.5';
             const th = 'px-2 pb-1 text-[11px] font-normal text-ink-500';
             const perpRows = [
-              ...group.perpOpen.map((l) => ({
-                key: `o:${l.symbol}`,
-                venue: prettyVenue(l.venue),
-                status: t('assetCard.breakdown.open'),
-                note: '',
-                fundingUsd: l.fundingUsd as number | null,
-                priceUsd: l.upnlUsd as number | null,
-                priceIsUpnl: true,
-                feesUsd: l.feesUsd,
-                deduped: false,
-                excluded: exclusions[perpKey(l.symbol)] === 'all',
-              })),
+              ...group.perpOpen.map((l) => {
+                const part = unhedgedPartOf(l, exclusions);
+                const counted = part.keep > 0 ? part : l;
+                return {
+                  key: `o:${l.symbol}`,
+                  venue: prettyVenue(l.venue),
+                  status: t('assetCard.breakdown.open'),
+                  note: '',
+                  fundingUsd: counted.fundingUsd as number | null,
+                  priceUsd: counted.upnlUsd as number | null,
+                  priceIsUpnl: true,
+                  feesUsd: counted.feesUsd,
+                  deduped: false,
+                  excluded: part.keep <= 0,
+                };
+              }),
               ...group.perpClosed.map((r) => ({
                 key: `c:${r.symbol}`,
                 venue: prettyVenue(r.venue),

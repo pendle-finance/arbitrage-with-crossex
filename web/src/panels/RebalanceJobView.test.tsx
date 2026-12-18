@@ -63,7 +63,7 @@ describe('RebalanceJobView, sliced runs', () => {
     const { job, posts } = show(rebalanceViews.ownerRealizeRunning);
     expect(job.estimate!.totalUsd).not.toBe(job.estimate!.feeUsd);
     expect(screen.getByText('Fee so far')).toBeInTheDocument();
-    expect(screen.getByText(`${fmtUsd(job.feeSoFarUsd!)} · est. ${fmtUsd(job.estimate!.totalUsd)}`)).toBeInTheDocument();
+    expect(screen.getByText(`${fmtUsd(job.feeSoFarUsd!)} · est. ${fmtUsd(job.estimate!.feeUsd)}`)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Pause after this step' }));
     await waitFor(() => expect(posts.map((p) => p.path)).toEqual(['acct0001/pause']));
   });

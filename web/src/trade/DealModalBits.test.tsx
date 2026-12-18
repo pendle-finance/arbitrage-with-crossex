@@ -81,6 +81,34 @@ describe('deal done headline', () => {
   });
 });
 
+describe('deal done slippage', () => {
+  const slip = (close: boolean, buyAvg: string, sellAvg: string) => {
+    const base = makeDealView();
+    const view = makeDealView({
+      pair: { mode: 'DONE', targetQty: '12', a: { ...base.pair.a, reduceOnly: close }, b: base.pair.b && { ...base.pair.b, reduceOnly: close } },
+      projection: { aFilled: '12', bFilled: '12', unhedged: '0' },
+      avgPrice: { a: buyAvg, b: sellAvg },
+    });
+    const { container, unmount } = render(<>{dealRunProps(view, null, 0, []).firstLine}</>);
+    const shown = [...container.querySelectorAll('span')].find((el) => /\$6\.00/.test(el.textContent ?? '') && /text-(emerald|rose)-400/.test(el.className));
+    const out = { tone: shown?.className.includes('emerald') ? 'gain' : 'loss', value: shown?.textContent ?? '' };
+    unmount();
+    return out;
+  };
+
+  it('an open that sells higher than it buys is a gain', () => {
+    expect(slip(false, '3000', '3000.5')).toEqual({ tone: 'gain', value: expect.stringContaining('+$6.00') });
+  });
+
+  it('a close that buys the short back higher than it sells the long is a loss', () => {
+    expect(slip(true, '3000.5', '3000')).toEqual({ tone: 'loss', value: expect.stringContaining('−$6.00') });
+  });
+
+  it('a close that sells the long higher than it buys the short back is a gain', () => {
+    expect(slip(true, '3000', '3000.5')).toEqual({ tone: 'gain', value: expect.stringContaining('+$6.00') });
+  });
+});
+
 describe('venue reason line', () => {
   const REASON = 'Post only order would have immediately matched';
   const rejected: DealOrder = {
