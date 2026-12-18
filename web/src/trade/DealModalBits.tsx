@@ -190,9 +190,9 @@ export function dealRunProps(
       .map((leg) => ({ label: t('trade.twap.run.avgVenue', { venue: leg.name }), value: padTwo(sigGrouped(leg.avg)) }));
   const slipRow = (label: string): RunRow[] => {
     const qty = Math.min(aFilled, bFilled);
-    const buyIsA = pair.a.side === 'BUY';
+    const longIsA = (pair.a.side === 'BUY') !== close;
     if (!b) return [];
-    return slippageRow(label, { longAvg: buyIsA ? avgA : avgB, shortAvg: buyIsA ? avgB : avgA, qty, close });
+    return slippageRow(label, { longAvg: longIsA ? avgA : avgB, shortAvg: longIsA ? avgB : avgA, qty, close });
   };
   const gapRow = (qty: number): RunRow[] =>
     b ? [{ label: t('trade.twap.run.notHedged'), value: qty > 0 ? `${qtyText(qty)} ${coin}${usdOf(qty) ? ` (${usdOf(qty)})` : ''}` : `0 ${coin}` }] : [];

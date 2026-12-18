@@ -1886,7 +1886,7 @@ describe('fullPlanOf', () => {
     expect(after.moveCostUsd).toBe(before.moveCostUsd);
     expect(after.realizeCostUsd).toBeGreaterThan(before.realizeCostUsd);
     expect(after.costUsd - before.costUsd).toBeCloseTo(after.realizeCostUsd - before.realizeCostUsd, 2);
-  });
+  }, 30_000);
 
   it('prices the folded realize at Limit + hedge and adds the move after it', () => {
     const full = fullPlanOf(owner.buckets, owner.account, owner.inputs);

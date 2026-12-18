@@ -33,6 +33,9 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   your Boros address, to compare the terminal's Boros figures with the live ones. Pendle keeps
   that address with the shared data. If you turned on Share data with Pendle in 1.8.1 you are not
   asked again; turn it off in Settings to stop sharing.
+- **Fixes.** The result card of a market pair close shows slippage with the right sign: a close
+  that cost money reads as a cost, in red. A running Realize compares "Fee so far" with the fee
+  estimate, not with the whole cost estimate.
 
 ## 1.8.1 — 2026-12-15
 
