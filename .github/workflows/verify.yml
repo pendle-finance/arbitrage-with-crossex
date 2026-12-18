@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -32,7 +36,43 @@ jobs:
       # rather than silently resolving something else on a user's machine.
       - run: yarn install --frozen-lockfile
       - run: yarn --cwd web install --frozen-lockfile
-      - run: yarn verify
+      - run: yarn typecheck
+      - run: yarn test
+
+  web-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: |
+            yarn.lock
+            web/yarn.lock
+      - run: yarn install --frozen-lockfile
+      - run: yarn --cwd web install --frozen-lockfile
+      - run: yarn --cwd web test --shard=${{ matrix.shard }}/4
+
+  web-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: |
+            yarn.lock
+            web/yarn.lock
+      - run: yarn install --frozen-lockfile
+      - run: yarn --cwd web install --frozen-lockfile
       # `verify` only typechecks the web package; the Vite build is what every
       # install runs, so a break here is a broken install.
       - run: yarn --cwd web build
