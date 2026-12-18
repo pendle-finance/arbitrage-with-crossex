@@ -1162,13 +1162,25 @@ export function useForgetBorosAgent() {
   });
 }
 
+/** A stored key the bot has not answered for yet (just linked, or the server
+ * just started): not "connected", which would read as a green tick and "None on". */
+export const isTelegramChecking = (info: TelegramInfo | undefined): boolean =>
+  info?.state === 'connected' &&
+  !info.unlinkedWallet &&
+  info.settings === null &&
+  info.lastSyncAt === null &&
+  info.lastSyncError === null;
+
 export function useTelegram() {
   const shown = useTabActive();
   return useQuery({
     queryKey: qk.telegram,
     queryFn: () => fetchJson<TelegramInfo>('/telegram'),
     enabled: (query) => canFetch(shown, query),
-    refetchInterval: shown ? 30_000 : false,
+    refetchInterval: (query) => {
+      if (!shown) return false;
+      return isTelegramChecking(query.state.data) ? 2_000 : 30_000;
+    },
   });
 }
 
@@ -1204,7 +1216,7 @@ export function useTelegramLink(enabled: boolean) {
 export function useStartTelegramLink() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { addWallet?: boolean } | void) => postJson<TelegramLinkStart>('/telegram/link', body ?? {}),
+    mutationFn: (body: { wallet: string | null; addWallet: boolean }) => postJson<TelegramLinkStart>('/telegram/link', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.telegram }),
   });
 }

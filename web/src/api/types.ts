@@ -2279,10 +2279,8 @@ export interface TelegramInfo {
   floors?: InterestFloor[];
 }
 
-export interface TelegramLinkStart {
-  url: string;
-  expiresAt: number;
-}
+/** No url: the wallet already has a Telegram chat, so it is linked and nothing opens. */
+export type TelegramLinkStart = { url: string; expiresAt: number } | { url: null; expiresAt: null };
 
 export interface TelegramLinkStatus {
   status: 'none' | 'pending' | 'confirmed' | 'expired';
