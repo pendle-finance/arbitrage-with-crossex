@@ -188,8 +188,10 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
 
   const save = (body: Partial<AlertSettings>) => saveSettings.mutate(body, { onError: showError });
 
+  // Off until the first read: this makes a new key, which would drop the alerts
+  // of another wallet this terminal already serves.
   const setupButton = (
-    <button type="button" className="btn-primary w-fit" disabled={start.isPending} onClick={() => setUp(false)}>
+    <button type="button" className="btn-primary w-fit" disabled={start.isPending || telegram.isPending} onClick={() => setUp(false)}>
       {start.isPending && <Spinner />}
       {t('app.setup.setUp')}
       <ArrowUpRight size={12} aria-hidden className="inline" />

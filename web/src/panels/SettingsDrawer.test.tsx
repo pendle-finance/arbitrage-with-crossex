@@ -348,6 +348,14 @@ describe('SettingsDrawer', () => {
     expect(within(telegram).getByText('Not set up')).toBeInTheDocument();
   });
 
+  it('telegram set up waits for the first read, so it cannot replace a key it has not seen', async () => {
+    mockAllDone();
+    server.use(http.get('/api/telegram', () => new Promise<never>(() => undefined)));
+    renderWithClient(<FocusHarness initial="telegram" />);
+
+    expect(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' })).toBeDisabled();
+  });
+
   it('telegram sets up alerts for the new wallet with the same key', async () => {
     const user = userEvent.setup();
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
