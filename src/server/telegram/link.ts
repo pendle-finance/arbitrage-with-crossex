@@ -44,6 +44,7 @@ export interface TelegramLinkOptions {
 interface KeySwap {
   key: Pick<TelegramKey, 'keyHash'>;
   previous: TelegramKey | null;
+  signed?: boolean;
   previousStatus?: Pick<TelegramStatus, 'auth' | 'lastSyncError'>;
 }
 
@@ -67,13 +68,14 @@ interface PendingLink extends LinkAttempt {
 function parseSwap(value: unknown): KeySwap | null {
   const raw = value as Partial<KeySwap> | null;
   if (typeof raw?.key?.keyHash !== 'string') return null;
-  return { key: { keyHash: raw.key.keyHash }, previous: raw.previous ?? null };
+  return { key: { keyHash: raw.key.keyHash }, previous: raw.previous ?? null, signed: raw.signed === true };
 }
 
 export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
   let link: PendingLink | null = null;
   let starting: Promise<TelegramLinkStart> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let recovery: ReturnType<typeof setTimeout> | null = null;
   let unsettled: KeySwap | null = null;
   const swapFile = path.join(opts.dataDir, SWAP_FILE);
 
@@ -108,8 +110,19 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
       key.keyHash === swap.key.keyHash &&
       (await opts.bot.getTerminal(key.key).then(
         () => true,
-        (err: unknown) => err instanceof BotAuthError && err.reason === 'wallet-unlinked',
+        (err: unknown) => {
+          if (err instanceof BotAuthError) return err.reason === 'wallet-unlinked';
+          // A signed request can bind immediately. A timeout leaves both keys possible.
+          return swap.signed ? null : false;
+        },
       ));
+    if (confirmed === null) {
+      recovery ??= setTimeout(() => {
+        recovery = null;
+        settling = check(swap, Promise.resolve());
+      }, opts.pollMs ?? POLL_EVERY_MS);
+      return;
+    }
     if (confirmed) complete(false);
     else restoreKey(swap);
   };
@@ -120,7 +133,7 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
       .then(() => keepIfConfirmed(swap))
       .catch(() => undefined)
       .finally(() => {
-        if (unsettled === swap) unsettled = null;
+        if (unsettled === swap && recovery === null) unsettled = null;
       });
   };
 
@@ -132,7 +145,7 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
   const landed = async (attempt: LinkAttempt): Promise<boolean> => {
     if (!attempt.adding) {
       await check(attempt, Promise.resolve());
-      return readTelegramKey(opts.dataDir)?.keyHash === attempt.key.keyHash;
+      return !fs.existsSync(swapFile) && readTelegramKey(opts.dataDir)?.keyHash === attempt.key.keyHash;
     }
     const isLinked = await opts.bot.getTerminal(attempt.key.key).then(() => true, () => false);
     if (isLinked) complete(true);
@@ -228,11 +241,12 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
     const attempt: LinkAttempt = {
       key: adding ? previous : newTelegramKey(opts.now()),
       previous,
+      signed: agent !== null,
       previousStatus: { auth: opts.status.auth, lastSyncError: opts.status.lastSyncError },
       adding,
     };
     if (!adding) {
-      writeOwnerOnlyJson(swapFile, { key: { keyHash: attempt.key.keyHash }, previous });
+      writeOwnerOnlyJson(swapFile, { key: { keyHash: attempt.key.keyHash }, previous, signed: attempt.signed });
       writeTelegramKey(opts.dataDir, attempt.key);
       unsettled = attempt;
     }
@@ -253,7 +267,7 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
       link = null;
       return LINKED;
     } finally {
-      if (unsettled === attempt) unsettled = null;
+      if (unsettled === attempt && recovery === null) unsettled = null;
     }
 
     try {
@@ -298,6 +312,7 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
           while (link === expiring && expiring.state === 'pending') await poll(expiring);
           if (link === expiring && expiring.state === 'confirmed') return LINKED;
         }
+        if (recovery !== null) throw new BotUnavailableError('Waiting for the Telegram bot to confirm this terminal.');
         return begin(options?.addWallet === true, agent, () => {
           if (starting !== mine) throw new Error('This Telegram link was cancelled.');
         });
@@ -331,7 +346,11 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
       return settling;
     },
     stop() {
-      settling = drop().busy;
+      settling = drop().busy.then(() => {
+        if (recovery !== null) clearTimeout(recovery);
+        recovery = null;
+        unsettled = null;
+      });
     },
   };
 }

@@ -137,11 +137,14 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   const link = useTelegramLink(phase === 'waiting');
   const linkStatus = phase === 'waiting' ? link.data?.status : undefined;
   const unlinked = unlinkedOf(info);
-  const checking = isTelegramChecking(info);
   // Alerts are per wallet: linked to another wallet means not set up for the viewed one.
   const viewed = useTrackedAddressOptional()?.address ?? null;
   // Unless this wallet is the one the bot has no link for: that one has its own Set up.
   const isViewedUnlinked = unlinked !== null && viewed !== null && isSameAddress(unlinked, viewed);
+  const active = useActiveWallet();
+  // The login can change before the next read of the bot's wallet status.
+  const checking = isTelegramChecking(info) ||
+    (unlinked !== null && viewed !== null && !isViewedUnlinked && !active.viewOnly);
   const otherWallet =
     info?.alertWallet && viewed && !isViewedUnlinked && !isSameAddress(info.alertWallet, viewed)
       ? info.alertWallet
@@ -151,7 +154,6 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   // The terminal links alerts to the wallet logged in here, but the bot page
   // signs in with the wallet the browser has connected. Viewing a wallet other
   // than the logged-in one would link one wallet and sign the other.
-  const active = useActiveWallet();
   const loginFirst = !isConnected && otherWallet === null && active.viewOnly ? viewed : null;
 
   useEffect(() => {
@@ -168,7 +170,7 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     // Opened inside the click: a tab opened after the answer is blocked as a pop-up.
     const tab = window.open('', '_blank');
     if (tab) tab.opener = null;
-    start.mutate(addWallet ? { addWallet: true } : undefined, {
+    start.mutate({ wallet: viewed, addWallet }, {
       onSuccess: (started) => {
         if (started.url === null) {
           tab?.close();
@@ -191,7 +193,7 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   // Off until the first read: this makes a new key, which would drop the alerts
   // of another wallet this terminal already serves.
   const setupButton = (
-    <button type="button" className="btn-primary w-fit" disabled={start.isPending || telegram.isPending} onClick={() => setUp(false)}>
+    <button type="button" className="btn-primary w-fit" disabled={start.isPending || !info} onClick={() => setUp(false)}>
       {start.isPending && <Spinner />}
       {t('app.setup.setUp')}
       <ArrowUpRight size={12} aria-hidden className="inline" />

@@ -173,13 +173,25 @@ describe('requestAgentLink', () => {
 });
 
 describe('Telegram link signed by the agent', () => {
+  it('refuses a stale wallet before replacing a key or signing', async () => {
+    const before = storeKey();
+    const { app, asks } = boot(() => linked);
+    const res = await app.inject({
+      method: 'POST', url: '/api/telegram/link', headers: HOST, payload: { wallet: ROOT_B },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(asks()).toHaveLength(0);
+    expect(readTelegramKey(dataDir)).toEqual(before);
+  });
+
   it('a wallet with a chat is linked at once, with no polling', async () => {
     const { app, asks, bot, bound, link, onConfirmed } = boot((call) => {
       bound.add(call.headers['x-terminal-key']);
       return linked;
     });
 
-    const res = await app.inject({ method: 'POST', url: '/api/telegram/link', headers: HOST });
+    const res = await app.inject({ method: 'POST', url: '/api/telegram/link', headers: HOST, payload: { wallet: ROOT_A.toLowerCase() } });
 
     expect(res.json().data).toEqual(LINKED);
     const key = readTelegramKey(dataDir);
@@ -396,6 +408,33 @@ describe('Telegram link signed by the agent', () => {
 
     expect(bot.to('GET', '/terminal')).toHaveLength(1);
     expect(readTelegramKey(dataDir)).toEqual(before);
+  });
+
+  it.each([true, false])('keeps both keys through an outage until the bot answers, linked=%s', async (accepted) => {
+    vi.useFakeTimers();
+    const before = storeKey();
+    const { bot, bound, link, onConfirmed } = boot((call) => {
+      if (accepted) bound.add(call.headers['x-terminal-key']);
+      return lost();
+    });
+    vi.spyOn(bot.bot, 'getTerminal').mockRejectedValueOnce(new BotUnavailableError('offline'));
+
+    const failed = expect(link.start()).rejects.toBeInstanceOf(BotUnavailableError);
+    await vi.advanceTimersByTimeAsync(100);
+    await failed;
+    const candidate = readTelegramKey(dataDir);
+    expect(candidate).not.toEqual(before);
+    expect(candidate).not.toBeNull();
+    expect(swapFile()).toBe(true);
+    expect(onConfirmed).not.toHaveBeenCalled();
+    await expect(link.start()).rejects.toBeInstanceOf(BotUnavailableError);
+    expect(readTelegramKey(dataDir)).toEqual(candidate);
+
+    await tick();
+    await link.settled();
+    expect(readTelegramKey(dataDir)).toEqual(accepted ? candidate : before);
+    expect(onConfirmed).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(swapFile()).toBe(false);
   });
 });
 

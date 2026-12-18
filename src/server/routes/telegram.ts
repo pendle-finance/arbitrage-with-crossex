@@ -106,9 +106,14 @@ export function telegramRoutes(deps: AppDeps) {
 
     app.post('/telegram/link', async (req, reply) => {
       const t = telegram();
-      const addWallet = (req.body as { addWallet?: unknown } | null)?.addWallet === true;
+      const body = req.body as { addWallet?: unknown; wallet?: unknown } | null;
+      const wallet = t.wallet?.();
+      if (wallet && body?.wallet !== undefined &&
+          (typeof body.wallet !== 'string' || body.wallet.toLowerCase() !== wallet.toLowerCase())) {
+        return refuse(reply, { code: 409, category: 'validation', message: 'Log in again, then set up Telegram.', retryable: false });
+      }
       try {
-        return reply.ok(await t.link.start({ addWallet }));
+        return reply.ok(await t.link.start({ addWallet: body?.addWallet === true }));
       } catch (err) {
         const message = err instanceof BotAuthError ? LINK_REFUSALS[err.reason] : undefined;
         if (message !== undefined) return refuse(reply, { code: 409, category: 'validation', message, retryable: false });

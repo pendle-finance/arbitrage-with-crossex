@@ -1210,7 +1210,7 @@ export function useTelegramLink(enabled: boolean) {
 export function useStartTelegramLink() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { addWallet?: boolean } | void) => postJson<TelegramLinkStart>('/telegram/link', body ?? {}),
+    mutationFn: (body: { wallet: string | null; addWallet: boolean }) => postJson<TelegramLinkStart>('/telegram/link', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.telegram }),
   });
 }
