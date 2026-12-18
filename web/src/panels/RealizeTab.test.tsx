@@ -12,7 +12,7 @@ import { accountBodies, accountHandler, realizeCustomPlan, rebalanceViews, trans
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RealizeTab } from './RealizeTab';
-import { twapQueryOf } from './realizeTabCost';
+import { costOf, legCostsOf, shownCostOf, twapQueryOf } from './realizeTabCost';
 import { TrackedAddressProvider } from './trackedAddress';
 import { shownTwapDuration } from '../test/twapDuration';
 import { twapImpactFigures, twapSplits } from '../test/twapImpact';
@@ -710,6 +710,31 @@ describe('RealizeTab steps', () => {
     expect(feeRow).toHaveTextContent(fmtUsd(convert.feeUsd + otherFees));
     const group = screen.getByRole('rowgroup', { name: WALLET_LABEL[keyOf(target)] });
     expect(group).toHaveTextContent(sigGrouped(borrow - (amount - convert.feeUsd) - others));
+  });
+});
+
+describe('shownCostOf', () => {
+  const costAt = (impactUsd: number, feeUsd: number) => ({ feeUsd, convertUsd: 0, impactUsd, driftUsd: 0, totalUsd: feeUsd + impactUsd });
+
+  it('shows the average while a start now costs about the same', () => {
+    expect(shownCostOf(costAt(8.9, 37.66), 2.88).totalUsd).toBeCloseTo(40.54, 6);
+    expect(shownCostOf(costAt(5.31, 4), 0.86).totalUsd).toBeCloseTo(4.86, 6);
+    expect(shownCostOf(costAt(100, 700), 1_300).totalUsd).toBe(2_000);
+  });
+
+  it('shows the live cost when the book has thinned and a start now costs far more', () => {
+    expect(shownCostOf(costAt(1_300, 700), 300).totalUsd).toBe(2_000);
+  });
+});
+
+describe('legCostsOf', () => {
+  it('a sliced run splits its price impact over the legs by what each whole order walks, and none goes below its fees', () => {
+    const lead = rebalanceViews.ownerAccount.realize!.clearDebt!.legs[0]!;
+    const leg = (over: Partial<RealizeLeg>): RealizeLeg => ({ ...lead, convert: null, closeMakerFeeUsd: 20, reopenFeeUsd: 60, closeImpactUsd: 0, reopenImpactUsd: 900, ...over });
+    const legs = [leg({}), leg({ symbol: 'HYPERLIQUID_FUTURE_BTC_USDC', reopenImpactUsd: 300, driftUsd: 5 })];
+    const estimate = { feeUsd: 160, impactUsd: 120, totalUsd: 280 };
+    const plan: RealizePlan = { legs, refused: null, estimates: { maker: estimate, market: estimate } };
+    expect(legCostsOf(plan, 'maker', costOf(plan, 'maker', null))).toEqual([80 + 90, 80 + 30 + 5]);
   });
 });
 

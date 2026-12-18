@@ -62,12 +62,24 @@ export const netOf = (plan: RealizePlan, cost: Cost): number => sum(plan.legs.ma
 
 export const withImpact = (cost: Cost, impactUsd: number): Cost => ({ ...cost, impactUsd, totalUsd: cost.totalUsd - cost.impactUsd + impactUsd });
 
-/** `shown` is `live` with its price impact averaged: each leg takes its share of the change. */
-export function legCostsOf(plan: RealizePlan, exec: RealizeExec, live: Cost, shown: Cost = live): number[] {
-  const scale = live.impactUsd > 0 ? shown.impactUsd / live.impactUsd : 1;
+const FAR_ABOVE = 0.25;
+const FAR_ABOVE_MIN_USD = 10;
+
+/** The averaged cost, unless the book has thinned so much that a start now
+ * would cost far more than it: then the live one. */
+export function shownCostOf(live: Cost, meanImpactUsd: number): Cost {
+  const mean = withImpact(live, meanImpactUsd);
+  const above = live.totalUsd - mean.totalUsd;
+  return above > FAR_ABOVE_MIN_USD && above > FAR_ABOVE * mean.totalUsd ? live : mean;
+}
+
+/** Each leg takes its share of the run's price impact, by what its whole order would walk. */
+export function legCostsOf(plan: RealizePlan, exec: RealizeExec, cost: Cost): number[] {
+  const walkedUsd = sum(plan.legs.map((leg) => leadWalkUsd(leg, exec)));
+  const scale = walkedUsd > 0 ? cost.impactUsd / walkedUsd : 0;
   const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + scale * leadWalkUsd(leg, exec) + legDriftUsd(leg, exec));
   const rest = sum(own.slice(1)) + sum(plan.legs.map((leg) => leg.convert?.feeUsd ?? 0));
-  return [shown.totalUsd - rest, ...own.slice(1)];
+  return [cost.totalUsd - rest, ...own.slice(1)];
 }
 
 export const hasPlan = (plan: RealizePlan | null): plan is RealizePlan => plan !== null && (plan.legs.length > 0 || plan.refused !== null);

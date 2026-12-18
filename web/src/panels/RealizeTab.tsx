@@ -25,7 +25,7 @@ import { CONVERT_TO, poolCoin, poolKey, WALLET_LABEL } from './rebalanceCopy';
 import { BigFirstSlice, realizeStepRows } from './realizeSteps';
 import { CUSTOM_DEBOUNCE_MS, parsedAmount } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
-import { costOf, hasPlan, legCostsOf, netOf, sliceOf, twapQueryOf, withImpact, type Cost, type Slice } from './realizeTabCost';
+import { costOf, hasPlan, legCostsOf, netOf, sliceOf, twapQueryOf, shownCostOf, type Cost, type Slice } from './realizeTabCost';
 import { CloseMakerSettings, useCloseMaker, withMakerWait } from './closeMaker';
 import { useTwapTakerAfter } from '../trade/useTwapTakerAfter';
 import { TwapArea, useTwapDefault, useTwapInput } from '../trade/TwapArea';
@@ -148,15 +148,14 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
     return twapEstimates ? costOf({ ...plan, estimates: twapEstimates }, mode, null) : costOf(plan, mode, sliceFor(plan));
   };
   const recentMean = useRecentMean(liveTab ? customQuery.dataUpdatedAt : null);
-  const shownImpact = (plan: RealizePlan, mode: RealizeExec, slices: number | null, usd: number): number => {
+  const averaged = (plan: RealizePlan, mode: RealizeExec, slices: number | null, live: Cost): Cost => {
     const target = plan === shownClear ? 'clear' : plan === shownAll ? 'all' : `custom ${debouncedUsd}`;
     const legs = plan.legs.map((leg) => `${leg.symbol} ${leg.side}`).join();
-    return recentMean([target, mode, slices ?? 'one', legs].join('|'), plan.legs.map((leg) => leg.qty), usd);
+    return shownCostOf(live, recentMean([target, mode, slices ?? 'one', legs].join('|'), plan.legs.map((leg) => leg.qty), live.impactUsd));
   };
   const costFor = (plan: RealizePlan, mode: RealizeExec): Cost => {
-    const live = liveCostOf(plan, mode);
     const planned = twapOf(plan);
-    return withImpact(live, shownImpact(plan, mode, planned?.estimates ? (planned.plan?.slices ?? null) : null, live.impactUsd));
+    return averaged(plan, mode, planned?.estimates ? (planned.plan?.slices ?? null) : null, liveCostOf(plan, mode));
   };
   const activeTwap = realizeTwap ? realizeTwap[TWAP_TARGET[amount]] : null;
   const twapPlan = twap.on ? (activeTwap?.plan ?? null) : null;
@@ -178,7 +177,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const pricing = twapPricing || (amount === 'custom' && customUsd !== null && (customUsd !== debouncedUsd || customQuery.isPlaceholderData || customQuery.isPending));
   const slice = active ? sliceFor(active) : null;
   const cost = active ? costFor(active, exec) : null;
-  const legCosts = active && cost && !pricing ? legCostsOf(active, exec, liveCostOf(active, exec), cost) : null;
+  const legCosts = active && cost && !pricing ? legCostsOf(active, exec, cost) : null;
   const net = active && cost ? netOf(active, cost) : 0;
   const twapBlocked = twap.blockedBy(activeTwap);
   const activeOption = active ? optionFor(active) : null;
@@ -186,8 +185,8 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const impact: Pick<PriceImpactPreview, 'whole' | 'sliced'> | null =
     !twapBlocked && !pricing && active && activeOption && impactTwap?.estimates
       ? {
-          whole: activeOption.pastBook ? null : shownImpact(active, exec, null, costOf(active, exec, slice).impactUsd),
-          sliced: shownImpact(active, exec, impactTwap.plan?.slices ?? null, impactTwap.estimates[exec].impactUsd),
+          whole: activeOption.pastBook ? null : averaged(active, exec, null, costOf(active, exec, slice)).impactUsd,
+          sliced: averaged(active, exec, impactTwap.plan?.slices ?? null, costOf({ ...active, estimates: impactTwap.estimates }, exec, null)).impactUsd,
         }
       : null;
   const otherRefusal = active?.refused && active.refused.reason !== 'past-book' ? active.refused : null;
