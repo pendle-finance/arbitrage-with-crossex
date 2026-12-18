@@ -268,6 +268,20 @@ describe('StrategyWizard, Size up', () => {
     expect(prefills[0].sizeBase).toBeUndefined();
   });
 
+  it('a size up on a coin market shows three steps from the start', async () => {
+    server.use(...borosHandlers(BTC_MARKETS, 'BTC', []), ...symbolHandlers([BTC_GATE, BTC_HL]), ...baseHandlers());
+    renderWizard(SIZE_UP);
+    expect(await screen.findByText('Hedge Boros margin', undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(await sizeBox()).toHaveValue('');
+  });
+
+  it('a size up on a USDT market shows two steps', async () => {
+    server.use(...borosHandlers(HYPE_MARKETS, 'USDT', []), ...symbolHandlers([HYPE_GATE, HYPE_HL]), ...baseHandlers());
+    renderWizard({ ...SIZE_UP, base: 'HYPE', sizeUp: { marketIds: [501, 502], groupSize: 100 } });
+    await waitFor(() => expect(screen.getByLabelText('Market A')).toHaveAttribute('data-value', '501'), { timeout: 4000 });
+    expect(screen.queryByText('Hedge Boros margin')).toBeNull();
+  });
+
   it('starts with no size', async () => {
     server.use(...borosHandlers(BTC_MARKETS, 'BTC', []), ...symbolHandlers([BTC_GATE, BTC_HL]), ...baseHandlers());
     renderWizard(SIZE_UP);

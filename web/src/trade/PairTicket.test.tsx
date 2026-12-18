@@ -17,6 +17,8 @@ import { baseHandlers, BTC_BINANCE, ETH_GATE, makeDealView, previewFor, symbolHa
 import { env, server } from '../test/server';
 import { pickOption } from '../test/picker';
 import { renderWithClient } from '../test/utils';
+import { STRATEGY_STORAGE_KEY } from '../panels/HomeControls';
+import { perpKey } from '../panels/assets/assetModel';
 import { PairTicket, type PairTicketFixed } from './PairTicket';
 import { useTradeFlow, type PairPrefill } from './TradeFlow';
 import { readFillCard } from '../test/fillCards';
@@ -748,6 +750,20 @@ describe('PairTicket idempotency across remount', () => {
     expect(dealCalls[1].id).toBe(dealCalls[0].id);
   });
 
+  it('asks for no more previews once the run shows', async () => {
+    const dealCalls: DealRequest[] = [];
+    const calls: ActionInput[][] = [];
+    server.use(...baseHandlers(), ...ethSymbolHandlers(), previewHandler({ calls }), dealCapture(dealCalls));
+    renderWithClient(<PairTicket />);
+    await fillTwoVenuePair();
+    await waitFor(() => expect(limitPrice()).toHaveValue('2,499.00'), { timeout: 4000 });
+    await holdExecute('Execute pair', 1, dealCalls);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Execute pair' })).toBeNull());
+    const before = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 5_600));
+    expect(calls).toHaveLength(before);
+  }, 20_000);
+
   it('mints a NEW deal id when the size UNIT changes — the same digits are a different order', async () => {
     /**
      * The mirror of the test above, and the more dangerous direction.
@@ -1388,6 +1404,41 @@ describe('PairTicket, a fixed hedge shows each perp before and after', () => {
     server.use(holding([leg(BTC_GATE, 'LONG', 2), leg(BTC_HL, 'LONG', 0.5)]), ...baseHandlers(), ...symbolHandlers([BTC_GATE, BTC_HL]));
     renderWithClient(<PairTicket fixed={fixed()} />);
     await waitFor(() => expect(positionLines()).toEqual(['Position2→3BTC']));
+  });
+
+  it('shows before and after in an open on held perps', async () => {
+    localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: '0x' + '2'.repeat(40), walletUpgraded: true }));
+    server.use(
+      http.get('/api/positions', () =>
+        HttpResponse.json(
+          env({
+            positions: [{ symbol: BTC_HL.symbol, positionSide: 'SHORT', positionQty: '-4.62', entryPrice: '98658', markPrice: '81000' }],
+            exposure: [{ base: 'BTC', legs: [leg(BTC_GATE, 'LONG', 4), leg(BTC_HL, 'SHORT', 4.62)], longValue: 0, shortValue: 0, netValue: 0, grossValue: 0, neutral: true, singleLeg: false }],
+          }),
+        ),
+      ),
+      http.get('/api/asset-prefs/:book', () =>
+        HttpResponse.json(env({ sinceByAsset: {}, exclusions: { [perpKey(BTC_HL.symbol)]: { qty: 0.62, at: 90_000 } }, legSince: {} })),
+      ),
+      ...baseHandlers(),
+      ...symbolHandlers([BTC_GATE, BTC_HL]),
+    );
+    renderWithClient(<PairTicket fixed={fixed()} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position4→5BTC', 'Position4→5BTC']));
+  });
+
+  it('a size up in the same books subtracts no hedge', async () => {
+    localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify({ address: '0x' + '2'.repeat(40), walletUpgraded: true }));
+    server.use(
+      holding([leg(BTC_GATE, 'LONG', 4.62), leg(BTC_HL, 'SHORT', 4.62)]),
+      http.get('/api/asset-prefs/:book', () =>
+        HttpResponse.json(env({ sinceByAsset: {}, exclusions: { [perpKey(BTC_HL.symbol)]: { qty: 0.62, at: 90_000 } }, legSince: {} })),
+      ),
+      ...baseHandlers(),
+      ...symbolHandlers([BTC_GATE, BTC_HL]),
+    );
+    renderWithClient(<PairTicket fixed={fixed({ groupBefore: 4.62 })} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position4.62→5.62BTC', 'Position4.62→5.62BTC']));
   });
 
   it('keeps each perp line whole at $6M: the figure and its coin never split', async () => {

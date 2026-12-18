@@ -8,8 +8,10 @@ import {
   lineLabel,
   liquidationLines,
   liquidationSides,
+  liquidationWithShort,
   maintenanceAt,
   unknownLabel,
+  type AddedShort,
   type LiquidationLine,
   type MarginTiers,
 } from './liquidation';
@@ -533,5 +535,99 @@ describe('a coin with no usable mark', () => {
     const view = liquidationLines(account(), held)!;
     expect(view.unknown).toEqual([]);
     expect(view.lines[0].price).toBeCloseTo(lines(account(), box())[0].price, 6);
+  });
+});
+
+describe('liquidationWithShort', () => {
+  const hyperliquidShort = (qty: number): AddedShort => ({
+    base: 'ETH',
+    exchange: 'HYPERLIQUID',
+    symbol: 'HYPERLIQUID_FUTURE_ETH_USDC',
+    qty,
+    markPrice: 2300,
+  });
+  const binanceShort: AddedShort = { base: 'ETH', exchange: 'BINANCE', symbol: 'BINANCE_FUTURE_ETH_USDT', qty: 10, markPrice: 2300 };
+  const binanceTiers: MarginTiers = { BINANCE_FUTURE_ETH_USDT: [{ from: 0, rate: 0.005, deduction: 0 }] };
+  const boxUpMove = (added: number) => (17500 - added / 200) / (added + 2500 + added / 200 + 25000 + added / 10);
+
+  it('adds a short to the card estimate', () => {
+    expect(liquidationWithShort(account(), box(), hyperliquidShort(0))).toEqual(liquidationLines(account(), box()));
+    const [before] = lines(account(), box());
+    const [after] = liquidationWithShort(account(), box(), hyperliquidShort(10))!.lines;
+    expect(after.move).toBeCloseTo(17385 / 52915, 8);
+    expect(after.move).toBeCloseTo(boxUpMove(23000), 8);
+    expect(after.price).toBeCloseTo(2300 * (1 + boxUpMove(23000)), 4);
+    expect(after.price).toBeLessThan(before.price);
+    expect(after).toMatchObject({ base: 'ETH', venue: 'Hyperliquid', side: 'short' });
+  });
+
+  it('moves the line in a little for a $46 hedge', () => {
+    const [before] = lines(account(), box());
+    const [after] = liquidationWithShort(account(), box(), hyperliquidShort(0.02))!.lines;
+    expect(after.move).toBeCloseTo(boxUpMove(46), 8);
+    expect(after.price).toBeLessThan(before.price);
+  });
+
+  it('changes nothing with a hedge of 0 on the $6M whale book, with or without tiers', () => {
+    const whaleAccount = whaleBook.account as CrossexAccount;
+    const whalePositions = whaleBook.positions as PositionsResponse;
+    const zero = { ...binanceShort, qty: 0 };
+    expect(liquidationWithShort(whaleAccount, whalePositions, zero)).toEqual(liquidationLines(whaleAccount, whalePositions));
+    expect(liquidationWithShort(whaleAccount, whalePositions, zero, HYPE_TIERS)).toEqual(
+      liquidationLines(whaleAccount, whalePositions, {}, HYPE_TIERS),
+    );
+    expect(liquidationWithShort(account({ marginBalance: 'n/a' }), box(), hyperliquidShort(10))).toBeNull();
+  });
+
+  it('adds a new leg on an exchange that holds none of the coin, charged from the tier table', () => {
+    const [after] = liquidationWithShort(account(), box(), binanceShort, binanceTiers)!.lines;
+    expect(after.move).toBeCloseTo(17385 / 50615, 8);
+    expect(after).toMatchObject({ base: 'ETH', venue: 'Hyperliquid', side: 'short' });
+    expect(after.price).toBeLessThan(lines(account(), box())[0].price);
+    expect(liquidationWithShort(account(), box(), { ...binanceShort, base: 'eth' }, binanceTiers)!.lines).toEqual([after]);
+  });
+
+  it('gives no estimate for the coin when a new leg has no tier table or no mark', () => {
+    const unknown = { lines: [], far: [], unknown: [{ base: 'ETH', venue: 'Binance', sinceMs: null }] };
+    expect(liquidationWithShort(account(), box(), binanceShort)).toEqual(unknown);
+    expect(liquidationWithShort(account(), box(), { ...binanceShort, markPrice: 0 }, binanceTiers)).toEqual(unknown);
+    expect(liquidationWithShort(account(), box(), { ...binanceShort, markPrice: Number.NaN }, binanceTiers)).toEqual(unknown);
+  });
+
+  const hypeShortBook = (gateValue: number, gateMm: number): PositionsResponse => ({
+    positions: [
+      position('GATE_FUTURE_HYPE_USDT', { positionValue: String(gateValue), markPrice: '40', maintenanceMargin: String(gateMm) }),
+      position('HYPERLIQUID_FUTURE_HYPE_USDC', { positionValue: '5900000', markPrice: '40', maintenanceMargin: '295000' }),
+    ],
+    exposure: [
+      group('HYPE', [
+        { symbol: 'GATE_FUTURE_HYPE_USDT', exchange: 'GATE', quote: 'USDT', side: 'SHORT', qty: gateValue / 40, value: gateValue },
+        { symbol: 'HYPERLIQUID_FUTURE_HYPE_USDC', exchange: 'HYPERLIQUID', quote: 'USDC', side: 'LONG', qty: 147_500, value: 5_900_000 },
+      ]),
+    ],
+  });
+  const gateHypeShort: AddedShort = { base: 'HYPE', exchange: 'GATE', symbol: 'GATE_FUTURE_HYPE_USDT', qty: 5_000, markPrice: 40 };
+
+  it('charges the $6,000,000 tier when a hedge grows a $5,900,000 Gate short past it', () => {
+    expect(maintenanceAt(HYPE_GATE_TIERS, 5_900_000)).toBeCloseTo(413_300, 6);
+    expect(maintenanceAt(HYPE_GATE_TIERS, 6_100_000)).toBeCloseTo(431_300, 6);
+    const acc = hypeAccount(6_000_000, 708_300);
+    const before = lines(acc, hypeShortBook(5_900_000, 413_300), {}, HYPE_TIERS)[0];
+    const [after] = liquidationWithShort(acc, hypeShortBook(5_900_000, 413_300), gateHypeShort, HYPE_TIERS)!.lines;
+    const [grown] = lines(hypeAccount(6_000_000, 726_300), hypeShortBook(6_100_000, 431_300), {}, HYPE_TIERS);
+    expect(after.move).toBeGreaterThan(0);
+    expect(after.price).toBeCloseTo(grown.price, 6);
+    expect(after).toMatchObject({ base: 'HYPE', venue: 'Gate', side: 'short' });
+    expect(after.price).toBeLessThan(before.price);
+  });
+
+  it('scales the leg maintenance Gate charges today when the symbol has no tier table', () => {
+    const acc = hypeAccount(6_000_000, 708_300);
+    const scaled = 413_300 * (6_100_000 / 5_900_000);
+    const [after] = liquidationWithShort(acc, hypeShortBook(5_900_000, 413_300), gateHypeShort)!.lines;
+    const [grown] = lines(hypeAccount(6_000_000, 708_300 + scaled - 413_300), hypeShortBook(6_100_000, scaled));
+    expect(after.price).toBeCloseTo(grown.price, 6);
+    const [tiered] = liquidationWithShort(acc, hypeShortBook(5_900_000, 413_300), gateHypeShort, HYPE_TIERS)!.lines;
+    expect(tiered.price).toBeLessThan(after.price);
   });
 });

@@ -30,6 +30,7 @@ let stored: Record<string, AssetViewPrefs>;
 let calls: Array<{ method: string; book?: string; body?: unknown }>;
 let legSize: number;
 let views: number;
+let viewFails: boolean;
 let patchStatus: number;
 let importStatus: number;
 let importGate: Promise<void> | null;
@@ -99,6 +100,7 @@ function handlers() {
     http.get('/api/fees', () => HttpResponse.json(env<VenueFees[]>([]))),
     http.get('/api/asset-view/:address', () => {
       views += 1;
+      if (viewFails) return failure();
       return HttpResponse.json(env(viewOf(legSize)));
     }),
     http.get('/api/boros/margin/:address', () => HttpResponse.json(env({ borosMargin: [] }))),
@@ -125,8 +127,10 @@ function handlers() {
   ];
 }
 
+let qc: QueryClient;
+
 function renderHome() {
-  const qc = new QueryClient({
+  qc = new QueryClient({
     defaultOptions: {
       queries: { retry: false, refetchInterval: false, refetchOnWindowFocus: false },
       mutations: { retry: false },
@@ -165,6 +169,7 @@ beforeEach(() => {
   calls = [];
   legSize = 2;
   views = 0;
+  viewFails = false;
   patchStatus = 200;
   importStatus = 200;
   importGate = null;
@@ -255,5 +260,26 @@ describe('a 1.7.7 whole-leg exclusion becomes a size', () => {
     await waitFor(() => expect(stored[BOOK].exclusions).toEqual({ [HELD]: { qty: 2 }, [GONE]: 'all' }));
     expect(patches()).toEqual([{ method: 'PATCH', book: BOOK, body: { exclusions: { [HELD]: { qty: 2 } } } }]);
     expect(localStorage.getItem(LEGACY_KEY)).toBeNull();
+  });
+});
+
+describe('a failed read of the asset view', () => {
+  it('keeps the cards and says the read failed', async () => {
+    renderHome();
+    await screen.findAllByText('ETH');
+    viewFails = true;
+    await qc.invalidateQueries({ queryKey: ['assetView'] });
+    expect(await screen.findByText("Couldn't load the asset view")).toBeInTheDocument();
+    expect(screen.getAllByText('ETH').length).toBeGreaterThan(0);
+    viewFails = false;
+    await userEvent.click(screen.getByRole('button', { name: /retry/i }));
+    await waitFor(() => expect(screen.queryByText("Couldn't load the asset view")).toBeNull());
+  });
+
+  it('with no figures yet, shows only the error', async () => {
+    viewFails = true;
+    renderHome();
+    expect(await screen.findByText("Couldn't load the asset view")).toBeInTheDocument();
+    expect(screen.queryByText('ETH')).toBeNull();
   });
 });

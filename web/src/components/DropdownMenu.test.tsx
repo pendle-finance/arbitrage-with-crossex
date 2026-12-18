@@ -213,6 +213,50 @@ describe('DropdownMenu', () => {
     expect(spies.a).toHaveBeenCalledTimes(2);
   });
 
+  describe('an item with a reason', () => {
+    function renderOff() {
+      const off = vi.fn();
+      const on = vi.fn();
+      render(
+        <DropdownMenu
+          label="More actions"
+          trigger={<span aria-hidden>...</span>}
+          items={[
+            { label: 'Use as hedge', onSelect: off, disabledReason: 'A hedge is being sent.' },
+            { label: 'Close', onSelect: on },
+          ]}
+        />,
+      );
+      return { trigger: screen.getByRole('button', { name: 'More actions' }), off, on };
+    }
+
+    it('is aria-disabled, takes focus and shows the reason on hover', async () => {
+      const { trigger, off } = renderOff();
+      await userEvent.click(trigger);
+      const off1 = item('Use as hedge');
+      expect(off1).toHaveAttribute('aria-disabled', 'true');
+      await userEvent.hover(off1);
+      expect(off1).toHaveFocus();
+      expect(screen.getByText('A hedge is being sent.')).toBeInTheDocument();
+      await userEvent.click(off1);
+      expect(off).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+    });
+
+    it.each([['{Enter}'], ['[Space]']])('%s on it fires nothing and shows the reason', async (key) => {
+      const { trigger, off } = renderOff();
+      trigger.focus();
+      await userEvent.keyboard('{ArrowDown}');
+      expect(item('Use as hedge')).toHaveFocus();
+      expect(screen.getByText('A hedge is being sent.')).toBeInTheDocument();
+      await userEvent.keyboard(key);
+      expect(off).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      await userEvent.keyboard('{ArrowDown}');
+      expect(screen.queryByText('A hedge is being sent.')).toBeNull();
+    });
+  });
+
   it('sits right-aligned under the trigger', async () => {
     stubBox({ top: 100, bottom: 120, left: 480, right: 500 });
     const { trigger } = renderMenu();

@@ -10,10 +10,12 @@ import { HoverCard } from '../components/HoverCard';
 import { Skeleton } from '../components/Skeleton';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtUsd, num, padTwo, parseSymbol, prettyVenue, qtyGrouped } from '../lib/fmt';
+import { fmtPct, fmtUsd, num, padTwo, parseSymbol, prettyVenue, qtyGrouped } from '../lib/fmt';
 import { decimalsOf, formatRestPrice } from '../lib/ticks';
 import { type ShownMap, useTrackSubmit } from '../lib/track';
+import { dealSlippage } from './dealSlippage';
 import { LimitPriceBox } from './LimitPriceBox';
+import type { RunRow } from './RunView';
 import { DealBookImpact } from './PriceImpactGraph';
 
 const STATE_KEY = {
@@ -94,6 +96,15 @@ export function SlipLabel({ label }: { label: string }) {
       {t('trade.deal.slippageHint')}
     </HoverCard>
   );
+}
+
+export function slippageRow(label: string, input: Parameters<typeof dealSlippage>[0]): RunRow[] {
+  const slip = dealSlippage(input);
+  if (!slip) return [];
+  const sign = slip.usd >= 0 ? '+' : '−';
+  const amount = `${sign}${fmtUsd(Math.abs(slip.usd))}`;
+  const pct = `${sign}${fmtPct(Math.abs(slip.pct), 3)}`;
+  return [{ label: <SlipLabel label={label} />, value: t('trade.twap.run.slippageValue', { amount, pct }), tone: slip.usd >= 0 ? 'gain' : 'loss' }];
 }
 
 export type RunShape = 'pairOpen' | 'pairClose' | 'singleOpen' | 'singleClose';
