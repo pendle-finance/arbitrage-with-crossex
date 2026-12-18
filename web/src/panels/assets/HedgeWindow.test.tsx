@@ -1,3 +1,4 @@
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -227,6 +228,43 @@ beforeEach(() => {
 });
 
 describe('HedgeWindow', () => {
+  it('ignores the previous balance when a Boros refresh fails', async () => {
+    let qc!: QueryClient;
+    function Harness() {
+      qc = useQueryClient();
+      return <HedgeWindow coin="BTC" heldShorts={[]} onClose={() => {}} />;
+    }
+    server.use(...handlers());
+    renderWithClient(<Harness />);
+    await waitFor(async () => expect((await sizeInput()).value).toBe('0.62'));
+    server.use(http.get('/api/boros/margin/:address', () => HttpResponse.error()));
+    await qc.refetchQueries({ queryKey: ['borosMargin'] });
+    expect(await screen.findByRole('button', { name: 'Boros did not load' })).toBeDisabled();
+    expect(deals).toHaveLength(0);
+  });
+
+  it('blocks a hedge when the collateral was withdrawn after the window opened', async () => {
+    open();
+    await waitFor(async () => expect((await sizeInput()).value).toBe('0.62'));
+    server.use(http.get('/api/boros/margin/:address', ({ request }) => {
+      const fresh = new URL(request.url).searchParams.get('fresh') === '1';
+      return HttpResponse.json(env({ borosMargin: [margin(fresh ? 0 : 0.62)] }));
+    }));
+    await hold('Short 0.62 BTC');
+    expect(await screen.findByRole('button', { name: 'Nothing on Boros to hedge' }, { timeout: 3000 })).toBeDisabled();
+    expect(deals).toHaveLength(0);
+  });
+
+  it('blocks a hedge when the final Boros read fails', async () => {
+    open();
+    const button = await screen.findByRole('button', { name: 'Short 0.62 BTC' });
+    await waitFor(() => expect(button).toBeEnabled());
+    server.use(http.get('/api/boros/margin/:address', () => HttpResponse.error()));
+    fireEvent.pointerDown(button);
+    expect(await screen.findByText('Boros did not load', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(deals).toHaveLength(0);
+  });
+
   it('starts at what is not hedged', async () => {
     setBook({ positions: [position(HL, -4.03)], marks: { [perpKey(HL)]: { qty: 0.03, at: PRICE } } });
     open();

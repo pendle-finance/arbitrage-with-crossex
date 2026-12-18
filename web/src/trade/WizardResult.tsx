@@ -254,8 +254,9 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
 
   const frozen = useRef<string>('');
   const liveQty = offer.kind === 'ask' ? offer.qty : '';
-  if (!run.busy) frozen.current = liveQty;
-  const qty = run.busy ? frozen.current : liveQty;
+  // A retry has no size preview. Keep the quantity the trader confirmed.
+  if (!run.busy && status === 'idle') frozen.current = liveQty;
+  const qty = frozen.current;
 
   const reason = decided !== null && decided !== 'ask' ? decided : null;
   const card = reason !== null || onCard || landed || skipped;
@@ -267,7 +268,9 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
       reason !== null ? { kind: 'reason', reason } : status !== 'idle' ? { kind: 'sent', result: run.result, more: offer.kind === 'ask' && offer.view.state?.level === 'under' } : { kind: 'skipped' };
     const canRetry = status === 'refused' || status === 'nothing' || (status === 'sending' && onCard);
     const retry =
-      canRetry && offer.kind === 'ask' ? <HedgeOrder coin={coin} view={offer.view} qty={qty} run={run} layout="retry" /> : undefined;
+      canRetry && offer.kind === 'ask' && Number(qty) <= Number(liveQty)
+        ? <HedgeOrder coin={coin} view={offer.view} qty={qty} run={run} layout="retry" />
+        : undefined;
     return <WizardResult coin={coin} finished={finished} rate={rate} hedge={hedge} onExit={onExit} retry={retry} busy={run.busy} />;
   }
 

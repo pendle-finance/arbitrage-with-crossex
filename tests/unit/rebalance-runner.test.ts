@@ -5864,6 +5864,19 @@ describe('slices: the follow', () => {
     const lost = h.sent('createCrossexConvertQuote').reduce((total, arg) => total + Number(arg.crossexConvertQuoteRequest.fromAmount) * 0.002, 0);
     expect(lost).toBeGreaterThan(0);
     expect(h.jobs.read()?.totalCostUsd).toBeCloseTo(lost, 1);
+    expect(h.jobs.read()?.feeSoFarUsd).toBeCloseTo(lost, 1);
+  });
+
+  it('a profitable margin Convert lowers total cost without reducing trading fees', async () => {
+    const venue = sliceVenue(filled, account({ hyperliquid: 1_000, availableMargin: 1e9 }));
+    venue.handlers.createCrossexConvertQuote = quotesAt((from) => from * 1.001);
+    const h = sliceRun(venue, { exec: 'market', sliceUsd: 3_000 });
+    childEngine(h, hedgeRefused);
+    await h.run();
+    const gain = h.sent('createCrossexConvertQuote').reduce((sum, arg) => sum + Number(arg.crossexConvertQuoteRequest.fromAmount) * 0.001, 0);
+    expect(gain).toBeGreaterThan(0);
+    expect(h.jobs.read()?.totalCostUsd).toBeCloseTo(-gain, 2);
+    expect(h.jobs.read()?.feeSoFarUsd).toBeCloseTo(0, 2);
   });
 
   it('fourth margin refusal halts', async () => {
@@ -9837,7 +9850,8 @@ describe('realize margin Convert at slice 1', () => {
     const job = run.h.jobs.read()!;
     expect(run.events.slice(0, 3)).toEqual([`close ${run.q1}`, `quote ${gapConvert(run.q1, run.qty)}`, `reopen ${run.q1}`]);
     expect(twap.store.listPairs().some((pair) => pair.id.startsWith(`${job.id}-g`))).toBe(true);
-    expect(job.feeSoFarUsd).toBe(twap.store.listPairs().length);
+    const convertLoss = gapConvert(run.q1, run.qty) * 0.002;
+    expect(job.feeSoFarUsd).toBeCloseTo(twap.store.listPairs().length + convertLoss, 6);
   });
 
   it.each([

@@ -334,9 +334,13 @@ export interface AssetViewOut {
   reads?: AssetViewReads;
 }
 
-interface AssetViewReads {
+export interface AssetViewReads {
   positions: number | null;
   closedPositions: number | null;
+  fundingWindow: number | null;
+  feesWindow: number | null;
+  interest: number | null;
+  convertLoss: number | null;
   borosMarkets: number | null;
   borosCollaterals: number | null;
 }
@@ -752,7 +756,10 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     const warnings: string[] = [];
 
-    const reads: AssetViewReads = { positions: null, closedPositions: null, borosMarkets: null, borosCollaterals: null };
+    const reads: AssetViewReads = {
+      positions: null, closedPositions: null, borosMarkets: null, borosCollaterals: null,
+      fundingWindow: null, feesWindow: null, interest: null, convertLoss: null,
+    };
     let perpPositions: PerpPositionLike[] = [];
     let perpAvailable = true;
     try {
@@ -979,7 +986,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let feesWindow: Map<string, number> | null = null; // symbol → USD
     if (perpAvailable && sinceSec > 0) {
       try {
-        const { value } = await deps.cache.get(
+        const { value, readAt } = await deps.cache.get(
           `crossex:funding-window:${Math.floor(sinceSec / 3600)}`,
           TTL.boros,
           async () => {
@@ -1010,6 +1017,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
           },
           { fresh },
         );
+        reads.fundingWindow = readAt;
         fundingWindow = value.byPosition;
         if (value.capped) {
           warnings.push(
@@ -1022,7 +1030,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         );
       }
       try {
-        const { value } = await deps.cache.get(
+        const { value, readAt } = await deps.cache.get(
           `crossex:fees-window:${Math.floor(sinceSec / 3600)}`,
           TTL.boros,
           async () => {
@@ -1048,6 +1056,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
           },
           { fresh },
         );
+        reads.feesWindow = readAt;
         feesWindow = value.bySymbol;
         if (value.capped) {
           warnings.push(
@@ -1472,12 +1481,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
     // without it, and says so.
     let interest: AssetViewOut['interest'] = { paidUsd: 0, byCoin: {}, coversFromSec: 0, available: false };
     try {
-      const { value } = await deps.cache.get(
+      const { value, readAt } = await deps.cache.get(
         `crossex:interest:${Math.floor(sinceSec / 3600)}`,
         TTL.trades,
         () => fetchInterestPaid(deps, sinceSec),
         { fresh },
       );
+      reads.interest = readAt;
       interest = { ...value, available: true };
       const unpriced = Object.keys(value.byCoin).filter((c) => !STABLE_COIN_RE.test(c));
       if (unpriced.length > 0) {
@@ -1493,12 +1503,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     let convertLoss: AssetViewOut['convertLoss'] = { lossUsd: 0, count: 0, coversFromSec: 0, available: false };
     try {
-      const { value } = await deps.cache.get(
+      const { value, readAt } = await deps.cache.get(
         `crossex:convert-loss:${Math.floor(sinceSec / 3600)}`,
         TTL.trades,
         () => fetchConvertLoss(deps, sinceSec),
         { fresh },
       );
+      reads.convertLoss = readAt;
       const { skipped, ...loss } = value;
       convertLoss = { ...loss, available: true };
       if (skipped.length > 0) {
@@ -1575,12 +1586,14 @@ export function assetViewRoutes(deps: AppDeps) {
       // refreshes only the lowercase entry.
       const address = raw.toLowerCase();
       const markets = (await deps.cache.get('boros:markets', TTL.boros, () => fetchBorosMarkets(fetchImpl))).value;
-      const zones = (
-        await deps.cache.get(`boros:collaterals:${address}`, TTL.boros, () =>
-          fetchBorosCollaterals(fetchImpl, address, markets),
-        )
-      ).value;
-      return reply.ok({ borosMargin: borosMarginOf(zones, markets) });
+      const fresh = (req.query as { fresh?: string }).fresh === '1';
+      const zones = await deps.cache.get(
+        `boros:collaterals:${address}`,
+        TTL.boros,
+        () => fetchBorosCollaterals(fetchImpl, address, markets),
+        { fresh },
+      );
+      return reply.ok({ borosMargin: borosMarginOf(zones.value, markets), stale: zones.stale });
     });
 
     app.get('/asset-view/:address', async (req, reply) => {

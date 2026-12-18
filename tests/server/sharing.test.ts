@@ -1155,7 +1155,10 @@ describe('chat route', () => {
 describe('Ask AI request body', () => {
   const NOW = Date.parse('2026-12-17T08:00:00.000Z');
   const APP = { version: '1.8.2', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null };
-  const FRESH: SnapshotReads = { account: NOW, positions: NOW, closedPositions: NOW, borosMarkets: NOW, borosCollaterals: NOW, borosLeftOut: 0 };
+  const FRESH: SnapshotReads = {
+    account: NOW, positions: NOW, closedPositions: NOW, borosMarkets: NOW, borosCollaterals: NOW, borosLeftOut: 0,
+    interest: NOW, convertLoss: NOW, fundingWindow: NOW, feesWindow: NOW,
+  };
   const IDS = { userId: 'arb_test', wallet: WALLET };
   const ASK = { question: 'How many perps do I hold?', history: [] };
   const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
@@ -1477,7 +1480,7 @@ describe('Ask AI request body', () => {
       convertLoss: { lossUsd: 0, count: 0, coversFromSec: 0, available: true },
       warnings: ['1 Boros collateral zone(s) hold positions in a token with no live USD price'],
       unpricedZones: 1,
-      reads: { positions: Date.now(), closedPositions: Date.now(), borosMarkets: Date.now(), borosCollaterals: Date.now() },
+      reads: FRESH,
     } as AssetViewOut;
     const read = readerWith({ readView: async () => view });
     const service = makeService({ readSnapshot: () => read(WALLET) });
@@ -1508,6 +1511,31 @@ describe('Ask AI request body', () => {
     warnings: [],
     ...over,
   });
+  it.each([
+    ['interest', TTL.trades],
+    ['convertLoss', TTL.trades],
+    ['fundingWindow', TTL.boros],
+    ['feesWindow', TTL.boros],
+  ] as const)('reports the age of expired %s in Ask AI profit only after its own cache limit', async (source, ttl) => {
+    const read = readerWith({ readView: async () => viewOf({ reads: { ...FRESH, [source]: NOW - ttl - 1000 } }) });
+    const snapshot = await read(WALLET);
+    const context = chatClientContext(accountOf(snapshot, readsOf(snapshot)));
+    expect(context.snapshot!.pnl.realisedUsd).toBe(0);
+    expect(context.stale).toEqual({ pnl: { age_sec: ttl / 1000 + 1 } });
+    expect(context.snapshot).not.toHaveProperty('reads');
+    expect(chatClientContext(accountOf(snapshot, { [source]: NOW - ttl })).stale).toEqual({});
+  });
+
+  it('marks the oldest expired read separately for profit and open positions', () => {
+    const book = pairBook(3);
+    const context = chatClientContext(accountOf(book, {
+      fundingWindow: NOW - 35_000, feesWindow: NOW - 42_000, interest: NOW - 50_000,
+    }));
+    expect(context.stale).toEqual({ pnl: { age_sec: 50 }, perps: { age_sec: 42 } });
+    const onlyInterest = chatClientContext(accountOf(book, { fundingWindow: NOW - 25_000, interest: NOW - 6_000 }));
+    expect(onlyInterest.stale).toEqual({ pnl: { age_sec: 6 } });
+  });
+
   const snapshotWith = (input: Partial<Parameters<typeof buildSnapshot>[0]>): Snapshot =>
     buildSnapshot({ now: NOW, app: APP, account: null, positions: null, tiers: {}, view: null, exclusions: {}, rebate: null, ...input });
   const gatePerp = (coin: string, qty: string, mark: string, mm = '30000'): CrossexPosition =>

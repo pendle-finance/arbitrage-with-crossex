@@ -236,6 +236,15 @@ export function moneySteps(ctx: RunCtx) {
    * Realize. */
   const isRouteStep = (step: Step): boolean => !job.slice || step.phase === 'route';
 
+  // Margin Converts are part of the Realize estimate. A better rate lowers
+  // total cost, but it does not cancel fees already paid for other trades.
+  const addMarginConvert = (paid: number, received: number): void => {
+    if (!(paid > 0) || !Number.isFinite(paid - received)) return;
+    const cost = paid - received;
+    job.totalCostUsd = (job.totalCostUsd ?? 0) + cost;
+    job.feeSoFarUsd += Math.max(0, cost);
+  };
+
   const addMoveCost = (step: Step, usd: number): void => {
     if (!isRouteStep(step) || !Number.isFinite(usd)) return;
     if (job.slice) job.routeCostUsd = (job.routeCostUsd ?? 0) + usd;
@@ -624,7 +633,7 @@ export function moneySteps(ctx: RunCtx) {
       if (filled > 0) {
         const gateCash = sell ? (await readAccount(crossEx())).cash(GATE_WALLET) : 0;
         if (sell && saleUnbooked(step, Number(body.executedQty), gateCash)) return;
-        if (spec.kind === 'convert' && !isRouteStep(step)) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, positiveOf(String(body.executedQty ?? '')) - filled);
+        if (spec.kind === 'convert' && !isRouteStep(step)) addMarginConvert(positiveOf(String(body.executedQty ?? '')), filled);
         if (spec.kind === 'convert') await trimAfterRetry(step, Number(body.executedQty) || (step.planned ?? 0));
         const stuck = sell && (await sellRest(step, Number(body.executedQty), gateCash));
         const usdtFee = String(body.feeCoin ?? '') === 'USDT' ? Math.abs(Number(body.fee ?? 0)) || 0 : 0;
@@ -782,7 +791,7 @@ export function moneySteps(ctx: RunCtx) {
     });
     if (!body.orderId) throw new Error('convert order response has no orderId');
     step.venueId = String(body.orderId);
-    if (!isRouteStep(step)) job.totalCostUsd = (job.totalCostUsd ?? 0) + Math.max(0, amount - toAmount);
+    if (!isRouteStep(step)) addMarginConvert(amount, toAmount);
     else addMoveCost(step, amount - toAmount);
     await trimAfterRetry(step, amount);
     finish(step, toAmount, spec.dest);

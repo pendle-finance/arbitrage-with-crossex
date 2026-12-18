@@ -1,5 +1,8 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  fetchBorosMargin,
+  qk,
   useActiveDeals,
   useAssetPrefs,
   useBorosMargin,
@@ -40,7 +43,7 @@ export interface CollateralHedgeView {
   closing: boolean;
   failed: Readonly<Record<HedgeRead, boolean>>;
   off: HedgeOff | null;
-  readMarks: () => Promise<HedgeState | null>;
+  readMarks: (mode?: 'before-send') => Promise<HedgeState | null>;
 }
 
 type Settle = 'opening' | 'closing';
@@ -53,6 +56,7 @@ export function useWatchedWallet(): boolean {
 }
 
 export function useCollateralHedge(coin: string): CollateralHedgeView {
+  const qc = useQueryClient();
   const { address } = useTrackedAddress();
   const watched = useWatchedWallet();
   const book = bookKey(useBookId(address));
@@ -65,7 +69,8 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
 
   const positionRows = positions.data?.positions ?? null;
   const exclusions = prefs.data && !prefs.data.unreadable ? prefs.data.exclusions : null;
-  const marginRows = margin.data?.borosMargin ?? null;
+  const marginFailed = margin.isError || margin.data?.stale === true;
+  const marginRows = marginFailed ? null : margin.data?.borosMargin ?? null;
 
   const venue = useMemo(
     () => (positionRows ? hedgeVenueOf(coin, positionRows, rules.data ?? []) : null),
@@ -130,21 +135,28 @@ export function useCollateralHedge(coin: string): CollateralHedgeView {
   const sending = leaving || live.some((id) => id.startsWith(OPEN_PREFIX)) || settle === 'opening';
   const closing = live.some((id) => id.startsWith(CLOSE_PREFIX)) || settle === 'closing';
 
-  const readMarks = useCallback(async (): Promise<HedgeState | null> => {
-    const [freshPrefs, freshPositions] = await Promise.all([refetchPrefs(), refetchPositions()]);
+  const readMarks = useCallback(async (mode?: 'before-send'): Promise<HedgeState | null> => {
+    const [freshPrefs, freshPositions, freshMargin] = await Promise.all([
+      refetchPrefs(),
+      refetchPositions(),
+      mode === 'before-send' && address ? fetchBorosMargin(address, true).catch(() => null) : null,
+    ]);
     const rows = freshPositions.data?.positions;
     if (freshPrefs.isError || freshPositions.isError || !freshPrefs.data || freshPrefs.data.unreadable || !rows) return null;
-    return hedgeStateOf({ coin, borosMargin: marginRows, positions: rows, exclusions: freshPrefs.data.exclusions, lot });
-  }, [coin, marginRows, lot, refetchPrefs, refetchPositions]);
+    if (address && freshMargin) qc.setQueryData(qk.borosMargin(address), freshMargin);
+    let borosMargin = marginRows;
+    if (mode === 'before-send') borosMargin = freshMargin && !freshMargin.stale ? freshMargin.borosMargin : null;
+    return hedgeStateOf({ coin, borosMargin, positions: rows, exclusions: freshPrefs.data.exclusions, lot });
+  }, [address, coin, marginRows, lot, qc, refetchPrefs, refetchPositions]);
 
   const failed = useMemo(
     () => ({
       positions: positions.isError,
       marks: prefs.isError || prefs.data?.unreadable === true,
-      boros: margin.isError,
+      boros: marginFailed,
       rule: rules.isError || ruleRead.isError,
     }),
-    [positions.isError, prefs.isError, prefs.data?.unreadable, margin.isError, rules.isError, ruleRead.isError],
+    [positions.isError, prefs.isError, prefs.data?.unreadable, marginFailed, rules.isError, ruleRead.isError],
   );
   const unread: HedgeRead | null = !positionRows
     ? 'positions'

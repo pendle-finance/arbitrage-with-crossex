@@ -14,7 +14,7 @@ import { computeExposure } from '../../core/positions';
 import type { AppDeps } from '../app';
 import { AssetPrefsFile } from '../assetPrefs';
 import { TTL } from '../cache';
-import { assetViewBuilderFor, type AssetViewOut } from '../routes/assetView';
+import { assetViewBuilderFor, type AssetViewOut, type AssetViewReads } from '../routes/assetView';
 import { marginTiersFor } from '../routes/positions';
 import { compareVersions, type RemoteVersion } from '../version';
 import { wireVenue } from './events';
@@ -334,12 +334,8 @@ interface TimedRead<T> {
   readAt: number;
 }
 
-export interface SnapshotReads {
+export interface SnapshotReads extends AssetViewReads {
   account: number | null;
-  positions: number | null;
-  closedPositions: number | null;
-  borosMarkets: number | null;
-  borosCollaterals: number | null;
   borosLeftOut: number;
 }
 
@@ -387,6 +383,10 @@ export function createSnapshotReader(src: SnapshotSources): SnapshotReader {
       account: accountRead?.readAt ?? null,
       positions: oldest(positionsRead?.readAt, view?.reads?.positions),
       closedPositions: view?.reads?.closedPositions ?? null,
+      fundingWindow: view?.reads?.fundingWindow ?? null,
+      feesWindow: view?.reads?.feesWindow ?? null,
+      interest: view?.reads?.interest ?? null,
+      convertLoss: view?.reads?.convertLoss ?? null,
       borosMarkets: view?.reads?.borosMarkets ?? null,
       borosCollaterals: view?.reads?.borosCollaterals ?? null,
       borosLeftOut: (view?.unpricedZones ?? 0) + (view?.unlistedBoros ?? 0),
