@@ -13,11 +13,11 @@ import { pickMakerLeg } from '../../src/core/estimate/makerLeg';
 import type { DealRequest } from '../../src/engine/create';
 import { Store } from '../../src/engine/db';
 import { project } from '../../src/engine/decide';
-import type { PairMode, PairRow } from '../../src/engine/types';
+import type { OrderRow, PairMode, PairRow } from '../../src/engine/types';
 import { setBorosGap } from '../../src/server/rebalance/legs';
 import { sleepHaltSliced as sleepHaltTwap } from '../../src/server/rebalance/legSlices';
 import type { TwapRunDeps } from '../../src/server/rebalance/runCtx';
-import { TAKER_FEE_BP } from '../../src/server/slices/cost';
+import { estimateFeeUsd, TAKER_FEE_BP } from '../../src/server/slices/cost';
 import { SLEEP_TEXT } from '../../src/server/slices/halt';
 import { closeInParts, markOpenGap } from '../../src/server/slices/gap';
 import { CLOSE_NOT_REDUCE_ONLY, type FixDeps } from '../../src/server/slices/child';
@@ -72,6 +72,7 @@ import {
   QUOTE_RECHECK_MS,
   quoteFloor,
   applyFix,
+  costLeftChild,
   creditGapChild,
   endHaltedChildren,
   BOROS_LATE_SEND_MS,
@@ -6200,6 +6201,30 @@ describe('slices: pause, boot and fix', () => {
     expect(pair?.hedgeNotBefore).toBe(Number.MAX_SAFE_INTEGER);
     expect(engine.store.listPairs({ activeOnly: true }).some((row) => row.id === id)).toBe(false);
   });
+
+  it('Abandon charges the fee and realized profit of the child the halt left behind, once', async () => {
+    const { h, engine, id } = await childAtBoot(false, { a: '2', b: '0', mode: 'HALTED', haltKind: 'hedge-margin' });
+    Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees: async (ids: string[]) => Object.fromEntries(ids.map((each) => [each, each === id ? -1.5 : 0])) });
+    const job = h.jobs.read()!;
+    const lead = job.steps[0].lead!;
+    lead.entry = 3_100;
+    await endHaltedChildren(h.deps, job);
+    const before = { fee: job.feeSoFarUsd, gained: job.realize!.legs[0].realizedUsd };
+    await costLeftChild(h.deps, job);
+    const avg = Number(engine.store.avgFillPrice(id, 'A'));
+    expect(job.feeSoFarUsd - before.fee).toBeCloseTo(1.5, 9);
+    expect(Math.abs(job.realize!.legs[0].realizedUsd - before.gained)).toBeCloseTo(2 * Math.abs(3_100 - avg), 6);
+  });
+
+  it('Abandon charges nothing when the last slice was charged already', async () => {
+    const { h, id } = await childAtBoot(false, { a: '2', b: '0', mode: 'HALTED', haltKind: 'hedge-margin' });
+    Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees: async () => ({ [id]: -1.5 }) });
+    const job = h.jobs.read()!;
+    job.steps[0].lead = null;
+    const fee = job.feeSoFarUsd;
+    await costLeftChild(h.deps, job);
+    expect(job.feeSoFarUsd).toBe(fee);
+  });
 });
 
 describe('slices: delever', () => {
@@ -6855,6 +6880,40 @@ describe('slices: fixes, cost and IM used', () => {
     expect(job.status).toBe('done');
     expect(job.feeSoFarUsd).toBeCloseTo(fee, 2);
     expect(job.totalCostUsd).toBeCloseTo(fee + 2.57, 2);
+  });
+
+  it('a slice whose fee is listed and one whose fee is not add up, and a failed rate read still counts a fee', async () => {
+    const rates = [{ exchangeType: 'HYPERLIQUID', futureMakerFee: '0.00018', futureTakerFee: '0.00042' }];
+    const run = async (readFees: (ids: string[]) => Promise<Record<string, number>>, feeRows: () => Promise<typeof rates>) => {
+      const venue = sliceVenue();
+      venue.handlers.listCrossexPositions = seq({ body: [{ symbol: HL_ETH, positionQty: '-20', entryPrice: '3100' }] });
+      const h = sliceRun(venue, { exec: 'market', sliceUsd: 15_000, leg: { qty: 10, positionQty: 20 } });
+      const engine = childEngine(h);
+      Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, { readFees, feeRows });
+      await h.run();
+      expect(h.jobs.read()?.status).toBe('done');
+      return { fee: h.jobs.read()!.feeSoFarUsd, sent: engine.requests };
+    };
+    const whole = await run(async () => ({}), async () => rates);
+    expect(whole.sent.length).toBeGreaterThan(1);
+    expect(whole.fee).toBeCloseTo(10 * 2 * 3_000 * 0.00042, 2);
+    const first = whole.sent[0].id;
+    const mixed = await run(async (ids) => (ids[0].endsWith(first.slice(first.lastIndexOf('-'))) ? { [ids[0]]: -0.5 } : {}), async () => rates);
+    expect(mixed.fee).toBeLessThan(whole.fee);
+    expect(mixed.fee).toBeGreaterThan(0.5);
+    const blind = await run(
+      async () => { throw new Error('down'); },
+      async () => { throw new Error('down'); },
+    );
+    expect(blind.fee).toBeGreaterThan(0);
+    expect(Number.isFinite(blind.fee)).toBe(true);
+  });
+
+  it('an estimate skips an order whose fill price has not arrived', () => {
+    const order = (avgFillPrice: string | null) => ({ leg: 'A', kind: 'taker', cumQty: '1', avgFillPrice }) as unknown as OrderRow;
+    const pair = { a: { contract: HL_ETH }, b: null } as unknown as PairRow;
+    const rates = [{ exchangeType: 'HYPERLIQUID', futureMakerFee: '0', futureTakerFee: '0.001' }];
+    expect(estimateFeeUsd(pair, [order('3000'), order('x')], rates as never)).toBeCloseTo(3, 9);
   });
 });
 

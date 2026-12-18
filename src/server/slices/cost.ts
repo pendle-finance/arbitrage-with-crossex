@@ -18,8 +18,10 @@ function feeRateOf(feeRows: VenueFeeRow[], contract: string | undefined, kind: O
  * fills the venue's trade history does not list yet. */
 export const estimateFeeUsd = (pair: PairRow | undefined, orders: OrderRow[], feeRows: VenueFeeRow[]): number =>
   orders.reduce((total, order) => {
+    const usd = Number(order.cumQty) * Number(order.avgFillPrice);
+    if (!Number.isFinite(usd)) return total;
     const contract = order.leg === 'A' ? pair?.a.contract : pair?.b?.contract;
-    return total + Number(order.cumQty) * Number(order.avgFillPrice) * feeRateOf(feeRows, contract, order.kind);
+    return total + usd * feeRateOf(feeRows, contract, order.kind);
   }, 0);
 
 /** The cost fields a run keeps as its children fill. */

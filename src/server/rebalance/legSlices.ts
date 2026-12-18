@@ -31,6 +31,7 @@ import {
   filledOf,
   heldSettled,
   isBelowMinimum,
+  isLive,
   lotsDownOf,
   lotsOf,
   nextChildId,
@@ -88,6 +89,29 @@ export function creditSliceChild(job: Job, store: Store, pair: PairRow): void {
   step.hedge = hedge;
   step.qty = addQty(step.qty ?? 0, followNow - hedge.credited);
   hedge.credited = followNow;
+}
+
+/** Adds an ended slice child's fee, price cost and realized profit to the
+ * job. Each child is charged once: the pass clears `step.lead` after it. */
+async function costSliceChild(deps: FixDeps, job: Job, step: Step, leg: RealizeJobLeg, pair: PairRow): Promise<void> {
+  const { store } = engineOf(deps);
+  const mid = step.lead?.mid ?? 0;
+  await chargeJobCost(deps, job, pair, mid, step.hedge ? (step.hedge.mid ?? 0) : mid);
+  const avgA = positiveOf(store.avgFillPrice(pair.id, 'A') ?? '');
+  const entry = step.lead?.entry ?? 0;
+  if (avgA > 0 && entry > 0 && pair.a.contract === leg.symbol) {
+    leg.realizedUsd += filledOf(store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry);
+  }
+}
+
+/** Charges the slice child an abandoned run leaves behind: no pass runs
+ * after an Abandon to charge it. Call it last before the job is saved as
+ * abandoned: an Abandon that fails part way runs again and would charge twice. */
+export async function costLeftChild(deps: RunnerDeps, job: Job): Promise<void> {
+  const step = sliceStepBehind(job);
+  const leg = step ? legFor(job, step) : undefined;
+  const child = deps.twap && step?.lead ? deps.twap.store.getPair(step.lead.text) : null;
+  if (step && leg && child && !isLive(child)) await costSliceChild(deps, job, step, leg, child);
 }
 
 export function resumeRun(job: Job): void {
@@ -326,14 +350,7 @@ export function legSlices(ctx: RunCtx) {
   const chargeChild = (pair: PairRow, mid: number, midB = mid): Promise<void> => chargeJobCost(deps, job, pair, mid, midB);
 
   const costChild = async (step: Step, leg: RealizeJobLeg, pair: PairRow): Promise<void> => {
-    const engine = engineOf(deps);
-    const lead = step.lead as PerpOrder;
-    await chargeChild(pair, lead.mid ?? 0, step.hedge ? (step.hedge.mid ?? 0) : (lead.mid ?? 0));
-    const avgA = positiveOf(engine.store.avgFillPrice(pair.id, 'A') ?? '');
-    const entry = lead.entry ?? 0;
-    if (avgA > 0 && entry > 0 && pair.a.contract === leg.symbol) {
-      leg.realizedUsd += filledOf(engine.store, pair).a * (leg.side === 'SHORT' ? entry - avgA : avgA - entry);
-    }
+    await costSliceChild(deps, job, step, leg, pair);
     step.lead = null;
     step.hedge = null;
     deps.jobs.write(job);

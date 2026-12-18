@@ -94,6 +94,7 @@ import {
   applyFix,
   BOROS_OTHER_WALLET_TEXT,
   cancelRestingLead,
+  costLeftChild,
   creditGapChild,
   endHaltedChildren,
   type PlanNext,
@@ -1280,7 +1281,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       const job = haltedOr409(store, id, reply);
       if (!job) return reply;
       if (fixing) return conflict(reply, FIX_RUNNING);
-      const settle = endHaltedChildren(runnerDeps(store), job).then(() => creditGapChild(runnerDeps(store), job)).then(() => settleAddBack(runnerDeps(store), job)).then((unread) => {
+      const settle = endHaltedChildren(runnerDeps(store), job).then(() => creditGapChild(runnerDeps(store), job)).then(() => settleAddBack(runnerDeps(store), job)).then(async (unread) => {
+        await costLeftChild(runnerDeps(store), job);
         job.status = 'abandoned';
         job.haltReason = addBackAbandonText(job, unread) ?? job.haltReason;
         const gaps = addBackGapsOf(job, unread);
