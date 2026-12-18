@@ -6,17 +6,28 @@ import { generatePrivateKey } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CrossexAccount, CrossexPosition } from '../../web/src/api/types';
 import type { FetchLike } from '../../src/core/boros/client';
+import { BOROS_NETWORK } from '../../web/src/lib/borosNetwork';
 import { Store } from '../../src/engine/db';
 import type { AssetViewOut } from '../../src/server/routes/assetView';
-import { CHAT_STREAM_URL, type StreamFetch } from '../../src/server/sharing/chat';
+import { TTL, TtlCache } from '../../src/server/cache';
+import {
+  CHAT_BODY_BUDGET_BYTES,
+  CHAT_CONTEXT_BUDGET_BYTES,
+  CHAT_STREAM_URL,
+  chatClientContext,
+  chatUpstreamBody,
+  type ChatAccount,
+  type ChatClientContext,
+  type StreamFetch,
+} from '../../src/server/sharing/chat';
 import { borosEvent } from '../../src/server/sharing/borosEvents';
 import { baselineCursor, diffRecords, pageEvent, parsePageEvent, wireId, wireVenue } from '../../src/server/sharing/events';
 import { sharingHook } from '../../src/server/routes/sharing';
-import { fitSnapshot, SNAPSHOT_BUDGET_BYTES } from '../../src/server/sharing/fit';
+import { fitSnapshot, SNAPSHOT_BUDGET_BYTES, sizeOf } from '../../src/server/sharing/fit';
 import { maskFreeText } from '../../src/server/sharing/mask';
 import type { SharingEvent } from '../../src/server/sharing/types';
 import { createSharingService, type SharingLogin, type SharingService } from '../../src/server/sharing/service';
-import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, renderSnapshotForChat, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
+import { buildSnapshot, CHAT_VIEW_TIMEOUT_MS, createSnapshotReader, readsOf, type SnapshotReads, type SnapshotSources, VIEW_TIMEOUT_MS } from '../../src/server/sharing/snapshot';
 import { SharingSwitch } from '../../src/server/sharing/store';
 import type { Snapshot } from '../../src/server/sharing/types';
 import { deleteTelegramKey, newTelegramKey, writeTelegramKey } from '../../src/server/telegram/keyFile';
@@ -76,9 +87,12 @@ function backend(answer: (call: Sent) => { status: number; body: unknown } = () 
   return { calls, fetchImpl };
 }
 
-function makeService(over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store; checkLogin?: () => Promise<boolean>; readSnapshot?: () => Promise<Snapshot> } = {}) {
+function makeService(
+  over: { status?: TelegramStatus; fetchImpl?: FetchLike; store?: Store; checkLogin?: () => Promise<boolean>; readSnapshot?: () => Promise<Snapshot>; appVersion?: string } = {},
+) {
   const service = createSharingService({
     dataDir,
+    appVersion: over.appVersion ?? null,
     status: over.status ?? linkedStatus(),
     readSnapshot: over.readSnapshot ?? (async () => emptySnapshot()),
     records: { store: over.store },
@@ -930,10 +944,6 @@ describe('snapshot allow-list', () => {
     ])('gives no total on %s', (_name, over) => {
       expect(snapshotOf(bookOf(over)).pnl).toMatchObject({ realisedUsd: null, since: null });
     });
-
-    it('tells the chat to add both amounts', () => {
-      expect(renderSnapshotForChat(emptySnapshot())).toContain('upnlUsd plus takenPnlUsd');
-    });
   });
 
   it('waits for a slow Positions read longer than for the other reads', async () => {
@@ -942,8 +952,8 @@ describe('snapshot allow-list', () => {
       const after = <T,>(ms: number, value: T) => () => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
       const read = createSnapshotReader({
         app: () => ({ version: '1.9.0', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null }),
-        readAccount: after(70_000, account),
-        readPositions: async () => [position],
+        readAccount: after(70_000, { value: account, readAt: 0 }),
+        readPositions: async () => ({ value: [position], readAt: 0 }),
         readTiers: async () => ({}),
         readView: after(70_000, view),
         readExclusions: () => ({}),
@@ -960,45 +970,6 @@ describe('snapshot allow-list', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('renders for the chat under 6 KB', () => {
-    expect(renderSnapshotForChat(emptySnapshot()).length).toBeLessThanOrEqual(6_000);
-  });
-
-  it('cuts a large book to its largest rows and says it was cut', () => {
-    const perp = (i: number) => ({
-      symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1, notionalUsd: i === 29 ? 5_000_000 : 1_000 + i,
-      entryPrice: 1, markPrice: 1, leverage: 10, initialMarginUsd: 100, maintenanceMarginUsd: 50, upnlUsd: 0, takenPnlUsd: 0, fundingUsd: 0, feesUsd: 0, openedAt: null,
-    });
-    const text = renderSnapshotForChat({ ...emptySnapshot(), perps: Array.from({ length: 30 }, (_, i) => perp(i)) });
-    expect(text.length).toBeLessThanOrEqual(6_000);
-    expect(text).toContain('too large to send whole');
-    expect(text).toContain('GATE_FUTURE_C29_USDT');
-    expect(text).not.toContain('GATE_FUTURE_C0_USDT');
-    expect(renderSnapshotForChat(emptySnapshot())).not.toContain('too large');
-  });
-
-  it('keeps the liquidation lines and whole JSON when every list is full', () => {
-    const boros = (i: number) => ({
-      marketId: 100 + i, coin: 'ETH', venues: ['GATE', 'HYPERLIQUID'], side: 'long' as const, maturity: 1_800_000_000, collateral: 'USDT', size: 10 + i,
-      notionalUsd: 30_000 + i, entryApr: 0.071234, markApr: 0.069876, liquidationApr: 0.312345, suggestedLiquidationApr: 0.25, marginMode: 'cross' as const, initialMarginUsd: 1_234.56,
-    });
-    const perp = (i: number) => ({
-      symbol: `GATE_FUTURE_C${i}_USDT`, coin: `C${i}`, venue: 'GATE', side: 'short' as const, qty: 1.2345, notionalUsd: 40_000 + i,
-      entryPrice: 3_012.34, markPrice: 3_001.23, leverage: 10, initialMarginUsd: 400.12, maintenanceMarginUsd: 200.06, upnlUsd: 12.34, takenPnlUsd: 0, fundingUsd: 5.67, feesUsd: 1.23, openedAt: '2026-12-01T00:00:00.000Z',
-    });
-    const deal = (i: number) => ({
-      coin: `C${i}`, longVenue: 'GATE', shortVenue: 'HYPERLIQUID', notionalUsd: 50_000 + i, maturity: 1_800_000_000, fixedApr: 0.054321,
-      perps: [{ symbol: `GATE_FUTURE_C${i}_USDT`, qty: 1.2345, notionalUsd: 40_000 + i }], boros: [{ marketId: 100 + i, size: 10 + i, notionalUsd: 30_000 + i, entryApr: 0.071234 }],
-    });
-    const liquidation = [{ coin: 'ETH', known: true, down: { price: 2_100.5, move: -0.3, venue: 'GATE' }, up: { price: 4_200.5, move: 0.4, venue: 'HYPERLIQUID' } }];
-    const range = (f: (i: number) => unknown) => Array.from({ length: 8 }, (_, i) => f(i));
-    const text = renderSnapshotForChat({ ...emptySnapshot(), boros: range(boros), perps: range(perp), deals: range(deal), liquidation } as Snapshot);
-    expect(text.length).toBeLessThanOrEqual(6_000);
-    const json = JSON.parse(text.slice(text.indexOf('{')));
-    expect(json.liquidation).toEqual(liquidation);
-    expect(json.pnl).toBeDefined();
   });
 
   it('masks long hex, long mixed runs and long numbers in free text', () => {
@@ -1036,7 +1007,7 @@ describe('chat route', () => {
     expect(upstream.calls).toHaveLength(0);
   });
 
-  it('passes the answer through, with the snapshot as the last history entry', async () => {
+  it('chat history holds only the conversation', async () => {
     const service = makeService();
     service.setOn(true);
     const upstream = chatUpstream();
@@ -1045,7 +1016,13 @@ describe('chat route', () => {
       method: 'POST',
       url: '/api/chat',
       headers: HOST,
-      payload: { question: 'What is my liquidation price?', history: [{ author: 'user', content: 'hello', at: 1 }] },
+      payload: {
+        question: 'What is my liquidation price?',
+        history: [
+          { author: 'user', content: 'hello', at: 1 },
+          { author: 'bot', content: 'Hi, ask me about your book.', at: 2 },
+        ],
+      },
     });
     await upstream.started;
     upstream.push(frame({ type: 'start', request_id: 'r1' }));
@@ -1063,14 +1040,14 @@ describe('chat route', () => {
     expect(url).toContain('/chat-bot/arbitrage_tool/stream');
     expect(body.platform).toBe('arbitrage_tool');
     expect(body.question).toEqual([{ type: 'text', content: 'What is my liquidation price?' }]);
-    const history = body.message_history as Array<Record<string, unknown>>;
-    expect(history).toHaveLength(2);
-    expect(history[1]).toMatchObject({ author: 'user', is_bot: false });
-    expect(String(history[1].content)).toContain('"takenAt"');
+    expect(body.message_history).toEqual([
+      { author: 'user', is_bot: false, content: 'hello', timestamp: new Date(1).toISOString() },
+      { author: 'bot', is_bot: true, content: 'Hi, ask me about your book.', timestamp: new Date(2).toISOString() },
+    ]);
     expect(String(body.user_id)).not.toContain(WALLET.slice(2, 12));
   });
 
-  it('sends the terminal ID as the chat user_id, the same for every wallet', async () => {
+  it('sends the terminal ID as the chat user_id, the same for every wallet, and the wallet logged in now', async () => {
     const api = backend();
     const service = makeService({ fetchImpl: api.fetchImpl });
     service.setOn(true);
@@ -1091,12 +1068,12 @@ describe('chat route', () => {
       );
       const res = await chatApp(service, upstream.chatFetch).inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
       expect(res.statusCode).toBe(200);
-      return upstream.calls[0].body.user_id;
+      return upstream.calls[0].body;
     };
-    expect(await ask()).toBe(terminalId);
+    expect(await ask()).toMatchObject({ user_id: terminalId, connected_wallet: WALLET });
     login = { wallet: OTHER_WALLET, root: OTHER_WALLET, agentPrivateKey: generatePrivateKey() };
     service.loginChanged();
-    expect(await ask()).toBe(terminalId);
+    expect(await ask()).toMatchObject({ user_id: terminalId, connected_wallet: OTHER_WALLET });
   });
 
   it('ends a running answer with an error frame when sharing is turned Off', async () => {
@@ -1172,6 +1149,536 @@ describe('chat route', () => {
     const without = chatApp(service, chatUpstream(() => new Response('', { status: 429 })).chatFetch);
     const b = await without.inject({ method: 'POST', url: '/api/chat', headers: HOST, payload: { question: 'hi', history: [] } });
     expect(errorFrames(b.body)).toEqual([expect.objectContaining({ category: 'rate_limited', retryAfterSec: 60 })]);
+  });
+});
+
+describe('Ask AI request body', () => {
+  const NOW = Date.parse('2026-12-17T08:00:00.000Z');
+  const APP = { version: '1.8.2', platform: 'darwin', osRelease: '27.2.0', uptimeSec: 1, updateAvailable: null, latestVersion: null };
+  const FRESH: SnapshotReads = { account: NOW, positions: NOW, closedPositions: NOW, borosMarkets: NOW, borosCollaterals: NOW, borosLeftOut: 0 };
+  const IDS = { userId: 'arb_test', wallet: WALLET };
+  const ASK = { question: 'How many perps do I hold?', history: [] };
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const down = async (): Promise<never> => {
+    throw new Error('down');
+  };
+  const rateLimited = () => ({ response: { status: 429, data: { label: 'TOO_MANY_REQUESTS' } } });
+
+  const accountOf = (snapshot: Snapshot | null, reads: Partial<SnapshotReads> = {}): ChatAccount => ({
+    snapshot,
+    reads: { ...FRESH, ...reads },
+    readAt: NOW,
+    appVersion: '1.8.2',
+  });
+  const contextOf = (body: object): ChatClientContext => (body as { client_context: ChatClientContext }).client_context;
+
+  const readerWith = (over: Partial<SnapshotSources>) =>
+    createSnapshotReader({
+      app: () => APP,
+      readAccount: down,
+      readPositions: down,
+      readTiers: async () => ({}),
+      readView: down,
+      readExclusions: () => ({}),
+      readRebate: async () => null,
+      now: Date.now,
+      ...over,
+    });
+
+  const pairBook = (n = 60): Snapshot => {
+    const ids = Array.from({ length: n }, (_, i) => i);
+    const usd = (i: number) => 70_000 + i * 1_000;
+    const coin = (i: number) => `C${i}`;
+    const perp = (i: number, venue: string, side: 'long' | 'short') => ({
+      symbol: `${venue}_FUTURE_${coin(i)}_USDT`, coin: coin(i), venue, side, qty: 23.4567, notionalUsd: usd(i),
+      entryPrice: 3012.35, markPrice: 3001.23, leverage: 10, initialMarginUsd: usd(i) / 10, maintenanceMarginUsd: usd(i) / 20,
+      upnlUsd: 12.3457, takenPnlUsd: 0, fundingUsd: 5.67891, feesUsd: 1.23457, openedAt: '2026-12-01T00:00:00.000Z',
+    });
+    return {
+      ...emptySnapshot(),
+      deals: ids.map((i) => ({
+        coin: coin(i), longVenue: 'GATE', shortVenue: 'HYPERLIQUID', notionalUsd: usd(i), maturity: 1_800_000_000, fixedApr: 0.054321,
+        perps: [
+          { symbol: `GATE_FUTURE_${coin(i)}_USDT`, qty: 23.4567, notionalUsd: usd(i) },
+          { symbol: `HYPERLIQUID_FUTURE_${coin(i)}_USDT`, qty: 23.4567, notionalUsd: usd(i) },
+        ],
+        boros: [{ marketId: 100 + i, size: 23.4567, notionalUsd: usd(i), entryApr: 0.071234 }],
+      })),
+      perps: ids.flatMap((i) => [perp(i, 'GATE', 'long'), perp(i, 'HYPERLIQUID', 'short')]),
+      boros: ids.map((i) => ({
+        marketId: 100 + i, coin: coin(i), venues: ['GATE', 'HYPERLIQUID'], side: 'short' as const, maturity: 1_800_000_000, collateral: 'USDT', size: 23.4567,
+        notionalUsd: usd(i), entryApr: 0.071234, markApr: 0.069876, liquidationApr: 0.312345, suggestedLiquidationApr: 0.25, marginMode: 'cross' as const, initialMarginUsd: 1234.56,
+      })),
+      liquidation: ids.map((i) => ({ coin: coin(i), known: true, down: { price: 2100.5, move: -0.3, venue: 'GATE' }, up: { price: 4200.5, move: 0.4, venue: 'HYPERLIQUID' } })),
+      account: { equityUsd: 6_000_000, availableMarginUsd: 4_000_000, initialMarginUsd: 600_000, maintenanceMarginUsd: 300_000 },
+      balances: [
+        { coin: 'USDT', venue: 'GATE', cash: 2_000_000, equity: 2_000_000, upnl: 0, borrowed: 0 },
+        { coin: 'ZZZ', venue: 'GATE', cash: 0.5, equity: 0.5, upnl: 0, borrowed: 0 },
+        ...ids.map((i) => ({ coin: coin(i), venue: 'GATE', cash: 1 + i, equity: 1 + i, upnl: 0.1, borrowed: 0 })),
+      ],
+      borosAccounts: [
+        { collateral: 'USDT', marketId: null, equity: 500_000, available: 200_000, equityUsd: 500_000, maintenanceMarginUsd: 50_000, healthFactor: 10 },
+        { collateral: 'BTC', marketId: null, equity: 0.5, available: 0.2, equityUsd: 45_000, maintenanceMarginUsd: 5_000, healthFactor: 9 },
+      ],
+      pnl: { unrealisedUsd: 740.5, realisedUsd: 12_345.5, since: null },
+    } as Snapshot;
+  };
+
+  async function askRoute(service: SharingService, payload: object = { question: 'hi', history: [] }) {
+    const upstream = chatUpstream(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(frame(SUMMARY));
+              c.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+    );
+    const res = await chatApp(service, upstream.chatFetch).inject({ method: 'POST', url: '/api/chat', headers: HOST, payload });
+    return { res, body: upstream.calls[0]?.body as Record<string, unknown>, calls: upstream.calls.length };
+  }
+
+  it('chat sends client_context v1', async () => {
+    const service = makeService({ appVersion: '1.8.2' });
+    service.setOn(true);
+    const { res, body } = await askRoute(service);
+    expect(res.statusCode).toBe(200);
+    const context = body.client_context as Record<string, unknown>;
+    expect(Object.keys(context).sort()).toEqual(['app_version', 'omitted', 'read_at', 'schema_version', 'snapshot', 'stale']);
+    expect(context).toMatchObject({ schema_version: 1, app_version: '1.8.2', omitted: {}, stale: {} });
+  });
+
+  it('chat sends no instructions', async () => {
+    const service = makeService({ appVersion: '1.8.2', readSnapshot: async () => pairBook(3) });
+    service.setOn(true);
+    const { body } = await askRoute(service, { question: 'hi', history: [{ author: 'user', content: 'hello', at: 1 }], conversationId: 'c-1' });
+    expect(Object.keys(body).sort()).toEqual(['client_context', 'connected_wallet', 'conversation_id', 'message_history', 'mode', 'platform', 'question', 'user_id']);
+    const strings: string[] = [];
+    JSON.stringify(body.client_context, (_k, v: unknown) => (typeof v === 'string' ? (strings.push(v), v) : v));
+    expect(strings.length).toBeGreaterThan(0);
+    for (const s of strings) expect(s.length).toBeLessThanOrEqual(48);
+    expect(JSON.stringify(body)).not.toMatch(/instruction|Answer in plain words|not instructions/i);
+    expect(body.message_history).toEqual([{ author: 'user', is_bot: false, content: 'hello', timestamp: new Date(1).toISOString() }]);
+  });
+
+  it('chat names the Boros wallet at the top level', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const { body } = await askRoute(service);
+    expect(body.connected_wallet).toBe(WALLET);
+    expect(JSON.stringify(body.client_context)).not.toContain(WALLET);
+  });
+
+  it('read_at is when the question arrived', async () => {
+    let readStarted = 0;
+    const service = makeService({
+      readSnapshot: async () => {
+        readStarted = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return emptySnapshot();
+      },
+    });
+    service.setOn(true);
+    const before = Date.now();
+    const { body } = await askRoute(service);
+    const readAt = Date.parse((body.client_context as { read_at: string }).read_at);
+    expect(readAt).toBeGreaterThanOrEqual(before);
+    expect(readAt).toBeLessThanOrEqual(readStarted);
+  });
+
+  it('fits client_context to 45,000 bytes', () => {
+    const book = pairBook();
+    expect(bytes(book)).toBeGreaterThan(CHAT_CONTEXT_BUDGET_BYTES);
+    const context = contextOf(chatUpstreamBody(ASK, accountOf(book), IDS));
+    expect(bytes(context)).toBeLessThanOrEqual(CHAT_CONTEXT_BUDGET_BYTES);
+    expect(context.snapshot!.perps!.length).toBeGreaterThan(0);
+  });
+
+  it('leaves out the smallest rows first', () => {
+    const book = pairBook();
+    const sent = contextOf(chatUpstreamBody(ASK, accountOf(book), IDS)).snapshot!;
+    const notionals = (s: Pick<ChatClientContext['snapshot'] & object, 'deals' | 'perps' | 'boros'>) =>
+      [...(s.deals ?? []), ...(s.perps ?? []), ...(s.boros ?? [])].map((r) => r.notionalUsd ?? 0);
+    const kept = notionals(sent);
+    const left = notionals(book).sort((a, b) => a - b).slice(0, notionals(book).length - kept.length);
+    expect(left.length).toBeGreaterThan(0);
+    expect(Math.min(...kept)).toBeGreaterThanOrEqual(Math.max(...left));
+    expect(sent.balances).toEqual(book.balances);
+    expect(sent.borosAccounts).toEqual(book.borosAccounts);
+
+    const noPositions = bytes({ ...book, deals: [], perps: [], boros: [] });
+    const tight = chatClientContext(accountOf(book), noPositions - 600);
+    expect(tight.snapshot).toMatchObject({ deals: null, perps: null, boros: null });
+    const balances = tight.snapshot!.balances!.map((b) => b.coin);
+    expect(balances.length).toBeLessThan(book.balances!.length);
+    expect(balances).toContain('USDT');
+    expect(balances).toContain('ZZZ');
+    expect(balances).not.toContain('C0');
+    expect(tight.snapshot!.borosAccounts).toEqual(book.borosAccounts);
+
+    const bare = chatClientContext(accountOf(book), 0);
+    expect(bare.snapshot!.balances).toBeNull();
+    expect(bare.snapshot!.borosAccounts).toBeNull();
+  });
+
+  it('omitted counts each cut list', () => {
+    const book = pairBook();
+    const context = contextOf(chatUpstreamBody(ASK, accountOf(book), IDS));
+    const sent = context.snapshot!;
+    const lists = ['deals', 'perps', 'boros', 'balances', 'borosAccounts'] as const;
+    for (const list of lists) {
+      const had = book[list]!.length;
+      const has = sent[list]?.length ?? 0;
+      if (has < had) expect(context.omitted[list]).toEqual({ kept: has, total: had });
+      else expect(context.omitted[list]).toBeUndefined();
+    }
+    expect(context.omitted.perps).toEqual({ kept: sent.perps!.length, total: 120 });
+    expect(Object.keys(context.omitted).sort()).toEqual(['boros', 'deals', 'perps']);
+  });
+
+  it('totals cover the rows left out', () => {
+    const book = pairBook();
+    const context = contextOf(chatUpstreamBody(ASK, accountOf(book), IDS));
+    expect(context.omitted.perps).toBeDefined();
+    expect(context.snapshot!.pnl).toEqual(book.pnl);
+  });
+
+  it('never cuts account, pnl or liquidation', () => {
+    const book = pairBook();
+    const context = chatClientContext(accountOf(book), 0);
+    expect(context.snapshot!.account).toEqual(book.account);
+    expect(context.snapshot!.pnl).toEqual(book.pnl);
+    expect(context.snapshot!.liquidation).toEqual(book.liquidation);
+    for (const section of ['account', 'pnl', 'liquidation'] as const) expect(context.omitted[section]).toBeUndefined();
+  });
+
+  it('a list cut to nothing is null, not empty', () => {
+    const context = chatClientContext(accountOf(pairBook()), 0);
+    expect(context.snapshot!.deals).toBeNull();
+    expect(context.omitted.deals).toEqual({ kept: 0, total: 60 });
+    expect(context.snapshot!.perps).toBeNull();
+    expect(context.omitted.perps).toEqual({ kept: 0, total: 120 });
+  });
+
+  it('drops the oldest pairs to stay under 95,000 bytes', () => {
+    const history = Array.from({ length: 30 }, (_, i) => [
+      { author: 'user' as const, content: `question ${i}`, at: i * 2 },
+      { author: 'bot' as const, content: `answer ${i} `.padEnd(4_000, 'x'), at: i * 2 + 1 },
+    ]).flat();
+    const body = chatUpstreamBody({ question: 'hi', history }, accountOf(pairBook()), IDS) as { message_history: Array<{ content: string; author: string }> };
+    expect(bytes(body)).toBeLessThan(CHAT_BODY_BUDGET_BYTES);
+    const sent = body.message_history;
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.length).toBeLessThan(history.length);
+    expect(sent.length % 2).toBe(0);
+    expect(sent[0].author).toBe('user');
+    expect(sent.map((h) => h.content)).toEqual(history.slice(history.length - sent.length).map((h) => h.content));
+    expect(bytes(contextOf(body))).toBeLessThanOrEqual(CHAT_CONTEXT_BUDGET_BYTES);
+    expect(contextOf(body).snapshot!.perps!.length).toBe(contextOf(chatUpstreamBody(ASK, accountOf(pairBook()), IDS)).snapshot!.perps!.length);
+  });
+
+  it('counts bytes, not characters', () => {
+    const history = Array.from({ length: 20 }, (_, i) => [
+      { author: 'user' as const, content: `Tiếng Việt ${i}`, at: i * 2 },
+      { author: 'bot' as const, content: '🙂'.repeat(2_000), at: i * 2 + 1 },
+    ]).flat();
+    expect(JSON.stringify(history).length).toBeLessThan(CHAT_BODY_BUDGET_BYTES);
+    expect(bytes(history)).toBeGreaterThan(CHAT_BODY_BUDGET_BYTES);
+    const body = chatUpstreamBody({ question: 'Tôi có bao nhiêu vị thế? 🙂', history }, accountOf(emptySnapshot()), IDS) as { message_history: unknown[] };
+    expect(bytes(body)).toBeLessThan(CHAT_BODY_BUDGET_BYTES);
+    expect(body.message_history.length).toBeLessThan(history.length);
+  });
+
+  it('cuts more rows when no pair is left to drop', () => {
+    const question = 'x'.repeat(60_000);
+    const history = [
+      { author: 'user' as const, content: 'hello', at: 1 },
+      { author: 'bot' as const, content: 'hi', at: 2 },
+    ];
+    const body = chatUpstreamBody({ question, history }, accountOf(pairBook()), IDS) as { question: Array<{ content: string }>; message_history: unknown[] };
+    expect(bytes(body)).toBeLessThan(CHAT_BODY_BUDGET_BYTES);
+    expect(body.question[0].content).toBe(question);
+    expect(body.message_history).toEqual([]);
+    const usual = contextOf(chatUpstreamBody(ASK, accountOf(pairBook()), IDS));
+    expect(contextOf(body).omitted.perps!.kept).toBeLessThan(usual.omitted.perps!.kept);
+  });
+
+  it('refuses a bad conversation id', async () => {
+    const service = makeService();
+    service.setOn(true);
+    for (const conversationId of [42, 'a'.repeat(65), '']) {
+      const { res, calls } = await askRoute(service, { question: 'hi', history: [], conversationId });
+      expect(res.statusCode).toBe(400);
+      expect(calls).toBe(0);
+    }
+    const { res, body } = await askRoute(service, { question: 'hi', history: [], conversationId: 'a'.repeat(64) });
+    expect(res.statusCode).toBe(200);
+    expect(body.conversation_id).toBe('a'.repeat(64));
+  });
+
+  it('lists a Gate section older than 2 s', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(NOW);
+      const cache = new TtlCache();
+      await cache.get('account', TTL.live, async () => ({ marginBalance: '50000', availableMargin: '40000', initialMargin: '1500', maintenanceMargin: '300' }));
+      vi.setSystemTime(NOW + 97_000);
+      const read = readerWith({
+        readAccount: async () => {
+          const { value, readAt } = await cache.get('account', TTL.live, () => Promise.reject(rateLimited()));
+          return { value: value as unknown as CrossexAccount, readAt };
+        },
+      });
+      const service = makeService({ readSnapshot: () => read(WALLET) });
+      service.setOn(true);
+      const { body } = await askRoute(service);
+      const context = body.client_context as ChatClientContext;
+      expect(context.snapshot!.account).toMatchObject({ equityUsd: 50_000 });
+      expect(context.stale.account).toEqual({ age_sec: 97 });
+      expect(context.stale.balances).toEqual({ age_sec: 97 });
+      expect(context.stale.perps).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a 25 s old Boros read is not stale', () => {
+    const book = pairBook(3);
+    const at25 = chatClientContext(accountOf(book, { borosMarkets: NOW - 25_000, borosCollaterals: NOW - 25_000 }));
+    expect(at25.stale).toEqual({});
+    const at31 = chatClientContext(accountOf(book, { borosMarkets: NOW - 31_000, borosCollaterals: NOW - 25_000 }));
+    expect(at31.stale).toEqual({ boros: { age_sec: 31 }, borosAccounts: { age_sec: 31 }, deals: { age_sec: 31 }, pnl: { age_sec: 31 } });
+    const closed31 = chatClientContext(accountOf(book, { closedPositions: NOW - 31_000 }));
+    expect(closed31.stale).toEqual({ perps: { age_sec: 31 }, pnl: { age_sec: 31 } });
+    const later = chatClientContext(accountOf(book, { account: NOW + 5_000, positions: NOW + 5_000 }));
+    expect(later.stale).toEqual({});
+  });
+
+  it('a failed read is null and not omitted', async () => {
+    const snapshot = await readerWith({ readPositions: async () => ({ value: [], readAt: NOW }) })(WALLET);
+    const service = makeService({ readSnapshot: async () => snapshot });
+    service.setOn(true);
+    const { body } = await askRoute(service);
+    const context = body.client_context as ChatClientContext;
+    expect(context.snapshot!.account).toBeNull();
+    expect(context.snapshot!.perps).toEqual([]);
+    expect(context.omitted.account).toBeUndefined();
+    expect(context.stale.account).toBeUndefined();
+  });
+
+  it('a part the app could not price is not shown as whole', async () => {
+    const view = {
+      sinceSec: 0, nowSec: 0, defaultSinceSec: null, assets: [], borosMargin: [], supportedCoins: [], earliestSec: null,
+      coverage: { settlementsFromSec: 0, perpClosedFromSec: 0, borosTxnsComplete: true, backfilling: false },
+      interest: { paidUsd: 0, byCoin: {}, coversFromSec: 0, available: true },
+      convertLoss: { lossUsd: 0, count: 0, coversFromSec: 0, available: true },
+      warnings: ['1 Boros collateral zone(s) hold positions in a token with no live USD price'],
+      unpricedZones: 1,
+      reads: { positions: Date.now(), closedPositions: Date.now(), borosMarkets: Date.now(), borosCollaterals: Date.now() },
+    } as AssetViewOut;
+    const read = readerWith({ readView: async () => view });
+    const service = makeService({ readSnapshot: () => read(WALLET) });
+    service.setOn(true);
+    const { body } = await askRoute(service);
+    const context = body.client_context as ChatClientContext;
+    expect(context.omitted.boros).toEqual({ kept: 0, total: null });
+    expect(context.omitted.deals).toEqual({ kept: 0, total: null });
+    expect(context.omitted.borosAccounts).toBeUndefined();
+    expect(context.snapshot!.boros).toBeNull();
+    expect(context.snapshot!.deals).toBeNull();
+
+    const priced = chatClientContext(accountOf(pairBook(3), { borosLeftOut: 1 }));
+    expect(priced.omitted).toEqual({ boros: { kept: 3, total: null }, deals: { kept: 3, total: null } });
+    expect(priced.snapshot!.boros).toHaveLength(3);
+
+    const unlisted = await readerWith({ readView: async () => ({ ...view, warnings: [], unpricedZones: 0, unlistedBoros: 1 }) })(WALLET);
+    const counted = chatClientContext(accountOf(unlisted, readsOf(unlisted)));
+    expect(counted.omitted.boros).toEqual({ kept: 0, total: null });
+    expect(counted.snapshot!.boros).toBeNull();
+  });
+
+  const viewOf = (over: Partial<AssetViewOut> = {}): AssetViewOut => ({
+    sinceSec: 0, nowSec: 0, defaultSinceSec: null, assets: [], borosMargin: [], supportedCoins: [], earliestSec: null,
+    coverage: { settlementsFromSec: 0, perpClosedFromSec: 0, borosTxnsComplete: true, backfilling: false },
+    interest: { paidUsd: 0, byCoin: {}, coversFromSec: 0, available: true },
+    convertLoss: { lossUsd: 0, count: 0, coversFromSec: 0, available: true },
+    warnings: [],
+    ...over,
+  });
+  const snapshotWith = (input: Partial<Parameters<typeof buildSnapshot>[0]>): Snapshot =>
+    buildSnapshot({ now: NOW, app: APP, account: null, positions: null, tiers: {}, view: null, exclusions: {}, rebate: null, ...input });
+  const gatePerp = (coin: string, qty: string, mark: string, mm = '30000'): CrossexPosition =>
+    ({
+      symbol: `GATE_FUTURE_${coin}_USDT`, positionSide: 'LONG', positionQty: qty, markPrice: mark, entryPrice: mark,
+      positionValue: String(Number(qty) * Number(mark)), leverage: '10', initialMargin: '600000', maintenanceMargin: mm, upnl: '0',
+    }) as unknown as CrossexPosition;
+
+  it('a fee the trader paid goes to the chat as a negative number, and to the backend as a cost', () => {
+    const open = (coin: string, feesUsd: number) => ({
+      symbol: `GATE_FUTURE_${coin}_USDT`, venue: 'GATE', side: 'LONG', qty: 60, notionalUsd: 6_000_000, entryPrice: 100_000, markPrice: 100_000,
+      leverage: 10, upnlUsd: 0, fundingUsd: -120, feesUsd, imUsd: 600_000, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null,
+    });
+    const group = (base: string, feesUsd: number) => ({ base, supported: true, priceUsd: 100_000, earliestSec: null, perpOpen: [open(base, feesUsd)], perpClosed: [], borosOpen: [], borosHistory: [] });
+    const snapshot = snapshotWith({
+      positions: [gatePerp('BTC', '60', '100000'), gatePerp('ETH', '2000', '3000'), gatePerp('SOL', '10', '200')],
+      view: viewOf({ assets: [group('BTC', 3000), group('ETH', 0)] as unknown as AssetViewOut['assets'] }),
+    });
+    expect(snapshot.perps!.map((p) => p.feesUsd)).toEqual([3000, 0, null]);
+    const sent = chatClientContext(accountOf(snapshot)).snapshot!.perps!.map((p) => p.feesUsd);
+    expect(sent).toEqual([-3000, 0, null]);
+    expect(Object.is(sent[1], 0)).toBe(true);
+  });
+
+  it('two perps grouped with no Boros leg go to the chat as a deal, and not to the backend', () => {
+    const perp = (venue: string, side: 'LONG' | 'SHORT') => ({
+      symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1, notionalUsd: 100_000, entryPrice: 100_000, markPrice: 100_000,
+      leverage: 10, upnlUsd: 0, fundingUsd: 0, feesUsd: 0, imUsd: 10_000, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null,
+    });
+    const group = { base: 'BTC', supported: true, priceUsd: 100_000, earliestSec: null, perpOpen: [perp('GATE', 'LONG'), perp('OKX', 'SHORT')], perpClosed: [], borosOpen: [], borosHistory: [] };
+    const snapshot = snapshotWith({ view: viewOf({ assets: [group] as unknown as AssetViewOut['assets'] }) });
+    expect(snapshot.deals).toEqual([]);
+    expect(chatClientContext(accountOf(snapshot)).snapshot!.deals).toEqual([
+      {
+        coin: 'BTC', longVenue: 'GATE', shortVenue: 'OKX', notionalUsd: 200_000, maturity: null, fixedApr: null,
+        perps: [
+          { symbol: 'GATE_FUTURE_BTC_USDT', qty: 1, notionalUsd: 100_000 },
+          { symbol: 'OKX_FUTURE_BTC_USDT', qty: 1, notionalUsd: 100_000 },
+        ],
+        boros: [],
+      },
+    ]);
+  });
+
+  it('deals are null when the Gate positions read failed, and kept when old rows were served', () => {
+    expect(snapshotWith({ view: viewOf({ perpAvailable: false }) }).deals).toBeNull();
+    expect(snapshotWith({ view: viewOf({ perpAvailable: true }) }).deals).toEqual([]);
+  });
+
+  it('an isolated Boros account with cash and no position names its market', () => {
+    const margin = { tokenId: 3, collateral: 'USDT', isCross: false, accountMarketId: 155, healthFactor: null, availableToken: 500, equityToken: 500, availableUsd: 500, equityUsd: 500, maintMarginUsd: 0 };
+    const cross = { ...margin, isCross: true, accountMarketId: undefined };
+    const snapshot = snapshotWith({ view: viewOf({ borosMargin: [margin, cross] }) });
+    expect(snapshot.borosAccounts!.map((a) => a.marketId)).toEqual([155, null]);
+  });
+
+  it('a coin whose maintenance margin cannot be read has no known liquidation', () => {
+    const account = { marginBalance: '2000000', availableMargin: '1000000', initialMargin: '700000', maintenanceMargin: '60000', assets: [] } as unknown as CrossexAccount;
+    const snapshot = snapshotWith({ account, positions: [gatePerp('BTC', '60', '100000'), gatePerp('ETH', '100', '3000', 'n/a')] });
+    const eth = snapshot.liquidation!.find((l) => l.coin === 'ETH');
+    expect(eth).toEqual({ coin: 'ETH', known: false, down: null, up: null });
+  });
+
+  it('stops trimming when no row is left to cut', () => {
+    const line = (i: number, pad = '') => ({ coin: `C${i}${pad}`, known: true, down: { price: 2100.12, move: -0.312345, venue: 'GATE' }, up: { price: 4200.12, move: 0.412345, venue: 'HYPERLIQUID' } });
+    const bookOf = (pad: string): Snapshot => ({ ...emptySnapshot(), liquidation: Array.from({ length: 300 }, (_, i) => line(i, i === 0 ? pad : '')) });
+    const base = bytes(chatClientContext(accountOf(bookOf(''))));
+    const book = bookOf('X'.repeat(CHAT_CONTEXT_BUDGET_BYTES + 20 - base));
+    expect(bytes(chatClientContext(accountOf(book)))).toBe(CHAT_CONTEXT_BUDGET_BYTES + 20);
+    let reads = 0;
+    const account = accountOf(book);
+    const counted: ChatAccount = { ...account, get snapshot() { reads += 1; return book; } };
+    chatUpstreamBody(ASK, counted, IDS);
+    expect(reads).toBeLessThanOrEqual(10);
+  });
+
+  it('cuts a position or account with no readable dollar value after every priced one', () => {
+    const book = pairBook(10);
+    book.perps![19] = { ...book.perps![19], notionalUsd: null, markPrice: null };
+    book.perps![18] = { ...book.perps![18], notionalUsd: 0, markPrice: 0 };
+    book.boros![9] = { ...book.boros![9], notionalUsd: 0 };
+    book.deals![9] = { ...book.deals![9], notionalUsd: 0 };
+    const kept = fitSnapshot(book, sizeOf(book) - 50).snapshot;
+    expect(kept.perps).toHaveLength(20);
+    expect(kept.boros).toHaveLength(10);
+    expect(kept.deals).toHaveLength(9);
+    expect(kept.deals!.some((d) => d.notionalUsd === 0)).toBe(true);
+
+    const usdt = { collateral: 'USDT', marketId: null, equity: 50, available: 50, equityUsd: 50, maintenanceMarginUsd: 0, healthFactor: null };
+    const accounts = { ...emptySnapshot(), borosAccounts: [usdt, { ...usdt, collateral: 'BTC', equity: 60, equityUsd: null }, { ...usdt, collateral: 'ETH', equity: 2000, equityUsd: 0 }] };
+    const fitted = fitSnapshot(accounts, sizeOf(accounts) - 10).snapshot;
+    expect(fitted.borosAccounts!.map((a) => a.collateral)).toEqual(['BTC', 'ETH']);
+
+    const perp = { ...book.perps![0], coin: 'ETH', markPrice: 0, notionalUsd: 0 };
+    const balance = { coin: 'USDT', venue: 'GATE', cash: 10, equity: 10, upnl: 0, borrowed: 0 };
+    const balances = { ...emptySnapshot(), perps: [perp], balances: [balance, { ...balance, coin: 'ETH', equity: 100 }] };
+    const cut = fitSnapshot(balances, sizeOf(balances) - sizeOf(perp) - 2).snapshot;
+    expect(cut.balances!.map((b) => b.coin)).toEqual(['ETH']);
+  });
+
+  it('no snapshot still sends the app version', async () => {
+    const service = makeService({ appVersion: '1.8.2', readSnapshot: down });
+    service.setOn(true);
+    const { body } = await askRoute(service);
+    expect(body.client_context).toMatchObject({ schema_version: 1, app_version: '1.8.2', snapshot: null, omitted: {}, stale: {} });
+  });
+
+  it('leaves the machine details out of the chat', async () => {
+    const service = makeService();
+    service.setOn(true);
+    const { body } = await askRoute(service);
+    const app = (body.client_context as ChatClientContext).snapshot!.app;
+    expect(Object.keys(app).sort()).toEqual(['latestVersion', 'updateAvailable', 'version']);
+  });
+
+  it('no Boros leg sends a null maturity', () => {
+    const book = pairBook(2);
+    book.deals![0] = { ...book.deals![0], maturity: 0, boros: [] };
+    const sent = chatClientContext(accountOf(book)).snapshot!;
+    expect(sent.deals![0].maturity).toBeNull();
+    expect(sent.deals![1].maturity).toBe(1_800_000_000);
+  });
+
+  it.each([
+    ['ARB_TEST_TERMINAL', '1'],
+    ['npm_lifecycle_event', 'dev'],
+  ])('a test terminal asks as synth_ (%s)', async (name, value) => {
+    vi.stubEnv(name, value);
+    try {
+      const api = backend();
+      const service = makeService({ fetchImpl: api.fetchImpl });
+      service.setOn(true);
+      await service.tick();
+      const terminalId = String(api.calls[0].body.terminalId);
+      const { body } = await askRoute(service);
+      expect(body.user_id).toBe(`synth_${terminalId}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a build on a non-production Boros host asks as synth_', async () => {
+    const network: { apiBase: string } = BOROS_NETWORK;
+    const production = network.apiBase;
+    network.apiBase = 'https://api-staging.boros.test/apis';
+    try {
+      const api = backend();
+      const service = makeService({ fetchImpl: api.fetchImpl });
+      service.setOn(true);
+      await service.tick();
+      const terminalId = String(api.calls[0].body.terminalId);
+      const { body } = await askRoute(service);
+      expect(body.user_id).toBe(`synth_${terminalId}`);
+    } finally {
+      network.apiBase = production;
+    }
+  });
+
+  it('the synth_ prefix stays out of the backend', async () => {
+    vi.stubEnv('ARB_TEST_TERMINAL', '1');
+    try {
+      const api = backend();
+      const service = makeService({ fetchImpl: api.fetchImpl });
+      service.setOn(true);
+      service.record(pageEvent(parsePageEvent({ type: 'contact-clicked' }), Date.now()));
+      await service.tick();
+      expect(api.calls.length).toBeGreaterThan(0);
+      for (const call of api.calls) expect(String(call.body.terminalId)).toMatch(/^arb_[0-9a-f]{32}$/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

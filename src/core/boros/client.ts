@@ -600,7 +600,7 @@ export async function fetchBorosOrderBook(
  * marketId(3B), the marketId segment being 0xFFFFFF for a cross account. Null
  * when the handle is too short to be one.
  */
-function decodeMarketAcc(
+export function decodeMarketAcc(
   marketAcc: string,
 ): { accountId: number; tokenId: number; marketId: number; isCross: boolean } | null {
   const acc = marketAcc.replace(/^0x/i, '');
