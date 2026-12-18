@@ -17,7 +17,8 @@
  *
  * Idempotency: one basketId per staged intent, generated on first confirm and
  * REUSED across error-retries (the server dedupes on it, so a lost-response
- * resend is a no-op), cleared only on a 202.
+ * resend is a no-op), cleared only on a 202 (and, for a prefixed hedge id, on a 4xx refusal).
+ * A control with `beforeSend` mints a new id on every press: its caller settles saved ids first.
  */
 import { Check, X } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
@@ -163,7 +164,18 @@ interface Props {
   onRun?: (run: RunRef) => void;
   /** Numbers the host's own summary shows, recorded with the press. */
   trackShown?: ShownMap;
+  idPrefix?: string;
+  offText?: string | null;
+  working?: boolean;
+  sendingText?: ReactNode;
+  beforeSend?: () => Promise<Pick<DealRequest, 'collateral'> | null>;
+  onSendFailed?: (failure: SendFailure) => void;
 }
+
+export type SendFailure = { kind: 'refused'; message: string } | { kind: 'lost'; message: string; id: string; resend: () => void };
+
+const refusedForSure = (err: unknown): boolean =>
+  err instanceof ApiError && err.httpStatus !== undefined && err.httpStatus >= 400 && err.httpStatus < 500;
 
 /** The control a press came from, named by the host's scope. */
 const buttonOf = (scope: string): string =>
@@ -200,6 +212,12 @@ export function ExecuteControl({
   twap = null,
   onRun,
   trackShown,
+  idPrefix,
+  offText = null,
+  working = false,
+  sendingText,
+  beforeSend,
+  onSendFailed,
 }: Props) {
   const { t } = useTranslation();
   const flow = useTradeFlow();
@@ -267,8 +285,18 @@ export function ExecuteControl({
       if (restingOnlyRef.current) setPlacedResting(placedSummaryRef.current);
       else showRun({ kind: 'deal', ids: [r.id] });
     },
-    // onError deliberately KEEPS basketIdRef so a retry of the SAME order reuses
-    // the id (the server dedupes on it; a network-lost POST must never double-execute).
+    onError: (err, deal) => {
+      const message = err instanceof ApiError ? err.message : (err as Error).message;
+      if (!refusedForSure(err)) {
+        onSendFailed?.({ kind: 'lost', message, id: deal.id, resend: () => execute.mutate(deal) });
+        return;
+      }
+      if (idPrefix) {
+        basketIdRef.current = null;
+        clearPendingBasket(inflightIntentRef.current);
+      }
+      onSendFailed?.({ kind: 'refused', message });
+    },
   });
 
   /**
@@ -310,7 +338,15 @@ export function ExecuteControl({
     },
   });
 
-  const sending = execute.isPending || executeSplit.isPending || startTwap.isPending;
+  const [checking, setChecking] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const sending = checking || execute.isPending || executeSplit.isPending || startTwap.isPending;
   useEffect(() => {
     onBusyChange?.(sending);
     return () => onBusyChange?.(false);
@@ -325,19 +361,20 @@ export function ExecuteControl({
   // and DOUBLE-EXECUTE (the server can't dedupe two different ids). So callers
   // with self-mutating actions pass an intentKey that excludes that churn.
   const resetKey = intentKey ?? (actions ? JSON.stringify(actions) : '');
+  const pendingKey = idPrefix && resetKey ? `${idPrefix}${resetKey}` : resetKey;
   useEffect(() => {
     // Recover an id whose POST never resolved, so a remount (the Single/Pair
     // toggle unmounts this component outright) or a page reload still resends
     // the SAME id and the server dedupes it. Scoped to this exact intent, so an
     // edited ticket still mints a fresh one; null whenever there is nothing
     // pending, which is the previous behaviour.
-    basketIdRef.current = readPendingBasket(resetKey);
+    basketIdRef.current = readPendingBasket(pendingKey);
     // Deliberately NOT clearing the "placed" receipt here: the ticket clears
     // ITSELF on success (onExecuted), which changes resetKey in the very cycle
     // the receipt is set — so clearing on resetKey wiped it instantly. The
     // receipt is cleared when the next order is confirmed, so it stays on
     // screen until the user actually does something else.
-  }, [resetKey]);
+  }, [pendingKey]);
 
   // Every deal shape needs the CURRENT preview at confirm (closes get side/qty
   // from the resolver), so the preview gate applies to all actions now.
@@ -397,6 +434,8 @@ export function ExecuteControl({
     !actions ||
     viewOnly ||
     extraDisabled ||
+    offText !== null ||
+    working ||
     sending ||
     (twap?.blocked ?? false) ||
     previewMissing ||
@@ -425,7 +464,7 @@ export function ExecuteControl({
     else if (violation) blocked('press', violation.code, violation.message);
     else if (marginBlocked) blocked('press', 'margin', null, { marginRequired: margin.gateRequired, availableMargin: available });
     else if (!mappable) blocked('press', 'unmappable');
-    else if (extraDisabled) blocked('press', 'ticket-blocked');
+    else if (extraDisabled || offText !== null) blocked('press', 'ticket-blocked');
   };
 
   useTrackSimulationError(buttonOf(scope), preview.isError ? preview.error : null, {
@@ -440,16 +479,34 @@ export function ExecuteControl({
       blocked('send', 'estimating');
       return;
     }
-    if (!basketIdRef.current) basketIdRef.current = uuid();
+    if (!beforeSend) {
+      send(previews);
+      return;
+    }
+    setChecking(true);
+    void beforeSend()
+      .catch(() => null)
+      .then((more) => {
+        if (!mounted.current) return;
+        setChecking(false);
+        if (!more) return;
+        basketIdRef.current = null;
+        send(previews, more);
+      });
+  };
+
+  const send = (previews: PreviewResult[], more: Pick<DealRequest, 'collateral'> = {}) => {
+    if (!basketIdRef.current) basketIdRef.current = `${idPrefix ?? ''}${uuid()}`;
     // Persist BEFORE the request leaves: the response is exactly what can go
     // missing, so the id has to survive independently of it.
-    inflightIntentRef.current = resetKey;
-    writePendingBasket(resetKey, basketIdRef.current);
+    inflightIntentRef.current = pendingKey;
+    writePendingBasket(pendingKey, basketIdRef.current);
     // Stamp resolver qty/price from the preview, apply confirm-time decorations
     // (pegToTouch), then map the confirmed intent onto the deal contract.
     const base = finalizeActions(previews);
     const decorated = decorate ? decorate(base) : base;
-    const deal = dealFromActions(basketIdRef.current, decorated, previews, dealOpts);
+    const mapped = dealFromActions(basketIdRef.current, decorated, previews, dealOpts);
+    const deal = mapped && { ...mapped, ...more };
     const press = (sent: DealRequest) =>
       track(() => ({
         action: twap ? 'twap' : sent.a.reduceOnly ? 'close' : 'open',
@@ -541,7 +598,7 @@ export function ExecuteControl({
   const anyError = execute.error ?? executeSplit.error ?? startTwap.error;
   const errMsg =
     anyError instanceof ApiError ? anyError.message : (anyError as Error | null)?.message ?? null;
-  const cardOpen = lock === null && ((hoverCard && hovering) || execute.isError || executeSplit.isError || startTwap.isError);
+  const cardOpen = lock === null && ((hoverCard && hovering) || (execute.isError && !onSendFailed) || executeSplit.isError || startTwap.isError);
 
   return (
     <div
@@ -565,12 +622,12 @@ export function ExecuteControl({
         </p>
       ) : (
         <HoldToConfirmButton tone={tone} disabled={disabled} holdMs={holdMs} onConfirm={onConfirm} onBlockedPress={onBlockedPress} className={buttonClassName}>
-          {sending ? (
+          {sending || working ? (
             <span className="inline-flex items-center gap-1.5">
-              <Spinner className="h-3.5 w-3.5" /> {t('trade.execute.executing')}
+              <Spinner className="h-3.5 w-3.5" /> {sending ? (sendingText ?? t('trade.execute.executing')) : (offText ?? label)}
             </span>
           ) : (
-            label
+            (offText ?? label)
           )}
         </HoldToConfirmButton>
       )}

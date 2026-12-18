@@ -7,7 +7,7 @@ import { daysToMaturity } from '../../lib/boros';
 import { fmtDateLocal, fmtUsdCompact, parseSymbol, qtyGrouped } from '../../lib/fmt';
 import { bookKey, useBookId } from '../bookId';
 import { useTrackedAddress } from '../trackedAddress';
-import { deriveAsset, type Exclusions, type PairEstimate, type PerpOnlyPair } from './assetModel';
+import { deriveAsset, shortMarksOnly, type Exclusions, type PairEstimate, type PerpOnlyPair } from './assetModel';
 import { legacyExclusionsFor, legSinceParam } from './assetPrefsStore';
 
 type PairKeyParts = Pick<PairEstimate, 'longVenue' | 'shortVenue' | 'soonestMaturitySec' | 'kind'>;
@@ -159,7 +159,7 @@ export function useOpenPairs(): {
   const query = useAssetView(address, undefined, legSinceParam(saved?.legSince ?? {}));
   const data = query.data;
   const { entries, perpOnly } = useMemo(
-    () => (data ? entriesOf(data.assets, { exclusions, sinceSec: data.sinceSec, nowSec: data.nowSec }) : { entries: [], perpOnly: [] }),
+    () => (data ? entriesOf(data.assets, { exclusions: shortMarksOnly(exclusions, data.assets.flatMap((g) => g.perpOpen)), sinceSec: data.sinceSec, nowSec: data.nowSec }) : { entries: [], perpOnly: [] }),
     [data, exclusions],
   );
   const pairs = useMemo(() => entries.map((e) => e.open), [entries]);

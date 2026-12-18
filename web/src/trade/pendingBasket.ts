@@ -84,6 +84,12 @@ export function readPendingBasket(intent: string): string | null {
   return readMap()[intent]?.id ?? null;
 }
 
+export function pendingBaskets(prefix: string): Array<{ intent: string; id: string; ts: number }> {
+  return Object.entries(readMap())
+    .filter(([intent]) => intent.startsWith(prefix))
+    .map(([intent, entry]) => ({ intent, id: entry.id, ts: entry.ts }));
+}
+
 /** Remember the id being submitted, so a remount or reload can resend the same
  * one. Touches ONLY this intent's entry — other tickets' pending ids survive. */
 export function writePendingBasket(intent: string, id: string): void {

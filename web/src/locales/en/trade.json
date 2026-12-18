@@ -132,7 +132,9 @@
     "bandHint": "Max slippage from mid. Widen it for a large size or a thin book.",
     "closeNow": "Close now",
     "reduceOnlyNote": "<b>Reduce-only.</b>",
-    "heldLabel": "Position"
+    "heldLabel": "Position",
+    "hedgeNote": "{{held}} of this {{whole}} {{coin}} short is your Boros collateral hedge. The rest stays open.",
+    "hedgeNoteWhole": "This short is your Boros collateral hedge."
   },
   "execute": {
     "notSent": "not sent",
@@ -449,5 +451,98 @@
     "sending": "Sending…",
     "book": "Order book",
     "bookIdle": "Shown while a limit order rests"
+  },
+  "hedge": {
+    "step": {
+      "name": "Hedge Boros margin",
+      "optional": "(optional)",
+      "title": "Hedge your Boros margin?",
+      "chip": "Optional",
+      "why": "The Boros margin for this trade is in {{coin}}, so its value follows the {{coin}} price.",
+      "hedge": "<b>Hedge</b> if you want no {{coin}} price risk on it. This opens a short of the same size.",
+      "skip": "<b>Skip</b> if you are happy to hold {{coin}}.",
+      "skipButton": "Skip"
+    },
+    "rows": {
+      "order": "Order",
+      "orderValue": "Market short {{qty}} {{coin}} on {{venue}}",
+      "position": "Hedge position",
+      "share": "Boros collateral hedged",
+      "shareOf": "of {{qty}} {{coin}}",
+      "marginRequired": "Margin required",
+      "available": "Available",
+      "liquidation": "Liquidation price",
+      "noEstimate": "No liquidation estimate",
+      "noPrice": "No liquidation price",
+      "fee": "Est. fee",
+      "slippage": "Slippage"
+    },
+    "button": {
+      "short": "Short {{qty}} {{coin}}",
+      "shorting": "Shorting {{qty}} {{coin}}",
+      "tryAgain": "Try again"
+    },
+    "off": {
+      "notEnoughMargin": "Not enough available margin",
+      "alreadyHedged": "Already hedged",
+      "atMost": "At most {{qty}} {{coin}}",
+      "enterSize": "Enter a size to trade",
+      "belowMin": "{{venue}} takes at least {{min}} {{coin}}",
+      "longEverywhere": "{{coin}} is long on every exchange.",
+      "runUnfinished": "{{run}} has not finished. Finish or abandon it first.",
+      "noCollateral": "Nothing on Boros to hedge",
+      "hedging": "Hedging",
+      "borosNotLoaded": "Boros did not load",
+      "readFailed": "Gate CrossEx did not answer. Nothing was sent.",
+      "closing": "Closing hedge",
+      "runWorking": "{{run}} is working. Wait for it to end.",
+      "positionsNotLoaded": "Positions did not load",
+      "marksNotLoaded": "The saved hedge did not load",
+      "rulesNotLoaded": "Order rules did not load",
+      "bookTooThin": "The book is too thin for this size. Lower the size."
+    },
+    "runs": {
+      "realize": "Realize uPnL",
+      "delever": "Delever",
+      "clearDebt": "Clear debt",
+      "move": "Move cash"
+    },
+    "result": {
+      "line": "Boros margin hedge",
+      "opened": "Opened {{qty}} {{coin}} each ({{usd}})",
+      "rateLocked": "Boros rate locked",
+      "venueLong": "{{venue}} long",
+      "venueShort": "{{venue}} short",
+      "slippage": "Slippage",
+      "perpFees": "Perp fees",
+      "filled": "Short {{qty}} {{coin}} at {{price}}",
+      "skipped": "Skipped",
+      "part": "Short {{filled}} of {{qty}} {{coin}}",
+      "partLeft": "{{left}} {{coin}} was not filled. You can hedge more from the {{coin}} card.",
+      "refused": "Short {{qty}} {{coin}} refused",
+      "exchangeRefused": "Gate CrossEx refused the hedge.",
+      "notFilled": "Not filled",
+      "alreadyHedged": "Already hedged",
+      "belowMin": "Below the smallest order",
+      "notOffered": "Not offered",
+      "checking": "Checking",
+      "checkingLine": "No answer from Gate CrossEx yet. The app keeps checking the order.",
+      "sending": "Sending",
+      "partRest": "{{left}} {{coin}} was not filled."
+    },
+    "window": {
+      "title": "Hedge Boros collateral",
+      "sub": "{{coin}} · Market short on {{venue}}",
+      "allOnBoros": "All {{coin}} on Boros",
+      "size": "Size",
+      "max": "Max {{qty}} {{coin}}",
+      "heldShort": "You have a {{qty}} {{coin}} short with no pair.",
+      "useAsHedge": "Use as hedge",
+      "shorted": "Shorted {{qty}} {{coin}} at {{price}}",
+      "shortedPart": "Shorted {{filled}} of {{qty}} {{coin}}",
+      "shareNow": "Boros collateral hedged: {{share}}",
+      "sharePart": "Boros collateral hedged: {{share}}. Press Hedge again for the rest.",
+      "done": "Done"
+    }
   }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RunLegView } from '../api/types';
 import { makeDealView } from '../test/fixtures';
-import { dealLegs, leftAfter, nextSizeOf, outcomeOf, type RunLeg, sameQty, twapLegs } from './runOutcome';
+import { dealLegs, finishedDeal, joinFinished, leftAfter, nextSizeOf, outcomeOf, type RunLeg, sameQty, twapLegs } from './runOutcome';
 
 const legs = (...rows: [asked: number, filled: number][]): RunLeg[] =>
   rows.map(([asked, filled], i) => ({ side: i === 0 ? 'LONG' : 'SHORT', asked, filled }));
@@ -117,5 +117,89 @@ describe('the hedge still to open', () => {
   it('float noise in the fills leaves no crumb', () => {
     const sum = 0.1 + 0.2;
     expect(run({ LONG: 0.3, SHORT: 0.3 }, 0.3, 0.3, [sum, 0.3], [0.3, sum])).toEqual({ LONG: 0, SHORT: 0 });
+  });
+});
+
+describe('finishedDeal and joinFinished', () => {
+  const pairView = () =>
+    makeDealView({
+      projection: { aFilled: '0.05', bFilled: '0.04' },
+      fees: { readUsd: 1, estUsd: 0.5, totalUsd: 1.5, est: true },
+      avgPrice: { a: '2500', b: '2510' },
+    });
+
+  it('a pair deal gives each filled size, its average price, the fees and the slippage', () => {
+    const run = finishedDeal(pairView(), null);
+    expect(run.legs).toEqual([
+      { symbol: 'GATE_FUTURE_ETH_USDT', side: 'LONG', filled: 0.05, avgPrice: 2500 },
+      { symbol: 'BINANCE_FUTURE_ETH_USDT', side: 'SHORT', filled: 0.04, avgPrice: 2510 },
+    ]);
+    expect(run.feesUsd).toBeCloseTo(1.5, 10);
+    expect(run.slippageUsd).toBeCloseTo(0.4, 10);
+  });
+
+  it('the report average fill wins over the live average', () => {
+    const run = finishedDeal(pairView(), { aAvgFill: '2505', bAvgFill: '2515' });
+    expect(run.legs.map((leg) => leg.avgPrice)).toEqual([2505, 2515]);
+    expect(run.slippageUsd).toBeCloseTo(0.4, 10);
+  });
+
+  it('a single deal gives its one leg and no slippage', () => {
+    const view = makeDealView({
+      pair: { b: null },
+      projection: { aFilled: '0.03' },
+      fees: { readUsd: 0.2, estUsd: 0.1, totalUsd: 0.3, est: true },
+      avgPrice: { a: '2500', b: null },
+    });
+    const run = finishedDeal(view, null);
+    expect(run.legs).toEqual([{ symbol: 'GATE_FUTURE_ETH_USDT', side: 'LONG', filled: 0.03, avgPrice: 2500 }]);
+    expect(run.feesUsd).toBeCloseTo(0.3, 10);
+    expect(run.slippageUsd).toBeNull();
+  });
+
+  it('a close that sells the long above the price it buys the short back at is a gain', () => {
+    const base = makeDealView();
+    const view = makeDealView({
+      pair: { a: { ...base.pair.a, side: 'SELL', reduceOnly: true }, b: { ...base.pair.b!, side: 'BUY', reduceOnly: true } },
+      projection: { aFilled: '0.05', bFilled: '0.05' },
+      avgPrice: { a: '2510', b: '2500' },
+    });
+    const run = finishedDeal(view, null);
+    expect(run.legs.map((leg) => leg.side)).toEqual(['LONG', 'SHORT']);
+    expect(run.slippageUsd).toBeCloseTo(0.5, 10);
+  });
+
+  it('joinFinished adds fees and keeps every leg; a run with no slippage makes the total unknown', () => {
+    const pair = finishedDeal(pairView(), null);
+    const single = finishedDeal(
+      makeDealView({ pair: { b: null }, projection: { aFilled: '0.03' }, fees: { readUsd: 0.2, estUsd: 0.1, totalUsd: 0.3, est: true }, avgPrice: { a: '2500', b: null } }),
+      null,
+    );
+    const joined = joinFinished([pair, single]);
+    expect(joined.legs).toHaveLength(3);
+    expect(joined.feesUsd).toBeCloseTo(1.8, 10);
+    expect(joined.slippageUsd).toBeNull();
+    expect(joinFinished([single, single]).slippageUsd).toBeNull();
+    expect(joinFinished([pair, pair]).slippageUsd).toBeCloseTo(0.8, 10);
+  });
+
+  it.each([50, 5_000, 100_000, 1_000_000, 6_000_000])('joinFinished adds runs of 0.7, 0.2 and 0.1 of a $%d open', (usd) => {
+    const px = 90_000;
+    const whole = usd / px;
+    const run = (share: number, slip: number | null) => ({
+      legs: [
+        { symbol: 'GATE_FUTURE_BTC_USDT', side: 'LONG' as const, filled: whole * share, avgPrice: px },
+        { symbol: 'HYPERLIQUID_FUTURE_BTC_USDT', side: 'SHORT' as const, filled: whole * share, avgPrice: px },
+      ],
+      feesUsd: usd * share * 0.0005,
+      slippageUsd: slip,
+    });
+    const joined = joinFinished([run(0.7, -0.7), run(0.2, -0.2), run(0.1, -0.1)]);
+    const filledOn = (side: 'LONG' | 'SHORT') => joined.legs.filter((leg) => leg.side === side).reduce((sum, leg) => sum + leg.filled, 0);
+    expect(filledOn('LONG') / whole).toBeCloseTo(1, 12);
+    expect(filledOn('SHORT') / whole).toBeCloseTo(1, 12);
+    expect(joined.feesUsd / usd).toBeCloseTo(0.0005, 12);
+    expect(joined.slippageUsd).toBeCloseTo(-1, 10);
+    expect(joinFinished([run(0.7, -0.7), run(0.2, null), run(0.1, -0.1)]).slippageUsd).toBeNull();
   });
 });

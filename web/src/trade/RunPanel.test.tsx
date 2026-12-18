@@ -746,7 +746,11 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(await screen.findByRole('button', { name: 'View position' })).toBeInTheDocument();
     expect(head('Done')).toBeInTheDocument();
     expect(head('Partly filled')).toBeNull();
-    expect(onEnded).toHaveBeenCalledWith([{ side: 'SHORT', asked: 0.05, filled: 0.05 }]);
+    expect(onEnded).toHaveBeenCalledWith([{ side: 'SHORT', asked: 0.05, filled: 0.05 }], {
+      legs: [{ symbol: 'GATE_FUTURE_ETH_USDT', side: 'SHORT', filled: 0.05, avgPrice: null }],
+      feesUsd: 0,
+      slippageUsd: null,
+    });
   });
 
   it('a split close with one leg closed and the other not is headed Partly filled', async () => {
@@ -772,6 +776,27 @@ describe('RunPanel: the run in place, then its confirmation', () => {
     expect(screen.getByRole('button', { name: 'View position' })).toHaveClass('btn');
     expect(screen.getByRole('button', { name: 'View position' })).not.toHaveClass('btn-primary');
   });
+
+  it('a second button sits beside View position, and both can be off', () => {
+    renderWithClient(<RunDoneActions onExit={() => {}} quiet disabled beside={<button type="button">Try again</button>} />);
+    const view = screen.getByRole('button', { name: 'View position' });
+    expect(view).toBeDisabled();
+    expect(view.parentElement).toHaveClass('grid-cols-2');
+    expect(view.parentElement).toContainElement(screen.getByRole('button', { name: 'Try again' }));
+  });
+
+  it('a done TWAP tells the host again when its fees are read', async () => {
+    const done = twapFixtures.normal.done.twap!;
+    let view = { ...done, fees: { readUsd: 1, estUsd: 2, totalUsd: 3, est: true } };
+    server.use(...twapHandler(() => [view]), ...baseHandlers());
+    const { onEnded } = renderPanel({ kind: 'twap', jobId: done.id });
+    await waitFor(() => expect(onEnded).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(onEnded.mock.calls[0][1].feesUsd).toBeCloseTo(3, 10);
+    view = { ...done, fees: { readUsd: 3.5, estUsd: 0, totalUsd: 3.5, est: false } };
+    await waitFor(() => expect(onEnded).toHaveBeenCalledTimes(2), { timeout: 12_000 });
+    expect(onEnded.mock.calls[1][1].feesUsd).toBeCloseTo(3.5, 10);
+    expect(onEnded.mock.calls[1][0]).toEqual(onEnded.mock.calls[0][0]);
+  }, 20_000);
 
   it('a stopped TWAP has no head and no button until its live slice has hedged', async () => {
     const live = twapFixtures.normal.running.twap!;

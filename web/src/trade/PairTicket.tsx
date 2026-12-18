@@ -1,8 +1,8 @@
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useAccount, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
-import type { ActionInput, DealRequest, ExposureLeg, PreviewResponse, RestEstimate } from '../api/types';
+import { useAccount, useAssetPrefs, usePositions, useSymbolDetail, useSymbolsByBase, useVenueBook } from '../api/queries';
+import type { ActionInput, CrossexPosition, DealRequest, ExposureLeg, PreviewResponse, RestEstimate } from '../api/types';
 import { MARKET_ORDER_SEC, OrdersGroup } from '../components/OrdersGroup';
 import { SegmentedToggle } from '../components/SegmentedToggle';
 import { Chip } from '../components/Chip';
@@ -24,7 +24,11 @@ import { useTradeFlowOptional } from './TradeFlow';
 import { TwapArea, twapControlOf, useTwapDefault, useTwapInput } from './TwapArea';
 import { usePreviewDebounced } from './usePreview';
 import { useTakerAfter, useTwapTakerAfter } from './useTwapTakerAfter';
-import type { RunLeg } from './runOutcome';
+import type { FinishedRun, RunLeg } from './runOutcome';
+import { hedgeStateOf } from '../panels/assets/collateralHedge';
+import { readLegacyPrefs } from '../panels/assets/assetPrefsStore';
+import { bookKey, useBookId } from '../panels/bookId';
+import { useTrackedAddressOptional } from '../panels/trackedAddress';
 import { RunPanel, type RunRef } from './RunPanel';
 import { TRACKED_PRICE_TOLERANCE, withinTrackedDrift } from './trackedPriceDrift';
 
@@ -76,6 +80,18 @@ function livePerpBefore(legs: readonly ExposureLeg[] | undefined, symbol: string
   return held.side === side ? held.qty : null;
 }
 
+function useHedgeSizes(coin: string, positions: readonly CrossexPosition[] | undefined): ReadonlyMap<string, number> | null {
+  const address = useTrackedAddressOptional()?.address ?? null;
+  const book = bookKey(useBookId(address));
+  const prefs = useAssetPrefs(book, address !== null && readLegacyPrefs() === null);
+  return useMemo(() => {
+    if (address === null) return new Map();
+    if (!positions || !prefs.data || prefs.data.unreadable) return null;
+    const { marks } = hedgeStateOf({ coin, borosMargin: null, positions, exclusions: prefs.data.exclusions });
+    return new Map(marks.map((mark) => [mark.symbol, mark.size]));
+  }, [address, coin, positions, prefs.data]);
+}
+
 export function PairTicket({
   onExecuted,
   onRunEnded,
@@ -89,7 +105,7 @@ export function PairTicket({
 }: {
   onExecuted?: () => void;
   /** The sent order's run ended (done or stopped). */
-  onRunEnded?: (legs: RunLeg[]) => void;
+  onRunEnded?: (legs: RunLeg[], finished: FinishedRun) => void;
   /** Closes the host from the run's confirmation. Without it, Done brings
    * the form back. */
   onExit?: () => void;
@@ -325,7 +341,7 @@ export function PairTicket({
   const twapSettled = useDebounced(twapJson, 400) === twapJson;
   // The same tolerance ExecuteControl runs under, so the estimate card never
   // says "previewing…" beside an armed Execute while the maker price tracks.
-  const preview = usePreviewDebounced('ticket-pair', actions, {
+  const preview = usePreviewDebounced('ticket-pair', run ? null : actions, {
     debounceMs: 400,
     refetchInterval: QUOTE_POLL_MS,
     tolerate:
@@ -528,6 +544,7 @@ export function PairTicket({
           venuesKnown={venuesKnown}
           price={coinPx}
           exposure={positions.data?.exposure.flatMap((g) => g.legs)}
+          positions={positions.data?.positions}
         />
       ) : (
       <>
@@ -779,6 +796,7 @@ function FixedHedge({
   venuesKnown,
   price,
   exposure,
+  positions,
 }: {
   fixed: PairTicketFixed;
   longSym: string | null;
@@ -786,14 +804,23 @@ function FixedHedge({
   venuesKnown: boolean;
   price: number | null;
   exposure: readonly ExposureLeg[] | undefined;
+  positions: readonly CrossexPosition[] | undefined;
 }) {
   const { t } = useTranslation();
+  const hedges = useHedgeSizes(fixed.base, positions);
   const unit = fixed.sizeUnit === 'base' ? fixed.base : 'USDT';
   const inCoin = (n: number) => (fixed.sizeUnit === 'base' ? n : price !== null && price > 0 ? n / price : null);
   const added = inCoin(fixed.size);
+  const unhedged = (dir: 'long' | 'short', live: number | null, sym: string | null): number | null => {
+    if (live === null || !(live > 0) || !sym) return null;
+    if (dir === 'long') return live;
+    if (hedges === null) return null;
+    const rest = live - (hedges.get(sym) ?? 0);
+    return rest > 0 ? rest : null;
+  };
   const positionLine = (dir: 'long' | 'short', sym: string | null) => {
     const live = livePerpBefore(exposure, sym, dir === 'long' ? 'LONG' : 'SHORT');
-    const before = fixed.groupBefore !== undefined ? fixed.groupBefore : live !== null && live > 0 ? live : null;
+    const before = fixed.groupBefore !== undefined ? fixed.groupBefore : unhedged(dir, live, sym);
     if (before === null || added === null || !(fixed.size > 0)) return null;
     return (
       <EstimateRow
