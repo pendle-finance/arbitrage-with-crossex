@@ -260,6 +260,7 @@ const RULES: readonly Rule[] = [
   [/^rebalance store not configured$/, 'rebalanceStoreMissing'],
   [/^unknown rebalance (\S+)$/, 'unknownRebalance', ['id']],
   [/^This rebalance is no longer halted$/, 'rebalanceNoLongerHalted'],
+  [/^This rebalance changed during the account check\.$/, 'rebalanceChanged'],
   [/^rebalance (\S+) is (running|halted|done|abandoned)$/, 'rebalanceStatus', ['id', 'statusWord']],
   [/^This rebalance was started on another Gate account\. Abandon it\.$/, 'rebalanceOtherAccount'],
   [/^unknown TWAP (\S+)$/, 'unknownTwap', ['id']],

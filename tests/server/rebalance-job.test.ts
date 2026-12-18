@@ -1249,6 +1249,47 @@ describe('sliced jobs through the routes', () => {
     expect(sent).toEqual([]);
   });
 
+  it('a Boros retry after Abandon keeps the job file until the retry ends', async () => {
+    mockView();
+    const job = atBoros();
+    job.status = 'abandoned';
+    const extra = borosDeps();
+    const fetch = extra.borosFetch!;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const blocked = vi.fn(async (...args: Parameters<typeof fetch>) => {
+      await pending;
+      return fetch(...args);
+    });
+    const h = boot({ job, extra: { ...extra, borosFetch: blocked } });
+    const retry = h.post(`/api/rebalance/${job.id}/fix`, { action: 'boros-retry' });
+    try {
+      await waitFor(() => blocked.mock.calls.length > 0, 'Boros read');
+      const start = await h.post('/api/rebalance', { route: 'loop', costUsd: 1000 });
+      expect(start.statusCode, start.body).toBe(409);
+      expect(h.file().id).toBe(job.id);
+    } finally {
+      release();
+      await retry;
+    }
+    expect((await retry).statusCode).toBe(200);
+    expect(h.file().delever!.boros[0].closed).toBe(50);
+  });
+
+  it('refuses a Boros retry if another job replaced it during the account read', async () => {
+    const job = atBoros();
+    job.status = 'abandoned';
+    const h = boot({ job, extra: borosDeps() });
+    const other = { ...haltedLoopJob(1), id: 'next' };
+    mockView({ onAccountRead: () => h.jobs.write(other) });
+
+    const retry = await h.post(`/api/rebalance/${job.id}/fix`, { action: 'boros-retry' });
+
+    expect(retry.statusCode, retry.body).toBe(409);
+    expect(h.file().id).toBe(other.id);
+    expect(borosCalls).toEqual([]);
+  });
+
   it('fix boros retry', async () => {
     mockView();
     const job = atBoros();

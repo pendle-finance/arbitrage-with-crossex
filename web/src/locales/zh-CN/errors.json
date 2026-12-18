@@ -194,6 +194,7 @@
   "rebalanceStoreMissing": "未配置再平衡存储",
   "unknownRebalance": "未知的再平衡 {{id}}",
   "rebalanceNoLongerHalted": "此再平衡已不再处于停止状态",
+  "rebalanceChanged": "检查账户期间，此再平衡任务已发生变化。",
   "rebalanceStatus": "再平衡 {{id}} {{statusWord}}",
   "rebalanceOtherAccount": "此再平衡是在另一个 Gate 账户上发起的，请放弃它。",
   "unknownTwap": "未知的 TWAP {{id}}",
