@@ -6844,8 +6844,8 @@ export function AssetCard({
             const th = 'px-2 pb-1 text-[11px] font-normal text-ink-500';
             const perpRows = [
               ...group.perpOpen.map((l) => {
-                const part = unhedgedPartOf(l, exclusions);
-                const counted = part.keep > 0 ? part : l;
+                const whole = exclusions[perpKey(l.symbol)] === 'all';
+                const counted = whole ? l : unhedgedPartOf(l, exclusions);
                 return {
                   key: `o:${l.symbol}`,
                   venue: prettyVenue(l.venue),
@@ -6856,7 +6856,7 @@ export function AssetCard({
                   priceIsUpnl: true,
                   feesUsd: counted.feesUsd,
                   deduped: false,
-                  excluded: part.keep <= 0,
+                  excluded: whole,
                 };
               }),
               ...group.perpClosed.map((r) => ({
