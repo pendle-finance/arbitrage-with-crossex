@@ -37,6 +37,9 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   wallet signature. A wallet that already has a Telegram chat is linked by the click, and that chat
   gets a message. A wallet with no chat needs one press on Start in Telegram. After a switch to
   another wallet, the row offers Set up for it instead of hiding the button.
+- **Fixes.** The result card of a market pair close shows slippage with the right sign: a close
+  that cost money reads as a cost, in red. A running Realize compares "Fee so far" with the fee
+  estimate, not with the whole cost estimate.
 
 ## 1.8.1 — 2026-12-15
 

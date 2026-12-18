@@ -321,7 +321,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   const feeRow = {
     label: t('trade.twap.run.feeSoFar'),
-    value: t('trade.twap.run.feeValue', { fee: fmtUsd(job.feeSoFarUsd ?? 0), est: fmtUsd(delever ? (job.estimate?.feeUsd ?? 0) : estCost) }),
+    value: t('trade.twap.run.feeValue', { fee: fmtUsd(job.feeSoFarUsd ?? 0), est: fmtUsd(job.estimate?.feeUsd ?? (delever ? 0 : estCost)) }),
   };
   const imAccount = (job.imUsedNow ?? job.imUsedStart)?.[0]?.account;
   const imNow = imOf(job.imUsedNow ?? job.imUsedStart, imAccount);

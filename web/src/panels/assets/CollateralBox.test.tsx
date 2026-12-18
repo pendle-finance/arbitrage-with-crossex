@@ -644,6 +644,28 @@ describe('CollateralBox', () => {
     await waitFor(() => expect(screen.getAllByText(/\$5,580/).length).toBeGreaterThan(1));
   });
 
+  it('the per-leg breakdown leaves the hedge out, as the total does', async () => {
+    const user = userEvent.setup();
+    hedgedBook({ positions: [position(HL, -4.62, { entryPrice: '98658', markPrice: '81000', upnl: '81580' })] });
+    showCard(btcGroup([{ ...perp(HL, 'HYPERLIQUID', 'SHORT', 4.62), entryPrice: 98_658, markPrice: 81_000, upnlUsd: 81_580 }]));
+    await user.click(await screen.findByRole('button', { name: 'BTC PnL breakdown' }));
+    await user.click(await screen.findByRole('button', { name: 'Per-leg breakdown' }));
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getAllByText(/\$76,000/).length).toBeGreaterThan(0);
+    expect(within(modal).queryByText(/\$81,580/)).toBeNull();
+  });
+
+  it('the per-leg breakdown keeps the pair profit left in a short that is all hedge', async () => {
+    const user = userEvent.setup();
+    setBook({ positions: [position(HL, -0.62, { entryPrice: '98658', markPrice: '81000', upnl: '10947.96' })], marks: { [perpKey(HL)]: { qty: 0.62, at: PRICE } } });
+    showCard(btcGroup([{ ...perp(HL, 'HYPERLIQUID', 'SHORT', 0.62), entryPrice: 98_658, markPrice: 81_000, upnlUsd: 10_947.96 }]));
+    await user.click(await screen.findByRole('button', { name: 'BTC PnL breakdown' }));
+    await user.click(await screen.findByRole('button', { name: 'Per-leg breakdown' }));
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getAllByText(/\$5,367\.96/).length).toBeGreaterThan(1);
+    expect(within(modal).queryByText(/\$10,947\.96/)).toBeNull();
+  });
+
   it('the hedge close is one market order', async () => {
     const user = userEvent.setup();
     hedgedBook({ positions: [position(HL, -4.62, { markPrice: '81000' })] });
