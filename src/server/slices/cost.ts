@@ -1,10 +1,26 @@
+import { resolveFeeRates, type VenueFeeRow } from '../../core/estimate/fees';
 import { positiveOf } from '../../core/rebalance/realize';
-import type { PairRow } from '../../engine/types';
+import type { OrderRow, PairRow } from '../../engine/types';
 import type { Job } from '../rebalanceJob';
 import { filledOf, type SliceEngine } from './child';
 
 export const MAKER_FEE_BP = 2;
 export const TAKER_FEE_BP = 5;
+
+function feeRateOf(feeRows: VenueFeeRow[], contract: string | undefined, kind: OrderRow['kind']): number {
+  const rates = contract === undefined ? null : resolveFeeRates(feeRows, contract);
+  const rate = rates === null ? NaN : kind === 'maker' ? rates.makerRate : rates.takerRate;
+  if (Number.isFinite(rate)) return rate;
+  return (kind === 'maker' ? MAKER_FEE_BP : TAKER_FEE_BP) / 10_000;
+}
+
+/** A deal's fee from its fills and the account's rates, for a deal whose
+ * fills the venue's trade history does not list yet. */
+export const estimateFeeUsd = (pair: PairRow | undefined, orders: OrderRow[], feeRows: VenueFeeRow[]): number =>
+  orders.reduce((total, order) => {
+    const contract = order.leg === 'A' ? pair?.a.contract : pair?.b?.contract;
+    return total + Number(order.cumQty) * Number(order.avgFillPrice) * feeRateOf(feeRows, contract, order.kind);
+  }, 0);
 
 /** The cost fields a run keeps as its children fill. */
 export type CostHost = Pick<Job, 'feeSoFarUsd' | 'priceCostUsd' | 'totalCostUsd' | 'openFills' | 'costRefs'>;
@@ -46,10 +62,13 @@ function signedMoveUsd(host: CostHost, pair: PairRow, filled: { a: number; b: nu
   return moved('A', pair.a.side, filled.a, refA) + (pair.b ? moved('B', pair.b.side, filled.b, refB) : 0);
 }
 
-/** Adds a child's fee and price cost to the run's cost so far. */
+/** Adds a child's fee and price cost to the run's cost so far. Each child is
+ * charged once, right after it ends, so a fee not listed yet is estimated. */
 export async function chargeChildCost(engine: SliceEngine, host: CostHost, pair: PairRow, policy: CostPolicy, mid: number, midB = mid): Promise<void> {
   const fees = await engine.readFees([pair.id]).catch(() => ({}) as Record<string, number>);
-  const fee = Number.isFinite(fees[pair.id]) ? Math.abs(fees[pair.id]) : 0;
+  const fee = Number.isFinite(fees[pair.id])
+    ? Math.abs(fees[pair.id])
+    : estimateFeeUsd(pair, engine.store.listOrders(pair.id), (await engine.feeRows?.().catch(() => [])) ?? []);
   const filled = filledOf(engine.store, pair);
   const avgOf = (leg: 'A' | 'B'): number => positiveOf(engine.store.avgFillPrice(pair.id, leg) ?? '');
   const moved = (leg: 'A' | 'B', side: 'BUY' | 'SELL', qty: number, ref: number): number => {

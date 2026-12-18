@@ -6839,6 +6839,23 @@ describe('slices: fixes, cost and IM used', () => {
     expect(job.feeSoFarUsd).toBeCloseTo(fee, 2);
     expect(job.totalCostUsd).toBeCloseTo(cost, 2);
   });
+
+  it('a fee the trade history does not list yet is estimated at the account rates, not counted as zero', async () => {
+    const venue = sliceVenue();
+    venue.handlers.listCrossexPositions = seq({ body: [{ symbol: HL_ETH, positionQty: '-66', entryPrice: '3100' }] });
+    const h = sliceRun(venue, { exec: 'market', sliceUsd: 1e9, leg: { qty: 25.6768, positionQty: 66 } });
+    childEngine(h, () => ({ priceA: '1391.1', priceB: '1391' }));
+    Object.assign((h.deps as unknown as { twap: TwapRunDeps }).twap, {
+      readFees: async () => ({}),
+      feeRows: async () => [{ exchangeType: 'HYPERLIQUID', futureMakerFee: '0.00018', futureTakerFee: '0.00042' }],
+    });
+    await h.run();
+    const job = h.jobs.read()!;
+    const fee = 25.6768 * (1391.1 + 1391) * 0.00042;
+    expect(job.status).toBe('done');
+    expect(job.feeSoFarUsd).toBeCloseTo(fee, 2);
+    expect(job.totalCostUsd).toBeCloseTo(fee + 2.57, 2);
+  });
 });
 
 describe('job file defaults', () => {
@@ -7083,7 +7100,7 @@ function childEngine(h: ReturnType<typeof sliceRun>, script: (req: DealRequest, 
     engineWake: () => undefined,
     now: h.clock.now,
     jobs: h.jobs,
-    readFees: async () => ({}),
+    readFees: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, 0])),
     createChild: async (req) => {
       if (store.getPair(req.id)) return;
       const out = script(req, requests.length);
