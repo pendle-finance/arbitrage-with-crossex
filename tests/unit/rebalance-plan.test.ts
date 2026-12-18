@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import type { NormalizedBook } from '../../src/core/estimate/books';
 import { roundToStep } from '../../src/core/numbers';
-import { type RealizeLeg, realizedNetUsd, USDT_CONVERT_MIN } from '../../src/core/rebalance/realize';
+import { type RealizeLeg, realizedNetUsd, USDT_CONVERT_MIN, type RealizePlan } from '../../src/core/rebalance/realize';
 import {
   BTC_MARK,
   ETH_MARK,
@@ -1868,6 +1868,25 @@ describe('fullPlanOf', () => {
   const owner = ownerBook();
   const usdtPerDay = (buckets: ReturnType<typeof bucketsFrom>): number =>
     buckets.find((bucket) => bucket.coin === 'USDT' && bucket.venue === 'CROSSEX')?.interestPerDayUsd ?? 0;
+
+  it('price drift adds to the cost shown, and changes no size, count or pick', () => {
+    const bps = Object.fromEntries((owner.inputs.perps ?? []).map((p) => [p.symbol ?? '', 5]));
+    const drifting = { ...owner.inputs, driftBp: bps };
+    const plain = realizeTabOf(owner.buckets, owner.account, owner.inputs, 500)!;
+    const tab = realizeTabOf(owner.buckets, owner.account, drifting, 500)!;
+    const without = (plan: RealizePlan | null) => plan && { ...plan, legs: plan.legs.map(({ driftUsd: _, ...leg }) => leg) };
+    expect({ ...tab, clearDebt: without(tab.clearDebt), all: without(tab.all), custom: without(tab.custom) }).toEqual(plain);
+    for (const leg of tab.all!.legs) {
+      const mark = Number(owner.inputs.perps!.find((p) => p.symbol === leg.symbol)!.markPrice);
+      expect(leg.driftUsd).toBeCloseTo((leg.qty * mark * 5) / 10_000, 9);
+    }
+    const before = fullPlanOf(owner.buckets, owner.account, owner.inputs)!;
+    const after = fullPlanOf(owner.buckets, owner.account, drifting)!;
+    expect(after.route).toBe(before.route);
+    expect(after.moveCostUsd).toBe(before.moveCostUsd);
+    expect(after.realizeCostUsd).toBeGreaterThan(before.realizeCostUsd);
+    expect(after.costUsd - before.costUsd).toBeCloseTo(after.realizeCostUsd - before.realizeCostUsd, 2);
+  });
 
   it('prices the folded realize at Limit + hedge and adds the move after it', () => {
     const full = fullPlanOf(owner.buckets, owner.account, owner.inputs);

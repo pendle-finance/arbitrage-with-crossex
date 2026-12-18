@@ -44,8 +44,15 @@ export const DUST = 1;
 
 const sliceHover = (key: string): string => t(`accounts.rebalance.hover.${key}` as 'accounts.rebalance.hover.walletUsdt');
 
+/** About 19 runs in 20 drift less than this many times the average. */
+const USUAL_MOST_DRIFT = 3;
+
 export const SLICE_HOVER = {
   get priceImpact() { return sliceHover('slicePriceImpact'); },
+  priceDrift: (driftUsd: number): string => {
+    const usualMost = USUAL_MOST_DRIFT * driftUsd;
+    return t('accounts.rebalance.hover.priceDrift', { usd: fmtUsd(usualMost, usualMost < 10 ? 2 : 0) });
+  },
   get tradingFeePerps() { return sliceHover('tradingFeePerps'); },
   get imUsed() { return sliceHover('imUsed'); },
 };
@@ -131,7 +138,7 @@ export function Term({
 }) {
   return (
     <HoverCard icon={false} underline={underline} wrapsControl={wrapsControl} widthPx={320} label={label}>
-      <p className="text-xs leading-snug">{text}</p>
+      <p className="whitespace-pre-line text-xs leading-snug">{text}</p>
     </HoverCard>
   );
 }

@@ -114,6 +114,7 @@
       "upToInto": "您的 Gate 现货余额。",
       "priceImpact": "不是手续费。在 Gate 现货以高于 $1 买入或低于 $1 卖出 USDC 的差价，以及吃到盘口以外深度的部分。",
       "slicePriceImpact": "不是费用。每次平仓和重开会吃掉盘口之外的深度。",
+      "priceDrift": "不是费用。平仓到重开之间的价格变动。\n通常低于 {{usd}}。",
       "tradingFeePerps": "每笔永续订单的交易所费用，按你的挂单或吃单费率。",
       "imUsed": "持仓占用的初始保证金，占账户保证金余额的比例。它等于杠杆 ÷ 最大杠杆。"
     },
@@ -485,6 +486,7 @@
     "marketWhole": "Taker + Taker <approx/>{{usd}} · {{time}}",
     "tradingFee": "交易手续费",
     "priceImpact": "价格冲击",
+    "priceDrift": "价格漂移",
     "totalCost": "总成本",
     "totalWithTransfer": "总成本（兑现 + 划转）",
     "totalGainWithTransfer": "总收益（兑现 + 划转）",

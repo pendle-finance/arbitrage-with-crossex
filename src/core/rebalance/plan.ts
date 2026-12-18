@@ -6,6 +6,7 @@ import { splitSlices, TWAP_LIMITS } from '../twap';
 import {
   borrowImRateOf,
   convertMinOf,
+  driftUsdOf,
   lotOf,
   MARGIN_CONVERT_FEE,
   marketCapUsd,
@@ -283,6 +284,7 @@ export interface PlanInputs {
   books?: Record<string, NormalizedBook | null>;
   feeRows?: VenueFeeRow[];
   perpRules?: Record<string, PerpRule>;
+  driftBp?: Record<string, number>;
   availableMargin?: number;
   twapSlices?: number;
   twapSliceSec?: number;
@@ -1095,6 +1097,7 @@ export function realizeInput(
     books: inputs.books ?? {},
     feeRows: inputs.feeRows ?? [],
     rules: inputs.perpRules ?? {},
+    driftBp: inputs.driftBp,
     twapSlices: inputs.twapSlices,
     twapSliceSec: inputs.twapSliceSec,
     exec: inputs.realizeExec,
@@ -1381,7 +1384,7 @@ export function fullPlanOf(buckets: Bucket[], account: AccountLike, inputs: Plan
   const realizeLegs = refused === null ? (plan.realize?.legs ?? []) : [];
   const moveCostUsd = netCostUsd(route);
   const realizePlan = realizePlanOf(realizeLegs, null);
-  const realizeCostUsd = nearestCents(realizeCostOf(realizePlan, 'maker', plain, chosen.slices).totalUsd);
+  const realizeCostUsd = nearestCents(realizeCostOf(realizePlan, 'maker', plain, chosen.slices).totalUsd + driftUsdOf(realizePlan, 'maker'));
   const costUsd = nearestCents(moveCostUsd + realizeCostUsd);
   const repaid = repaidBy(route, buckets);
   const perDayUsd = sum(buckets.filter(isPoolBucket).map((bucket) => bucket.interestPerDayUsd));

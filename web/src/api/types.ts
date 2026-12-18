@@ -262,6 +262,7 @@ export interface RealizeLeg {
   closeImpactUsd: number;
   reopenImpactUsd: number;
   impactBp: number;
+  driftUsd?: number;
 }
 
 export type RealizeExec = 'maker' | 'market';

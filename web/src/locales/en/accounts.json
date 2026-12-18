@@ -115,6 +115,7 @@
       "upToInto": "Your Gate spot balance.",
       "priceImpact": "Not a fee. USDC bought above $1 or sold below it on Gate spot, and depth taken past the top of the book.",
       "slicePriceImpact": "Not a fee. Each close and reopen takes depth past the top of the book.",
+      "priceDrift": "Not a fee. Price move between the close and the reopen.\nUsually under {{usd}}.",
       "tradingFeePerps": "Venue fee on each perp order, at your maker or taker rate.",
       "imUsed": "Initial margin your positions hold, as a share of the account's margin balance. It equals leverage ÷ max leverage."
     },
@@ -491,6 +492,7 @@
     "marketWhole": "Taker + taker <approx/>{{usd}} · {{time}}",
     "tradingFee": "Trading fee",
     "priceImpact": "Price impact",
+    "priceDrift": "Price drift",
     "totalCost": "Total cost",
     "totalWithTransfer": "Total cost, realize + transfer",
     "totalGainWithTransfer": "Total gain, realize + transfer",

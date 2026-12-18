@@ -351,6 +351,32 @@ async function typeCustom(text: string) {
 }
 
 describe('RealizeTab amounts', () => {
+  it('Maker + taker shows Price drift inside Total cost and sends it; Taker + taker shows none', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const lead = owner.realize!.clearDebt!.legs[0]!;
+    const legs = [{ ...lead, convert: null, closeFeeUsd: 8, closeMakerFeeUsd: 2, reopenFeeUsd: 8, closeImpactUsd: 1, reopenImpactUsd: 1, driftUsd: 5.96 }];
+    const plan: RealizePlan = { legs, refused: null, estimates: { maker: { feeUsd: 10, impactUsd: 1, totalUsd: 11 }, market: { feeUsd: 16, impactUsd: 2, totalUsd: 18 } } };
+    const { sent } = render({ ...owner, realize: { ...owner.realize!, clearDebt: plan, all: plan, slices: { clearDebt: null, all: null, custom: null } } }, () => twapOf([lead], [12], 41.5));
+    const rowOf = (label: string) => screen.getByText(label).closest('div')!;
+    await waitFor(() => expect(rowOf('Price drift')).toHaveTextContent('$5.96'));
+    expect(rowOf('Price drift').querySelector('.lucide-equal-approximately')).not.toBeNull();
+    expect(rowOf('Total cost')).toHaveTextContent('$16.96');
+    const [maker, market] = within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio');
+    expect(maker).toHaveTextContent('$17');
+    expect(market).toHaveTextContent('$18');
+    await userEvent.hover(screen.getByText('Price drift'));
+    expect(await screen.findByText(/Not a fee\. Price move between the close and the reopen\.\s+Usually under \$18\./)).toBeInTheDocument();
+    await userEvent.unhover(screen.getByText('Price drift'));
+    const hold = screen.getByRole('button', { name: /^Hold to realize/ });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.costUsd).toBeCloseTo(16.96, 6);
+    await userEvent.click(market!);
+    await waitFor(() => expect(rowOf('Total cost')).toHaveTextContent('$18.00'));
+    expect(screen.queryByText('Price drift')).toBeNull();
+  });
+
   it('Price impact shows the average of the reads, and the start sends the cost of the last read', async () => {
     const owner = rebalanceViews.ownerAccount;
     const lead = owner.realize!.clearDebt!.legs[0]!;

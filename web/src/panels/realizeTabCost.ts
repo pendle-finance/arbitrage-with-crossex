@@ -13,6 +13,7 @@ export interface Cost {
   feeUsd: number;
   convertUsd: number;
   impactUsd: number;
+  driftUsd: number;
   totalUsd: number;
 }
 
@@ -30,6 +31,8 @@ function leadWalkUsd(leg: RealizeLeg, exec: RealizeExec): number {
   return (exec === 'market' ? leg.closeImpactUsd : 0) + leg.reopenImpactUsd;
 }
 
+const legDriftUsd = (leg: RealizeLeg, exec: RealizeExec): number => (exec === 'maker' ? (leg.driftUsd ?? 0) : 0);
+
 export const sliceOf = (option: SliceOption | null): Slice | null =>
   option
     ? { count: option.count, qty: option.notHedgedMaxQty, usd: option.notHedgedMaxUsd, impactUsd: option.impactUsd, reopenImpactUsd: option.reopenImpactUsd, seconds: option.seconds }
@@ -43,7 +46,8 @@ export function costOf(plan: RealizePlan, exec: RealizeExec, slice: Slice | null
     slice && lead
       ? Math.max(0, estimate.impactUsd - leadWalkUsd(lead, exec) + slicesWalkUsd(lead, exec, slice, (exec === 'market' ? slice.impactUsd : 0) + slice.reopenImpactUsd))
       : estimate.impactUsd;
-  return { feeUsd: estimate.feeUsd - convertUsd, convertUsd, impactUsd, totalUsd: estimate.feeUsd + impactUsd };
+  const driftUsd = sum(plan.legs.map((leg) => legDriftUsd(leg, exec)));
+  return { feeUsd: estimate.feeUsd - convertUsd, convertUsd, impactUsd, driftUsd, totalUsd: estimate.feeUsd + impactUsd + driftUsd };
 }
 
 function slicesWalkUsd(lead: RealizeLeg, exec: RealizeExec, slice: Slice, evenUsd: number): number {
@@ -61,7 +65,7 @@ export const withImpact = (cost: Cost, impactUsd: number): Cost => ({ ...cost, i
 /** `shown` is `live` with its price impact averaged: each leg takes its share of the change. */
 export function legCostsOf(plan: RealizePlan, exec: RealizeExec, live: Cost, shown: Cost = live): number[] {
   const scale = live.impactUsd > 0 ? shown.impactUsd / live.impactUsd : 1;
-  const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + scale * leadWalkUsd(leg, exec));
+  const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + scale * leadWalkUsd(leg, exec) + legDriftUsd(leg, exec));
   const rest = sum(own.slice(1)) + sum(plan.legs.map((leg) => leg.convert?.feeUsd ?? 0));
   return [shown.totalUsd - rest, ...own.slice(1)];
 }

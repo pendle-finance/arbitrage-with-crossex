@@ -214,6 +214,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
         { label: t('accounts.realizeTab.tradingFee'), usd: cost.feeUsd },
         ...(cost.convertUsd > 0 ? [{ label: t('accounts.moveCash.convertFee'), usd: cost.convertUsd }] : []),
         { label: t('accounts.realizeTab.priceImpact'), usd: cost.impactUsd, hover: SLICE_HOVER.priceImpact },
+        ...(cost.driftUsd >= 0.005 ? [{ label: t('accounts.realizeTab.priceDrift'), usd: cost.driftUsd, hover: SLICE_HOVER.priceDrift(cost.driftUsd), approx: true }] : []),
         { label: t('accounts.realizeTab.totalCost'), usd: cost.totalUsd, strong: true },
       ]
     : [];
@@ -270,7 +271,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
       legs: active.legs.map((leg) => ({ kind: 'perp', venue: leg.exchange, symbol: leg.symbol, ...closingSides(leg.side), size: leg.qty, reduceOnly: true })),
       shown: {
         netCash: [net, 'usd'], realizedUpnl: [realized, 'usd'], cashAfter: [cashAfter, 'usd'], tradingFee: [cost.feeUsd, 'usd'],
-        convertFee: [cost.convertUsd, 'usd'], priceImpact: [cost.impactUsd, 'usd'], totalCost: [cost.totalUsd, 'usd'], twapDuration: [twapPlan?.durationSec, 'sec'],
+        convertFee: [cost.convertUsd, 'usd'], priceImpact: [cost.impactUsd, 'usd'], priceDrift: [cost.driftUsd, 'usd'], totalCost: [cost.totalUsd, 'usd'], twapDuration: [twapPlan?.durationSec, 'sec'],
       },
       options: { target: TARGET[amount], exchange: tab.exchange, exec, twap: twapPlan !== null, slices: twapPlan?.slices ?? slice?.count },
       warnings: [sentence],
