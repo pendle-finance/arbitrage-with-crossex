@@ -10,10 +10,11 @@ interface Entry {
   value?: unknown;
   /** Only meaningful once a fetch has succeeded (`has` true). */
   expiresAt: number;
+  readAt: number;
   has: boolean;
   /** Per-key rate-limit cooldown — a 429 on one key must not stall unrelated keys. */
   cooldownUntil: number;
-  inflight?: Promise<unknown>;
+  inflight?: Promise<{ value: unknown; readAt: number }>;
   /** Bumped per fetch start; a fetch only writes back if it is still the
    * latest, so a slow stale fetch cannot overwrite a fresher value. */
   gen?: number;
@@ -75,54 +76,57 @@ export class TtlCache {
     ttlMs: number,
     fetch: () => Promise<T>,
     opts?: { fresh?: boolean },
-  ): Promise<{ value: T; stale: boolean }> {
+  ): Promise<{ value: T; stale: boolean; readAt: number }> {
     const now = Date.now();
     let entry = this.entries.get(key);
 
     if (entry?.has && !opts?.fresh && now < entry.expiresAt) {
       this.touch(key, entry);
-      return { value: entry.value as T, stale: false };
+      return { value: entry.value as T, stale: false, readAt: entry.readAt };
     }
     // Rate-limit cooldown (per key): serve whatever we have rather than refetch.
     // A `fresh` request bypasses this and attempts a live read anyway.
     if (entry?.has && !opts?.fresh && now < entry.cooldownUntil) {
-      return { value: entry.value as T, stale: true };
+      return { value: entry.value as T, stale: true, readAt: entry.readAt };
     }
     if (entry?.inflight && !opts?.fresh) {
       try {
-        return { value: (await entry.inflight) as T, stale: false };
+        const read = await entry.inflight;
+        return { value: read.value as T, stale: false, readAt: read.readAt };
       } catch (err) {
         if (entry.has && classifyGateError(err).category === 'rate-limited') {
-          return { value: entry.value as T, stale: true };
+          return { value: entry.value as T, stale: true, readAt: entry.readAt };
         }
         throw err;
       }
     }
 
     if (!entry) {
-      entry = { expiresAt: 0, has: false, cooldownUntil: 0 };
+      entry = { expiresAt: 0, readAt: 0, has: false, cooldownUntil: 0 };
       this.entries.set(key, entry);
     }
-    const inflight = fetch();
+    const inflight = fetch().then((value) => ({ value: value as unknown, readAt: Date.now() }));
     entry.inflight = inflight;
     const gen = (entry.gen = (entry.gen ?? 0) + 1);
     try {
-      const value = await inflight;
+      const read = await inflight;
+      const value = read.value as T;
       // Superseded by a fresher fetch (a `fresh` read started after this one):
       // serve this caller its own answer, but leave the cache to the newer one.
-      if (entry.gen !== gen) return { value, stale: false };
+      if (entry.gen !== gen) return { value, stale: false, readAt: read.readAt };
       entry.value = value;
       entry.has = true;
-      entry.expiresAt = Date.now() + ttlMs;
+      entry.readAt = read.readAt;
+      entry.expiresAt = read.readAt + ttlMs;
       if (this.entries.get(key) === entry) {
         this.touch(key, entry);
         this.evictIfNeeded();
       }
-      return { value, stale: false };
+      return { value, stale: false, readAt: read.readAt };
     } catch (err) {
       if (classifyGateError(err).category === 'rate-limited') {
         entry.cooldownUntil = Date.now() + COOLDOWN_MS;
-        if (!opts?.fresh && entry.has) return { value: entry.value as T, stale: true };
+        if (!opts?.fresh && entry.has) return { value: entry.value as T, stale: true, readAt: entry.readAt };
       }
       throw err;
     } finally {

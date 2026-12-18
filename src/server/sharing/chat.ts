@@ -6,7 +6,11 @@
 import type { ChatErrorFrame, ChatRequest, ChatTurn, ChatVoteKind } from '../../../web/src/api/sharing';
 import { CHAT_HISTORY_MAX, CHAT_QUESTION_MAX } from '../../../web/src/api/sharing';
 import { CoreError } from '../../core/errors';
+import { TTL } from '../cache';
+import { FIT_SECTIONS, fitSnapshot, sizeOf } from './fit';
 import type { AbortReason } from './service';
+import { perpPairsOf, type SnapshotReads } from './snapshot';
+import type { Snapshot, SnapshotDeal } from './types';
 
 /** The chat product the answers come from; the bot team set it up for this terminal, and it is also the platform. */
 export const CHAT_PRODUCT = 'arbitrage_tool';
@@ -21,6 +25,13 @@ const RETRY_AFTER_DEFAULT_SEC = 60;
 const PASSED_FRAMES = new Set(['start', 'status', 'text', 'clear', 'summary']);
 const VOTE_KINDS: readonly ChatVoteKind[] = ['upvote', 'downvote', 'regenerate', 'copy'];
 const TURN_MAX = 20_000;
+const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const APP_VERSION = /^[0-9A-Za-z.+-]{1,32}$/;
+
+const CHAT_SCHEMA_VERSION = 1;
+export const CHAT_CONTEXT_BUDGET_BYTES = 45_000;
+const CONTEXT_ENVELOPE_BYTES = 1_000;
+export const CHAT_BODY_BUDGET_BYTES = 95_000;
 
 export type ChatAbortReason = AbortReason | 'ceiling' | 'closed';
 
@@ -31,9 +42,14 @@ export type StreamFetch = (
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-export function parseChatRequest(body: unknown): ChatRequest {
+type ChatAsk = Omit<ChatRequest, 'conversationId'> & { conversationId?: string };
+
+export function parseChatRequest(body: unknown): ChatAsk {
   if (!isRecord(body)) throw new CoreError('body must be an object', 'validation');
-  const { question, history } = body;
+  const { question, history, conversationId } = body;
+  if (conversationId !== undefined && (typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId))) {
+    throw new CoreError('conversationId is not valid', 'validation');
+  }
   if (typeof question !== 'string' || question.trim() === '' || question.length > CHAT_QUESTION_MAX) {
     throw new CoreError(`question must be 1 to ${CHAT_QUESTION_MAX} characters`, 'validation');
   }
@@ -44,7 +60,7 @@ export function parseChatRequest(body: unknown): ChatRequest {
     if (typeof raw.at !== 'number' || !Number.isFinite(raw.at)) throw new CoreError('history at must be a time in ms', 'validation');
     return { author: raw.author, content: raw.content, at: raw.at };
   });
-  return { question, history: turns };
+  return { question, history: turns, ...(conversationId === undefined ? {} : { conversationId }) };
 }
 
 export function parseChatVote(body: unknown): { requestId: string; kind: ChatVoteKind } {
@@ -56,24 +72,144 @@ export function parseChatVote(body: unknown): { requestId: string; kind: ChatVot
   return { requestId, kind: found };
 }
 
-/** The upstream body. The snapshot goes in as the last history entry, never
- * in the question, so the question stays the trader's own words. The model reads
- * only the last few history turns, so the snapshot is a labelled user turn at
- * the end. */
-export function chatUpstreamBody(req: ChatRequest, context: string, userId: string, now: number): object {
-  const turn = (author: string, isBot: boolean, content: string, at: number) => ({
-    author,
-    is_bot: isBot,
-    content,
-    timestamp: new Date(at).toISOString(),
-  });
-  return {
+type ChatSection = 'deals' | 'perps' | 'boros' | 'liquidation' | 'balances' | 'borosAccounts' | 'account' | 'pnl';
+type ChatStale = Partial<Record<ChatSection, { age_sec: number }>>;
+type ChatOmitted = Partial<Record<ChatSection, { kept: number; total: number | null }>>;
+
+type ReadName = Exclude<keyof SnapshotReads, 'borosLeftOut'>;
+
+const REUSE_MS: Record<ReadName, number> = {
+  account: TTL.live,
+  positions: TTL.live,
+  closedPositions: TTL.boros,
+  borosMarkets: TTL.boros,
+  borosCollaterals: TTL.boros,
+};
+
+const SECTION_READS: Record<ChatSection, readonly ReadName[]> = {
+  account: ['account'],
+  balances: ['account'],
+  perps: ['positions', 'closedPositions'],
+  liquidation: ['account', 'positions'],
+  boros: ['borosMarkets', 'borosCollaterals'],
+  borosAccounts: ['borosMarkets', 'borosCollaterals'],
+  deals: ['positions', 'borosMarkets', 'borosCollaterals'],
+  pnl: ['positions', 'closedPositions', 'borosMarkets'],
+};
+
+function staleSections(reads: SnapshotReads, readAt: number): ChatStale {
+  const out: ChatStale = {};
+  for (const section of Object.keys(SECTION_READS) as ChatSection[]) {
+    const ages = SECTION_READS[section].flatMap((read) => {
+      const at = reads[read];
+      return at !== null && readAt - at > REUSE_MS[read] ? [readAt - at] : [];
+    });
+    if (ages.length > 0) out[section] = { age_sec: Math.round(Math.max(...ages) / 1000) };
+  }
+  return out;
+}
+
+type ChatDeal = Omit<SnapshotDeal, 'maturity'> & { maturity: number | null };
+
+type ChatSnapshot = Omit<Snapshot, 'app' | 'deals'> & {
+  app: Pick<Snapshot['app'], 'version' | 'latestVersion' | 'updateAvailable'>;
+  deals: ChatDeal[] | null;
+};
+
+export interface ChatClientContext {
+  schema_version: number;
+  app_version?: string;
+  read_at: string;
+  snapshot: ChatSnapshot | null;
+  omitted: ChatOmitted;
+  stale: ChatStale;
+}
+
+export interface ChatAccount {
+  snapshot: Snapshot | null;
+  reads?: SnapshotReads;
+  readAt: number;
+  appVersion: string | null;
+}
+
+const roundNumbers = (_key: string, value: unknown): unknown =>
+  typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(6)) : value;
+
+function leanOf(snapshot: Snapshot): ChatSnapshot {
+  const { version, latestVersion, updateAvailable } = snapshot.app;
+  const lean: ChatSnapshot = {
+    ...snapshot,
+    app: { version, latestVersion, updateAvailable },
+    deals: snapshot.deals && [...snapshot.deals, ...perpPairsOf(snapshot)].map((d) => ({ ...d, maturity: d.maturity > 0 ? d.maturity : null })),
+    perps: snapshot.perps && snapshot.perps.map((p) => ({ ...p, feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd })),
+  };
+  return JSON.parse(JSON.stringify(lean, roundNumbers)) as ChatSnapshot;
+}
+
+export function chatClientContext(account: ChatAccount, snapshotBudget = CHAT_CONTEXT_BUDGET_BYTES - CONTEXT_ENVELOPE_BYTES): ChatClientContext {
+  const envelope = {
+    schema_version: CHAT_SCHEMA_VERSION,
+    ...(account.appVersion !== null && APP_VERSION.test(account.appVersion) ? { app_version: account.appVersion } : {}),
+    read_at: new Date(account.readAt).toISOString(),
+  };
+  if (!account.snapshot) return { ...envelope, snapshot: null, omitted: {}, stale: {} };
+  const lean = leanOf(account.snapshot);
+  const fitted = fitSnapshot(lean, snapshotBudget);
+  const sent: ChatSnapshot = { ...fitted.snapshot };
+  const omitted: ChatOmitted = { ...fitted.omitted };
+  const { reads } = account;
+  if (reads && reads.borosLeftOut > 0) {
+    for (const section of ['boros', 'deals'] as const) {
+      if (lean[section] !== null) omitted[section] = { kept: sent[section]?.length ?? 0, total: null };
+    }
+  }
+  for (const section of FIT_SECTIONS) {
+    if (omitted[section]?.kept === 0) sent[section] = null;
+  }
+  const stale: ChatStale = {};
+  for (const [section, age] of Object.entries(reads ? staleSections(reads, account.readAt) : {}) as Array<[ChatSection, { age_sec: number }]>) {
+    if (sent[section] !== null) stale[section] = age;
+  }
+  return { ...envelope, snapshot: sent, omitted, stale };
+}
+
+function contextWithin(account: ChatAccount, limit: number): ChatClientContext {
+  let budget = limit - CONTEXT_ENVELOPE_BYTES;
+  let context = chatClientContext(account, budget);
+  while (sizeOf(context) > limit) {
+    const rows = sizeOf(context.snapshot);
+    budget = Math.min(budget, rows) - (sizeOf(context) - limit);
+    const next = chatClientContext(account, budget);
+    if (sizeOf(next.snapshot) >= rows) break;
+    context = next;
+  }
+  return context;
+}
+
+export function chatUpstreamBody(req: ChatAsk, account: ChatAccount, ids: { userId: string; wallet: string }): object {
+  const body = (history: ChatTurn[], context: ChatClientContext) => ({
     question: [{ type: 'text', content: req.question }],
-    message_history: [...req.history.map((h) => turn(h.author, h.author === 'bot', h.content, h.at)), turn('user', false, context, now)],
+    message_history: history.map((h) => ({
+      author: h.author,
+      is_bot: h.author === 'bot',
+      content: h.content,
+      timestamp: new Date(h.at).toISOString(),
+    })),
     mode: 'command',
     platform: CHAT_PRODUCT,
-    user_id: userId,
-  };
+    user_id: ids.userId,
+    connected_wallet: ids.wallet,
+    ...(req.conversationId === undefined ? {} : { conversation_id: req.conversationId }),
+    client_context: context,
+  });
+  let context = contextWithin(account, CHAT_CONTEXT_BUDGET_BYTES);
+  let history = req.history;
+  while (history.length > 0 && sizeOf(body(history, context)) >= CHAT_BODY_BUDGET_BYTES) {
+    history = history.slice(history[0].author === 'user' && history[1]?.author === 'bot' ? 2 : 1);
+  }
+  const over = sizeOf(body(history, context)) - CHAT_BODY_BUDGET_BYTES + 1;
+  if (over > 0) context = contextWithin(account, sizeOf(context) - over);
+  return body(history, context);
 }
 
 export function retryAfterSec(header: string | null, now: number): number {

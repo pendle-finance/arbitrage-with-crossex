@@ -39,10 +39,9 @@ import {
 } from '../sharing/borosEvents';
 import { pageEvent, parsePageEvent, previewEvent } from '../sharing/events';
 import { LOCKED_MESSAGE, type SharingService } from '../sharing/service';
-import { renderSnapshotForChat } from '../sharing/snapshot';
+import { readsOf } from '../sharing/snapshot';
 
 const TURN_ON_FIRST = 'Turn on data sharing first.';
-const NO_SNAPSHOT = "The trader's terminal could not read its data just now.";
 const VOTE_TIMEOUT_MS = 10_000;
 
 const BOROS_ROUTES: Record<string, BorosRoute> = {
@@ -194,6 +193,7 @@ export function sharingRoutes(deps: AppDeps) {
     });
 
     app.post('/chat', async (req, reply) => {
+      const readAt = Math.min(Date.now(), startedAt.get(req) ?? Date.now());
       const service = sharing();
       const body = parseChatRequest(req.body);
       const ctx = service.context();
@@ -202,7 +202,7 @@ export function sharingRoutes(deps: AppDeps) {
       if (!ctx) return offRefusal(reply);
       const snapshot = await service.snapshot(ctx).catch(() => null);
       if (!service.isLive(ctx)) return offRefusal(reply);
-      const context = snapshot ? renderSnapshotForChat(snapshot) : NO_SNAPSHOT;
+      const account = { snapshot, reads: snapshot ? readsOf(snapshot) : undefined, readAt, appVersion: service.appVersion };
 
       const ctrl = new AbortController();
       const unwatch = service.watch(ctrl);
@@ -212,7 +212,7 @@ export function sharingRoutes(deps: AppDeps) {
       });
       void runChat({
         fetchImpl: streamFetch,
-        body: chatUpstreamBody(body, context, ctx.userId, Date.now()),
+        body: chatUpstreamBody(body, account, { userId: ctx.userId, wallet: ctx.wallet }),
         signal: ctrl.signal,
         write: (chunk) => stream.write(chunk),
         isLive: () => service.isLive(ctx),
