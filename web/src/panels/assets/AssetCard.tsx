@@ -90,6 +90,7 @@ import {
   fmtTokenQty,
   fmtUsd,
   fmtUsdCompact,
+  sig,
   sigGrouped,
   parseDateLocal,
   prettyVenue,
@@ -2612,6 +2613,7 @@ function RollReview({
         availableAfterExit: [availableAfterExit, 'coin'],
         availableAfter: [availableAfter, 'coin'],
         marginShort: [marginShort, 'coin'],
+        openFees: [margin?.openFees ?? null, 'coin'],
         suggestedTopUp: [suggestedTopUp, 'coin'],
         collateralPriceUsd: [price.usdPerCoin, 'usd'],
       },
@@ -2711,6 +2713,12 @@ function RollReview({
   const canFund: boolean | null = fundWaiting ? null : fundShort ? false : availableAfter === null || margin === null ? null : true;
   const fundGap = Math.max(marginShort, availableAfter !== null && availableAfter < 0 ? -availableAfter : 0);
   const fundFrom = availableBefore ?? availableAfterExit;
+  const rollFees = margin?.openFees ?? 0;
+  const fundTo = availableAfter ?? availableAfterExit;
+  const shownQty = (n: number): number => Number(sig(n));
+  /** Short, yet the rounded rows would add up to enough: show every decimal. */
+  const roundsToEnough = fundGap > 0 && marginNeed !== null && fundTo !== null && shownQty(marginNeed) + shownQty(rollFees) <= shownQty(fundTo);
+  const marginText = (n: number): string => fundAmountText(n, price, false, roundsToEnough);
   /** The one shortfall sentence; the blocker box then leaves margin out. */
   const shortText =
     canFund === false
@@ -2818,9 +2826,10 @@ function RollReview({
           label={t('assetCard.review.requiredMargin')}
           sub={t('assetCard.review.forNewLegs')}
           title={t('assetCard.review.requiredTitle')}
-          value={marginNeed !== null ? fundAmountText(marginNeed, price) : blank}
+          value={marginNeed !== null ? marginText(marginNeed) : blank}
           strong
         />
+        {rollFees > 0 && <EstimateRow label={t('assetCard.review.openFees')} value={marginText(rollFees)} />}
         <EstimateRow
           label={t('assetCard.review.availableMargin')}
           sub={
@@ -2838,17 +2847,16 @@ function RollReview({
                 : undefined
           }
           value={(() => {
-            const after = availableAfter ?? availableAfterExit;
-            if (availableBefore !== null && after !== null) {
+            if (availableBefore !== null && fundTo !== null) {
               return (
                 <BeforeAfter
                   before={sigGrouped(availableBefore)}
-                  after={fundAmountText(after, price)}
-                  tone={after < 0 ? 'font-semibold text-guava' : 'font-semibold'}
+                  after={marginText(fundTo)}
+                  tone={fundTo < 0 ? 'font-semibold text-guava' : 'font-semibold'}
                 />
               );
             }
-            return fundFrom !== null ? fundAmountText(fundFrom, price) : blank;
+            return fundFrom !== null ? marginText(fundFrom) : blank;
           })()}
           strong
         />

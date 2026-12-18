@@ -13,6 +13,7 @@ export interface Cost {
   feeUsd: number;
   convertUsd: number;
   impactUsd: number;
+  driftUsd: number;
   totalUsd: number;
 }
 
@@ -30,6 +31,8 @@ function leadWalkUsd(leg: RealizeLeg, exec: RealizeExec): number {
   return (exec === 'market' ? leg.closeImpactUsd : 0) + leg.reopenImpactUsd;
 }
 
+const legDriftUsd = (leg: RealizeLeg, exec: RealizeExec): number => (exec === 'maker' ? (leg.driftUsd ?? 0) : 0);
+
 export const sliceOf = (option: SliceOption | null): Slice | null =>
   option
     ? { count: option.count, qty: option.notHedgedMaxQty, usd: option.notHedgedMaxUsd, impactUsd: option.impactUsd, reopenImpactUsd: option.reopenImpactUsd, seconds: option.seconds }
@@ -43,7 +46,8 @@ export function costOf(plan: RealizePlan, exec: RealizeExec, slice: Slice | null
     slice && lead
       ? Math.max(0, estimate.impactUsd - leadWalkUsd(lead, exec) + slicesWalkUsd(lead, exec, slice, (exec === 'market' ? slice.impactUsd : 0) + slice.reopenImpactUsd))
       : estimate.impactUsd;
-  return { feeUsd: estimate.feeUsd - convertUsd, convertUsd, impactUsd, totalUsd: estimate.feeUsd + impactUsd };
+  const driftUsd = sum(plan.legs.map((leg) => legDriftUsd(leg, exec)));
+  return { feeUsd: estimate.feeUsd - convertUsd, convertUsd, impactUsd, driftUsd, totalUsd: estimate.feeUsd + impactUsd + driftUsd };
 }
 
 function slicesWalkUsd(lead: RealizeLeg, exec: RealizeExec, slice: Slice, evenUsd: number): number {
@@ -56,8 +60,28 @@ function slicesWalkUsd(lead: RealizeLeg, exec: RealizeExec, slice: Slice, evenUs
 
 export const netOf = (plan: RealizePlan, cost: Cost): number => sum(plan.legs.map((leg) => leg.realizedUsd)) - cost.totalUsd;
 
+/** The most a Custom amount can ask for. The server sizes an order without
+ * price drift, so a cap that counted it would leave part of the position out. */
+export const capOf = (plan: RealizePlan, live: Cost): number => Math.max(0, netOf(plan, live) + live.driftUsd);
+
+export const withImpact = (cost: Cost, impactUsd: number): Cost => ({ ...cost, impactUsd, totalUsd: cost.totalUsd - cost.impactUsd + impactUsd });
+
+const FAR_ABOVE = 0.25;
+const FAR_ABOVE_MIN_USD = 10;
+
+/** The averaged cost, unless the book has thinned so much that a start now
+ * would cost far more than it: then the live one. */
+export function shownCostOf(live: Cost, meanImpactUsd: number): Cost {
+  const mean = withImpact(live, meanImpactUsd);
+  const above = live.totalUsd - mean.totalUsd;
+  return above > FAR_ABOVE_MIN_USD && above > FAR_ABOVE * mean.totalUsd ? live : mean;
+}
+
+/** Each leg takes its share of the run's price impact, by what its whole order would walk. */
 export function legCostsOf(plan: RealizePlan, exec: RealizeExec, cost: Cost): number[] {
-  const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + leadWalkUsd(leg, exec));
+  const walkedUsd = sum(plan.legs.map((leg) => leadWalkUsd(leg, exec)));
+  const scale = walkedUsd > 0 ? cost.impactUsd / walkedUsd : 0;
+  const own = plan.legs.map((leg) => (exec === 'maker' ? (leg.closeMakerFeeUsd ?? leg.closeFeeUsd) : leg.closeFeeUsd) + leg.reopenFeeUsd + scale * leadWalkUsd(leg, exec) + legDriftUsd(leg, exec));
   const rest = sum(own.slice(1)) + sum(plan.legs.map((leg) => leg.convert?.feeUsd ?? 0));
   return [cost.totalUsd - rest, ...own.slice(1)];
 }

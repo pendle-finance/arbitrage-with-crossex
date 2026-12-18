@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Info, TriangleAlert } from 'lucide-react';
 import type { EvenPlan, Pool, RebalanceBucket, RoutePlan } from '../api/types';
+import { ApproxMark } from '../components/Approx';
 import { Chip } from '../components/Chip';
 import { TokenIcon } from '../components/AssetIcon';
 import { microLabelClass } from '../components/Th';
@@ -31,6 +32,7 @@ export interface CostRow {
   usd: number;
   strong?: boolean;
   hover?: string;
+  approx?: boolean;
 }
 
 export function legacyCostOf(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBucket[]): { rows: CostRow[]; chip: ReactNode; daysLine: string | null } {
@@ -60,7 +62,10 @@ export function TotalCost({ rows, chip }: { rows: CostRow[]; chip?: ReactNode })
           className={`flex items-center justify-between gap-3 ${row.strong ? 'mt-0.5 border-t border-ink-800 pt-1.5 font-semibold text-ink-50' : 'text-ink-300'}`}
         >
           <span>{row.hover ? <Term label={row.label} text={row.hover} /> : row.label}</span>
-          <span className={`num ${row.strong ? 'font-semibold text-ink-50' : 'text-ink-100'}`}>{fmtUsd(row.usd)}</span>
+          <span className={`num ${row.strong ? 'font-semibold text-ink-50' : 'text-ink-100'}`}>
+            {row.approx && <ApproxMark />}
+            {fmtUsd(row.usd)}
+          </span>
         </div>
       ))}
     </div>

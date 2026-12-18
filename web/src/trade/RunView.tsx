@@ -5,6 +5,7 @@ import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { useActiveWallet } from '../panels/trackedAddress';
 import type { RunLegView, RunOrderView, SliceRunJob } from '../api/types';
 import { Chip } from '../components/Chip';
+import { costResultRow } from '../components/CostResult';
 import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
@@ -265,12 +266,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     const est = job.estimate?.totalUsd ?? job.costUsd ?? 0;
     const doneShare = total > 0 ? Math.min(1, Math.max(0, makerFilled) / total) : 1;
     const partEst = part && doneShare < 1;
-    return [
-      {
-        label: t('accounts.sliceRun.totalCostLabel'),
-        value: t(partEst ? 'accounts.sliceRun.totalCostPart' : 'accounts.sliceRun.totalCost', { real: fmtUsd(job.totalCostUsd), est: fmtUsd(partEst ? est * doneShare : est) }),
-      },
-    ];
+    return [costResultRow({ realUsd: job.totalCostUsd, estUsd: partEst ? est * doneShare : est, part: partEst })];
   };
   const notHedgedRow = (): RunRow[] =>
     pair

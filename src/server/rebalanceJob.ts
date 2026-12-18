@@ -292,6 +292,8 @@ export interface Job {
   realize: { legs: RealizeJobLeg[]; costUsd: number } | null;
   before?: JobBefore;
   routeImpactUsd?: number;
+  /** The price gain the plan expected, which `costUsd` leaves out. */
+  priceGainUsd?: number;
   openGaps?: OpenGap[];
   kind: JobKind;
   exec: RealizeExec;
@@ -348,6 +350,7 @@ export interface JobThen {
   since?: number;
   tries?: number;
   costUsd?: number;
+  priceGainUsd?: number;
   amount?: number;
   debtLeftUsd?: number;
 }
@@ -367,7 +370,7 @@ function isJobThen(value: unknown): value is JobThen {
   );
 }
 
-const THEN_NUMBERS = ['shownMoveUsd', 'since', 'tries', 'costUsd', 'amount', 'debtLeftUsd'] as const;
+const THEN_NUMBERS = ['shownMoveUsd', 'since', 'tries', 'costUsd', 'priceGainUsd', 'amount', 'debtLeftUsd'] as const;
 
 /** A saved hand-on with any number it carries that is not finite left out:
  * a planning window starts again, and a cost or amount is not shown. */
@@ -816,6 +819,7 @@ export function newJob(
     realizeCostUsd?: number;
     before?: JobBefore;
     routeImpactUsd?: number;
+    priceGainUsd?: number;
     openGaps?: OpenGap[];
     kind?: JobKind;
     exec?: RealizeExec;
@@ -889,6 +893,7 @@ export function newJob(
     realize: jobLegs.length > 0 ? { legs: jobLegs, costUsd: input.realizeCostUsd ?? 0 } : null,
     ...(input.before ? { before: input.before } : {}),
     ...(input.routeImpactUsd === undefined ? {} : { routeImpactUsd: input.routeImpactUsd }),
+    ...(input.priceGainUsd ? { priceGainUsd: input.priceGainUsd } : {}),
     ...(input.openGaps?.length ? { openGaps: input.openGaps } : {}),
     ...(input.idleSaleUsd && input.idleSaleUsd > 0 ? { idleSaleUsd: input.idleSaleUsd } : {}),
     ...(input.then && kind === 'realize' ? { then: input.then } : {}),
@@ -1135,6 +1140,7 @@ function parseJob(value: unknown): Job | null {
   if (job.realize !== null && (typeof job.realize !== 'object' || !Array.isArray(job.realize.legs))) return null;
   if (job.realize !== null && job.realize.costUsd === undefined) job.realize.costUsd = 0;
   if (job.routeImpactUsd !== undefined && !Number.isFinite(job.routeImpactUsd)) delete job.routeImpactUsd;
+  if (job.priceGainUsd !== undefined && !Number.isFinite(job.priceGainUsd)) delete job.priceGainUsd;
   if (job.openGaps !== undefined && !Array.isArray(job.openGaps)) delete job.openGaps;
   if (job.priceCostUsd !== undefined && !Number.isFinite(job.priceCostUsd)) delete job.priceCostUsd;
   if (job.borosFeeUsd !== undefined && !Number.isFinite(job.borosFeeUsd)) delete job.borosFeeUsd;
