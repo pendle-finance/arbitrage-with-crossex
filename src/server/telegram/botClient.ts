@@ -9,11 +9,10 @@ const BOT_TIMEOUT_MS = 5_000;
  * first would roll back a key the bot then links. */
 const AGENT_LINK_TIMEOUT_MS = 10_000;
 const TELEGRAM_URL = 'https://t.me/';
-const AUTH_REASONS = ['pending', 'replaced', 'removed', 'wallet-unlinked', 'unknown'] as const;
-const AGENT_LINK_REASONS = ['bad-signature', 'key-mismatch', 'wrong-host', 'stale', 'replayed', 'agent-not-approved'] as const;
+/** The last two refuse a signed link request. */
+const AUTH_REASONS = ['pending', 'replaced', 'removed', 'wallet-unlinked', 'unknown', 'stale', 'agent-not-approved'] as const;
 
 export type BotAuthReason = (typeof AUTH_REASONS)[number];
-export type AgentLinkReason = (typeof AGENT_LINK_REASONS)[number] | 'unknown';
 
 export interface TelegramSettings {
   liquidation: boolean;
@@ -42,16 +41,15 @@ export interface TriggerSync {
 }
 
 export type AgentLinkAnswer =
-  | { status: 'linked'; replaced: boolean }
+  | { status: 'linked' | 'waiting' }
   /** `expiresAt` is epoch ms. */
-  | { status: 'press_start'; url: string; expiresAt: number }
-  | { status: 'waiting' };
+  | { status: 'press_start'; url: string; expiresAt: number };
 
 export interface BotClient {
   /** The bot links the code only for the wallet on screen, so the link names it. */
   requestLink(body: { keyHash: string; version: string }, key?: string): Promise<{ code: string; expiresAt: string }>;
-  /** `waiting`: ask whether the wallet has a chat yet, without a new Start link. */
-  requestAgentLink(body: SignedAgentLink & { version: string; waiting?: true }, key: string): Promise<AgentLinkAnswer>;
+  /** `waiting`: ask whether the wallet has a chat yet, without a new Start link. Null: the bot is older than the route. */
+  requestAgentLink(body: SignedAgentLink & { version: string; waiting: boolean }, key: string): Promise<AgentLinkAnswer | null>;
   getTerminal(key: string): Promise<void>;
   /** `wallet` is the wallet the bot sends alerts for, when its reply names one. */
   putTriggers(key: string, body: TriggerSync): Promise<{ settings: TelegramSettings; wallet: string | null }>;
@@ -63,6 +61,8 @@ export interface BotClient {
 const OLD_BOT_NO_WALLET = /property wallet should not exist/;
 /** How a bot older than the roll kind refuses it. */
 const OLD_BOT_NO_ROLL_KIND = /property kind should not exist/;
+/** How a bot older than the signed link answers its route. */
+const OLD_BOT_NO_AGENT_LINK = /^Cannot POST /;
 
 export class BotAuthError extends Error {
   constructor(readonly reason: BotAuthReason) {
@@ -78,22 +78,6 @@ export class BotUnavailableError extends Error {
   }
 }
 
-/** The bot is older than the route. */
-export class BotRouteMissingError extends Error {
-  constructor() {
-    super('The Telegram bot does not have this route.');
-    this.name = 'BotRouteMissingError';
-  }
-}
-
-/** The bot refused the signed link request, so it linked nothing. */
-export class AgentLinkError extends Error {
-  constructor(readonly reason: AgentLinkReason) {
-    super(`The Telegram bot refused the link request (${reason}).`);
-    this.name = 'AgentLinkError';
-  }
-}
-
 export function botBaseUrl(env: NodeJS.ProcessEnv): string {
   const url = env.CROSSEX_BOT_URL?.trim();
   return (url ? url : DEFAULT_BOT_URL).replace(/\/+$/, '');
@@ -104,19 +88,9 @@ function reasonOf(body: unknown): BotAuthReason {
   return AUTH_REASONS.find((r) => r === reason) ?? 'unknown';
 }
 
-/** Null leaves the answer to the shared mapping: those errors do not say
- * whether the bot linked the key. */
-function agentLinkRefusal(status: number, body: unknown): Error | null {
-  if (status === 404) return new BotRouteMissingError();
-  const reason = (body as { reason?: unknown } | null)?.reason;
-  const isRefusal = status === 400 || status === 409 || (status === 401 && typeof reason === 'string');
-  return isRefusal ? new AgentLinkError(AGENT_LINK_REASONS.find((r) => r === reason) ?? 'unknown') : null;
-}
-
 function agentLinkAnswer(body: unknown): AgentLinkAnswer {
-  const answer = body as { status?: unknown; replaced?: unknown; url?: unknown; expiresAt?: unknown } | null;
-  if (answer?.status === 'linked') return { status: 'linked', replaced: answer.replaced === true };
-  if (answer?.status === 'waiting') return { status: 'waiting' };
+  const answer = body as { status?: unknown; url?: unknown; expiresAt?: unknown } | null;
+  if (answer?.status === 'linked' || answer?.status === 'waiting') return { status: answer.status };
   if (answer?.status === 'press_start' && typeof answer.url === 'string' && answer.url.startsWith(TELEGRAM_URL)) {
     const expiresAt = typeof answer.expiresAt === 'string' ? Date.parse(answer.expiresAt) : NaN;
     if (Number.isFinite(expiresAt)) return { status: 'press_start', url: answer.url, expiresAt };
@@ -160,13 +134,7 @@ export interface BotClientOptions {
 }
 
 export function createBotClient(opts: BotClientOptions): BotClient {
-  type Init = {
-    key?: string;
-    body?: unknown;
-    withoutWallet?: boolean;
-    timeoutMs?: number;
-    refusal?: (status: number, body: unknown) => Error | null;
-  };
+  type Init = { key?: string; body?: unknown; withoutWallet?: boolean; timeoutMs?: number };
   const call = async (method: string, route: string, init: Init = {}): Promise<unknown> => {
     const headers: Record<string, string> = {};
     if (init.key !== undefined) {
@@ -188,8 +156,6 @@ export function createBotClient(opts: BotClientOptions): BotClient {
     }
     if (res.status >= 500) throw new BotUnavailableError(`The Telegram bot answered ${res.status}.`);
     const body = await res.json().catch(() => null);
-    const refusal = init.refusal?.(res.status, body) ?? null;
-    if (refusal !== null) throw refusal;
     if (res.status === 401) throw new BotAuthError(reasonOf(body));
     if (!res.ok) throw new Error(messageOf(body, res.status));
     return body;
@@ -217,15 +183,13 @@ export function createBotClient(opts: BotClientOptions): BotClient {
       return { code: link.code, expiresAt: link.expiresAt };
     },
     async requestAgentLink(body, key) {
-      return agentLinkAnswer(
-        await call('POST', '/agent-links', {
-          body,
-          key,
-          withoutWallet: true,
-          timeoutMs: AGENT_LINK_TIMEOUT_MS,
-          refusal: agentLinkRefusal,
-        }),
-      );
+      const init = { body, key, withoutWallet: true, timeoutMs: AGENT_LINK_TIMEOUT_MS };
+      try {
+        return agentLinkAnswer(await call('POST', '/agent-links', init));
+      } catch (err) {
+        if (err instanceof Error && OLD_BOT_NO_AGENT_LINK.test(err.message)) return null;
+        throw err;
+      }
     },
     async getTerminal(key) {
       await call('GET', '/terminal', { key });

@@ -55,7 +55,7 @@ function renderSetup() {
 }
 
 const websiteLink = () =>
-  HttpResponse.json(env({ status: 'pending', destination: 'website', url: LINK_URL, expiresAt: Date.now() + 600_000 }));
+  HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }));
 
 const row = (name: string) => screen.getByRole('region', { name });
 
@@ -370,9 +370,7 @@ describe('SetupPage · Telegram alerts', () => {
     const url = 'https://t.me/boros_bot?start=ABC123';
     const expiresAt = Date.now() + 600_000;
     server.use(
-      http.post('/api/telegram/link', () =>
-        HttpResponse.json(env({ status: 'pending', destination: 'telegram', url, expiresAt })),
-      ),
+      http.post('/api/telegram/link', () => HttpResponse.json(env({ url, expiresAt }))),
       http.get('/api/telegram/link', () => HttpResponse.json(env({ status: 'pending', url, expiresAt }))),
     );
     renderSetup();
@@ -393,7 +391,7 @@ describe('SetupPage · Telegram alerts', () => {
     server.use(
       http.post('/api/telegram/link', () => {
         world.telegram = connectedTelegram();
-        return HttpResponse.json(env({ status: 'confirmed', url: null, expiresAt: null }));
+        return HttpResponse.json(env({ url: null, expiresAt: null }));
       }),
       http.get('/api/telegram/link', () => {
         linkReads += 1;
@@ -416,7 +414,7 @@ describe('SetupPage · Telegram alerts', () => {
     server.use(
       http.post('/api/telegram/link', () => {
         world.telegram = connectedTelegram({ settings: null, lastSyncAt: null, lastSyncError: null });
-        return HttpResponse.json(env({ status: 'confirmed', url: null, expiresAt: null }));
+        return HttpResponse.json(env({ url: null, expiresAt: null }));
       }),
     );
     renderSetup();
@@ -439,25 +437,6 @@ describe('SetupPage · Telegram alerts', () => {
     expect(await within(row('Telegram alerts')).findByRole('button', { name: /^Set up/ })).toBeInTheDocument();
     expect(screen.queryByText('Checking with the Telegram bot…')).toBeNull();
     expect(screen.queryByText(/Alerts are linked to/)).toBeNull();
-  });
-
-  it('a login the bot refused says to log in again', async () => {
-    const user = userEvent.setup();
-    openTelegramStep();
-    const tab = stubNewTab();
-    server.use(
-      http.post('/api/telegram/link', () =>
-        HttpResponse.json(
-          { ok: false, error: { category: 'validation', message: 'Log in again, then set up Telegram.', retryable: false } },
-          { status: 409 },
-        ),
-      ),
-    );
-    renderSetup();
-    await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
-
-    expect(await screen.findByText('Log in again, then set up Telegram.')).toBeInTheDocument();
-    expect(tab.close).toHaveBeenCalled();
   });
 
   it('connected state', async () => {

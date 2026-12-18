@@ -239,7 +239,7 @@ describe('Telegram link', () => {
     const res = await send(app, 'POST', '/api/telegram/link');
 
     const url = `${BOT_URL}/alerts?crossex=${CODE}`;
-    expect(res.body.data).toEqual({ status: 'pending', destination: 'website', url, expiresAt: T0 + TEN_MIN });
+    expect(res.body.data).toEqual({ url, expiresAt: T0 + TEN_MIN });
     expect((await send(app, 'GET', '/api/telegram/link')).body.data).toEqual({
       status: 'pending',
       url,

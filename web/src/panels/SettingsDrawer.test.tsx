@@ -357,7 +357,7 @@ describe('SettingsDrawer', () => {
     server.use(
       http.post('/api/telegram/link', async ({ request }) => {
         linkBody = await request.json();
-        return HttpResponse.json(env({ status: 'pending', destination: 'website', url, expiresAt: Date.now() + 600_000 }));
+        return HttpResponse.json(env({ url, expiresAt: Date.now() + 600_000 }));
       }),
       http.get('/api/telegram/link', () => HttpResponse.json(env({ status: 'pending', url, expiresAt: Date.now() + 600_000 }))),
     );

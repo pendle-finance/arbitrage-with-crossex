@@ -134,7 +134,6 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   const toast = useToast();
   const now = useNow(1000);
   const [phase, setPhase] = useState<Phase>('idle');
-  const [destination, setDestination] = useState<'telegram' | 'website'>('website');
   const link = useTelegramLink(phase === 'waiting');
   const linkStatus = phase === 'waiting' ? link.data?.status : undefined;
   const unlinked = unlinkedOf(info);
@@ -171,16 +170,14 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     if (tab) tab.opener = null;
     start.mutate(addWallet ? { addWallet: true } : undefined, {
       onSuccess: (started) => {
-        if (started.status === 'confirmed') {
+        if (started.url === null) {
           tab?.close();
-          qc.removeQueries({ queryKey: qk.telegramLink });
           setPhase('idle');
           return;
         }
         const pending: TelegramLinkStatus = { status: 'pending', url: started.url, expiresAt: started.expiresAt };
         qc.setQueryData(qk.telegramLink, pending);
         if (tab) tab.location.href = started.url;
-        setDestination(started.destination);
         setPhase('waiting');
       },
       onError: () => tab?.close(),
@@ -223,6 +220,7 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     : null;
   const startError = start.error instanceof ApiError ? start.error.message : start.error ? String(start.error) : null;
   const pageUrl = link.data?.url ?? start.data?.url ?? null;
+  const isTelegramLink = pageUrl?.startsWith('https://t.me/') === true;
 
   const disconnectLink = (
     <button
@@ -364,10 +362,10 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     <>
       <div className="flex items-center gap-2 text-xs text-ink-300">
         <Spinner />
-        <span>{destination === 'telegram' ? t('app.telegram.pressStart') : t('app.telegram.waiting')}</span>
+        <span>{isTelegramLink ? t('app.telegram.pressStart') : t('app.telegram.waiting')}</span>
       </div>
       {pageUrl && <Ext href={pageUrl}>
-          {destination === 'telegram' ? t('app.telegram.openTelegramAgain') : t('app.telegram.openAgain')}{' '}
+          {isTelegramLink ? t('app.telegram.openTelegramAgain') : t('app.telegram.openAgain')}{' '}
           <ArrowUpRight size={12} aria-hidden className="inline" />
         </Ext>}
       <button

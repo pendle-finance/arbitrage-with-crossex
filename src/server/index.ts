@@ -41,7 +41,7 @@ import { assetViewBuilderFor } from './routes/assetView';
 import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
 import { readAgentApproval } from './borosAgentApproval';
-import { createSharingService } from './sharing/service';
+import { createSharingService, currentBorosLogin } from './sharing/service';
 import { createReconciler, type Reconciler } from './sharing/reconcile';
 import { reconcileSources } from './sharing/reconcileSources';
 import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
@@ -273,17 +273,7 @@ const telegramLink = createTelegramLink({
     telegramSync.requestSync('linked');
   },
   onRestored: () => telegramSync.requestSync('restored'),
-  signer: {
-    agent: () => {
-      try {
-        return readBorosAgentConfig();
-      } catch {
-        return null;
-      }
-    },
-    approval: async (agent) => (await readAgentApproval(resolveBorosFetch(), agent, { timeoutMs: 4_000 })).state,
-    botHost: () => new URL(botBaseUrl(process.env)).host,
-  },
+  agent: currentBorosLogin,
 });
 
 const transferJobs = new TransferFile(dataDir);

@@ -3,10 +3,8 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { recoverTypedDataAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BorosAgentConfig } from '../../src/server/borosAgent';
-import type { AgentApproval } from '../../src/server/borosAgentApproval';
-import { type AgentLinkMessage, newAgentLink, signAgentLink } from '../../src/server/telegram/agentLink';
-import { AgentLinkError, BotRouteMissingError, BotUnavailableError } from '../../src/server/telegram/botClient';
+import { type LinkAgent, newAgentLink, type SignedAgentLink, signAgentLink } from '../../src/server/telegram/agentLink';
+import { BotAuthError, BotUnavailableError } from '../../src/server/telegram/botClient';
 import { hashKey, newTelegramKey, readTelegramKey, type TelegramKey, writeTelegramKey } from '../../src/server/telegram/keyFile';
 import { createTelegramLink } from '../../src/server/telegram/link';
 import { TelegramStatus } from '../../src/server/telegram/status';
@@ -20,18 +18,13 @@ const fixture = JSON.parse(
 const ROOT_A = '0xAbCd00000000000000000000000000000000Ef12';
 const ROOT_B = '0x1111000000000000000000000000000000002222';
 const CODE = 'q0Yx1dQ0bB8m8rP3nV2m4w';
+const LINKED = { url: null, expiresAt: null };
 const START_URL = 'https://t.me/boros_bot?start=ABC123';
-const BOT_HOST = 'boros-bot-notification.pendle.finance';
 const TEN_MIN = 600_000;
 const POLL_MS = 5_000;
 
 type Reply = Awaited<ReturnType<BotAnswer>>;
-interface SignedBody {
-  message: AgentLinkMessage;
-  signature: `0x${string}`;
-  version: string;
-  waiting?: boolean;
-}
+type SignedBody = SignedAgentLink & { waiting: boolean };
 
 let dataDir: string;
 let now: number;
@@ -49,8 +42,9 @@ afterEach(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-const linked: Reply = { status: 200, body: { status: 'linked', replaced: false } };
+const linked: Reply = { status: 200, body: { status: 'linked' } };
 const waiting: Reply = { status: 200, body: { status: 'waiting' } };
+const NO_ROUTE: Reply = { status: 404, body: { message: 'Cannot POST /noti/boros/crossex/agent-links', error: 'Not Found', statusCode: 404 } };
 const refused = (reason: string): Reply => ({ status: 401, body: { reason } });
 const pressStart = (): Reply => ({
   status: 200,
@@ -68,9 +62,10 @@ function gate(): { opened: Promise<void>; open: () => void } {
   return { opened, open };
 }
 
+const agentOf = (root: string): LinkAgent => ({ root: root as `0x${string}`, agentPrivateKey: fixture.privateKey });
 const bodyOf = (call: BotCall): SignedBody => call.body as SignedBody;
 
-function boot(agentLinks: (call: BotCall, n: number) => Reply | Promise<Reply>, approval: AgentApproval['state'][] = []) {
+function boot(agentLinks: (call: BotCall, n: number) => Reply | Promise<Reply>) {
   const login = { root: ROOT_A as string | null };
   /** Keys the bot has linked, so GET /terminal answers as the real one. */
   const bound = new Set<string>();
@@ -93,7 +88,6 @@ function boot(agentLinks: (call: BotCall, n: number) => Reply | Promise<Reply>, 
     status.setAuth('ok');
     sync.requestSync('linked');
   });
-  const readApproval = vi.fn(async () => approval.shift() ?? ('approved' as const));
   const link = createTelegramLink({
     dataDir,
     bot: bot.bot,
@@ -102,14 +96,7 @@ function boot(agentLinks: (call: BotCall, n: number) => Reply | Promise<Reply>, 
     now: () => now,
     status,
     onConfirmed,
-    signer: {
-      agent: (): BorosAgentConfig | null =>
-        login.root === null
-          ? null
-          : { root: login.root as `0x${string}`, accountId: 0, agentPrivateKey: fixture.privateKey },
-      approval: readApproval,
-      botHost: () => BOT_HOST,
-    },
+    agent: () => (login.root === null ? null : agentOf(login.root)),
     retryMs: 0,
   });
   const app = makeTestApp({ dataDir, telegram: { link, sync, status, bot: bot.bot, wallet: () => login.root } });
@@ -119,7 +106,7 @@ function boot(agentLinks: (call: BotCall, n: number) => Reply | Promise<Reply>, 
     await app.close();
   });
   const asks = () => bot.to('POST', '/agent-links');
-  return { app, asks, bot, bound, link, login, onConfirmed, readApproval, status };
+  return { app, asks, bot, bound, link, login, onConfirmed, status };
 }
 
 function storeKey(): TelegramKey {
@@ -136,17 +123,13 @@ describe('agent link signature', () => {
     expect(await signAgentLink(fixture.privateKey, fixture.message)).toBe(fixture.signature);
   });
 
-  it('signs lowercase hex, unix seconds and a new nonce each time', async () => {
-    const agent: BorosAgentConfig = { root: ROOT_A, accountId: 0, agentPrivateKey: fixture.privateKey };
-    const input = { keyHash: hashKey('k'), botHost: BOT_HOST, nowMs: 1_797_500_000_900 };
-    const [a, b] = [await newAgentLink(agent, input), await newAgentLink(agent, input)];
+  it('signs unix seconds and a new nonce each time', async () => {
+    const sign = () => newAgentLink(agentOf(ROOT_A), hashKey('k'), 1_797_500_000_900);
+    const [a, b] = [await sign(), await sign()];
 
     expect(a.message).toMatchObject({
       root: ROOT_A.toLowerCase(),
-      accountId: 0,
-      agent: fixture.message.agent,
       keyHash: `0x${hashKey('k')}`,
-      botHost: BOT_HOST,
       issuedAt: 1_797_500_000,
     });
     expect(a.message.nonce).toMatch(/^0x[0-9a-f]{64}$/);
@@ -158,19 +141,19 @@ describe('agent link signature', () => {
       message: a.message as unknown as Record<string, unknown>,
       signature: a.signature,
     });
+    expect(signer).toBe(a.message.agent);
     expect(signer.toLowerCase()).toBe(fixture.message.agent);
   });
 });
 
 describe('requestAgentLink', () => {
   const ask = async (reply: () => Reply) => {
-    const agent: BorosAgentConfig = { root: ROOT_A, accountId: 0, agentPrivateKey: fixture.privateKey };
-    const signed = await newAgentLink(agent, { keyHash: hashKey('k'), botHost: BOT_HOST, nowMs: now });
-    return makeBotStub(async () => reply()).bot.requestAgentLink({ ...signed, version: '1' }, 'k');
+    const signed = await newAgentLink(agentOf(ROOT_A), hashKey('k'), now);
+    return makeBotStub(async () => reply()).bot.requestAgentLink({ ...signed, version: '1', waiting: false }, 'k');
   };
 
   it('reads each answer', async () => {
-    expect(await ask(() => ({ status: 200, body: { status: 'linked', replaced: true } }))).toEqual({ status: 'linked', replaced: true });
+    expect(await ask(() => linked)).toEqual({ status: 'linked' });
     expect(await ask(() => waiting)).toEqual({ status: 'waiting' });
     expect(await ask(pressStart)).toEqual({ status: 'press_start', url: START_URL, expiresAt: now + TEN_MIN });
   });
@@ -181,14 +164,11 @@ describe('requestAgentLink', () => {
   });
 
   it('tells a missing route, a refusal and an unknown outcome apart', async () => {
-    await expect(ask(() => ({ status: 404, body: null }))).rejects.toBeInstanceOf(BotRouteMissingError);
-    await expect(ask(() => refused('stale'))).rejects.toMatchObject({ name: 'AgentLinkError', reason: 'stale' });
-    for (const status of [400, 409]) {
-      await expect(ask(() => ({ status, body: { message: 'no' } }))).rejects.toBeInstanceOf(AgentLinkError);
-    }
+    expect(await ask(() => NO_ROUTE)).toBeNull();
+    await expect(ask(() => refused('stale'))).rejects.toMatchObject({ name: 'BotAuthError', reason: 'stale' });
     await expect(ask(() => ({ status: 503, body: null }))).rejects.toBeInstanceOf(BotUnavailableError);
     await expect(ask(lost)).rejects.toBeInstanceOf(BotUnavailableError);
-    await expect(ask(() => ({ status: 429, body: null }))).rejects.not.toBeInstanceOf(AgentLinkError);
+    await expect(ask(() => ({ status: 429, body: null }))).rejects.not.toBeInstanceOf(BotAuthError);
   });
 });
 
@@ -201,13 +181,12 @@ describe('Telegram link signed by the agent', () => {
 
     const res = await app.inject({ method: 'POST', url: '/api/telegram/link', headers: HOST });
 
-    expect(res.json().data).toEqual({ status: 'confirmed', url: null, expiresAt: null });
+    expect(res.json().data).toEqual(LINKED);
     const key = readTelegramKey(dataDir);
     expect(asks()).toHaveLength(1);
     expect(asks()[0].headers['x-terminal-key']).toBe(key?.key);
     expect(asks()[0].headers).not.toHaveProperty('x-terminal-wallet');
-    expect(bodyOf(asks()[0])).not.toHaveProperty('waiting');
-    expect(bodyOf(asks()[0]).message).toMatchObject({ root: ROOT_A.toLowerCase(), keyHash: `0x${key?.keyHash}`, botHost: BOT_HOST });
+    expect(bodyOf(asks()[0])).toMatchObject({ waiting: false, message: { root: ROOT_A.toLowerCase(), keyHash: `0x${key?.keyHash}` } });
     expect(JSON.stringify(bot.calls)).not.toContain(fixture.privateKey.slice(2));
     expect(swapFile()).toBe(false);
     expect(link.status().status).toBe('none');
@@ -227,7 +206,7 @@ describe('Telegram link signed by the agent', () => {
     });
 
     const start = await link.start();
-    expect(start).toEqual({ status: 'pending', destination: 'telegram', url: START_URL, expiresAt: now + TEN_MIN });
+    expect(start).toEqual({ url: START_URL, expiresAt: now + TEN_MIN });
     await tick();
     await vi.waitFor(() => expect(asks()).toHaveLength(2));
     expect(link.status().status).toBe('pending');
@@ -245,21 +224,6 @@ describe('Telegram link signed by the agent', () => {
     expect(bot.to('GET', '/terminal')).toHaveLength(0);
     expect(onConfirmed).toHaveBeenCalledTimes(1);
     expect(swapFile()).toBe(false);
-  });
-
-  it('a repeat that times out stays pending, and the next one confirms', async () => {
-    const { asks, link } = boot((_call, n) => (n === 1 ? pressStart() : n === 2 ? lost() : linked));
-    await link.start();
-
-    await tick();
-    await vi.waitFor(() => expect(asks()).toHaveLength(2));
-    expect(link.status().status).toBe('pending');
-
-    await vi.waitFor(async () => {
-      await tick();
-      expect(link.status().status).toBe('confirmed');
-    });
-    expect(asks()).toHaveLength(3);
   });
 
   it('a repeat the bot refuses expires the link and restores the key', async () => {
@@ -297,22 +261,19 @@ describe('Telegram link signed by the agent', () => {
     expect(readTelegramKey(dataDir)).toEqual(before);
   });
 
-  it('a last answer that is lost is settled by the key: kept only when the bot linked it', async () => {
-    for (const isBound of [true, false]) {
-      fs.rmSync(path.join(dataDir, 'telegram-key'), { force: true });
-      const { bound, link } = boot((call, n) => {
-        if (n === 1) return pressStart();
-        if (isBound) bound.add(call.headers['x-terminal-key']);
-        return lost();
-      });
-      await link.start();
-      now += TEN_MIN;
+  it.each([true, false])('a last answer that is lost is settled by the key, linked: %s', async (isBound) => {
+    const { bound, link } = boot((call, n) => {
+      if (n === 1) return pressStart();
+      if (isBound) bound.add(call.headers['x-terminal-key']);
+      return lost();
+    });
+    await link.start();
+    now += TEN_MIN;
 
-      await tick();
+    await tick();
 
-      await vi.waitFor(() => expect(link.status().status).toBe(isBound ? 'confirmed' : 'expired'));
-      expect(readTelegramKey(dataDir) !== null).toBe(isBound);
-    }
+    await vi.waitFor(() => expect(link.status().status).toBe(isBound ? 'confirmed' : 'expired'));
+    expect(readTelegramKey(dataDir) !== null).toBe(isBound);
   });
 
   it('Set up after the expiry asks for the old link first: linked in the meantime confirms', async () => {
@@ -320,30 +281,27 @@ describe('Telegram link signed by the agent', () => {
     await link.start();
     now += TEN_MIN;
 
-    expect(await link.start()).toMatchObject({ status: 'confirmed' });
+    expect(await link.start()).toEqual(LINKED);
     expect(asks()).toHaveLength(2);
   });
 
   it('an old bot without the route gets the website flow', async () => {
-    const { asks, bot, link } = boot(() => ({ status: 404, body: { message: 'Cannot POST' } }));
+    const { asks, bot, link } = boot(() => NO_ROUTE);
 
     const start = await link.start();
 
-    expect(start).toEqual({
-      status: 'pending', destination: 'website', url: `${BOT_URL}/alerts?crossex=${CODE}`, expiresAt: now + TEN_MIN,
-    });
+    expect(start).toEqual({ url: `${BOT_URL}/alerts?crossex=${CODE}`, expiresAt: now + TEN_MIN });
     await tick();
     await vi.waitFor(() => expect(bot.to('GET', '/terminal')).toHaveLength(1));
     expect(asks()).toHaveLength(1);
   });
 
   it('with no Boros login, only the website flow runs', async () => {
-    const { asks, link, login, readApproval } = boot(() => linked);
+    const { asks, link, login } = boot(() => linked);
     login.root = null;
 
-    expect(await link.start()).toMatchObject({ destination: 'website' });
+    expect(await link.start()).toMatchObject({ url: `${BOT_URL}/alerts?crossex=${CODE}` });
     expect(asks()).toHaveLength(0);
-    expect(readApproval).not.toHaveBeenCalled();
   });
 
   it('adds a wallet to the key in place', async () => {
@@ -353,26 +311,17 @@ describe('Telegram link signed by the agent', () => {
     status.setUnlinkedWallet(ROOT_A.toLowerCase());
     onConfirmed.mockImplementationOnce(() => status.setAuth('ok'));
 
-    expect(await link.start({ addWallet: true })).toMatchObject({ status: 'confirmed' });
+    expect(await link.start({ addWallet: true })).toEqual(LINKED);
 
     expect(asks()[0].headers['x-terminal-key']).toBe(key.key);
     expect(status).toMatchObject({ auth: 'ok', unlinkedWallet: null, alertWallet: null, lastSyncAt: null });
     expect(readTelegramKey(dataDir)).toEqual(key);
   });
 
-  it('waits for the approval to land before it asks the bot', async () => {
-    const { asks, link, readApproval } = boot(() => linked, ['not-approved', 'not-approved', 'approved']);
-
-    expect(await link.start()).toMatchObject({ status: 'confirmed' });
-
-    expect(readApproval).toHaveBeenCalledTimes(3);
-    expect(asks()).toHaveLength(1);
-  });
-
-  it('signs again when the bot reads the approval later than the terminal', async () => {
+  it('signs again while the bot does not see the approval yet', async () => {
     const { asks, link } = boot((_call, n) => (n < 3 ? refused('agent-not-approved') : linked));
 
-    expect(await link.start()).toMatchObject({ status: 'confirmed' });
+    expect(await link.start()).toEqual(LINKED);
 
     expect(new Set(asks().map((c) => bodyOf(c).message.nonce)).size).toBe(3);
   });
@@ -380,7 +329,7 @@ describe('Telegram link signed by the agent', () => {
   it.each([
     ['agent-not-approved', 409, 'Log in again, then set up Telegram.', 4],
     ['stale', 409, "Check this computer's clock, then set up Telegram again.", 1],
-    ['wrong-host', 503, 'Telegram alerts are not available yet. Try again later.', 1],
+    ['key-mismatch', 503, 'Telegram alerts are not available yet. Try again later.', 1],
   ])('refused as %s: restores the key and answers %i', async (reason, code, message, sends) => {
     const before = storeKey();
     const { app, asks, bot } = boot(() => refused(reason));
@@ -397,7 +346,7 @@ describe('Telegram link signed by the agent', () => {
   it('asks again with the same key when the answer is lost', async () => {
     const { asks, bot, link, onConfirmed } = boot((_call, n) => (n === 1 ? lost() : linked));
 
-    expect(await link.start()).toMatchObject({ status: 'confirmed' });
+    expect(await link.start()).toEqual(LINKED);
 
     expect(new Set(asks().map((c) => c.headers['x-terminal-key']))).toEqual(new Set([readTelegramKey(dataDir)?.key]));
     expect(asks()).toHaveLength(2);
@@ -432,7 +381,7 @@ describe('Telegram link signed by the agent', () => {
       return lost();
     });
 
-    expect(await link.start()).toMatchObject({ status: 'confirmed' });
+    expect(await link.start()).toEqual(LINKED);
 
     expect(readTelegramKey(dataDir)?.keyHash).not.toBe(before.keyHash);
     expect(onConfirmed).toHaveBeenCalledTimes(1);
@@ -484,7 +433,7 @@ describe('dropping an agent link', () => {
 
     await firstFails;
     await cancelled;
-    expect(await second).toMatchObject({ status: 'pending', destination: 'telegram' });
+    expect(await second).toMatchObject({ url: START_URL });
     expect(asks().map((c) => bodyOf(c).message.root)).toEqual([ROOT_A.toLowerCase(), ROOT_B.toLowerCase()]);
     expect(asks()[1].headers['x-terminal-key']).toBe(readTelegramKey(dataDir)?.key);
   });

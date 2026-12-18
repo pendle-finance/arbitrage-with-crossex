@@ -1,18 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { TelegramLinkStart, TelegramLinkStatus } from '../../../web/src/api/types';
-import type { BorosAgentConfig } from '../borosAgent';
-import type { AgentApproval } from '../borosAgentApproval';
 import { readOwnerJson, writeOwnerOnlyJson } from '../secretFile';
-import { newAgentLink } from './agentLink';
-import {
-  AgentLinkError,
-  type AgentLinkAnswer,
-  BotAuthError,
-  type BotClient,
-  BotRouteMissingError,
-  BotUnavailableError,
-} from './botClient';
+import { type LinkAgent, newAgentLink } from './agentLink';
+import { type AgentLinkAnswer, BotAuthError, BotUnavailableError, type BotClient } from './botClient';
 import { deleteTelegramKey, newTelegramKey, readTelegramKey, writeTelegramKey, type TelegramKey } from './keyFile';
 import type { TelegramStatus } from './status';
 
@@ -20,7 +11,7 @@ const POLL_EVERY_MS = 5_000;
 const SWAP_FILE = 'telegram-link';
 const RETRIES = 3;
 const RETRY_MS = 2_000;
-const CONFIRMED: TelegramLinkStart = { status: 'confirmed', url: null, expiresAt: null };
+const LINKED: TelegramLinkStart = { url: null, expiresAt: null };
 
 const noop = (): void => undefined;
 
@@ -35,14 +26,6 @@ export interface TelegramLink {
   stop(): void;
 }
 
-/** Signs the link request with the Boros agent key, so the trader signs nothing. */
-export interface LinkSigner {
-  /** Null when no Boros login is stored here. */
-  agent: () => BorosAgentConfig | null;
-  approval: (agent: BorosAgentConfig) => Promise<AgentApproval['state']>;
-  botHost: () => string;
-}
-
 export interface TelegramLinkOptions {
   dataDir: string;
   bot: BotClient;
@@ -52,7 +35,8 @@ export interface TelegramLinkOptions {
   status: TelegramStatus;
   onConfirmed: () => void;
   onRestored?: () => void;
-  signer?: LinkSigner;
+  /** Signs the link request, so the trader signs nothing. Null with no Boros login: the website links instead. */
+  agent?: () => LinkAgent | null;
   pollMs?: number;
   retryMs?: number;
 }
@@ -69,7 +53,7 @@ interface LinkAttempt extends KeySwap {
 }
 
 /** Sends one signed link request, for the login that started the link. */
-type AskBot = (key: TelegramKey, waiting: boolean) => Promise<AgentLinkAnswer>;
+type AskBot = (key: TelegramKey, waiting: boolean) => Promise<AgentLinkAnswer | null>;
 
 interface PendingLink extends LinkAttempt {
   url: string;
@@ -86,20 +70,11 @@ function parseSwap(value: unknown): KeySwap | null {
   return { key: { keyHash: raw.key.keyHash }, previous: raw.previous ?? null };
 }
 
-const startOf = (link: PendingLink): TelegramLinkStart => ({
-  status: 'pending',
-  destination: link.ask === null ? 'website' : 'telegram',
-  url: link.url,
-  expiresAt: link.expiresAt,
-});
-
 export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
   let link: PendingLink | null = null;
   let starting: Promise<TelegramLinkStart> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let unsettled: KeySwap | null = null;
-  /** Goes up when a link is dropped. A start that began before then is stale. */
-  let generation = 0;
   const swapFile = path.join(opts.dataDir, SWAP_FILE);
 
   const stopPolling = (): void => {
@@ -119,9 +94,11 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
     opts.onRestored?.();
   };
 
-  const keepNewKey = (): void => {
-    fs.rmSync(swapFile, { force: true });
+  const complete = (adding: boolean): void => {
+    if (adding) opts.status.setUnlinkedWallet(null);
+    else fs.rmSync(swapFile, { force: true });
     opts.status.clearSync();
+    opts.onConfirmed();
   };
 
   const keepIfConfirmed = async (swap: KeySwap): Promise<void> => {
@@ -133,12 +110,8 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
         () => true,
         (err: unknown) => err instanceof BotAuthError && err.reason === 'wallet-unlinked',
       ));
-    if (!confirmed) {
-      restoreKey(swap);
-      return;
-    }
-    keepNewKey();
-    opts.onConfirmed();
+    if (confirmed) complete(false);
+    else restoreKey(swap);
   };
 
   const check = (swap: KeySwap, after: Promise<void>): Promise<void> => {
@@ -154,14 +127,6 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
   const unconfirmed = readOwnerJson(swapFile, parseSwap);
   let settling: Promise<void> = unconfirmed === null ? Promise.resolve() : check(unconfirmed, Promise.resolve());
 
-  const complete = (attempt: LinkAttempt): void => {
-    if (attempt.adding) {
-      opts.status.setUnlinkedWallet(null);
-      opts.status.clearSync();
-    } else keepNewKey();
-    opts.onConfirmed();
-  };
-
   /** The bot may have linked the key although an answer was lost, even when a
    * later request was refused: ask it before the key goes. */
   const landed = async (attempt: LinkAttempt): Promise<boolean> => {
@@ -170,7 +135,7 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
       return readTelegramKey(opts.dataDir)?.keyHash === attempt.key.keyHash;
     }
     const isLinked = await opts.bot.getTerminal(attempt.key.key).then(() => true, () => false);
-    if (isLinked) complete(attempt);
+    if (isLinked) complete(true);
     return isLinked;
   };
 
@@ -178,7 +143,7 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
     if (link !== current || current.state !== 'pending') return;
     current.state = state;
     stopPolling();
-    if (state === 'confirmed') complete(current);
+    if (state === 'confirmed') complete(current.adding);
     else if (!current.adding) restoreKey(current);
   };
 
@@ -203,10 +168,10 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
     const isLast = opts.now() >= current.expiresAt;
     try {
       const answer = await ask(current.key, true);
-      if (answer.status === 'linked') settle(current, 'confirmed');
+      if (answer?.status === 'linked') settle(current, 'confirmed');
       else if (isLast) settle(current, 'expired');
     } catch (err) {
-      if (!(err instanceof AgentLinkError) && !isLast) return;
+      if (!(err instanceof BotAuthError) && !isLast) return;
       if (link !== current) return;
       stopPolling();
       const isLinked = await landed(current);
@@ -229,108 +194,81 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
     stopPolling();
     link = current;
     timer = setInterval(() => void poll(current), opts.pollMs ?? POLL_EVERY_MS);
-    return startOf(current);
-  };
-
-  const askWebsite = async (attempt: LinkAttempt): Promise<{ url: string; expiresAt: number }> => {
-    const answer = await opts.bot.requestLink(
-      { keyHash: attempt.key.keyHash, version: opts.version },
-      attempt.adding ? attempt.key.key : undefined,
-    );
-    const expiresAt = Date.parse(answer.expiresAt);
-    if (!Number.isFinite(expiresAt)) {
-      throw new BotUnavailableError('The Telegram bot answered a link request with no expiry.');
-    }
-    return { url: `${opts.pageUrl}?crossex=${encodeURIComponent(answer.code)}`, expiresAt };
-  };
-
-  const askerFor = (signer: LinkSigner, agent: BorosAgentConfig): AskBot => async (key, waiting) => {
-    const signed = await newAgentLink(agent, { keyHash: key.keyHash, botHost: signer.botHost(), nowMs: opts.now() });
-    const body = { ...signed, version: opts.version };
-    return opts.bot.requestAgentLink(waiting ? { ...body, waiting } : body, key.key);
+    return { url, expiresAt };
   };
 
   const begin = async (
     addWallet: boolean,
-    signer: LinkSigner | undefined,
-    agent: BorosAgentConfig | null,
-    started: number,
+    agent: LinkAgent | null,
+    assertCurrent: () => void,
   ): Promise<TelegramLinkStart> => {
-    const assertCurrent = (): void => {
-      if (generation !== started) throw new Error('This Telegram link was cancelled.');
+    const ask: AskBot = async (key, waiting) => {
+      if (agent === null) return null;
+      const signed = await newAgentLink(agent, key.keyHash, opts.now());
+      return opts.bot.requestAgentLink({ ...signed, version: opts.version, waiting }, key.key);
     };
-    const waitToRetry = async (): Promise<void> => {
-      await new Promise((resolve) => setTimeout(resolve, opts.retryMs ?? RETRY_MS));
-      assertCurrent();
-    };
-
-    // Right after a login the approval may not be on chain yet. The bot checks
-    // it too, so an unreadable or missing approval is left for it to refuse.
-    if (signer !== undefined && agent !== null) {
-      for (let left = RETRIES; left > 0 && (await signer.approval(agent)) === 'not-approved'; left -= 1) await waitToRetry();
-    }
-    assertCurrent();
-
-    const ask = signer !== undefined && agent !== null ? askerFor(signer, agent) : null;
-    const askFirst = async (send: AskBot, key: TelegramKey): Promise<AgentLinkAnswer> => {
-      // The bot's read of the approval can trail the one above. A lost answer is
-      // asked for again: the bot takes a repeat for a key it already linked.
+    // Right after a login the bot may not see the approval yet. A lost answer is
+    // asked for again: the bot takes a repeat for a key it already linked.
+    const askFirst = async (key: TelegramKey): Promise<AgentLinkAnswer | null> => {
       for (let left = RETRIES; ; left -= 1) {
         try {
-          return await send(key, false);
+          return await ask(key, false);
         } catch (err) {
-          const isLate = err instanceof AgentLinkError && err.reason === 'agent-not-approved';
+          const isLate = err instanceof BotAuthError && err.reason === 'agent-not-approved';
           if (left === 0 || !(isLate || err instanceof BotUnavailableError)) throw err;
         }
-        await waitToRetry();
+        await new Promise((resolve) => setTimeout(resolve, opts.retryMs ?? RETRY_MS));
+        assertCurrent();
       }
     };
 
-    const existing = addWallet ? readTelegramKey(opts.dataDir) : null;
-    const attempt: LinkAttempt =
-      existing !== null
-        ? { key: existing, previous: existing, adding: true }
-        : {
-            key: newTelegramKey(opts.now()),
-            previous: readTelegramKey(opts.dataDir),
-            previousStatus: { auth: opts.status.auth, lastSyncError: opts.status.lastSyncError },
-            adding: false,
-          };
-    if (!attempt.adding) {
-      writeOwnerOnlyJson(swapFile, { key: { keyHash: attempt.key.keyHash }, previous: attempt.previous });
+    assertCurrent();
+    const previous = readTelegramKey(opts.dataDir);
+    const adding = addWallet && previous !== null;
+    const attempt: LinkAttempt = {
+      key: adding ? previous : newTelegramKey(opts.now()),
+      previous,
+      previousStatus: { auth: opts.status.auth, lastSyncError: opts.status.lastSyncError },
+      adding,
+    };
+    if (!adding) {
+      writeOwnerOnlyJson(swapFile, { key: { keyHash: attempt.key.keyHash }, previous });
       writeTelegramKey(opts.dataDir, attempt.key);
-    }
-
-    if (ask !== null) {
-      if (!attempt.adding) unsettled = attempt;
-      try {
-        const answer = await askFirst(ask, attempt.key);
-        assertCurrent();
-        if (answer.status === 'press_start') return follow(attempt, answer.url, answer.expiresAt, ask);
-        if (answer.status === 'waiting') throw new BotUnavailableError('The Telegram bot sent no Start link.');
-        link = null;
-        complete(attempt);
-        return CONFIRMED;
-      } catch (err) {
-        if (!(err instanceof BotRouteMissingError)) {
-          const isLinked = await landed(attempt);
-          assertCurrent();
-          if (!isLinked) throw err;
-          link = null;
-          return CONFIRMED;
-        }
-      } finally {
-        if (unsettled === attempt) unsettled = null;
-      }
+      unsettled = attempt;
     }
 
     try {
+      const answer = await askFirst(attempt.key);
       assertCurrent();
-      const page = await askWebsite(attempt);
-      assertCurrent();
-      return follow(attempt, page.url, page.expiresAt, null);
+      if (answer?.status === 'press_start') return follow(attempt, answer.url, answer.expiresAt, ask);
+      if (answer?.status === 'linked') {
+        link = null;
+        complete(adding);
+        return LINKED;
+      }
     } catch (err) {
-      if (!attempt.adding) restoreKey(attempt);
+      const isLinked = await landed(attempt);
+      assertCurrent();
+      if (!isLinked) throw err;
+      link = null;
+      return LINKED;
+    } finally {
+      if (unsettled === attempt) unsettled = null;
+    }
+
+    try {
+      const page = await opts.bot.requestLink(
+        { keyHash: attempt.key.keyHash, version: opts.version },
+        adding ? attempt.key.key : undefined,
+      );
+      assertCurrent();
+      const expiresAt = Date.parse(page.expiresAt);
+      if (!Number.isFinite(expiresAt)) {
+        throw new BotUnavailableError('The Telegram bot answered a link request with no expiry.');
+      }
+      return follow(attempt, `${opts.pageUrl}?crossex=${encodeURIComponent(page.code)}`, expiresAt, null);
+    } catch (err) {
+      if (!adding) restoreKey(attempt);
       throw err;
     }
   };
@@ -340,7 +278,6 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
   const drop = (): { current: PendingLink | null; busy: Promise<void> } => {
     const current = link;
     const busy = Promise.all([settling, starting?.then(noop, noop), current?.inFlight]).then(noop);
-    generation += 1;
     starting = null;
     stopPolling();
     link = null;
@@ -351,18 +288,21 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
     start(options) {
       if (starting !== null) return starting;
       const expiring = link?.state === 'pending' ? link : null;
-      if (expiring !== null && opts.now() < expiring.expiresAt) return Promise.resolve(startOf(expiring));
-      const started = generation;
-      const agent = opts.signer?.agent() ?? null;
+      if (expiring !== null && opts.now() < expiring.expiresAt) {
+        return Promise.resolve({ url: expiring.url, expiresAt: expiring.expiresAt });
+      }
+      const agent = opts.agent?.() ?? null;
       const run = async (): Promise<TelegramLinkStart> => {
         await settling;
         if (expiring !== null) {
           while (link === expiring && expiring.state === 'pending') await poll(expiring);
-          if (link === expiring && expiring.state === 'confirmed') return CONFIRMED;
+          if (link === expiring && expiring.state === 'confirmed') return LINKED;
         }
-        return begin(options?.addWallet === true, opts.signer, agent, started);
+        return begin(options?.addWallet === true, agent, () => {
+          if (starting !== mine) throw new Error('This Telegram link was cancelled.');
+        });
       };
-      const mine = run().finally(() => {
+      const mine: Promise<TelegramLinkStart> = run().finally(() => {
         if (starting === mine) starting = null;
       });
       starting = mine;
