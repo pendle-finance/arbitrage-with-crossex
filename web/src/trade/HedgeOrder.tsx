@@ -156,9 +156,9 @@ export function HedgeOrder({ coin, view, qty, run, layout, offText = null, holdM
       setNotSent(t(saved === 'busy' ? 'errors.hedgeBusy' : 'trade.hedge.off.readFailed'));
       return null;
     }
-    const fresh = await view.readMarks();
+    const fresh = await view.readMarks('before-send');
     if (!fresh || fresh.left === null || fresh.collateral === null || !view.rule) {
-      setNotSent(t('trade.hedge.off.readFailed'));
+      setNotSent(t(fresh?.collateral === null ? 'trade.hedge.off.borosNotLoaded' : 'trade.hedge.off.readFailed'));
       return null;
     }
     const room = hedgeSizeOf(fresh.left, fresh.left, view.rule, view.priceUsd);

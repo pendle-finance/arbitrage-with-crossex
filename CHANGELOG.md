@@ -21,7 +21,9 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   lowered, never raised. After a coin-margined open, the wizard offers the same hedge as step 3
   and ends on one result card. The hedge stays out of the pairs: closing a pair leaves it open,
   and its profit shows in the box. Close position, Remove from hedge and Use as hedge change it.
-  The app never shorts the same collateral twice.
+  Before sending a new hedge, the terminal checks the Boros balance again. If the balance
+  is stale or unavailable, the order stops. A retry keeps the size you confirmed.
+  If you close the short elsewhere, a replacement starts at its own entry price.
 - **Real cost or gain.** A Realize result counts a fee the exchange has not listed yet, from the
   fill and your fee rates, instead of $0. Estimates count a USDC price above 1 as a gain, and
   result rows read "Total gain" in green or "Total cost" in red. Maker + taker estimates have a
@@ -39,7 +41,9 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   another wallet, the row offers Set up for it instead of hiding the button.
 - **Fixes.** The result card of a market pair close shows slippage with the right sign: a close
   that cost money reads as a cost, in red. A running Realize compares "Fee so far" with the fee
-  estimate, not with the whole cost estimate.
+  estimate. Both include losses from converting margin. A better conversion rate lowers total cost.
+  After you abandon a run, the next can start once the last fee check or Boros retry finishes.
+  Ask AI flags old profit data when the exchange fails to refresh it.
 
 ## 1.8.1 — 2026-12-15
 

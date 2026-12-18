@@ -145,14 +145,28 @@ export async function hedgeReadText(deps: AppDeps, body: HedgeBody): Promise<str
   if ([...coinSymbols].some((symbol) => heldQty(positions, symbol) > 0)) return hedgeLongText(base, prettyVenue(exchange));
   const prefs = new AssetPrefsFile(deps.dataDir);
   const quietSince = Date.now() - MARK_QUIET_MS;
-  const hedged = [...prefs.marks(hedgeBook())]
+  const book = hedgeBook();
+  const marks = prefs.marks(book);
+  const hedged = [...marks]
     .filter(([symbol]) => parseSymbol(symbol).base === base && heldQty(positions, symbol) <= 0)
     .reduce((sum, [symbol, mark]) => {
       const marked = fxOf(mark.qty);
       return sum + (prefs.touchedAt(symbol) > quietSince ? marked : fxMin(marked, fxOf(-heldQty(positions, symbol))));
     }, FX_ZERO);
   const most = fxMul(sizeOf(body.collateral) ?? FX_ZERO, fx('1.01'));
-  return hedged + (sizeOf(body.qty) ?? FX_ZERO) > most ? hedgedText(fxStr(hedged), base) : null;
+  if (hedged + (sizeOf(body.qty) ?? FX_ZERO) > most) return hedgedText(fxStr(hedged), base);
+  // Settlement must average the new fill with the same live quantity used for admission.
+  const symbol = symbolOf(body);
+  const mark = marks.get(symbol);
+  const short = Math.max(0, -heldQty(positions, symbol));
+  if (mark && prefs.touchedAt(symbol) <= quietSince && short < mark.qty) {
+    try {
+      prefs.updateMark(book, symbol, () => short > 0 ? { ...mark, qty: short } : null);
+    } catch {
+      return HEDGE_SAVE_TEXT;
+    }
+  }
+  return null;
 }
 
 function addedMark(prev: HedgeMark | null, filled: Fx, price: string | null): HedgeMark {

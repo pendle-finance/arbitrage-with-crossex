@@ -807,9 +807,17 @@ export function rebalanceRoutes(deps: AppDeps) {
 
     // A start checks here first, and again on the built job's contracts right
     // before it writes, with no await between that check and the write.
-    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols });
+    // A sleep halt can leave the runner saving a slice fee even after
+    // Abandon. It still owns the job file until its last write finishes.
+    const runnerLock = (): string | null => {
+      // A Boros retry can still write an abandoned job.
+      if (fixing) return FIX_RUNNING;
+      const job = inflight && jobs?.read();
+      return job ? `rebalance ${job.id} is running` : null;
+    };
+    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols }) ?? runnerLock();
 
-    const resumeLock = (): string | null => resumeLockOf(deps);
+    const resumeLock = (): string | null => resumeLockOf(deps) ?? runnerLock();
 
     // A halted Clear debt (a Move or a Realize) resumes only with no TWAP
     // live, as it starts. A fix still runs: it only closes a gap.
@@ -1228,7 +1236,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (fixing) return reply.ok(await fixing);
       const job = jobOr404(store, (req.params as { id: string }).id);
       const follow = action === 'market' || action === 'limit';
-      const fixable = job.status === 'halted' || (action === 'boros-retry' && job.status === 'abandoned' && job.delever !== null);
+      const status = job.status;
+      const fixable = status === 'halted' || (action === 'boros-retry' && status === 'abandoned' && job.delever !== null);
       if (!fixable) return conflict(reply, `rebalance ${job.id} is ${job.status}`);
       const hedgeRefused = job.status === 'halted' && (job.haltKind === 'hedge-margin' || job.notHedgedQty > 0);
       const open = action === 'unwind'
@@ -1246,7 +1255,10 @@ export function rebalanceRoutes(deps: AppDeps) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
       if (action === 'boros-retry' && !sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
+      if (store.read() !== job || job.status !== status) return conflict(reply, 'This rebalance changed during the account check.');
       if (fixing) return reply.ok(await fixing);
+      const lockedNow = resumeLock();
+      if (lockedNow) return conflict(reply, lockedNow);
       const run = applyFix(runnerDeps(store), job, action);
       fixing = run;
       try {
