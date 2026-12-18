@@ -1925,8 +1925,11 @@ export interface BorosRollMargin {
   /** …and between the closes and the opens — what the opens are judged on;
    * the figure a refused batch still has. Absent on an older server. */
   availableAfterExit?: number | null;
+  /** What the opens pay out of cash before their margin is checked. Absent on
+   * an older server. */
+  openFees?: number | null;
   /** How far short of the opens' margin the account is (−availableAfter, or
-   * need − availableAfterExit on a batch refused for margin); 0 when unknown. */
+   * need + openFees − availableAfterExit on a batch refused for margin); 0 when unknown. */
   shortfall: number;
   /** Deposit that puts the new legs at the suggested liquidation rate after
    * the margin left free; null without an after. Absent on older servers. */

@@ -102,9 +102,13 @@ export interface RollMargin {
   /** …and between the closes and the opens: what the opens are judged on.
    * The figure a refused batch still has, when the venue reports it. */
   availableAfterExit: number | null;
+  /** What the opens pay out of cash before their margin is checked: the taker
+   * fee, plus a fill rate worse than the mark. */
+  openFees: number | null;
   /** How far short of the opens' margin the account is: −availableAfter when
    * that is negative; on a batch the venue refused for margin without an
-   * after-state, `need − availableAfterExit`; else 0; 0 when unknown. */
+   * after-state, `need + openFees − availableAfterExit`; else 0; 0 when
+   * unknown. */
   shortfall: number;
   /** Deposit that puts the new legs at the suggested liquidation rate after
    * the margin left free (borosSuggestedTopUp); null without an after. */
@@ -382,11 +386,10 @@ export function evaluateRollGate(input: EvaluateRollInput): RollGate {
     (venue.orders.some((o) => o.error !== null)
       ? venue.orders.every((o) => o.error === null || classifyLegFailure(o.error) === 'insufficient-margin')
       : VENUE_MARGIN_CODE.test(venue.reason?.code ?? ''));
+  const openFees = entry.simulation.legs.reduce((sum, l) => sum + l.takerFeeCost + l.fillVsMarkCost, 0);
   const shortAfterExit =
     venue !== null && venue.availableAfter === null && marginRefused && venue.availableAfterExit !== null
-      ? venue.availableAfterExit -
-        venue.marginRequired -
-        entry.simulation.legs.reduce((sum, l) => sum + l.takerFeeCost + l.fillVsMarkCost, 0)
+      ? venue.availableAfterExit - venue.marginRequired - openFees
       : null;
   if (venue === null) {
     // A leg with no rate to send at never reaches the preview (`rollPlanFor`
@@ -478,6 +481,7 @@ export function evaluateRollGate(input: EvaluateRollInput): RollGate {
     availableBefore: venue?.availableBefore ?? null,
     availableAfter: venue?.availableAfter ?? null,
     availableAfterExit: venue?.availableAfterExit ?? null,
+    openFees: venue ? openFees : null,
     shortfall: shortfall(),
     suggestedTopUp: borosSuggestedTopUp(
       newLegs.map((l) => l.sim),
