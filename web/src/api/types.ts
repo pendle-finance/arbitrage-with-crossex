@@ -1497,6 +1497,7 @@ export interface DealView {
   avgPrice: { a: string | null; b: string | null };
   endedAt: number | null;
   repegRefused?: string | null;
+  refusal?: string | null;
 }
 
 export interface DealReport {
@@ -1534,6 +1535,7 @@ export interface DealRequest {
   maxClip?: string;
   clipBandPct?: number;
   leverage?: { a?: number; b?: number };
+  collateral?: string;
 }
 
 export type DealBody = DealRequest;

@@ -21,6 +21,7 @@ import { makeBorosApiOrderClient } from '../core/boros/borosApi';
 import type { BorosOrderClient } from '../core/boros/orders';
 import { TtlCache, TTL } from './cache';
 import { readOrCreateApiToken } from './authToken';
+import { onHedgeDealEnd, settleEndedHedgeDeals } from './collateralHedge';
 import { InterestFile } from './interestLedger';
 import { JobFile, TransferFile } from './rebalanceJob';
 import { needsAwake, startKeepAwake } from './keepAwake';
@@ -153,7 +154,8 @@ const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { curre
     store,
     venue: gateVenue(getClients),
     clock: { now: () => Date.now() },
-    onFinish: () => {
+    onFinish: (pairId) => {
+      onHedgeDealEnd(store, dataDir, pairId);
       telegramSync.requestSync('deal');
       sharing.nudge();
       keepAwake.current?.update();
@@ -165,6 +167,7 @@ const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { curre
     },
   };
   engine = { store, venue: loopDeps.venue, clock: loopDeps.clock };
+  settleEndedHedgeDeals(store, dataDir);
 
   // A TWAP an older build saved as the rebalance job moves to twaps.json
   // first; then every TWAP that was running stops its slice and halts.

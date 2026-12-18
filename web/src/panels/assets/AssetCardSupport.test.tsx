@@ -96,7 +96,7 @@ describe('AssetCard for a coin with perps only (no Boros markets, no alerts)', (
 
   it('a pair of SOL perps is hedged, and names no missing Boros position', () => {
     renderSol(solPair);
-    expect(screen.getByText('Hedged')).toHaveAttribute('title', 'The perps cancel.');
+    expect(screen.getByText('Perps hedged')).toHaveAttribute('title', 'The perps cancel.');
     expect(screen.getByRole('button', { name: 'Close perps' })).toBeInTheDocument();
     expect(screen.queryByText(/missing/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /^Open/ })).toBeNull();

@@ -152,7 +152,17 @@
     "rollOverTitle": "将 Boros 仓位移至更晚的到期日。",
     "rollOver": "展期",
     "delever": "降规模",
-    "deleverTitle": "缩小本组合：两条永续按相同币数量减少，然后减少 Boros。"
+    "deleverTitle": "缩小本组合：两条永续按相同币数量减少，然后减少 Boros。",
+    "sizeUp": "加仓"
+  },
+  "sizeUp": {
+    "coin": "本应用无法在 Boros 开 {{coin}}。",
+    "twoOnOneSide": "加仓要求每一边只有一个 Boros 仓位。本组合有两个。",
+    "isolated": "此 Boros 仓位使用逐仓保证金。请先在 Boros 上切换为全仓。",
+    "marketsLoading": "正在加载 Boros 市场。",
+    "marketsFailed": "Boros 市场未能加载。",
+    "opposite": "你持有 {{date}} 的反向 Boros 仓位。",
+    "noOrders": "Boros 不接受 {{date}} 的新订单。"
   },
   "legLetterLabel": "市场 {{letter}}",
   "batch": {
@@ -517,5 +527,32 @@
     "note": "结算已扣除结算手续费。手续费指交易手续费。",
     "rebateNote": "Boros 结算手续费返佣已计入盈亏，可在您的 Boros 账户页面领取（<a>此处</a>）。"
   },
-  "estEarnings": "预估到期净利润"
+  "estEarnings": "预估到期净利润",
+  "hedgeBox": {
+    "title": "Boros 抵押品",
+    "hedged": "已对冲 <w>{{hedged}} / {{collateral}} {{coin}}</w>（<s>{{share}}</s>）",
+    "hedgedOnly": "已对冲 {{qty}} {{coin}}",
+    "borosNotLoaded": "Boros 未加载",
+    "nothingOnBoros": "空单 {{qty}} {{coin}}，Boros 上没有可对冲的抵押品",
+    "nothingOnBorosTitle": "若 {{coin}} 上涨 10%，将亏损 {{usd}}。",
+    "underTitle": "{{qty}} {{coin}} 未对冲。若 {{coin}} 下跌 10%，将亏损 {{usd}}。",
+    "overTitle": "空单多出 {{qty}} {{coin}}。若 {{coin}} 上涨 10%，多出部分将亏损 {{usd}}。",
+    "hedge": "对冲",
+    "hedging": "对冲中",
+    "headHedge": "对冲",
+    "headSize": "规模",
+    "headAvgPrice": "均价",
+    "headInitialMargin": "初始保证金",
+    "headPricePnl": "价格盈亏",
+    "sizeOf": "{{qty}} / {{total}} {{coin}}",
+    "remove": "移出对冲",
+    "close": "平仓",
+    "perpsHedged": "永续已对冲",
+    "useAsHedge": "用作对冲",
+    "useAsHedgeSending": "正在发送对冲单。",
+    "useAsHedgeAllHedged": "你在 Boros 上的 {{coin}} 已全部对冲。",
+    "bundlesHedgeTitle": "Boros 抵押品对冲",
+    "closing": "平仓中",
+    "useAsHedgeClosing": "正在平掉对冲单。"
+  }
 }

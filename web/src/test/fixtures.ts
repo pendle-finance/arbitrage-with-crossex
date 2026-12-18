@@ -175,6 +175,7 @@ export function makeDealView(overrides?: {
   fees?: DealView['fees'];
   avgPrice?: DealView['avgPrice'];
   endedAt?: number | null;
+  refusal?: string | null;
 }): DealView {
   const pair: DealPair = {
     id: 'd1',
@@ -213,6 +214,7 @@ export function makeDealView(overrides?: {
       ...overrides?.projection,
     },
     fees: overrides?.fees ?? { readUsd: 0, estUsd: 0, totalUsd: 0, est: true },
+    refusal: overrides?.refusal ?? null,
     avgPrice: overrides?.avgPrice ?? { a: null, b: null },
     endedAt: overrides?.endedAt ?? null,
   };

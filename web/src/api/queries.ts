@@ -142,10 +142,11 @@ export function useCredentials() {
 const SETTLE_READS_MS = [0, 3_000, 10_000];
 let freshUntil = 0;
 let settleTimers: ReturnType<typeof setTimeout>[] = [];
+let borosTimers: ReturnType<typeof setTimeout>[] = [];
 const settling = (): boolean => Date.now() < freshUntil;
 const freshQuery = (): string => (settling() ? '?fresh=1' : '');
 
-export function refreshAfterTrade(qc: QueryClient): void {
+export function refreshAfterTrade(qc: QueryClient, boros = false): void {
   freshUntil = Date.now() + SETTLE_READS_MS[SETTLE_READS_MS.length - 1] + 1_000;
   for (const timer of settleTimers) clearTimeout(timer);
   settleTimers = SETTLE_READS_MS.map((ms) =>
@@ -154,11 +155,13 @@ export function refreshAfterTrade(qc: QueryClient): void {
       // A poll still in flight was asked before the trade: replace it. The
       // server shares builds, so the dropped one adds no second build.
       void qc.invalidateQueries({ queryKey: ['assetView'] });
-      void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       void qc.invalidateQueries({ queryKey: qk.account });
       void qc.invalidateQueries({ queryKey: qk.openOrders });
     }, ms),
   );
+  if (!boros) return;
+  for (const timer of borosTimers) clearTimeout(timer);
+  borosTimers = SETTLE_READS_MS.map((ms) => setTimeout(() => void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] }), ms));
 }
 
 export function useAccount() {
@@ -998,7 +1001,7 @@ export function useExecuteBorosPair() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       // Boros can take a few seconds to show the trade: re-read over the next 10s.
-      refreshAfterTrade(qc);
+      refreshAfterTrade(qc, true);
       // The header margin reads the same server entry the trade just refreshed.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
@@ -1034,7 +1037,7 @@ export function useExecuteBorosRoll() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       // Boros can take a few seconds to show the trade: re-read over the next 10s.
-      refreshAfterTrade(qc);
+      refreshAfterTrade(qc, true);
       // The header margin reads the same server entry the trade just refreshed.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
@@ -1107,7 +1110,7 @@ export function useBorosCancelAndClose() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       // Boros can take a few seconds to show the trade: re-read over the next 10s.
-      refreshAfterTrade(qc);
+      refreshAfterTrade(qc, true);
       // The header margin reads the same server entry the trade just refreshed.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
