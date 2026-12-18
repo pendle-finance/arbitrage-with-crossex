@@ -141,8 +141,12 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   const checking = isTelegramChecking(info);
   // Alerts are per wallet: linked to another wallet means not set up for the viewed one.
   const viewed = useTrackedAddressOptional()?.address ?? null;
+  // Unless this wallet is the one the bot has no link for: that one has its own Set up.
+  const isViewedUnlinked = unlinked !== null && viewed !== null && isSameAddress(unlinked, viewed);
   const otherWallet =
-    info?.alertWallet && viewed && !isSameAddress(info.alertWallet, viewed) ? info.alertWallet : null;
+    info?.alertWallet && viewed && !isViewedUnlinked && !isSameAddress(info.alertWallet, viewed)
+      ? info.alertWallet
+      : null;
   const isConnected =
     info?.connected === true && info.state === 'connected' && unlinked === null && !checking && otherWallet === null;
   // The terminal links alerts to the wallet logged in here, but the bot page

@@ -1156,7 +1156,11 @@ export function useForgetBorosAgent() {
 /** A stored key the bot has not answered for yet (just linked, or the server
  * just started): not "connected", which would read as a green tick and "None on". */
 export const isTelegramChecking = (info: TelegramInfo | undefined): boolean =>
-  info?.state === 'connected' && info.settings === null && info.lastSyncAt === null && info.lastSyncError === null;
+  info?.state === 'connected' &&
+  !info.unlinkedWallet &&
+  info.settings === null &&
+  info.lastSyncAt === null &&
+  info.lastSyncError === null;
 
 export function useTelegram() {
   const shown = useTabActive();

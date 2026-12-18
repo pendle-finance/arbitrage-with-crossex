@@ -170,7 +170,7 @@ export function telegramRoutes(deps: AppDeps) {
       }
       deleteTelegramKey(deps.dataDir);
       t.status.setAuth(null);
-      t.status.setSettings(null);
+      t.status.clearSync();
       t.status.setUnlinkedWallet(null);
       return reply.ok(info(t));
     });

@@ -155,8 +155,10 @@ export function createTelegramLink(opts: TelegramLinkOptions): TelegramLink {
   let settling: Promise<void> = unconfirmed === null ? Promise.resolve() : check(unconfirmed, Promise.resolve());
 
   const complete = (attempt: LinkAttempt): void => {
-    if (attempt.adding) opts.status.setUnlinkedWallet(null);
-    else keepNewKey();
+    if (attempt.adding) {
+      opts.status.setUnlinkedWallet(null);
+      opts.status.clearSync();
+    } else keepNewKey();
     opts.onConfirmed();
   };
 

@@ -428,6 +428,19 @@ describe('SetupPage · Telegram alerts', () => {
     expect(await screen.findByRole('switch', { name: 'Near liquidation' }, { timeout: 4_000 })).toBeInTheDocument();
   });
 
+  it.each([
+    ['after a wallet switch', { alertWallet: `0x${'1'.repeat(40)}` }],
+    ['after a restart', { settings: null, lastSyncAt: null, lastSyncError: null }],
+  ])('a wallet the bot has no link for offers Set up %s', async (_when, over) => {
+    const world = openTelegramStep();
+    world.telegram = connectedTelegram({ ...over, unlinkedWallet: WALLET });
+    renderSetup();
+
+    expect(await within(row('Telegram alerts')).findByRole('button', { name: /^Set up/ })).toBeInTheDocument();
+    expect(screen.queryByText('Checking with the Telegram bot…')).toBeNull();
+    expect(screen.queryByText(/Alerts are linked to/)).toBeNull();
+  });
+
   it('a login the bot refused says to log in again', async () => {
     const user = userEvent.setup();
     openTelegramStep();

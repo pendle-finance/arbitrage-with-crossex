@@ -348,13 +348,15 @@ describe('Telegram link signed by the agent', () => {
 
   it('adds a wallet to the key in place', async () => {
     const key = storeKey();
-    const { asks, link, status } = boot(() => linked);
+    const { asks, link, onConfirmed, status } = boot(() => linked);
+    status.setSynced(now - 14_000, { liquidation: true, interest: true, maturity: true, rollover: true }, '0xother');
     status.setUnlinkedWallet(ROOT_A.toLowerCase());
+    onConfirmed.mockImplementationOnce(() => status.setAuth('ok'));
 
     expect(await link.start({ addWallet: true })).toMatchObject({ status: 'confirmed' });
 
     expect(asks()[0].headers['x-terminal-key']).toBe(key.key);
-    expect(status.unlinkedWallet).toBeNull();
+    expect(status).toMatchObject({ auth: 'ok', unlinkedWallet: null, alertWallet: null, lastSyncAt: null });
     expect(readTelegramKey(dataDir)).toEqual(key);
   });
 
@@ -490,14 +492,14 @@ describe('dropping an agent link', () => {
   it('a new link drops what the last key left on the status', async () => {
     storeKey();
     const { link, onConfirmed, status } = boot(() => linked);
-    status.setSynced(now - 14_000, { liquidation: true, interest: true, maturity: true, rollover: true });
+    status.setSynced(now - 14_000, { liquidation: true, interest: true, maturity: true, rollover: true }, '0xold');
     status.setAuth('replaced');
     status.setSyncError(now - 5_000, 'replaced');
     onConfirmed.mockImplementationOnce(() => status.setAuth('ok'));
 
     await link.start();
 
-    expect(status).toMatchObject({ auth: 'ok', settings: null, lastSyncAt: null, lastSyncError: null });
+    expect(status).toMatchObject({ auth: 'ok', settings: null, lastSyncAt: null, lastSyncError: null, alertWallet: null });
   });
 
   it('a login change during a start keeps a key the bot linked for the old wallet', async () => {
