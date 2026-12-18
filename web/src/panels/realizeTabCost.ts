@@ -60,6 +60,10 @@ function slicesWalkUsd(lead: RealizeLeg, exec: RealizeExec, slice: Slice, evenUs
 
 export const netOf = (plan: RealizePlan, cost: Cost): number => sum(plan.legs.map((leg) => leg.realizedUsd)) - cost.totalUsd;
 
+/** The most a Custom amount can ask for. The server sizes an order without
+ * price drift, so a cap that counted it would leave part of the position out. */
+export const capOf = (plan: RealizePlan, live: Cost): number => Math.max(0, netOf(plan, live) + live.driftUsd);
+
 export const withImpact = (cost: Cost, impactUsd: number): Cost => ({ ...cost, impactUsd, totalUsd: cost.totalUsd - cost.impactUsd + impactUsd });
 
 const FAR_ABOVE = 0.25;

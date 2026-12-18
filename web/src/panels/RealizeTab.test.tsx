@@ -12,7 +12,7 @@ import { accountBodies, accountHandler, realizeCustomPlan, rebalanceViews, trans
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RealizeTab } from './RealizeTab';
-import { costOf, legCostsOf, shownCostOf, twapQueryOf } from './realizeTabCost';
+import { capOf, costOf, legCostsOf, shownCostOf, twapQueryOf } from './realizeTabCost';
 import { TrackedAddressProvider } from './trackedAddress';
 import { shownTwapDuration } from '../test/twapDuration';
 import { twapImpactFigures, twapSplits } from '../test/twapImpact';
@@ -710,6 +710,15 @@ describe('RealizeTab steps', () => {
     expect(feeRow).toHaveTextContent(fmtUsd(convert.feeUsd + otherFees));
     const group = screen.getByRole('rowgroup', { name: WALLET_LABEL[keyOf(target)] });
     expect(group).toHaveTextContent(sigGrouped(borrow - (amount - convert.feeUsd) - others));
+  });
+});
+
+describe('capOf', () => {
+  it('a Custom amount can ask for all of it, drift or no drift', () => {
+    const plan = { legs: [{ realizedUsd: 400 }], refused: null, estimates: {} } as unknown as RealizePlan;
+    const cost = { feeUsd: 180, convertUsd: 0, impactUsd: 10 };
+    expect(capOf(plan, { ...cost, driftUsd: 98.82, totalUsd: 288.82 })).toBeCloseTo(210, 6);
+    expect(capOf(plan, { ...cost, driftUsd: 0, totalUsd: 190 })).toBe(210);
   });
 });
 

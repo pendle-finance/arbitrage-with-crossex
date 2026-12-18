@@ -25,7 +25,7 @@ import { CONVERT_TO, poolCoin, poolKey, WALLET_LABEL } from './rebalanceCopy';
 import { BigFirstSlice, realizeStepRows } from './realizeSteps';
 import { CUSTOM_DEBOUNCE_MS, parsedAmount } from './rebalanceModalPlan';
 import type { RebalanceTab } from './rebalanceOpener';
-import { costOf, hasPlan, legCostsOf, netOf, sliceOf, twapQueryOf, shownCostOf, type Cost, type Slice } from './realizeTabCost';
+import { capOf, costOf, hasPlan, legCostsOf, netOf, sliceOf, twapQueryOf, shownCostOf, type Cost, type Slice } from './realizeTabCost';
 import { CloseMakerSettings, useCloseMaker, withMakerWait } from './closeMaker';
 import { useTwapTakerAfter } from '../trade/useTwapTakerAfter';
 import { TwapArea, useTwapDefault, useTwapInput } from '../trade/TwapArea';
@@ -111,7 +111,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const [customLead, setCustomLead] = useState(0);
 
   const splitPlan = amount === 'clear' ? clearDebt : all;
-  const baseAllNet = all ? Math.max(0, netOf(all, costOf(all, exec, sliceOf(tab?.slices.all ?? null)))) : 0;
+  const baseAllNet = all ? capOf(all, costOf(all, exec, sliceOf(tab?.slices.all ?? null))) : 0;
   const [allCap, setAllCap] = useState(baseAllNet);
   const typedUsd = parsedAmount(customText);
   const customUsd = typedUsd !== null && typedUsd > 0 ? Math.min(typedUsd, allCap) : null;
@@ -161,9 +161,10 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const twapPlan = twap.on ? (activeTwap?.plan ?? null) : null;
   const takerOff = useTwapTakerAfter(maker.taker, twap.on, twapPlan?.takerAfterSec ?? null, twap.input);
   const allNet = shownAll ? Math.max(0, netOf(shownAll, costFor(shownAll, exec))) : 0;
+  const liveCap = shownAll ? capOf(shownAll, liveCostOf(shownAll, exec)) : 0;
   useEffect(() => {
-    if (!twapPricing) setAllCap(allNet);
-  }, [twapPricing, allNet]);
+    if (!twapPricing) setAllCap(liveCap);
+  }, [twapPricing, liveCap]);
 
   // Step 1 with every winning leg realized: the tally under it and its
   // Continue take it from here.
@@ -179,6 +180,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const cost = active ? costFor(active, exec) : null;
   const legCosts = active && cost && !pricing ? legCostsOf(active, exec, cost) : null;
   const net = active && cost ? netOf(active, cost) : 0;
+  const paysNow = active !== null && Math.round(Math.min(net, netOf(active, liveCostOf(active, exec)))) >= 1;
   const twapBlocked = twap.blockedBy(activeTwap);
   const activeOption = active ? optionFor(active) : null;
   const impactTwap = twap.on ? activeTwap : (customQuery.data?.realizeImpact?.[TWAP_TARGET[amount]] ?? null);
@@ -298,7 +300,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
   const sentence: string | null = customMissing
     ? t('accounts.realizeTab.typeAmount')
     : customOverAll
-      ? t('accounts.realizeTab.customOverAll', { amount: num(allCap, 0), coin: poolCoin(tab.pool) })
+      ? t('accounts.realizeTab.customOverAll', { amount: num(allNet, 0), coin: poolCoin(tab.pool) })
       : null;
 
   return (
@@ -370,7 +372,7 @@ function RealizeBody({ view, tab, holdMs, lock, onStarted }: TabProps & { tab: R
           holdMs={holdMs}
           // Clear debt step 1 puts the debt card under the hold.
           pinned={false}
-          disabled={lock !== null || start.isPending || pricing || (twap.on && twapBlocked) || (exec === 'maker' && takerOff) || !active || active.legs.length === 0 || !(Math.round(net) >= 1)}
+          disabled={lock !== null || start.isPending || pricing || (twap.on && twapBlocked) || (exec === 'maker' && takerOff) || !active || active.legs.length === 0 || !paysNow}
           onRefresh={() => void customQuery.refetch()}
           onConfirm={confirm}
         />
