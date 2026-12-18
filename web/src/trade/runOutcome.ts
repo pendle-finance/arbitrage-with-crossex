@@ -95,8 +95,8 @@ export function finishedDeal(
     : null;
   const feesUsd = view.fees.readUsd + view.fees.estUsd;
   if (!b) return { legs: [a], feesUsd, slippageUsd: null };
-  const [buy, sell] = pair.a.side === 'BUY' ? [a, b] : [b, a];
-  return { legs: [a, b], feesUsd, slippageUsd: slippageUsdOf(buy.avgPrice, sell.avgPrice, Math.min(a.filled, b.filled), pair.a.reduceOnly === true) };
+  const [long, short] = a.side === 'LONG' ? [a, b] : [b, a];
+  return { legs: [a, b], feesUsd, slippageUsd: slippageUsdOf(long.avgPrice, short.avgPrice, Math.min(a.filled, b.filled), pair.a.reduceOnly === true) };
 }
 
 export function finishedTwap(job: Pick<SliceRunJob, 'legs' | 'fees'>): FinishedRun {

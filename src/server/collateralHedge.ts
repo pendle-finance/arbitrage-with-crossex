@@ -4,7 +4,7 @@ import { parseSymbol } from '../core/numbers';
 import { heldQty } from '../core/orders';
 import type { DealRequest } from '../engine/create';
 import type { Store } from '../engine/db';
-import { fx, fxDiv, fxMax, fxMul, fxStr, FX_ZERO, type Fx } from '../engine/fx';
+import { fx, fxDiv, fxMax, fxMin, fxMul, fxStr, FX_ZERO, type Fx } from '../engine/fx';
 import type { PairRow } from '../engine/types';
 import type { AppDeps } from './app';
 import { AssetPrefsFile, type HedgeMark } from './assetPrefs';
@@ -143,9 +143,14 @@ export async function hedgeReadText(deps: AppDeps, body: HedgeBody): Promise<str
       }),
   );
   if ([...coinSymbols].some((symbol) => heldQty(positions, symbol) > 0)) return hedgeLongText(base, prettyVenue(exchange));
-  const hedged = [...new AssetPrefsFile(deps.dataDir).marks(hedgeBook())]
+  const prefs = new AssetPrefsFile(deps.dataDir);
+  const quietSince = Date.now() - MARK_QUIET_MS;
+  const hedged = [...prefs.marks(hedgeBook())]
     .filter(([symbol]) => parseSymbol(symbol).base === base && heldQty(positions, symbol) <= 0)
-    .reduce((sum, [, mark]) => sum + fxOf(mark.qty), FX_ZERO);
+    .reduce((sum, [symbol, mark]) => {
+      const marked = fxOf(mark.qty);
+      return sum + (prefs.touchedAt(symbol) > quietSince ? marked : fxMin(marked, fxOf(-heldQty(positions, symbol))));
+    }, FX_ZERO);
   const most = fxMul(sizeOf(body.collateral) ?? FX_ZERO, fx('1.01'));
   return hedged + (sizeOf(body.qty) ?? FX_ZERO) > most ? hedgedText(fxStr(hedged), base) : null;
 }

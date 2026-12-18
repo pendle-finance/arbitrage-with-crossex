@@ -149,7 +149,8 @@ function DealRun({ dealId, onEnded }: { dealId: string; onEnded: OnRunEnded }) {
   const now = useNow(1_000);
   const done = view.data?.pair.mode === 'DONE';
   const legs = view.data ? dealLegs(view.data) : [];
-  const finished = view.data ? finishedDeal(view.data, reportOf(view.data.pair.reportJson)) : null;
+  const report = view.data ? reportOf(view.data.pair.reportJson) : null;
+  const finished = view.data ? finishedDeal(view.data, report) : null;
   useEffect(() => {
     if (done && finished) onEnded(legs, finished);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,7 +164,6 @@ function DealRun({ dealId, onEnded }: { dealId: string; onEnded: OnRunEnded }) {
       <Sending />
     );
   }
-  const report = reportOf(view.data.pair.reportJson);
   const alertLines: ReactNode[] = (alerts.data ?? [])
     .filter((a) => a.pairId === dealId)
     .map((a) => (

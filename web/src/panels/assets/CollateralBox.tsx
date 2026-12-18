@@ -10,12 +10,12 @@ import { fmtUsd, qtyGrouped } from '../../lib/fmt';
 import { gateNumber } from '../../lib/liquidation';
 import { hedgeOffText } from '../../trade/HedgeOrder';
 import { bookKey, useBookId } from '../bookId';
-import { useActiveWallet, useTrackedAddress } from '../trackedAddress';
+import { useTrackedAddress } from '../trackedAddress';
 import { BlockedOpen, LegName } from './AssetCard';
 import { perpKey, type ExclusionSlice } from './assetModel';
 import { addToMark, shareText, type HedgeMark, type HedgeState } from './collateralHedge';
 import { HedgeWindow, type HeldShort } from './HedgeWindow';
-import { useCollateralHedge } from './useCollateralHedge';
+import { useCollateralHedge, useWatchedWallet } from './useCollateralHedge';
 
 const MOVE = 0.1;
 const usd0 = (value: number) => fmtUsd(value, 0);
@@ -29,7 +29,7 @@ interface Props {
 export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
   const { t } = useTranslation();
   const view = useCollateralHedge(coin);
-  const watched = useActiveWallet().viewOnly;
+  const watched = useWatchedWallet();
   const { address } = useTrackedAddress();
   const positions = usePositions();
   const savePrefs = usePatchAssetPrefs(bookKey(useBookId(address)));
@@ -241,7 +241,7 @@ interface MenuProps {
 export function UseAsHedgeMenu({ coin, symbol, free, entry, onMark }: MenuProps) {
   const { t } = useTranslation();
   const view = useCollateralHedge(coin);
-  const watched = useActiveWallet().viewOnly;
+  const watched = useWatchedWallet();
   const positions = usePositions();
   const rule = useSymbolDetail(symbol);
   if (watched) return null;

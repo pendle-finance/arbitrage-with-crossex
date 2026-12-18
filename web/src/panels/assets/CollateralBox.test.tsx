@@ -579,6 +579,18 @@ describe('CollateralBox', () => {
     expect(screen.queryByRole('button', { name: 'Close position' })).toBeNull();
   });
 
+  it('a wallet with no Boros login cannot hedge', async () => {
+    const user = userEvent.setup();
+    hedgedBook({ collateral: 0.66 });
+    server.use(http.get('/api/boros/agent', () => HttpResponse.json(env(agentStatus()))), ...handlers());
+    renderWithClient(<CollateralBox coin="BTC" heldShorts={[]} onCloseHedge={() => {}} />);
+    await screen.findByText(line('Hedged 0.62 of 0.66 BTC (94%)'));
+    expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
+    await openBox(user);
+    expect(screen.queryByRole('button', { name: 'Remove from hedge' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close position' })).toBeNull();
+  });
+
   it('no hedge while a run is stopped', async () => {
     const job = { status: 'halted', paused: false, kind: 'realize', goal: 'realize', realize: { legs: [{ base: 'BTC' }] } } as unknown as RebalanceView['job'];
     setBook({ job });

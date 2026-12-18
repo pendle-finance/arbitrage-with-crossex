@@ -47,9 +47,14 @@ type Settle = 'opening' | 'closing';
 
 const [OPEN_PREFIX, CLOSE_PREFIX] = HEDGE_DEAL_PREFIXES;
 
+export function useWatchedWallet(): boolean {
+  const { state } = useActiveWallet();
+  return state === 'view-only' || state === 'not-logged-in';
+}
+
 export function useCollateralHedge(coin: string): CollateralHedgeView {
   const { address } = useTrackedAddress();
-  const watched = useActiveWallet().viewOnly;
+  const watched = useWatchedWallet();
   const book = bookKey(useBookId(address));
   const prefs = useAssetPrefs(book, address !== null && readLegacyPrefs() === null);
   const positions = usePositions();

@@ -330,10 +330,23 @@ describe('the server guards a hedge before it starts', () => {
 
   it('a second hedge for the rest of the collateral goes through, on any exchange', async () => {
     const store = boot();
-    gateReads();
+    gateReads([{ symbol: B_CONTRACT, position_qty: '-0.4', position_side: 'SHORT', mark_price: '2500' }]);
     seedMarks({ [B_CONTRACT]: { qty: 0.4, at: 2_500 } });
+    expect((await hedge('hc-000064', { qty: '0.62', collateral: '1' })).statusCode).toBe(409);
     expect((await hedge('hc-000062', { qty: '0.6', collateral: '1' })).statusCode).toBe(202);
     expect(store.getPair('hc-000062')).not.toBeNull();
+  });
+
+  it.each([
+    ['closed', [], '0.62'],
+    ['cut to 0.3', [{ symbol: A_CONTRACT, position_qty: '-0.3', position_side: 'SHORT', mark_price: '2500' }], '0.32'],
+  ])('a marked short that was %s outside the app counts for what is left of it', async (_how, positions, qty) => {
+    const store = boot();
+    gateReads(positions);
+    seedMarks({ [A_CONTRACT]: { qty: 0.62, at: 2_500 } });
+    expect((await hedge('hc-000065', { qty: '0.63', collateral: '0.62' })).statusCode).toBe(409);
+    expect((await hedge('hc-000066', { qty, collateral: '0.62' })).statusCode).toBe(202);
+    expect(store.getPair('hc-000066')).not.toBeNull();
   });
 
   it('a hedge without its collateral is a bad request', async () => {

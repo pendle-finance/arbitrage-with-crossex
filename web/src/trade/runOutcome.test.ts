@@ -157,7 +157,7 @@ describe('finishedDeal and joinFinished', () => {
     expect(run.slippageUsd).toBeNull();
   });
 
-  it('a close flips the sign, as the done card does', () => {
+  it('a close that sells the long above the price it buys the short back at is a gain', () => {
     const base = makeDealView();
     const view = makeDealView({
       pair: { a: { ...base.pair.a, side: 'SELL', reduceOnly: true }, b: { ...base.pair.b!, side: 'BUY', reduceOnly: true } },
@@ -166,7 +166,7 @@ describe('finishedDeal and joinFinished', () => {
     });
     const run = finishedDeal(view, null);
     expect(run.legs.map((leg) => leg.side)).toEqual(['LONG', 'SHORT']);
-    expect(run.slippageUsd).toBeCloseTo(-0.5, 10);
+    expect(run.slippageUsd).toBeCloseTo(0.5, 10);
   });
 
   it('joinFinished adds fees and keeps every leg; a run with no slippage makes the total unknown', () => {
