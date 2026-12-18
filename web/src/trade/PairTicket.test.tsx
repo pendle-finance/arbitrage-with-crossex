@@ -17,7 +17,7 @@ import { baseHandlers, BTC_BINANCE, ETH_GATE, makeDealView, previewFor, symbolHa
 import { env, server } from '../test/server';
 import { pickOption } from '../test/picker';
 import { renderWithClient } from '../test/utils';
-import { PairTicket } from './PairTicket';
+import { PairTicket, type PairTicketFixed } from './PairTicket';
 import { useTradeFlow, type PairPrefill } from './TradeFlow';
 import { readFillCard } from '../test/fillCards';
 import { resultColumns, resultRow } from '../test/resultGrid';
@@ -1342,4 +1342,91 @@ describe('PairTicket layout C', () => {
     expect(screen.queryByRole('spinbutton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: /leverage/i })).toBeNull();
   });
+});
+
+describe('PairTicket, a fixed hedge shows each perp before and after', () => {
+  const BTC_GATE: SymbolRule = { ...ETH_GATE, symbol: 'GATE_FUTURE_BTC_USDT', base: 'BTC', lotSize: '0.0001', minSize: '0.0001' };
+  const BTC_HL: SymbolRule = { ...BTC_GATE, symbol: 'HYPERLIQUID_FUTURE_BTC_USDT', exchange: 'HYPERLIQUID' };
+  const leg = (rule: SymbolRule, side: 'LONG' | 'SHORT', qty: number) => ({ symbol: rule.symbol, exchange: rule.exchange, quote: 'USDT', side, qty, value: qty * 90_000 });
+  const holding = (legs: ReturnType<typeof leg>[]) =>
+    http.get('/api/positions', () =>
+      HttpResponse.json(
+        env({ positions: [], exposure: [{ base: 'BTC', legs, longValue: 0, shortValue: 0, netValue: 0, grossValue: 0, neutral: true, singleLeg: false }] }),
+      ),
+    );
+  const fixed = (over: Partial<PairTicketFixed> = {}): PairTicketFixed => ({
+    base: 'BTC',
+    longVenue: 'GATE',
+    shortVenue: 'HYPERLIQUID',
+    sizeUnit: 'base',
+    size: 1,
+    ...over,
+  });
+  const positionLines = () =>
+    within(screen.getByRole('region', { name: 'The perp hedge, set by step 1' }))
+      .queryAllByText('Position')
+      .map((el) => (el.closest('div')?.textContent ?? '').replace(/\s+/g, ''));
+
+  it('shows the group before and after', async () => {
+    server.use(holding([leg(BTC_GATE, 'LONG', 4), leg(BTC_HL, 'SHORT', 4.62)]), ...baseHandlers(), ...symbolHandlers([BTC_GATE, BTC_HL]));
+    renderWithClient(<PairTicket fixed={fixed({ groupBefore: 4 })} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position4→5BTC', 'Position4→5BTC']));
+  });
+
+  it('a size in USDT shows the group before and after in the coin', async () => {
+    server.use(
+      http.get('/api/books/:symbol', ({ params }) => HttpResponse.json(env({ symbol: String(params.symbol), bestBid: 89_999, bestAsk: 90_001, mid: 90_000 }))),
+      holding([leg(BTC_GATE, 'LONG', 4), leg(BTC_HL, 'SHORT', 4)]),
+      ...baseHandlers(),
+      ...symbolHandlers([BTC_GATE, BTC_HL]),
+    );
+    renderWithClient(<PairTicket fixed={fixed({ sizeUnit: 'usd', size: 90_000, groupBefore: 4 })} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position4→5BTC', 'Position4→5BTC']), { timeout: 4000 });
+  });
+
+  it('a normal open shows the live position on the same side only', async () => {
+    server.use(holding([leg(BTC_GATE, 'LONG', 2), leg(BTC_HL, 'LONG', 0.5)]), ...baseHandlers(), ...symbolHandlers([BTC_GATE, BTC_HL]));
+    renderWithClient(<PairTicket fixed={fixed()} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position2→3BTC']));
+  });
+
+  it('keeps each perp line whole at $6M: the figure and its coin never split', async () => {
+    server.use(holding([leg(BTC_GATE, 'LONG', 66.6667), leg(BTC_HL, 'SHORT', 66.6667)]), ...baseHandlers(), ...symbolHandlers([BTC_GATE, BTC_HL]));
+    renderWithClient(<PairTicket fixed={fixed({ size: 66.6667, groupBefore: 66.6667 })} />);
+    await waitFor(() => expect(positionLines()).toEqual(['Position66.6667→133.3334BTC', 'Position66.6667→133.3334BTC']));
+    const figures = within(screen.getByRole('region', { name: 'The perp hedge, set by step 1' }))
+      .getAllByText('Position')
+      .map((label) => label.parentElement?.nextElementSibling as HTMLElement);
+    for (const figure of figures) {
+      expect(figure).toHaveClass('whitespace-nowrap');
+      expect(figure.textContent?.replace(/\s+/g, '')).toBe('66.6667→133.3334BTC');
+      expect(figure.parentElement).toHaveClass('flex-wrap');
+    }
+  });
+
+  it('2,001 ETH over the 2,000 ETH Binance market cap: step 2 blocks with TWAP off and goes on with TWAP on', async () => {
+    const ETH_BINANCE: SymbolRule = { ...ETH_GATE, symbol: 'BINANCE_FUTURE_ETH_USDT', exchange: 'BINANCE', maxMarketSize: '2000' };
+    const cap = {
+      code: 'exceeds-max-market-size',
+      message: "pair group p: maker qty 2001 exceeds BINANCE_FUTURE_ETH_USDT's max MARKET order size 2000 — the timeout/convert path submits market orders; reduce the size",
+    } as unknown as PreviewResult['violations'][number];
+    const twapCalls: TwapInput[] = [];
+    server.use(
+      ...baseHandlers(),
+      ...symbolHandlers([ETH_GATE, ETH_BINANCE]),
+      previewHandler({
+        calls: [],
+        twapCalls,
+        rates: { GATE: { maker: 0.0002, taker: 0.0005 }, BINANCE: { maker: 0.0002, taker: 0.0005 } },
+        over: (p) => (twapCalls.length === 0 && p.symbol.startsWith('BINANCE') ? { violations: [cap] } : {}),
+      }),
+    );
+    renderWithClient(<PairTicket fixed={{ base: 'ETH', longVenue: 'BINANCE', shortVenue: 'GATE', sizeUnit: 'base', size: 2001 }} />);
+    expect((await screen.findAllByText(/max MARKET order size 2000/, undefined, { timeout: 4000 })).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Execute pair' })).toBeDisabled();
+    await userEvent.click(twapSwitch());
+    await waitFor(() => expect(screen.queryByText(/max MARKET order size 2000/)).toBeNull(), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start TWAP' })).toBeEnabled(), { timeout: 4000 });
+  });
+
 });

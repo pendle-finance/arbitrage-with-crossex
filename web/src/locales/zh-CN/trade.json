@@ -163,6 +163,7 @@
     "venueLong": "做多 {{venue}}",
     "finishTitle": "完成此策略",
     "openTitle": "开启此策略",
+    "sizeUpTitle": "加仓",
     "leaveWarning": "利率已锁定，永续腿尚未开仓：您承担价格风险。持仓标签页会提供完成对冲的入口。",
     "leaveShort": "永续已对冲 {{done}}，共 {{size}}。其余部分在对冲前承担价格风险。",
     "leaveShortLegs": "尚需开仓：做多 {{long}}，做空 {{short}}。在对冲前承担价格风险。",

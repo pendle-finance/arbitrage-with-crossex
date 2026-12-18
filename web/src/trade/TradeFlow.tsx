@@ -72,6 +72,7 @@ export interface BorosOpenPrefill {
    * when absent the match falls back to venue+base.
    */
   maturity?: number;
+  marketIds?: number[];
   /**
    * USD notional per leg.
    *
@@ -81,7 +82,7 @@ export interface BorosOpenPrefill {
    *   base-coin collateral (ETH/BTC)    -> `sizeBase` is.
    * Both travel because only the ticket knows which market was picked.
    */
-  size: number;
+  size?: number;
   /** The same leg in BASE-COIN units (the perp's own quantity). */
   sizeBase?: number;
   /** Boros the venues already hold at other dates on these sides; the ticket
@@ -132,7 +133,8 @@ export interface StrategyWizardIntent {
   crossexLongVenue: string | null;
   crossexShortVenue: string | null;
   /** USD notional per leg. */
-  notionalUsd: number;
+  notionalUsd?: number;
+  sizeUp?: { marketIds: number[]; groupSize: number };
   /**
    * The same size in the base coin, for token-margined cohorts.
    *
