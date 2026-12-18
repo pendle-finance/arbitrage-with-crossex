@@ -362,6 +362,8 @@ const ENGLISH = [
   "share-link needs a base64url `d` payload",
   "Send liquidation, interest, maturity or rollover as true or false.",
   "Telegram alerts are not set up on this server.",
+  "Log in again, then set up Telegram.",
+  "Check this computer's clock, then set up Telegram again.",
   "liquidation must be true or false",
   "invalid notionalUsd (expected 100–10000000)",
   "invalid capitalUsd (expected 100–10000000)",

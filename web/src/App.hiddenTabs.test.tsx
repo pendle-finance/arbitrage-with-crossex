@@ -188,7 +188,7 @@ describe('telegram hooks', () => {
     const { wrapper } = hookWrapper();
     const { result } = renderHook(() => ({ info: useTelegram(), start: useStartTelegramLink() }), { wrapper });
     await waitFor(() => expect(result.current.info.data).toEqual(telegramOff));
-    const link = await act(() => result.current.start.mutateAsync());
+    const link = await act(() => result.current.start.mutateAsync({ wallet: null, addWallet: false }));
     expect(link.url).toBe('https://example.test/alerts?crossex=abc');
     await waitFor(() => expect(reads).toBe(2));
   });
@@ -207,7 +207,7 @@ describe('telegram hooks', () => {
     );
     const { wrapper } = hookWrapper();
     const { result } = renderHook(() => useStartTelegramLink(), { wrapper });
-    await act(() => result.current.mutateAsync().catch(() => undefined));
+    await act(() => result.current.mutateAsync({ wallet: null, addWallet: false }).catch(() => undefined));
     await waitFor(() => expect(result.current.error?.message).toBe('Telegram alerts are not available yet. Try again later.'));
   });
 
