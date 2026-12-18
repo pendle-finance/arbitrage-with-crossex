@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Trans } from 'react-i18next';
 import { t } from '../i18n';
 import { fmtUsd, signedClass } from '../lib/fmt';
-import type { ResultRow } from './ResultBox';
+import type { ResultValueRow } from './ResultBox';
 
 const centsOf = (usd: number): number => Math.round(usd * 100);
 
@@ -29,7 +29,7 @@ const LABEL = {
 
 /** A finished run's real cost against its estimate, named after the real
  * result. Both figures are costs: below 0 is a gain. */
-export function costResultRow({ realUsd, estUsd, label = 'run', part = false }: { realUsd: number; estUsd: number; label?: keyof typeof LABEL; part?: boolean }): ResultRow {
+export function costResultRow({ realUsd, estUsd, label = 'run', part = false }: { realUsd: number; estUsd: number; label?: keyof typeof LABEL; part?: boolean }): ResultValueRow {
   const signs = isGain(realUsd) !== isGain(estUsd);
   const value: ReactNode = (
     <Trans

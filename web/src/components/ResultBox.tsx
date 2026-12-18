@@ -3,7 +3,8 @@ import type { ReactNode } from 'react';
 
 export type ResultTone = 'done' | 'stop' | 'part';
 export type ResultValueTone = 'grey' | 'gold' | 'red';
-export type ResultRow = { divider: true } | { divider?: false; label: ReactNode; value: ReactNode; valueTone?: ResultValueTone };
+export type ResultValueRow = { divider?: false; label: ReactNode; value: ReactNode; valueTone?: ResultValueTone };
+export type ResultRow = { divider: true } | ResultValueRow;
 
 const VALUE_TONE: Record<ResultValueTone, string> = { grey: 'text-ink-300', gold: 'text-gold', red: 'text-guava' };
 

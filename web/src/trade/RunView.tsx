@@ -10,7 +10,7 @@ import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { RunningIcon } from '../components/Spinner';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
-import { fmtAbout, fmtClock, fmtDateShort, fmtUsd, sigGrouped } from '../lib/fmt';
+import { fmtAbout, fmtClock, fmtDateShort, sigGrouped } from '../lib/fmt';
 import { ProgressBar, VerdictAlert } from '../panels/RebalanceBits';
 import { spanText } from '../lib/span';
 import { useTrackSubmit } from '../lib/track';
