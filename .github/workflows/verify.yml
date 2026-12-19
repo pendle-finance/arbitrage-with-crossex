@@ -37,15 +37,14 @@ jobs:
       - run: yarn install --frozen-lockfile
       - run: yarn --cwd web install --frozen-lockfile
       - run: yarn typecheck
-      - run: yarn test
 
-  web-test:
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,7 +56,27 @@ jobs:
             web/yarn.lock
       - run: yarn install --frozen-lockfile
       - run: yarn --cwd web install --frozen-lockfile
-      - run: yarn --cwd web test --shard=${{ matrix.shard }}/4
+      - run: yarn test --shard=${{ matrix.shard }}/2
+
+  web-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: |
+            yarn.lock
+            web/yarn.lock
+      - run: yarn install --frozen-lockfile
+      - run: yarn --cwd web install --frozen-lockfile
+      - run: yarn --cwd web test --shard=${{ matrix.shard }}/6
 
   web-build:
     runs-on: ubuntu-latest
