@@ -43,7 +43,8 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   that cost money reads as a cost, in red. A running Realize compares "Fee so far" with the fee
   estimate. Both include losses from converting margin. A better conversion rate lowers total cost.
   After you abandon a run, the next can start once the last fee check or Boros retry finishes.
-  Ask AI flags old profit data when the exchange fails to refresh it.
+  Ask AI flags old profit data when the exchange fails to refresh it. The Share data with Pendle
+  box in Settings no longer has extra space under its last line.
 
 ## 1.8.1 — 2026-12-15
 
