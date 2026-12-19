@@ -73,7 +73,7 @@ export function SharingSettings({ onTurnedOn }: { onTurnedOn: () => void }) {
             {t('chat.settings.unlockLine')}
           </p>
         )}
-        <p className="text-xs text-ink-400">
+        <p className="text-xs text-ink-400 empty:hidden">
           {state ? <Caption state={state} now={now} /> : sharing.isError ? t('chat.settings.unavailable') : null}
         </p>
         {offFailed && <p className="text-xs text-guava">{localizeServerText(setSharing.error.message)}</p>}
