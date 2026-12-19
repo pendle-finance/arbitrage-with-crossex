@@ -194,6 +194,7 @@
   "rebalanceStoreMissing": "rebalance store not configured",
   "unknownRebalance": "unknown rebalance {{id}}",
   "rebalanceNoLongerHalted": "This rebalance is no longer halted",
+  "rebalanceChanged": "This rebalance changed during the account check.",
   "rebalanceStatus": "rebalance {{id}} is {{statusWord}}",
   "rebalanceOtherAccount": "This rebalance was started on another Gate account. Abandon it.",
   "unknownTwap": "unknown TWAP {{id}}",
@@ -401,6 +402,8 @@
   "shareLinkPayload": "share-link needs a base64url `d` payload",
   "telegramSettings": "Send liquidation, interest, maturity or rollover as true or false.",
   "telegramOff": "Telegram alerts are not set up on this server.",
+  "telegramLogInAgain": "Log in again, then set up Telegram.",
+  "telegramClockOff": "Check this computer's clock, then set up Telegram again.",
   "boolField": "{{field}} must be true or false",
   "notionalRange": "invalid notionalUsd (expected {{min}}–{{max}})",
   "capitalRange": "invalid capitalUsd (expected {{min}}–{{max}})",
@@ -589,5 +592,13 @@
   "chatTooMany": "Too many questions in a minute. Wait, then ask again.",
   "chatAnswered": "The chat service answered {{status}}. Ask again.",
   "chatStoppedComing": "The answer stopped coming. Ask again.",
-  "chatEndedEarly": "The answer ended early. Ask again."
+  "chatEndedEarly": "The answer ended early. Ask again.",
+  "hedgeBusy": "A hedge is already being sent. Wait for it to finish.",
+  "hedgeClosing": "A hedge is being closed. Wait for it to finish.",
+  "hedgeNoAnswer": "Gate CrossEx did not answer. Nothing was sent.",
+  "hedgeLong": "{{coin}} is long on {{venue}} now. Nothing was sent.",
+  "hedgedAlready": "{{qty}} {{coin}} is already hedged. Nothing was sent.",
+  "hedgeSize": "The hedge is {{qty}} {{coin}} now. Nothing was sent.",
+  "hedgeRunUnfinished": "{{run}} has not finished. Finish or abandon it first.",
+  "hedgeNotSaved": "The app could not save the last hedge. Nothing was sent."
 }

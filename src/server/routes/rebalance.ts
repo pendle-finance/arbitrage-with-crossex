@@ -5,6 +5,7 @@ import { BOROS_API_BASE, CROSS_MARKET_ID, packMarketAcc } from '../../core/boros
 import { halfCapSeedPct } from '../../core/boros/rollProbe';
 import { borosTimeToMaturitySec } from '../../core/boros/opportunities';
 import type { NormalizedBook } from '../../core/estimate/books';
+import { driftBpOf, readSpeedBp, usualSpeedBp } from '../../core/estimate/drift';
 import { DEFAULT_STEP, parseSymbol } from '../../core/numbers';
 import { type BorosCloseCharge, type BorosCloseCostInput, borosCloseCostOf, type DeleverInput, type DeleverPlan, type DeleverRequest, planDelever } from '../../core/rebalance/delever';
 import { computeExposure } from '../../core/positions';
@@ -21,6 +22,7 @@ import {
   type RealizeLeg,
   type RealizePerp,
   type RealizePlan,
+  driftUsdOf,
 } from '../../core/rebalance/realize';
 import { oneOrderUsdOf, type SliceOption } from '../../core/rebalance/slices';
 import {
@@ -94,6 +96,7 @@ import {
   applyFix,
   BOROS_OTHER_WALLET_TEXT,
   cancelRestingLead,
+  costLeftChild,
   creditGapChild,
   endHaltedChildren,
   type PlanNext,
@@ -349,6 +352,7 @@ export function routeAfterRealize(plan: EvenPlan, then: Pick<JobThen, 'route' | 
     debtLeftUsd: plan.shortOfEven,
     target: picked.after,
     routeImpactUsd: picked.priceImpactUsd,
+    priceGainUsd: picked.priceGainUsd,
     idleSaleUsd: picked.idleSale?.usdc ?? 0,
   };
 }
@@ -601,6 +605,16 @@ export function rebalanceRoutes(deps: AppDeps) {
 
     const perpBooks = (symbols: string[]): Promise<Record<string, NormalizedBook | null>> => perpBooksOf(deps, symbols);
 
+    // A failed read keeps the last figure, or the coin's usual one, for the
+    // same minute: an estimate never holds up the page or a start.
+    const speedBp = async (base: string): Promise<number> => {
+      const key = `price-speed:${base}`;
+      const { value } = await deps.cache.get(key, TTL.priceSpeed, () => readSpeedBp(base, now()).catch(() => deps.cache.peek<number>(key) ?? usualSpeedBp(base)));
+      return value;
+    };
+    const driftBps = async (symbols: string[]): Promise<Record<string, number>> =>
+      Object.fromEntries(await Promise.all(symbols.map(async (symbol) => [symbol, driftBpOf(symbol, await speedBp(parseSymbol(symbol).base))] as const)));
+
     const crossEx = () => deps.getClients().crossEx;
     const readAccount = (fresh: boolean) =>
       deps.cache.get('account', TTL.live, async () => (await crossEx().getCrossexAccount()).body, { fresh });
@@ -656,7 +670,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       ]);
       const buckets = bucketsFrom(account.value, rates.value, paid.value);
       const perps: RealizePerp[] = positions.value ?? [];
-      const books = await perpBooks(perps.filter(isInProfit).flatMap((perp) => (perp.symbol ? [perp.symbol] : [])));
+      const winning = perps.filter(isInProfit).flatMap((perp) => (perp.symbol ? [perp.symbol] : []));
+      const [books, driftBp] = await Promise.all([perpBooks(winning), driftBps(winning)]);
       const perpRules = perpRulesOf(rules.value);
       const gateFees = fees.value.find((f) => f.exchangeType === 'GATE');
       const special = gateFees?.specialFeeList?.find((s) => s.symbol === SPOT_SYMBOL);
@@ -675,6 +690,7 @@ export function rebalanceRoutes(deps: AppDeps) {
         books,
         feeRows: fees.value,
         perpRules,
+        driftBp,
         availableMargin: Number(account.value.availableMargin),
       };
       // Every goal is planned off the same read, so the presets a trader
@@ -791,9 +807,17 @@ export function rebalanceRoutes(deps: AppDeps) {
 
     // A start checks here first, and again on the built job's contracts right
     // before it writes, with no await between that check and the write.
-    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols });
+    // A sleep halt can leave the runner saving a slice fee even after
+    // Abandon. It still owns the job file until its last write finishes.
+    const runnerLock = (): string | null => {
+      // A Boros retry can still write an abandoned job.
+      if (fixing) return FIX_RUNNING;
+      const job = inflight && jobs?.read();
+      return job ? `rebalance ${job.id} is running` : null;
+    };
+    const findLock = (kind: LiveRun['kind'], symbols: string[] = []): string | null => startLock(deps, { kind, symbols }) ?? runnerLock();
 
-    const resumeLock = (): string | null => resumeLockOf(deps);
+    const resumeLock = (): string | null => resumeLockOf(deps) ?? runnerLock();
 
     // A halted Clear debt (a Move or a Realize) resumes only with no TWAP
     // live, as it starts. A fix still runs: it only closes a gap.
@@ -997,7 +1021,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (twapInput && !twap?.plan) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const takerAfterSec = twap?.plan ? takerAfterOf({ timeoutSec: askedTwap?.takerAfterSec }, twap.plan) : null;
       const repegBehindBp = repegOf({ repegBehindBp: askedTwap?.repegBehindBp });
-      const estimate = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, key, plan, exec);
+      const priced = twap?.estimates ? twap.estimates[exec] : realizeTabEstimateOf(tab, key, plan, exec);
+      const estimate = { ...priced, totalUsd: priced.totalUsd + driftUsdOf(plan, exec) };
       if (costRoseTooMuch(estimate.totalUsd, body.costUsd as number)) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
       const transfer = isRouteName(body.route) ? tab.transfers[key]?.routes[body.route] : undefined;
       if (isRouteName(body.route) && (!transfer || costRoseTooMuch(transfer.costUsd, body.thenCostUsd as number))) return conflict(reply, PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
@@ -1176,6 +1201,7 @@ export function rebalanceRoutes(deps: AppDeps) {
           userId,
           before: { buckets, perps: livePerps },
           routeImpactUsd: picked.priceImpactUsd,
+          priceGainUsd: picked.priceGainUsd,
           openGaps: gapsLeftBy(store.read(), livePerps),
           idleSaleUsd: picked.idleSale?.usdc ?? 0,
         },
@@ -1210,7 +1236,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       if (fixing) return reply.ok(await fixing);
       const job = jobOr404(store, (req.params as { id: string }).id);
       const follow = action === 'market' || action === 'limit';
-      const fixable = job.status === 'halted' || (action === 'boros-retry' && job.status === 'abandoned' && job.delever !== null);
+      const status = job.status;
+      const fixable = status === 'halted' || (action === 'boros-retry' && status === 'abandoned' && job.delever !== null);
       if (!fixable) return conflict(reply, `rebalance ${job.id} is ${job.status}`);
       const hedgeRefused = job.status === 'halted' && (job.haltKind === 'hedge-margin' || job.notHedgedQty > 0);
       const open = action === 'unwind'
@@ -1228,7 +1255,10 @@ export function rebalanceRoutes(deps: AppDeps) {
         return conflict(reply, 'This rebalance was started on another Gate account. Abandon it.');
       }
       if (action === 'boros-retry' && !sameBorosWallet(job, configuredRoot())) return conflict(reply, BOROS_OTHER_WALLET_TEXT);
+      if (store.read() !== job || job.status !== status) return conflict(reply, 'This rebalance changed during the account check.');
       if (fixing) return reply.ok(await fixing);
+      const lockedNow = resumeLock();
+      if (lockedNow) return conflict(reply, lockedNow);
       const run = applyFix(runnerDeps(store), job, action);
       fixing = run;
       try {
@@ -1280,7 +1310,8 @@ export function rebalanceRoutes(deps: AppDeps) {
       const job = haltedOr409(store, id, reply);
       if (!job) return reply;
       if (fixing) return conflict(reply, FIX_RUNNING);
-      const settle = endHaltedChildren(runnerDeps(store), job).then(() => creditGapChild(runnerDeps(store), job)).then(() => settleAddBack(runnerDeps(store), job)).then((unread) => {
+      const settle = endHaltedChildren(runnerDeps(store), job).then(() => creditGapChild(runnerDeps(store), job)).then(() => settleAddBack(runnerDeps(store), job)).then(async (unread) => {
+        await costLeftChild(runnerDeps(store), job);
         job.status = 'abandoned';
         job.haltReason = addBackAbandonText(job, unread) ?? job.haltReason;
         const gaps = addBackGapsOf(job, unread);

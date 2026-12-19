@@ -340,7 +340,7 @@ describe('SettingsDrawer', () => {
   });
 
   it('telegram is not set up for a wallet the bot has no link for', async () => {
-    mockAllDone({ ...connectedTelegram(), alertWallet: WALLET, unlinkedWallet: PASTED });
+    mockAllDone({ ...connectedTelegram(), alertWallet: PASTED, unlinkedWallet: WALLET });
     renderDrawer();
     const telegram = row('Telegram alerts');
     // Closed row: it reads like a row never set up; the opened row names the wallet.
@@ -348,11 +348,28 @@ describe('SettingsDrawer', () => {
     expect(within(telegram).getByText('Not set up')).toBeInTheDocument();
   });
 
+  it('telegram set up waits for the first read, so it cannot replace a key it has not seen', async () => {
+    mockAllDone();
+    server.use(http.get('/api/telegram', () => new Promise<never>(() => undefined)));
+    renderWithClient(<FocusHarness initial="telegram" />);
+
+    expect(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' })).toBeDisabled();
+  });
+
+  it('telegram does not offer setup for the previous wallet while the new login syncs', async () => {
+    mockAllDone({ ...connectedTelegram(), alertWallet: WALLET, unlinkedWallet: PASTED });
+    renderWithClient(<FocusHarness initial="telegram" />);
+
+    const telegram = within(row('Telegram alerts'));
+    expect(await telegram.findByText('Checking with the Telegram bot…')).toBeInTheDocument();
+    expect(telegram.queryByRole('button', { name: /^Set up/ })).toBeNull();
+  });
+
   it('telegram sets up alerts for the new wallet with the same key', async () => {
     const user = userEvent.setup();
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     let linkBody: unknown = null;
-    mockAllDone({ ...connectedTelegram(), alertWallet: WALLET, unlinkedWallet: PASTED });
+    mockAllDone({ ...connectedTelegram(), alertWallet: PASTED, unlinkedWallet: WALLET });
     const url = 'https://bot.test/alerts?crossex=c';
     server.use(
       http.post('/api/telegram/link', async ({ request }) => {
@@ -372,8 +389,8 @@ describe('SettingsDrawer', () => {
       expect(within(telegram).getByRole('button', { name: 'Disconnect this terminal' })).toBeInTheDocument();
       expect(within(telegram).queryByText(/Alerts for 0x/)).toBeNull();
       expect(within(telegram).queryByRole('switch')).toBeNull();
-      await user.click(within(telegram).getByRole('button', { name: 'Set up alerts for 0x3f2a…91c0' }));
-      await waitFor(() => expect(linkBody).toEqual({ addWallet: true }));
+      await user.click(within(telegram).getByRole('button', { name: 'Set up alerts for 0xab18…ed9d' }));
+      await waitFor(() => expect(linkBody).toEqual({ wallet: WALLET, addWallet: true }));
       expect(open).toHaveBeenCalledTimes(1);
       expect(
         await within(telegram).findByText('Waiting for you to confirm on the Boros notifications page'),

@@ -215,6 +215,8 @@ export interface RoutePlan {
   /** The part of costUsd that is price impact (USDC above or below $1, book
    * depth), not a fee. Absent on older servers. */
   priceImpactUsd?: number;
+  /** What a USDC price on the route's side of $1 earns; costUsd leaves it out. */
+  priceGainUsd?: number;
   seconds: number;
   rounds: number;
   oneMoreRoundCostUsd: number | null;
@@ -260,6 +262,7 @@ export interface RealizeLeg {
   closeImpactUsd: number;
   reopenImpactUsd: number;
   impactBp: number;
+  driftUsd?: number;
 }
 
 export type RealizeExec = 'maker' | 'market';
@@ -321,7 +324,7 @@ export interface RealizeTab {
 
 export interface RealizeTransfer {
   recommended: RouteName | null;
-  routes: Partial<Record<RouteName, { costUsd: number; moveUsd: number }>>;
+  routes: Partial<Record<RouteName, { costUsd: number; priceGainUsd?: number; moveUsd: number }>>;
 }
 
 export interface RealizeTwap extends TwapPlanPreview {
@@ -348,6 +351,7 @@ export interface ProfitStop {
   at: number;
 }
 
+/** Every cost here counts the expected price gain; below 0 is a gain. */
 export interface FullPlan {
   costUsd: number;
   days: number | null;
@@ -608,6 +612,7 @@ export interface RebalanceJob {
   realize?: { legs: RealizeJobLeg[]; costUsd?: number } | null;
   before?: RebalanceBefore | null;
   routeImpactUsd?: number;
+  priceGainUsd?: number;
   openGaps?: RebalanceOpenGap[];
   kind?: 'move' | 'realize' | 'delever';
   exec?: RealizeExec;
@@ -660,6 +665,7 @@ export interface RebalanceThen {
   shownCostUsd: number | null;
   state: 'pending' | 'planning' | 'started' | 'nothing';
   costUsd?: number;
+  priceGainUsd?: number;
   amount?: number;
   debtLeftUsd?: number;
 }
@@ -1491,6 +1497,7 @@ export interface DealView {
   avgPrice: { a: string | null; b: string | null };
   endedAt: number | null;
   repegRefused?: string | null;
+  refusal?: string | null;
 }
 
 export interface DealReport {
@@ -1528,6 +1535,7 @@ export interface DealRequest {
   maxClip?: string;
   clipBandPct?: number;
   leverage?: { a?: number; b?: number };
+  collateral?: string;
 }
 
 export type DealBody = DealRequest;
@@ -1925,8 +1933,11 @@ export interface BorosRollMargin {
   /** …and between the closes and the opens — what the opens are judged on;
    * the figure a refused batch still has. Absent on an older server. */
   availableAfterExit?: number | null;
+  /** What the opens pay out of cash before their margin is checked. Absent on
+   * an older server. */
+  openFees?: number | null;
   /** How far short of the opens' margin the account is (−availableAfter, or
-   * need − availableAfterExit on a batch refused for margin); 0 when unknown. */
+   * need + openFees − availableAfterExit on a batch refused for margin); 0 when unknown. */
   shortfall: number;
   /** Deposit that puts the new legs at the suggested liquidation rate after
    * the margin left free; null without an after. Absent on older servers. */
@@ -2268,10 +2279,8 @@ export interface TelegramInfo {
   floors?: InterestFloor[];
 }
 
-export interface TelegramLinkStart {
-  url: string;
-  expiresAt: number;
-}
+/** No url: the wallet already has a Telegram chat, so it is linked and nothing opens. */
+export type TelegramLinkStart = { url: string; expiresAt: number } | { url: null; expiresAt: null };
 
 export interface TelegramLinkStatus {
   status: 'none' | 'pending' | 'confirmed' | 'expired';

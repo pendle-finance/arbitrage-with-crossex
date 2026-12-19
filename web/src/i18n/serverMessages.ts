@@ -34,6 +34,12 @@ const WORDS: Record<string, Word> = {
   bid: 'bid',
 };
 
+const RUNS: Record<string, 'trade.hedge.runs.realize' | 'trade.hedge.runs.clearDebt' | 'trade.hedge.runs.delever'> = {
+  'Realize uPnL': 'trade.hedge.runs.realize',
+  'Clear debt': 'trade.hedge.runs.clearDebt',
+  Delever: 'trade.hedge.runs.delever',
+};
+
 const RULES: readonly Rule[] = [
   [/^Turn on data sharing first\.$/, 'sharingTurnOnFirst'],
   [/^Data sharing is not set up on this server\.$/, 'sharingNotSetUp'],
@@ -48,6 +54,14 @@ const RULES: readonly Rule[] = [
   [/^The chat service answered (\d+)\. Ask again\.$/, 'chatAnswered', ['status']],
   [/^The answer stopped coming\. Ask again\.$/, 'chatStoppedComing'],
   [/^The answer ended early\. Ask again\.$/, 'chatEndedEarly'],
+  [/^A hedge is already being sent\. Wait for it to finish\.$/, 'hedgeBusy'],
+  [/^A hedge is being closed\. Wait for it to finish\.$/, 'hedgeClosing'],
+  [/^Gate CrossEx did not answer\. Nothing was sent\.$/, 'hedgeNoAnswer'],
+  [/^(\S+) is long on (.+) now\. Nothing was sent\.$/, 'hedgeLong', ['coin', 'venue']],
+  [/^(\S+) (\S+) is already hedged\. Nothing was sent\.$/, 'hedgedAlready', ['qty', 'coin']],
+  [/^The hedge is (\S+) (\S+) now\. Nothing was sent\.$/, 'hedgeSize', ['qty', 'coin']],
+  [/^The app could not save the last hedge\. Nothing was sent\.$/, 'hedgeNotSaved'],
+  [/^(Realize uPnL|Clear debt|Delever) has not finished\. Finish or abandon it first\.$/, 'hedgeRunUnfinished', ['run']],
   [/^(Exit|Re-entry): (.+)$/, 'rollStep', ['stepWord', 'inner']],
   [/^Gate refused the API key\.$/, 'keyRefused'],
   [/^Gate refused the API key$/, 'keyRefusedBare'],
@@ -246,6 +260,7 @@ const RULES: readonly Rule[] = [
   [/^rebalance store not configured$/, 'rebalanceStoreMissing'],
   [/^unknown rebalance (\S+)$/, 'unknownRebalance', ['id']],
   [/^This rebalance is no longer halted$/, 'rebalanceNoLongerHalted'],
+  [/^This rebalance changed during the account check\.$/, 'rebalanceChanged'],
   [/^rebalance (\S+) is (running|halted|done|abandoned)$/, 'rebalanceStatus', ['id', 'statusWord']],
   [/^This rebalance was started on another Gate account\. Abandon it\.$/, 'rebalanceOtherAccount'],
   [/^unknown TWAP (\S+)$/, 'unknownTwap', ['id']],
@@ -502,6 +517,8 @@ const RULES: readonly Rule[] = [
   [/^share-link needs a base64url `d` payload$/, 'shareLinkPayload'],
   [/^Send liquidation, interest, maturity or rollover as true or false\.$/, 'telegramSettings'],
   [/^Telegram alerts are not set up on this server\.$/, 'telegramOff'],
+  [/^Log in again, then set up Telegram\.$/, 'telegramLogInAgain'],
+  [/^Check this computer's clock, then set up Telegram again\.$/, 'telegramClockOff'],
   [/^(\S+) must be true or false$/, 'boolField', ['field']],
   [/^invalid notionalUsd \(expected (\S+)–(\S+)\)$/, 'notionalRange', ['min', 'max']],
   [/^invalid capitalUsd \(expected (\S+)–(\S+)\)$/, 'capitalRange', ['min', 'max']],
@@ -657,6 +674,7 @@ function addBackRow(row: string): string {
 function valueOf(name: string, raw: string): string {
   if (name === 'inner') return localizeServerText(raw);
   if (name === 'addBackRows') return raw.split(', ').map(addBackRow).join(t('errors.listComma'));
+  if (name === 'run' && RUNS[raw]) return t(RUNS[raw]);
   const word = name.endsWith('Word') ? WORDS[raw] : undefined;
   return word ? t(`errors.word.${word}`) : raw;
 }

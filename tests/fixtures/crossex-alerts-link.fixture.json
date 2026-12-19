@@ -1,0 +1,42 @@
+{
+  "note": "Shared EIP-712 vector for CrossexAlertsLink. Private key is Hardhat test account 0 (public).",
+  "privateKey": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+  "domain": {
+    "name": "Boros Alerts",
+    "version": "1",
+    "chainId": 42161
+  },
+  "types": {
+    "CrossexAlertsLink": [
+      {
+        "name": "root",
+        "type": "address"
+      },
+      {
+        "name": "agent",
+        "type": "address"
+      },
+      {
+        "name": "keyHash",
+        "type": "bytes32"
+      },
+      {
+        "name": "issuedAt",
+        "type": "uint64"
+      },
+      {
+        "name": "nonce",
+        "type": "bytes32"
+      }
+    ]
+  },
+  "primaryType": "CrossexAlertsLink",
+  "message": {
+    "root": "0xab18000000000000000000000000000000000001",
+    "agent": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "keyHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+    "issuedAt": 1797500000,
+    "nonce": "0x2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "signature": "0x980ee1e9b3a9ee2eda66795293598a2bebe5fee852015ea016536b9b53dbe26d33ee8f2c3bd30dde16aa74eaaee7f061c722b89b15074e0b0e2a7935f4eedb7e1c"
+}

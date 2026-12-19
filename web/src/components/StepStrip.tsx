@@ -17,7 +17,7 @@ export interface StepStripItem {
  */
 export function StepStrip({ items }: { items: StepStripItem[] }) {
   return (
-    <ol className="flex items-center gap-3 pt-0.5 text-[12px] leading-4">
+    <ol className="flex flex-wrap items-center gap-3 pt-0.5 text-[12px] leading-4">
       {items.map((it, i) => (
         <Fragment key={it.label}>
           {i > 0 && <span aria-hidden className={`h-px w-6 shrink-0 ${items[i - 1].done ? 'bg-pastel-blue' : 'bg-ink-700'}`} />}

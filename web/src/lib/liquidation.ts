@@ -67,6 +67,7 @@ export function gateNumber(raw: string | number | undefined | null): number | nu
 
 interface Leg {
   base: string;
+  symbol: string;
   exchange: string;
   wallet: string;
   sign: 1 | -1;
@@ -87,7 +88,13 @@ function staleSinceOf(p: CrossexPosition): number | null {
   return ms !== null && ms > 0 ? ms : null;
 }
 
-function legsOf(positions: PositionsResponse, tiers: MarginTiers): { legs: Leg[]; unknown: LiquidationUnknown[] } {
+interface PricedBook {
+  legs: Leg[];
+  unknown: LiquidationUnknown[];
+  addedMaintenance: number;
+}
+
+function legsOf(positions: PositionsResponse, tiers: MarginTiers): PricedBook {
   const bySymbol = new Map(positions.positions.map((p) => [p.symbol, p]));
   const legs: Leg[] = [];
   const unpriced = new Map<string, LiquidationUnknown>();
@@ -109,6 +116,7 @@ function legsOf(positions: PositionsResponse, tiers: MarginTiers): { legs: Leg[]
       }
       legs.push({
         base: g.base,
+        symbol: l.symbol,
         exchange: l.exchange,
         wallet: walletOf(l.exchange),
         sign: l.side === 'LONG' ? 1 : -1,
@@ -119,7 +127,62 @@ function legsOf(positions: PositionsResponse, tiers: MarginTiers): { legs: Leg[]
       });
     }
   }
-  return { legs: legs.filter((l) => !unpriced.has(l.base)), unknown: [...unpriced.values()] };
+  return { legs: legs.filter((l) => !unpriced.has(l.base)), unknown: [...unpriced.values()], addedMaintenance: 0 };
+}
+
+export interface AddedShort {
+  base: string;
+  exchange: string;
+  symbol: string;
+  qty: number;
+  markPrice: number;
+}
+
+function maintenanceAfter(held: Leg | undefined, table: readonly MarginTier[] | undefined, value: number): number | null {
+  if (value === 0) return 0;
+  if (table !== undefined && table.length > 0) {
+    const tableNow = held === undefined ? 0 : maintenanceAt(table, held.value);
+    return Math.max(0, (held?.mm ?? 0) + maintenanceAt(table, value) - tableNow);
+  }
+  if (held === undefined) return null;
+  return held.mm * (value / held.value);
+}
+
+function withShort(book: PricedBook, short: AddedShort, tiers: MarginTiers): PricedBook {
+  if (!(short.qty > 0)) return book;
+  const upper = short.base.toUpperCase();
+  if (book.unknown.some((u) => u.base.toUpperCase() === upper)) return book;
+  const base = book.legs.find((l) => l.base.toUpperCase() === upper)?.base ?? short.base;
+  const held = book.legs.find((l) => l.symbol === short.symbol);
+  const mark = held?.mark ?? short.markPrice;
+  const table = tiers[short.symbol];
+  const signed = (held === undefined ? 0 : held.sign * held.value) - short.qty * mark;
+  const value = Math.abs(signed);
+  const mm = mark > 0 ? maintenanceAfter(held, table, value) : null;
+  if (mm === null) {
+    return {
+      legs: book.legs.filter((l) => l.base !== base),
+      unknown: [...book.unknown, { base, venue: prettyVenue(short.exchange), sinceMs: null }],
+      addedMaintenance: book.addedMaintenance,
+    };
+  }
+  const others = book.legs.filter((l) => l !== held);
+  const leg: Leg = {
+    base,
+    symbol: short.symbol,
+    exchange: short.exchange,
+    wallet: walletOf(short.exchange),
+    sign: signed < 0 ? -1 : 1,
+    value,
+    mm,
+    mark,
+    tiers: table,
+  };
+  return {
+    legs: value > 0 ? [...others, leg] : others,
+    unknown: book.unknown,
+    addedMaintenance: book.addedMaintenance + mm - (held?.mm ?? 0),
+  };
 }
 
 /** Bisect g on [lo, hi] where g(lo) > 0 >= g(hi) or the reverse. */
@@ -151,16 +214,12 @@ function mmChange(l: Leg, f: number): number {
   return disagrees ? Math.max(flat, tiered) : tiered;
 }
 
-function marginModel(
-  acc: CrossexAccount,
-  positions: PositionsResponse,
-  shift: WalletShift,
-  tiers: MarginTiers,
-): MarginModel | null {
+function marginModel(acc: CrossexAccount, book: PricedBook, shift: WalletShift): MarginModel | null {
   const marginBalance = gateNumber(acc.marginBalance);
-  const maintenance = gateNumber(acc.maintenanceMargin);
-  if (marginBalance === null || maintenance === null) return null;
-  const { legs, unknown } = legsOf(positions, tiers);
+  const maintenanceNow = gateNumber(acc.maintenanceMargin);
+  if (marginBalance === null || maintenanceNow === null) return null;
+  const { legs, unknown } = book;
+  const maintenance = maintenanceNow + book.addedMaintenance;
 
   const equityNow = new Map<string, number>();
   for (const a of acc.assets) {
@@ -229,9 +288,20 @@ export function liquidationLines(
   shift: WalletShift = {},
   tiers: MarginTiers = {},
 ): LiquidationView | null {
-  const model = marginModel(acc, positions, shift, tiers);
-  if (model === null) return null;
+  return viewOf(marginModel(acc, legsOf(positions, tiers), shift));
+}
 
+export function liquidationWithShort(
+  acc: CrossexAccount,
+  positions: PositionsResponse,
+  short: AddedShort,
+  tiers: MarginTiers = {},
+): LiquidationView | null {
+  return viewOf(marginModel(acc, withShort(legsOf(positions, tiers), short, tiers), {}));
+}
+
+function viewOf(model: MarginModel | null): LiquidationView | null {
+  if (model === null) return null;
   const lines: LiquidationLine[] = [];
   const far: string[] = [];
   for (const base of new Set(model.legs.map((l) => l.base))) {
@@ -263,7 +333,7 @@ export function liquidationSides(
   base: string,
   tiers: MarginTiers = {},
 ): LiquidationSides | null {
-  const model = marginModel(acc, positions, {}, tiers);
+  const model = marginModel(acc, legsOf(positions, tiers), {});
   if (model === null) return null;
   const upper = base.toUpperCase();
   const mine = model.legs.filter((l) => l.base.toUpperCase() === upper);

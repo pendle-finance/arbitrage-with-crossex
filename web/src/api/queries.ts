@@ -87,6 +87,7 @@ export const qk = {
   assetView: (address: string, since: number | undefined, legSince = '') =>
     ['assetView', address, since, legSince] as const,
   assetPrefs: (book: string) => ['assetPrefs', book] as const,
+  borosMargin: (address: string) => ['borosMargin', address] as const,
   borosAgent: ['boros', 'agent'] as const,
   rebate: ['boros', 'rebate'] as const,
   borosPairContext: (address: string) => ['boros', 'pair', 'context', address] as const,
@@ -142,10 +143,11 @@ export function useCredentials() {
 const SETTLE_READS_MS = [0, 3_000, 10_000];
 let freshUntil = 0;
 let settleTimers: ReturnType<typeof setTimeout>[] = [];
+let borosTimers: ReturnType<typeof setTimeout>[] = [];
 const settling = (): boolean => Date.now() < freshUntil;
 const freshQuery = (): string => (settling() ? '?fresh=1' : '');
 
-export function refreshAfterTrade(qc: QueryClient): void {
+export function refreshAfterTrade(qc: QueryClient, boros = false): void {
   freshUntil = Date.now() + SETTLE_READS_MS[SETTLE_READS_MS.length - 1] + 1_000;
   for (const timer of settleTimers) clearTimeout(timer);
   settleTimers = SETTLE_READS_MS.map((ms) =>
@@ -154,11 +156,13 @@ export function refreshAfterTrade(qc: QueryClient): void {
       // A poll still in flight was asked before the trade: replace it. The
       // server shares builds, so the dropped one adds no second build.
       void qc.invalidateQueries({ queryKey: ['assetView'] });
-      void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       void qc.invalidateQueries({ queryKey: qk.account });
       void qc.invalidateQueries({ queryKey: qk.openOrders });
     }, ms),
   );
+  if (!boros) return;
+  for (const timer of borosTimers) clearTimeout(timer);
+  borosTimers = SETTLE_READS_MS.map((ms) => setTimeout(() => void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] }), ms));
 }
 
 export function useAccount() {
@@ -230,11 +234,16 @@ function assetViewSearch(since: number | undefined, legSince: string): string {
  * Just the Boros accounts' margin, for the header's account status on every
  * tab — the asset view carries the same rows but is far heavier to poll.
  */
+export function fetchBorosMargin(address: string, fresh = false) {
+  return fetchJson<{ borosMargin: AssetBorosMargin[]; stale?: boolean }>(
+    `/boros/margin/${encodeURIComponent(address)}${fresh ? '?fresh=1' : ''}`,
+  );
+}
+
 export function useBorosMargin(address: string | null) {
   return useQuery({
-    queryKey: ['borosMargin', address ?? ''] as const,
-    queryFn: () =>
-      fetchJson<{ borosMargin: AssetBorosMargin[] }>(`/boros/margin/${encodeURIComponent(address ?? '')}`),
+    queryKey: qk.borosMargin(address ?? ''),
+    queryFn: () => fetchBorosMargin(address ?? ''),
     enabled: Boolean(address),
     refetchInterval: 30_000,
   });
@@ -998,7 +1007,7 @@ export function useExecuteBorosPair() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       // Boros can take a few seconds to show the trade: re-read over the next 10s.
-      refreshAfterTrade(qc);
+      refreshAfterTrade(qc, true);
       // The header margin reads the same server entry the trade just refreshed.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
@@ -1034,7 +1043,7 @@ export function useExecuteBorosRoll() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       // Boros can take a few seconds to show the trade: re-read over the next 10s.
-      refreshAfterTrade(qc);
+      refreshAfterTrade(qc, true);
       // The header margin reads the same server entry the trade just refreshed.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
@@ -1107,7 +1116,7 @@ export function useBorosCancelAndClose() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['boros', 'pair', 'context'] });
       // Boros can take a few seconds to show the trade: re-read over the next 10s.
-      refreshAfterTrade(qc);
+      refreshAfterTrade(qc, true);
       // The header margin reads the same server entry the trade just refreshed.
       void qc.invalidateQueries({ queryKey: ['borosMargin'] });
     },
@@ -1153,13 +1162,25 @@ export function useForgetBorosAgent() {
   });
 }
 
+/** A stored key the bot has not answered for yet (just linked, or the server
+ * just started): not "connected", which would read as a green tick and "None on". */
+export const isTelegramChecking = (info: TelegramInfo | undefined): boolean =>
+  info?.state === 'connected' &&
+  !info.unlinkedWallet &&
+  info.settings === null &&
+  info.lastSyncAt === null &&
+  info.lastSyncError === null;
+
 export function useTelegram() {
   const shown = useTabActive();
   return useQuery({
     queryKey: qk.telegram,
     queryFn: () => fetchJson<TelegramInfo>('/telegram'),
     enabled: (query) => canFetch(shown, query),
-    refetchInterval: shown ? 30_000 : false,
+    refetchInterval: (query) => {
+      if (!shown) return false;
+      return isTelegramChecking(query.state.data) ? 2_000 : 30_000;
+    },
   });
 }
 
@@ -1195,7 +1216,7 @@ export function useTelegramLink(enabled: boolean) {
 export function useStartTelegramLink() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { addWallet?: boolean } | void) => postJson<TelegramLinkStart>('/telegram/link', body ?? {}),
+    mutationFn: (body: { wallet: string | null; addWallet: boolean }) => postJson<TelegramLinkStart>('/telegram/link', body),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.telegram }),
   });
 }

@@ -131,7 +131,9 @@
     "bandHint": "相对中间价的最大滑点。规模较大或订单簿较薄时可放宽。",
     "closeNow": "立即平仓",
     "reduceOnlyNote": "<b>只减仓。</b>",
-    "heldLabel": "仓位"
+    "heldLabel": "仓位",
+    "hedgeNote": "这笔 {{whole}} {{coin}} 空单中有 {{held}} 是 Boros 抵押品对冲，其余部分保持开仓。",
+    "hedgeNoteWhole": "这笔空单是你的 Boros 抵押品对冲。"
   },
   "execute": {
     "notSent": "未发送",
@@ -163,6 +165,7 @@
     "venueLong": "做多 {{venue}}",
     "finishTitle": "完成此策略",
     "openTitle": "开启此策略",
+    "sizeUpTitle": "加仓",
     "leaveWarning": "利率已锁定，永续腿尚未开仓：您承担价格风险。持仓标签页会提供完成对冲的入口。",
     "leaveShort": "永续已对冲 {{done}}，共 {{size}}。其余部分在对冲前承担价格风险。",
     "leaveShortLegs": "尚需开仓：做多 {{long}}，做空 {{short}}。在对冲前承担价格风险。",
@@ -446,5 +449,98 @@
     "sending": "发送中…",
     "book": "订单簿",
     "bookIdle": "限价单挂单时显示"
+  },
+  "hedge": {
+    "step": {
+      "name": "对冲 Boros 保证金",
+      "optional": "（可选）",
+      "title": "对冲你的 Boros 保证金？",
+      "chip": "可选",
+      "why": "这笔交易的 Boros 保证金以 {{coin}} 计，价值随 {{coin}} 价格变动。",
+      "hedge": "如果不想承担其 {{coin}} 价格风险，请选择<b>对冲</b>。这会开一个同样大小的空单。",
+      "skip": "如果愿意持有 {{coin}}，请选择<b>跳过</b>。",
+      "skipButton": "跳过"
+    },
+    "rows": {
+      "order": "订单",
+      "orderValue": "在 {{venue}} 市价做空 {{qty}} {{coin}}",
+      "position": "对冲仓位",
+      "share": "Boros 抵押品已对冲",
+      "shareOf": "共 {{qty}} {{coin}}",
+      "marginRequired": "所需保证金",
+      "available": "可用",
+      "liquidation": "强平价格",
+      "noEstimate": "无强平估算",
+      "noPrice": "无强平价格",
+      "fee": "预估手续费",
+      "slippage": "滑点"
+    },
+    "button": {
+      "short": "做空 {{qty}} {{coin}}",
+      "shorting": "正在做空 {{qty}} {{coin}}",
+      "tryAgain": "重试"
+    },
+    "off": {
+      "notEnoughMargin": "可用保证金不足",
+      "alreadyHedged": "已对冲",
+      "atMost": "最多 {{qty}} {{coin}}",
+      "enterSize": "请输入交易规模",
+      "belowMin": "{{venue}} 最少 {{min}} {{coin}}",
+      "longEverywhere": "{{coin}} 在所有交易所都是多单。",
+      "runUnfinished": "{{run}} 尚未完成。请先完成或放弃它。",
+      "noCollateral": "Boros 上没有可对冲的资产",
+      "hedging": "对冲中",
+      "borosNotLoaded": "Boros 未加载",
+      "readFailed": "Gate CrossEx 没有响应。未发送任何订单。",
+      "closing": "正在平掉对冲",
+      "runWorking": "{{run}}正在进行。请等它结束。",
+      "positionsNotLoaded": "仓位未加载",
+      "marksNotLoaded": "已保存的对冲未加载",
+      "rulesNotLoaded": "下单规则未加载",
+      "bookTooThin": "订单簿深度不足以成交该规模。请减小规模。"
+    },
+    "runs": {
+      "realize": "兑现未实现盈亏",
+      "delever": "降规模",
+      "clearDebt": "还清借款",
+      "move": "移动现金"
+    },
+    "result": {
+      "line": "Boros 保证金对冲",
+      "opened": "每边开仓 {{qty}} {{coin}}（{{usd}}）",
+      "rateLocked": "Boros 利率已锁定",
+      "venueLong": "{{venue}} 多单",
+      "venueShort": "{{venue}} 空单",
+      "slippage": "滑点",
+      "perpFees": "永续合约手续费",
+      "filled": "做空 {{qty}} {{coin}}，价格 {{price}}",
+      "skipped": "已跳过",
+      "part": "做空 {{filled}} / {{qty}} {{coin}}",
+      "partLeft": "{{left}} {{coin}} 未成交。可在 {{coin}} 卡片上继续对冲。",
+      "refused": "做空 {{qty}} {{coin}} 被拒绝",
+      "exchangeRefused": "Gate CrossEx 拒绝了对冲。",
+      "notFilled": "未成交",
+      "alreadyHedged": "已对冲",
+      "belowMin": "低于最小下单量",
+      "notOffered": "不提供",
+      "checking": "确认中",
+      "checkingLine": "Gate CrossEx 尚未响应。应用会继续确认该订单。",
+      "sending": "发送中",
+      "partRest": "{{left}} {{coin}} 未成交。"
+    },
+    "window": {
+      "title": "对冲 Boros 抵押品",
+      "sub": "{{coin}} · 在 {{venue}} 市价做空",
+      "allOnBoros": "Boros 上全部 {{coin}}",
+      "size": "规模",
+      "max": "最多 {{qty}} {{coin}}",
+      "heldShort": "你有一个 {{qty}} {{coin}} 的空单未配对。",
+      "useAsHedge": "用作对冲",
+      "shorted": "已做空 {{qty}} {{coin}}，价格 {{price}}",
+      "shortedPart": "已做空 {{filled}} / {{qty}} {{coin}}",
+      "shareNow": "Boros 抵押品已对冲：{{share}}",
+      "sharePart": "Boros 抵押品已对冲：{{share}}。再次点击对冲以完成剩余部分。",
+      "done": "完成"
+    }
   }
 }

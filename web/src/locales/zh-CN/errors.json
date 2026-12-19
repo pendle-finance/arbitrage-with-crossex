@@ -194,6 +194,7 @@
   "rebalanceStoreMissing": "未配置再平衡存储",
   "unknownRebalance": "未知的再平衡 {{id}}",
   "rebalanceNoLongerHalted": "此再平衡已不再处于停止状态",
+  "rebalanceChanged": "检查账户期间，此再平衡任务已发生变化。",
   "rebalanceStatus": "再平衡 {{id}} {{statusWord}}",
   "rebalanceOtherAccount": "此再平衡是在另一个 Gate 账户上发起的，请放弃它。",
   "unknownTwap": "未知的 TWAP {{id}}",
@@ -401,6 +402,8 @@
   "shareLinkPayload": "分享链接需要 base64url 格式的 `d` 参数",
   "telegramSettings": "请将 liquidation、interest、maturity 或 rollover 设为 true 或 false。",
   "telegramOff": "此服务器未设置 Telegram 提醒。",
+  "telegramLogInAgain": "请重新登录，然后设置 Telegram。",
+  "telegramClockOff": "请检查此电脑的时钟，然后重新设置 Telegram。",
   "boolField": "{{field}} 必须是 true 或 false",
   "notionalRange": "名义规模无效（应为 {{min}}–{{max}}）",
   "capitalRange": "本金无效（应为 {{min}}–{{max}}）",
@@ -589,5 +592,13 @@
   "chatTooMany": "一分钟内提问过多，请稍后再问。",
   "chatAnswered": "聊天服务返回 {{status}}，请重新提问。",
   "chatStoppedComing": "回答中断，请重新提问。",
-  "chatEndedEarly": "回答提前结束，请重新提问。"
+  "chatEndedEarly": "回答提前结束，请重新提问。",
+  "hedgeBusy": "已有一笔对冲正在发送。请等待其完成。",
+  "hedgeClosing": "正在平掉对冲单。请等待其完成。",
+  "hedgeNoAnswer": "Gate CrossEx 没有响应。未发送任何订单。",
+  "hedgeLong": "{{coin}} 现在在 {{venue}} 是多单。未发送任何订单。",
+  "hedgedAlready": "已对冲 {{qty}} {{coin}}。未发送任何订单。",
+  "hedgeSize": "对冲现在是 {{qty}} {{coin}}。未发送任何订单。",
+  "hedgeRunUnfinished": "{{run}} 尚未完成。请先完成或放弃它。",
+  "hedgeNotSaved": "应用未能保存上一笔对冲。未发送任何订单。"
 }

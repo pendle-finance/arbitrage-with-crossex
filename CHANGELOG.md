@@ -3,6 +3,49 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
+## 1.8.2 — 2026-12-18
+
+TLDR: a Fixed Rate Pair can grow from its own row, the coin you keep on Boros as collateral can
+be hedged with one short, and Realize, Spot loop and Roll over show the real cost or gain.
+
+- **Size up.** Each 4-leg group on the Positions page has a Size up button. It opens the
+  "Open this strategy" wizard with the coin, the exchanges and the date already set, so you type
+  only the size to add. It adds on the spread market when one is open at that date, else on the
+  two single markets the group already holds, and never moves to another date. Step 2 shows each
+  perp's position before and after, for example 4 → 5 BTC, and sends only what Boros filled.
+  When an add cannot be sent, the button is off and its hover says why.
+- **Boros collateral hedge.** BTC or ETH posted on Boros as collateral follows the coin's price.
+  The coin card has a Boros collateral box that shows how much of it a short perp covers, for
+  example "Hedged 0.62 of 0.66 BTC (94%)". Under 99% a Hedge button sends one market short for
+  the part that is not hedged, on the exchange where the coin's short already is. The size can be
+  lowered, never raised. After a coin-margined open, the wizard offers the same hedge as step 3
+  and ends on one result card. The hedge stays out of the pairs: closing a pair leaves it open,
+  and its profit shows in the box. Close position, Remove from hedge and Use as hedge change it.
+  Before sending a new hedge, the terminal checks the Boros balance again. If the balance
+  is stale or unavailable, the order stops. A retry keeps the size you confirmed.
+  If you close the short elsewhere, a replacement starts at its own entry price.
+- **Real cost or gain.** A Realize result counts a fee the exchange has not listed yet, from the
+  fill and your fee rates, instead of $0. Estimates count a USDC price above 1 as a gain, and
+  result rows read "Total gain" in green or "Total cost" in red. Maker + taker estimates have a
+  live Price drift row, from the last hour of minute prices. The Realize screen shows the price
+  impact as the average of the last 60 seconds. A refused Roll over shows an "Open fees" row that
+  explains why.
+- **Ask AI.** The assistant gets your account as data, so it can answer for a large book, and it
+  says when it sees only part of it, for example "showing 80 of 120 perps". It now also receives
+  your Boros address, to compare the terminal's Boros figures with the live ones. Pendle keeps
+  that address with the shared data. If you turned on Share data with Pendle in 1.8.1 you are not
+  asked again; turn it off in Settings to stop sharing.
+- **Telegram set up.** Set up no longer opens the Boros notifications page or asks for a second
+  wallet signature. A wallet that already has a Telegram chat is linked by the click, and that chat
+  gets a message. A wallet with no chat needs one press on Start in Telegram. After a switch to
+  another wallet, the row offers Set up for it instead of hiding the button.
+- **Fixes.** The result card of a market pair close shows slippage with the right sign: a close
+  that cost money reads as a cost, in red. A running Realize compares "Fee so far" with the fee
+  estimate. Both include losses from converting margin. A better conversion rate lowers total cost.
+  After you abandon a run, the next can start once the last fee check or Boros retry finishes.
+  Ask AI flags old profit data when the exchange fails to refresh it. The Share data with Pendle
+  box in Settings no longer has extra space under its last line.
+
 ## 1.8.1 — 2026-12-15
 
 TLDR: Simulate returns shows what an opportunity earns on capital, Clear debt realizes profit

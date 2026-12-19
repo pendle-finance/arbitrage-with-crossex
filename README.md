@@ -196,7 +196,8 @@ trade journal out from under a live process that is still placing orders.
   not have it, and downloads that commit's install script. Nothing is sent, and
   `UPDATE_CHECK=0` disables the check. If you link Telegram
   alerts, the app also sends your wallet address and the price levels to alert on to
-  `boros-bot-notification.pendle.finance`. Your browser itself calls only
+  `boros-bot-notification.pendle.finance`. Your Boros agent key signs the link request,
+  and only its address is sent. Your browser itself calls only
   `raw.githubusercontent.com` (the user guide) and `storage.googleapis.com` (token icons).
   The installer downloads only from `nodejs.org` (Node.js), `github.com` and
   `codeload.github.com` (the app), `raw.githubusercontent.com` (the install script), and
@@ -215,10 +216,10 @@ trade journal out from under a live process that is still placing orders.
   list, so it never contains your Gate API key or secret, your Boros agent key, the
   Telegram link key, the local API token or Gate account IDs. Like any web request,
   each one shows your IP address to the server. While sharing is on, each **Ask AI**
-  question goes with your positions and balances to `api-v2.pendle.finance`, which
-  passes it to Google's AI model; Pendle keeps your questions, the answers and your
-  ratings. Turn it off any time: sending stops at once, and Pendle keeps what it
-  already received.
+  question goes with your positions, balances and Boros address to
+  `api-v2.pendle.finance`, which passes it to Google's AI model; Pendle keeps your
+  questions, the answers, your ratings and your Boros address. Turn it off any time:
+  sending stops at once, and Pendle keeps what it already received.
 - **Other accounts on your computer can't drive it.** Binding to loopback stops the
   network; it does not stop another local process from simply calling the API. So every
   request that can read your account or trade must carry a random token, created on

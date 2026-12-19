@@ -250,6 +250,7 @@
     "confirmOne": "确认 · 1 笔 Boros 市价单",
     "confirmTwo": "确认 · 2 笔 Boros 市价单",
     "sizePerMarket": "每个市场规模",
+    "sizeToAdd": "加仓规模",
     "sizePerMarketAria": "每个市场规模（{{unit}}）",
     "shareOfMax": "占最大规模比例"
   },

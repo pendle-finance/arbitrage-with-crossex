@@ -330,6 +330,8 @@
     "linkExpired": "Link expired. Set up again.",
     "waiting": "Waiting for you to confirm on the Boros notifications page",
     "openAgain": "Open the page again",
+    "pressStart": "Press Start in Telegram",
+    "openTelegramAgain": "Open Telegram again",
     "title": "Telegram alerts",
     "notForThisWallet": "Not set up for this wallet",
     "skip": "No warning near liquidation, interest or maturity.",

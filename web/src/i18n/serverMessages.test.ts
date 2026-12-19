@@ -196,6 +196,7 @@ const ENGLISH = [
   "rebalance store not configured",
   "unknown rebalance r-123",
   "This rebalance is no longer halted",
+  "This rebalance changed during the account check.",
   "rebalance r-123 is halted",
   "This rebalance was started on another Gate account. Abandon it.",
   "This rebalance was started on another Boros wallet. Log in with that wallet, or abandon it.",
@@ -362,6 +363,8 @@ const ENGLISH = [
   "share-link needs a base64url `d` payload",
   "Send liquidation, interest, maturity or rollover as true or false.",
   "Telegram alerts are not set up on this server.",
+  "Log in again, then set up Telegram.",
+  "Check this computer's clock, then set up Telegram again.",
   "liquidation must be true or false",
   "invalid notionalUsd (expected 100–10000000)",
   "invalid capitalUsd (expected 100–10000000)",
@@ -757,6 +760,7 @@ const CHINESE: ReadonlyArray<readonly [string, string]> = [
   ["A TWAP is paused. Orders wait until you resume or stop it.", "TWAP 已暂停。下单须等你恢复或停止它。"],
   ["This TWAP is no longer halted", "此 TWAP 已不再处于停止状态"],
   ["This rebalance is no longer halted", "此再平衡已不再处于停止状态"],
+  ["This rebalance changed during the account check.", "检查账户期间，此再平衡任务已发生变化。"],
   ["ETH 26 Dec has an isolated position or orders on Boros. Close them on Boros first.", "ETH 26 Dec 在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
   ["accountId must be 0: the app reads and trades only the main Boros account", "账户 ID 必须为 0：应用只读取并交易 Boros 主账户"],
   ["This market has an isolated position or orders on Boros. Close them on Boros first.", "该市场在 Boros 上有逐仓仓位或挂单，请先在 Boros 上平掉。"],
@@ -775,6 +779,11 @@ const UNKNOWN = [
 describe('localizeServerText in English', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en');
+  });
+
+  it.each(['Realize uPnL', 'Clear debt', 'Delever'])('keeps the run name %s in the English hedge refusal', (run) => {
+    const text = `${run} has not finished. Finish or abandon it first.`;
+    expect(localizeServerText(text)).toBe(text);
   });
 
   it.each(ENGLISH)('returns %s unchanged', (text) => {
@@ -808,6 +817,14 @@ describe('localizeServerText in Chinese', () => {
 
   it.each(CHINESE)('translates %s', (text, chinese) => {
     expect(localizeServerText(text)).toBe(chinese);
+  });
+
+  it.each([
+    ['Realize uPnL', '兑现未实现盈亏'],
+    ['Clear debt', '还清借款'],
+    ['Delever', '降规模'],
+  ])('names the unfinished run %s in Chinese inside the hedge refusal', (run, chinese) => {
+    expect(localizeServerText(`${run} has not finished. Finish or abandon it first.`)).toBe(`${chinese} 尚未完成。请先完成或放弃它。`);
   });
 
   it('maps the running TWAP lock to its trade locale text', () => {

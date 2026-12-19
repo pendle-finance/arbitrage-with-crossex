@@ -6,7 +6,7 @@
  * nock — same harness as the strategy route tests.
  */
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CoreError } from '../../src/core/errors';
 import { Store } from '../../src/engine/db';
 import type { PairRow, VenuePort } from '../../src/engine/types';
@@ -291,6 +291,20 @@ describe('GET /api/asset-view/:address', () => {
     expect((await get('/api/boros/margin/nonsense')).statusCode).toBe(400);
   });
 
+  it('flags cached margin during a 429 and reads the account again for a hedge', async () => {
+    const cache = new TtlCache();
+    const key = `boros:collaterals:${ADDR.toLowerCase()}`;
+    await cache.get(key, 0, async () => []);
+    await cache.get(key, 0, async () => Promise.reject({ response: { status: 429 } }));
+    app = makeTestApp({ cache, borosFetch: borosStub(borosBodies()) });
+    const path = `/api/boros/margin/${ADDR}`;
+    expect((await get(path)).json().data).toEqual({ stale: true, borosMargin: [] });
+    expect((await get(`${path}?fresh=1`)).json().data).toMatchObject({
+      stale: false,
+      borosMargin: [{ equityToken: 20_000 }],
+    });
+  });
+
   it('keys the header margin by the lowercase address, as the asset view and the trades do', async () => {
     // A trade refreshes only the lowercase entry, so a checksummed key kept
     // the margin from before the trade for 30 s.
@@ -342,14 +356,46 @@ describe('GET /api/asset-view/:address', () => {
     const view = async (query: string) => {
       const res = await get(`/api/asset-view/${ADDR}?since=0${query}`);
       expect(res.statusCode).toBe(200);
-      const data = res.json().data as { assets: { perpOpen: unknown[] }[]; warnings: string[] };
-      return { perps: data.assets.flatMap((a) => a.perpOpen), warnings: data.warnings.join(' ') };
+      const data = res.json().data as { assets: { perpOpen: unknown[] }[]; warnings: string[]; perpAvailable: boolean };
+      return { perps: data.assets.flatMap((a) => a.perpOpen), warnings: data.warnings.join(' '), perpAvailable: data.perpAvailable };
     };
     const before = await view('');
     expect(before.perps).toHaveLength(gatePositions.length);
     const limited = await view('&fresh=live');
     expect(limited.perps).toEqual(before.perps);
     expect(limited.warnings).not.toContain('Gate positions');
+    expect(limited.perpAvailable).toBe(true);
+  });
+
+  it.each([
+    ['a 500', 500, { label: 'INTERNAL', message: 'down' }],
+    ['a 429 with nothing cached', 429, { label: 'TOO_MANY_REQUESTS', message: 'too many requests' }],
+  ])('says the Gate positions were not read after %s', async (_name, status, body) => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    mockGateGet('/positions', { status, body }).persist();
+    mockGateGet('/history_positions', { body: [] }).persist();
+    mockGateGet('/history_margin_interests', { body: [] }).persist();
+    mockGateGet('/history_trades', { body: [] }).persist();
+    const res = await get(`/api/asset-view/${ADDR}?since=0`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.perpAvailable).toBe(false);
+  });
+
+  it('counts a held Boros position in a market the app cannot find, without the unpriced warning', async () => {
+    const bodies = borosBodies();
+    const markets = bodies['/apis/v1/markets'] as { results: Array<{ marketId: number }>; total: number };
+    markets.results = markets.results.filter((m) => m.marketId !== 158);
+    markets.total = 1;
+    app = makeTestApp({ borosFetch: borosStub(bodies) });
+    mockGateGet('/positions', { body: [] });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', { body: [] }).persist();
+    const { data } = (await get(`/api/asset-view/${ADDR}?since=0`)).json();
+    expect(data.assets.flatMap((a: { borosOpen: unknown[] }) => a.borosOpen)).toHaveLength(1);
+    expect(data.unlistedBoros).toBe(1);
+    expect(data.unpricedZones).toBe(0);
+    expect(data.warnings.join(' ')).not.toMatch(/collateral zone/);
   });
 
   it('shares one build between the same view asked twice while it builds', async () => {
@@ -509,7 +555,8 @@ describe('GET /api/asset-view/:address', () => {
     const { data } = res.json();
     expect(data.borosMargin).toHaveLength(1);
     const b = data.borosMargin[0];
-    expect(b).toMatchObject({ tokenId: 3, collateral: 'USDT', isCross: false });
+    expect(b).toMatchObject({ tokenId: 3, collateral: 'USDT', isCross: false, accountMarketId: 155 });
+    expect(b.marketId).toBeUndefined();
     // No position, so no maintenance margin → nothing to liquidate against.
     expect(b.healthFactor).toBeNull();
     // No venue availableInitialMargin here → netBalance minus committed (0).
@@ -817,6 +864,36 @@ describe('GET /api/asset-view/:address', () => {
     expect(data.warnings.join(' ')).toMatch(/no longer listed/);
   });
 
+  it('keeps the original interest read time through a 429 until the next successful read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = NOW * 1000;
+      vi.setSystemTime(start);
+      app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+      mockGateGet('/positions', { body: gatePositions }).persist();
+      mockGateGet('/history_positions', { body: [] }).persist();
+      mockGateGet('/account_book', { body: [] }).persist();
+      mockGateGet('/history_trades', { body: [] }).persist();
+      mockGateGet('/history_margin_interests', { body: [] });
+      mockGateGet('/history_margin_interests', { status: 429, body: { label: 'TOO_MANY_REQUESTS' } });
+      mockGateGet('/history_margin_interests', {
+        body: [{ interest: '100', liability_coin: 'USDT', create_time: String(start + 1000) }],
+      });
+      const url = `/api/asset-view/${ADDR}?since=${NOW - DAY}`;
+      expect((await get(url)).json().data.interest.paidUsd).toBe(0);
+      vi.setSystemTime(start + 6000);
+      const cached = (await get(url)).json().data;
+      expect(cached.interest).toMatchObject({ available: true, paidUsd: 0 });
+      expect(cached.reads).toMatchObject({ interest: start, convertLoss: start + 6000, fundingWindow: start, feesWindow: start });
+      vi.setSystemTime(start + 9000);
+      const updated = (await get(url)).json().data;
+      expect(updated.interest.paidUsd).toBe(100);
+      expect(updated.reads.interest).toBe(start + 9000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sums the Convert loss of stable Convert fills inside the window, from $50 to $6M', async () => {
     app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
     mockGateGet('/positions', { body: gatePositions });
@@ -898,7 +975,7 @@ class TtlSpy extends TtlCache {
     ttlMs: number,
     fetch: () => Promise<T>,
     opts?: { fresh?: boolean },
-  ): Promise<{ value: T; stale: boolean }> {
+  ): Promise<{ value: T; stale: boolean; readAt: number }> {
     this.ttls.set(key, ttlMs);
     return super.get(key, ttlMs, fetch, opts);
   }

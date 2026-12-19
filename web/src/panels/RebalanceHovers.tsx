@@ -4,6 +4,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import type { EvenPlan, GateAccount, PlannedStep, Pool, RealizeLeg, RebalanceBucket, RebalanceJob } from '../api/types';
 import type { RebalanceView, RouteName, RoutePlan, TransferCoin, TransferView, WalletAfter } from '../api/types';
 import { Chip } from '../components/Chip';
+import { GainOrCost, isGain } from '../components/CostResult';
 import { HoverCard } from '../components/HoverCard';
 import { RadioRow } from '../components/RadioRow';
 import { microLabelClass, Th } from '../components/Th';
@@ -43,8 +44,15 @@ export const DUST = 1;
 
 const sliceHover = (key: string): string => t(`accounts.rebalance.hover.${key}` as 'accounts.rebalance.hover.walletUsdt');
 
+/** About 19 runs in 20 drift less than this many times the average. */
+const USUAL_MOST_DRIFT = 3;
+
 export const SLICE_HOVER = {
   get priceImpact() { return sliceHover('slicePriceImpact'); },
+  priceDrift: (driftUsd: number): string => {
+    const usualMost = USUAL_MOST_DRIFT * driftUsd;
+    return t('accounts.rebalance.hover.priceDrift', { usd: fmtUsd(usualMost, usualMost < 10 ? 2 : 0) });
+  },
   get tradingFeePerps() { return sliceHover('tradingFeePerps'); },
   get imUsed() { return sliceHover('imUsed'); },
 };
@@ -130,7 +138,7 @@ export function Term({
 }) {
   return (
     <HoverCard icon={false} underline={underline} wrapsControl={wrapsControl} widthPx={320} label={label}>
-      <p className="text-xs leading-snug">{text}</p>
+      <p className="whitespace-pre-line text-xs leading-snug">{text}</p>
     </HoverCard>
   );
 }
@@ -381,13 +389,27 @@ export const realizeFeeUsd = (plan: EvenPlan): number => realizeLegs(plan).reduc
 export const realizeImpactUsd = (plan: EvenPlan): number =>
   Math.max(0, realizeLegs(plan).reduce((total, leg) => total + leg.closeImpactUsd + leg.reopenImpactUsd, 0));
 
+const priceGainUsd = (route: RoutePlan): number => Math.max(0, route.priceGainUsd ?? 0);
+
+/** The cost the start check compares: it leaves the price gain out. */
 export const totalCostUsd = (plan: EvenPlan, route: RoutePlan): number => realizeFeeUsd(plan) + realizeImpactUsd(plan) + route.costUsd;
 
+export const netCostUsd = (plan: EvenPlan, route: RoutePlan): number => totalCostUsd(plan, route) - priceGainUsd(route);
+
+/** The cost as the trader reads it: an impact or a total below 0 is a gain. */
 export const costPartsUsd = (plan: EvenPlan, route: RoutePlan): { feeUsd: number; impactUsd: number; totalUsd: number } => ({
   feeUsd: realizeFeeUsd(plan) + routeFeeUsd(route),
-  impactUsd: realizeImpactUsd(plan) + routeImpactUsd(route),
-  totalUsd: totalCostUsd(plan, route),
+  impactUsd: realizeImpactUsd(plan) + routeImpactUsd(route) - priceGainUsd(route),
+  totalUsd: netCostUsd(plan, route),
 });
+
+/** Whether a route in the list is expected to gain: then every row shows its
+ * sign, so a gain and a cost cannot be mixed up. */
+export const hasGain = (plan: EvenPlan): boolean =>
+  ROUTE_ORDER.some((name) => {
+    const route = plan.routes[name];
+    return route?.available === true && isGain(netCostUsd(plan, route));
+  });
 
 export const ROUTE_NAME_CELL = 'w-56 shrink-0';
 
@@ -402,13 +424,13 @@ export const stopsPerDayOf = (route: RoutePlan, buckets: RebalanceBucket[]): num
  * route stops no interest. */
 export function paybackDays(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBucket[]): number | null {
   const stops = stopsPerDayOf(route, buckets);
-  return stops > 0 ? Math.round((totalCostUsd(plan, route) / stops) * 1e6) / 1e6 : null;
+  return stops > 0 ? Math.round((netCostUsd(plan, route) / stops) * 1e6) / 1e6 : null;
 }
 
 /** Worth it when the fee is at most 30 whole days of the interest it stops,
  * rounded up, the same figure the line shows. A free route is always worth it. */
 export function isWorthIt(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBucket[]): boolean {
-  if (cents(totalCostUsd(plan, route)) <= 0) return true;
+  if (cents(netCostUsd(plan, route)) <= 0) return true;
   const days = paybackDays(plan, route, buckets);
   return days !== null && Math.ceil(days) <= WORTH_IT_DAYS;
 }
@@ -479,11 +501,12 @@ export function worthLine(plan: EvenPlan, route: RoutePlan, buckets: RebalanceBu
   if (hasUnknownRate(buckets)) return { text: verdictRateUnknown(), tone: 'warn' };
   if (isNotWorthIt(plan, route, buckets)) return { text: verdictNotWorthIt(), tone: 'warn', advice: 'notWorth' };
   const days = paybackDays(plan, route, buckets);
-  if (cents(totalCostUsd(plan, route)) <= 0 || days === null) return null;
+  const cost = cents(netCostUsd(plan, route));
+  if (cost === 0 || days === null) return null;
   return {
     text: plan.goal.kind === 'repay' ? verdictRepayWorthIt() : verdictWorthIt(),
     tone: 'act',
-    sub: PAYS_BACK(daysText(days)),
+    ...(cost > 0 ? { sub: PAYS_BACK(daysText(days)) } : {}),
     advice: 'worth',
   };
 }
@@ -528,7 +551,7 @@ export function pickedRoute(plan: EvenPlan, pick: RouteName | null): { name: Rou
 export const routeTime = (route: RouteName, plan: RoutePlan): string =>
   route === 'convert' ? t('accounts.rebalance.hover.title.time.instant') : fmtAbout(plan.seconds);
 
-export function RouteRow({ route, plan, checked, onPick }: { route: RouteName; plan: EvenPlan; checked: boolean; onPick: () => void }) {
+export function RouteRow({ route, plan, checked, signs = false, onPick }: { route: RouteName; plan: EvenPlan; checked: boolean; signs?: boolean; onPick: () => void }) {
   const { t } = useTranslation();
   const id = useId();
   const routePlan = plan.routes[route];
@@ -556,9 +579,13 @@ export function RouteRow({ route, plan, checked, onPick }: { route: RouteName; p
       <span className={`flex-1 ${blocked ? 'text-amber-300' : 'num text-ink-400'}`}>{blocked ? routePlan.reason && localizeServerText(routePlan.reason) : time}</span>
       {!blocked && (
         <span className="num text-right text-ink-100">
-          {fmtUsd(totalUsd)}
+          {signs ? <GainOrCost costUsd={totalUsd} signs /> : fmtUsd(totalUsd)}
           <span className="block text-[11px] text-ink-400">
-            {t('accounts.moveCash.feeImpact', { fee: fmtUsd(feeUsd), impact: fmtUsd(impactUsd) })}
+            <Trans
+              i18nKey="accounts.moveCash.feeImpact"
+              values={{ fee: fmtUsd(feeUsd) }}
+              components={{ impact: isGain(impactUsd) ? <GainOrCost costUsd={impactUsd} signs /> : <>{fmtUsd(impactUsd)}</> }}
+            />
           </span>
         </span>
       )}
