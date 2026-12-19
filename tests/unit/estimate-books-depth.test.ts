@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { deepenBook, estimatedNearMid, fetchDeepBook, type NormalizedBook, sigFigsWidth, visibleNearMid } from '../../src/core/estimate/books';
+import { deepenBook, estimatedNearMid, fetchDeepBook, type NormalizedBook, sigFigsWidth, symbolBook, visibleNearMid } from '../../src/core/estimate/books';
 import { bookMaxOf } from '../../src/core/preview';
 import { TtlCache } from '../../src/server/cache';
 import { checkBookOf, deepBookOf } from '../../src/server/deepBook';
@@ -72,6 +72,21 @@ describe('deep book reads', () => {
     const deep = deepenBook(fine, coarse, () => 1);
     expect(deep.asks).toEqual([[2800.05, 1], [2800.95, 1], [2803, 4], [2803, 3]]);
     expect(deep.bids).toEqual([[2799.95, 1], [2799.05, 1], [2797, 4], [2797, 3]]);
+  });
+
+  it('uses xyz:ANT for the regular book and all Hyperliquid depth reads', async () => {
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => ({
+      data: hlBody((body as { nSigFigs?: number }).nSigFigs),
+    }));
+
+    expect(await symbolBook('HYPERLIQUID_FUTURE_ANT_USDC')).not.toBeNull();
+    expect(await fetchDeepBook('HYPERLIQUID', 'ANT', 'USDC')).not.toBeNull();
+    expect(vi.mocked(axios.post).mock.calls.map(([, body]) => body)).toEqual([
+      { type: 'l2Book', coin: 'xyz:ANT' },
+      { type: 'l2Book', coin: 'xyz:ANT' },
+      { type: 'l2Book', coin: 'xyz:ANT', nSigFigs: 4 },
+      { type: 'l2Book', coin: 'xyz:ANT', nSigFigs: 3 },
+    ]);
   });
 
   it('a $100K Hyperliquid order at about 10 bp is priced from the deep read, not refused past-book', async () => {

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { TaggedRule } from '../../core/clients';
 import { CoreError } from '../../core/errors';
-import { BOOK_VENUES } from '../../core/estimate/books';
+import { BOOK_VENUES, hyperliquidDex } from '../../core/estimate/books';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
@@ -52,7 +52,11 @@ function toInfo(rule: TaggedRule): SymbolInfo {
   };
 }
 
-const hasReadableBook = (s: SymbolInfo): boolean => BOOK_VENUES.has(s.exchange) && s.tag === '' && s.symbol === s.symbol.toUpperCase();
+function hasReadableBook(s: SymbolInfo): boolean {
+  if (!BOOK_VENUES.has(s.exchange) || s.symbol !== s.symbol.toUpperCase()) return false;
+  const expectedTag = s.exchange === 'HYPERLIQUID' ? hyperliquidDex(s.base, s.quote) : '';
+  return s.tag === expectedTag;
+}
 
 /** Cached full rule list mapped to SymbolInfo, filtered to live FUTURE perps
  * (minus the excluded USDC twins). Every coin CrossEx lists: the perp tickets

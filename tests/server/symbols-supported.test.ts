@@ -43,6 +43,33 @@ describe('GET /api/symbols — every CrossEx coin', () => {
     expect(rows.map((r) => r.symbol).sort()).toEqual(['GATE_FUTURE_BTC_USDT', 'GATE_FUTURE_ETH_USDT', 'GATE_FUTURE_SOL_USDT']);
   });
 
+  it('lists the CrossEx ANT alias once for the xyz market and keeps the pair on ANT', async () => {
+    app = makeTestApp();
+    const ant = 'HYPERLIQUID_FUTURE_ANT_USDC';
+    mockGateGet('/rule/symbols', {
+      body: [
+        row('GATE_FUTURE_ANT_USDT', 'GATE'),
+        { ...row(ant, 'HYPERLIQUID'), tag: 'xyz' },
+        { ...row('HYPERLIQUID_FUTURE_xyz:ANT_USDC', 'HYPERLIQUID'), tag: 'xyz' },
+      ],
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/api/symbols?base=ANT&multiOnly=1', headers: HOST });
+    expect(res.json().data).toEqual([
+      expect.objectContaining({ symbol: 'GATE_FUTURE_ANT_USDT' }),
+      expect.objectContaining({ symbol: ant, base: 'ANT', exchange: 'HYPERLIQUID', quote: 'USDC', tag: 'xyz' }),
+    ]);
+    const all = await app.inject({ method: 'GET', url: '/api/symbols', headers: HOST });
+    expect(all.json().data).toHaveLength(2);
+  });
+
+  it.each(['', 'other'])('excludes ANT when the Hyperliquid tag is "%s" instead of xyz', async (tag) => {
+    app = makeTestApp();
+    mockGateGet('/rule/symbols', { body: [{ ...row('HYPERLIQUID_FUTURE_ANT_USDC', 'HYPERLIQUID'), tag }] });
+    const res = await app.inject({ method: 'GET', url: '/api/symbols?base=ANT', headers: HOST });
+    expect(res.json().data).toEqual([]);
+  });
+
   it('leaves out every perp whose book the app cannot read', async () => {
     app = makeTestApp();
     mockGateGet('/rule/symbols', {
