@@ -266,8 +266,23 @@ Gate lends you the gap, charges interest every hour, and holds part of the debt 
 no: Leave it for now | Check again tomorrow. Hyperliquid debt under 10k USDC is free.
 ? Do your other wallets have spare cash?
 yes: Rebalance: Clear debt | Move cash into the wallet in debt. Cheapest fix.
+? Do you have idle cash outside the exchange, about the size of the debt?
+yes: Bridge with outside capital | Deposit it, realize the winning leg, then withdraw. About 1 bp plus transfer fees, and it needs no available margin. Not yet backtested: see below.
 end: Realize uPnL, then Clear debt | In **Clear debt**, pick **Realize uPnL, then** a route. Step 1 closes and reopens just enough of the winning leg on the exchange you pick. Step 2 moves the cash across.
 ```
+
+### Bridge with outside capital (not yet backtested)
+
+Your own cash repays the debt first, so the realized gain never has to cross between wallets. We haven't backtested this route yet. Try it on a small debt first; this section will change once a live run confirms it.
+
+1. **Size it.** Coins to close and reopen = debt ÷ (current price − the winning leg's entry price), ignoring the sign. Example: $20,000 of debt after BTC rose from $100,000 to $110,000 means 2 BTC of the long. **Realize uPnL** works this out when you type the amount.
+2. **Deposit idle cash, about the size of the debt, into the wallet in debt.** Send it to Gate spot, then move it in with **Manual transfer**. The debt is repaid and available margin turns positive.
+3. **Close and reopen the winning leg at once.** In Rebalance, open **Realize uPnL**, pick the winning leg's exchange, and type the debt as the amount. Its gain becomes cash in that leg's wallet. Your size stays the same.
+4. **Withdraw the realized cash** from that wallet with **Manual transfer**, and swap it back to the coin you started with outside the exchange.
+
+**Cost:** about 1 bp to close and reopen, plus transfer fees (see **Manual transfer**). It needs no available margin beforehand.
+
+**Keep in mind:** your cash sits on the exchange until you withdraw it. A withdrawal must leave 112% of initial margin in the account, so part of the bridge can stay inside until margin improves.
 
 Then keep your leverage at target, so your APR on capital holds:
 
@@ -280,11 +295,12 @@ end: Hold | After a dump, add by opening more of the pair from Opportunities, th
 | Fix | Cost |
 |---|---|
 | Move cash, Spot loop | A few dollars. Needs available margin. |
+| Bridge with outside capital | About 1 bp to close and reopen, plus transfer fees. Needs idle cash, not available margin. |
 | Move cash, Convert | 0.2% of the amount |
 | Realize uPnL | Fees to close and reopen part of the winning leg, plus moving the cash |
 | Delever | Fees on what closes |
 
-> **Pro tip** Clear debt early. While you have available margin, cash moves by Spot loop for a few dollars. Once margin is tight, it can only move by Convert at 0.2%.
+> **Pro tip** Clear debt early. While you have available margin, cash moves by Spot loop for a few dollars. Once margin is tight, it can only move by Convert at 0.2%, unless you bridge with outside capital.
 
 ## Routine upkeep
 
@@ -323,7 +339,7 @@ If it pays back within 30 days, yes. The Accounts tab tells you.
 
 ### Transfer cash or Realize uPnL?
 
-Transfer when the other wallets have cash. Otherwise realize first. **Clear debt** picks for you.
+Transfer when the other wallets have cash. If they don't but you have idle cash outside, bridge with it (see **What should you do when you have debt?**). Otherwise realize first. **Clear debt** picks between transfer and realize for you.
 
 ### Why can't I withdraw, or use Spot loop?
 
