@@ -1484,7 +1484,8 @@ describe('Total PnL with an open hedge', () => {
   it('an open hedge leaves Total PnL exact', () => {
     const d = hedgeBook(1, { qty: 0.62, at: 90_000 });
     expect(d.totals.pnlUsd).toBeCloseTo(76_000, 6);
-    expect(d.totals.capitalUsd).toBe(0);
+    // The hedge's margin is capital the book ties up.
+    expect(d.totals.capitalUsd).toBeCloseTo(1_000, 6);
   });
 
   it('holds from a $50 hedge to a $6M one', () => {
@@ -1509,5 +1510,46 @@ describe('Total PnL with an open hedge', () => {
   it('a mark larger than the live short drops only the short', () => {
     const d = hedgeBook(1, { qty: 0.9, at: 90_000 });
     expect(d.totals.pnlUsd).toBeCloseTo(76_000, 6);
+  });
+});
+
+describe('the Boros collateral hedge in the totals', () => {
+  // 1,000 ETH short; 200 ETH of it marked as the hedge, at a price it has
+  // since fallen from: the short gained on price, the balance lost as much.
+  const short = perp({
+    symbol: 'GATE_FUTURE_ETH_USDT',
+    venue: 'GATE',
+    side: 'SHORT',
+    entryPrice: 2000,
+    markPrice: 1900,
+    upnlUsd: 100_000,
+    fundingUsd: 500,
+    feesUsd: 50,
+    imUsd: 10_000,
+  });
+  const hedged = { [perpKey(short.symbol)]: { qty: 200, at: 2000 } };
+
+  it('counts the hedge short its funding, fees and margin, but not its price PnL', () => {
+    const plain = deriveAsset(group({ perpOpen: [short] }), {}, 0, NOW).totals;
+    const marked = deriveAsset(group({ perpOpen: [short] }), hedged, 0, NOW).totals;
+    expect(marked.breakdown.hedgeFundingUsd).toBeCloseTo(100);
+    expect(marked.breakdown.hedgeFeesUsd).toBeCloseTo(10);
+    // Price: the marked 200 ETH gained 200 × $100 = $20,000, left out.
+    expect(marked.breakdown.perpUpnlUsd).toBeCloseTo(80_000);
+    expect(marked.pnlUsd).toBeCloseTo(plain.pnlUsd - 20_000);
+    expect(marked.capitalUsd).toBeCloseTo(plain.capitalUsd);
+    expect(marked.capitalUsd).toBeCloseTo(10_000);
+    expect(marked.carryGrossUsd - marked.costUsd).toBeCloseTo(marked.pnlUsd);
+    expect(marked.perpFundingAllUsd).toBeCloseTo(500);
+    expect(marked.perpFeesAllUsd).toBeCloseTo(50);
+  });
+
+  it('a long leg is never the hedge, and a short excluded whole is not one either', () => {
+    const long = { ...short, side: 'LONG' as const, symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID' };
+    const longMarked = deriveAsset(group({ perpOpen: [long] }), { [perpKey(long.symbol)]: { qty: 200, at: 2000 } }, 0, NOW).totals;
+    expect(longMarked.breakdown.hedgeFundingUsd).toBe(0);
+    const whole = deriveAsset(group({ perpOpen: [short] }), { [perpKey(short.symbol)]: 'all' }, 0, NOW).totals;
+    expect(whole.breakdown.hedgeFundingUsd).toBe(0);
+    expect(whole.breakdown.hedgeFeesUsd).toBe(0);
   });
 });

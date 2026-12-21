@@ -168,10 +168,15 @@ export function fmtNotionalShort(n: number): string {
  * never a separator-less "1000"); dust under a millionth reads "<0.000001"
  * rather than leaking exponential notation. */
 export function fmtTokenQty(amount: number, symbol: string): string {
+  return Number.isFinite(amount) ? `${fmtTokenAmount(amount)} ${symbol}` : '—';
+}
+
+/** `fmtTokenQty` without the symbol, for text that names the coin once. */
+export function fmtTokenAmount(amount: number): string {
   if (!Number.isFinite(amount)) return '—';
   const sign = amount < 0 ? '-' : '';
   const abs = Math.abs(amount);
-  if (abs > 0 && abs < 1e-6) return `${sign}<0.000001 ${symbol}`;
+  if (abs > 0 && abs < 1e-6) return `${sign}<0.000001`;
   const tier = (v: number): string => {
     if (v >= 1e6) return `${+(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M`;
     if (v >= 1e3) {
@@ -189,7 +194,7 @@ export function fmtTokenQty(amount: number, symbol: string): string {
     const r = +v.toPrecision(3);
     return r >= 1 ? tier(r) : `${r}`;
   };
-  return `${sign}${tier(abs)} ${symbol}`;
+  return `${sign}${tier(abs)}`;
 }
 
 /** Ratio → percent: fmtPct(0.1234) → "12.34%". */

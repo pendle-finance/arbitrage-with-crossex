@@ -163,8 +163,8 @@ describe('AssetCard, Size up on a group', () => {
     renderCard(SINGLES);
     const panel = await openPair(user);
     const sizeUp = within(panel).getByRole('button', { name: 'Size up' });
-    const delever = within(panel).getByRole('button', { name: 'Delever' });
-    expect(sizeUp.compareDocumentPosition(delever) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const reduce = within(panel).getByRole('button', { name: 'Reduce this pair' });
+    expect(sizeUp.compareDocumentPosition(reduce) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await vi.waitFor(() => expect(sizeUp).not.toHaveAttribute('aria-disabled', 'true'));
     await user.click(sizeUp);
     expect(wizard).toEqual({
@@ -213,7 +213,7 @@ describe('AssetCard, Size up on a group', () => {
     renderCard(SINGLES);
     const panel = await openPair(user);
     await vi.waitFor(() => expect(within(panel).queryByRole('button', { name: 'Size up' })).toBeNull());
-    expect(within(panel).getByRole('button', { name: 'Delever' })).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Reduce this pair' })).toBeInTheDocument();
   });
 
   it('off when the date takes no orders', async () => {

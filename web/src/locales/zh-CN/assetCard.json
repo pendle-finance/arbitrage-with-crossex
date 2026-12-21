@@ -153,7 +153,12 @@
     "rollOver": "展期",
     "delever": "降规模",
     "deleverTitle": "缩小本组合：两条永续按相同币数量减少，然后减少 Boros。",
-    "sizeUp": "加仓"
+    "sizeUp": "加仓",
+    "reduce": "减仓",
+    "reduceLabel": "减少本组合",
+    "deleverDetail": "两边按相同数量缩小",
+    "closePerpsDetail": "Boros 仓位保留",
+    "closeBorosDetail": "永续保持持仓"
   },
   "sizeUp": {
     "coin": "本应用无法在 Boros 开 {{coin}}。",
@@ -500,6 +505,7 @@
     "noPerps": "无永续"
   },
   "breakdown": {
+    "hedgeNote": "{{qty}} {{base}} 为抵押品对冲，其价格盈亏 {{usd}} 不计入",
     "title": "{{base}} — 盈亏明细",
     "open": "持仓中",
     "closedCount": "已平仓 {{n}} 笔",
@@ -544,6 +550,8 @@
     "headAvgPrice": "均价",
     "headInitialMargin": "初始保证金",
     "headPricePnl": "价格盈亏",
+    "headFunding": "资金费",
+    "headFees": "手续费",
     "sizeOf": "{{qty}} / {{total}} {{coin}}",
     "remove": "移出对冲",
     "close": "平仓",
