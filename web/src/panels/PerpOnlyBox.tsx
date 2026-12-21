@@ -84,6 +84,7 @@ export function ClosePairForm({
    * 0.5% default — the setting was not "respected" because it could not be
    * expressed. Validated on the same (0,10] band the server enforces.
    */
+  const [spreadStr, setSpreadStr] = useState('');
   const [slipStr, setSlipStr] = useState('0.5');
   /** Same default as the open ticket: the perp entry picked on Opportunities. */
   // Always opens on Maker + taker, as the order ticket does.
@@ -113,7 +114,12 @@ export function ClosePairForm({
   const closeQtyOf = (legQty: number) => (atMax ? legQty : Math.min(qtyNum, legQty));
   const maker = mode === 'maker';
   const twapOn = allowTwap && maker && twap.on;
-  const oneSize = maker || !atMax;
+  const maxCloseSpread = spreadStr.trim() !== '' ? Number(spreadStr) : undefined;
+  const spreadInvalid = maxCloseSpread !== undefined &&
+    (!/^-?(?:\d+\.?\d{0,8}|\.\d{1,8})$/.test(spreadStr.trim()) || !Number.isFinite(maxCloseSpread));
+  // A spread is defined only on matched size. Never split a guarded market
+  // close into two independent orders for different quantities.
+  const oneSize = maker || !atMax || maxCloseSpread !== undefined;
   const detailA = useSymbolDetail(oneSize ? (legs[0]?.symbol ?? null) : null);
   const detailB = useSymbolDetail(oneSize ? (legs[1]?.symbol ?? null) : null);
   const lotA = detailA.data?.lotSize;
@@ -279,6 +285,7 @@ export function ClosePairForm({
           repegBehindBp={repeg}
           repegLocked={false}
           onRepeg={(v) => setRepeg(v as RepegBp)}
+          closeSpread={{ value: spreadStr, invalid: spreadInvalid, onChange: setSpreadStr, coin: base, sliced: twapOn }}
           marketSlippage={{ value: slipStr, invalid: slipInvalid, onChange: setSlipStr, covers: slipCovers }}
         />
       </OrdersGroup>
@@ -306,7 +313,7 @@ export function ClosePairForm({
           tone="red"
           label={
             <>
-              {t(twapOn ? 'accounts.closePair.twap.start' : 'accounts.closePair.closeBoth')}
+              {t(twapOn ? 'accounts.closePair.twap.start' : maxCloseSpread !== undefined ? 'accounts.closePair.twap.startOnce' : 'accounts.closePair.closeBoth')}
               <ChevronRight size={14} aria-hidden />
             </>
           }
@@ -330,14 +337,16 @@ export function ClosePairForm({
             mode,
             maker ? `${makerLeg}:${taker.takerAfter.kind}:${takerSec ?? ''}:${repeg ?? ''}` : '',
             twapOn ? JSON.stringify(twap.input) : '',
+            ...(maxCloseSpread === undefined ? [] : ['spread=' + maxCloseSpread]),
             String(slip),
             qtyStr,
             ...legs.map((l) => `${l.symbol}:${l.qty}`),
           ].join('|')}
           decorate={decorate}
           dealOpts={dealOpts}
-          twap={twapOn && plan ? { plan, blocked: twapBlocked } : null}
-          extraDisabled={closed || lotsPending ||(maker && (makerIdx === null || takerBlocked || twapWait)) || (twapOn && (twapBlocked || !plan))}
+          twap={twapOn && plan ? { plan, blocked: twapBlocked, maxCloseSpread } : null}
+          singleCloseSpread={twapOn ? undefined : maxCloseSpread}
+          extraDisabled={closed || spreadInvalid || lotsPending || (maker && (makerIdx === null || takerBlocked || twapWait)) || (twapOn && (twapBlocked || !plan))}
           buttonClassName="w-full"
           // The panel above already reviews this close; the hover card would
           // repeat it on top of the dialog. Errors still surface.

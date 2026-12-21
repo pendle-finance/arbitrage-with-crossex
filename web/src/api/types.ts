@@ -440,6 +440,9 @@ export interface TwapRefusalView {
 }
 
 export interface TwapView {
+  singleClose?: boolean;
+  maxCloseSpread?: number;
+  spreadWait?: { qty: string; spread: number | null };
   slice: number;
   of: number;
   nextAt: number | null;
@@ -1533,6 +1536,7 @@ export interface DealRequest {
 export type DealBody = DealRequest;
 
 export interface TwapStartBody {
+  maxCloseSpread?: number;
   clientId: string;
   deal: Omit<DealBody, 'id'>;
   durationSec: number;

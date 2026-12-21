@@ -230,6 +230,10 @@ export type TwapDealTemplate = Omit<
 };
 
 export interface JobTwap {
+  singleClose?: boolean;
+  /** Signed buy-back VWAP minus sell VWAP in quote units per coin. */
+  maxCloseSpread?: number;
+  spreadWait?: { qty: string; spread: number | null };
   deal: TwapDealTemplate;
   durationSec: number;
   intervalSec: number;

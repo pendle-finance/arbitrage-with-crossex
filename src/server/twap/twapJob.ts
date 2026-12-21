@@ -52,6 +52,8 @@ export function newTwapJob(
     userId: string | null;
     deal: TwapDealTemplate;
     plan: TwapPlan;
+    singleClose?: boolean;
+    maxCloseSpread?: number;
     makerLeg: 'a' | 'b';
     repegBehindBp: JobTwap['repegBehindBp'];
     takerAfterSec: number | null;
@@ -87,6 +89,8 @@ export function newTwapJob(
       sliceQty: plan.sliceQty,
       sliceIndex: 0,
       nextAt: now,
+      singleClose: input.singleClose,
+      maxCloseSpread: input.maxCloseSpread,
       carryQty: '0',
       behindQty: '0',
       replan: false,
@@ -122,6 +126,8 @@ function isTwapState(twap: unknown): twap is JobTwap {
   return (
     typeof state === 'object' &&
     state !== null &&
+    (state.singleClose === undefined || (state.singleClose === true && Number.isFinite(state.maxCloseSpread))) &&
+    (state.maxCloseSpread === undefined || Number.isFinite(state.maxCloseSpread)) &&
     Number.isInteger(state.slices) &&
     Number.isInteger(state.sliceIndex) &&
     typeof state.deal?.totalQty === 'string' &&

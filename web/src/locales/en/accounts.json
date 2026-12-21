@@ -311,6 +311,13 @@
       "marketSlippage": "Max slippage",
       "marketSlippageHint": "Worst taker fill vs the mid price.",
       "marketSlippageHintPair": "Worst taker fill of the first leg vs the mid price. The hedge leg is a market order, inside the venue's price limit.",
+      "startOnce": "Close at spread limit",
+      "spreadHintOnce": "Checks the estimated average buy price minus average sell price for the full matched size. Waits for enough depth and an eligible spread, then submits automatically. Actual fills can differ.",
+      "maxCloseSpread": "Max close spread",
+      "noLimit": "No limit",
+      "spreadSummary": "Close spread ≤ {{limit}} USD / {{coin}}",
+      "spreadHint": "Each slice checks the estimated average buy price minus average sell price. It waits for enough depth and a spread within the limit, then resumes automatically. Actual fills can differ.",
+      "spreadInvalid": "Enter a number with up to 8 decimal places. Zero and negative values are allowed.",
       "marketSlippageHintMaker": "Worst taker fill of the maker leg vs the mid price. The hedge leg is a market order, inside the venue's price limit."
     }
   },

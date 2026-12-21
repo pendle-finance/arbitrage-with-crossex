@@ -841,10 +841,15 @@ export function useRebalanceFix() {
   });
 }
 
+type SingleCloseBody = Pick<TwapStartBody, 'clientId' | 'deal'> & { maxCloseSpread: number };
+
 export function useStartTwap() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: TwapStartBody) => postJson<{ id: string }>('/twap', body, submitHeader()),
+    mutationFn: (body: TwapStartBody | SingleCloseBody) => {
+      const url = !('slices' in body) ? '/twap/close-once' : body.maxCloseSpread === undefined ? '/twap' : '/twap/close-spread';
+      return postJson<{ id: string }>(url, body, submitHeader());
+    },
     onSuccess: () =>
       Promise.all([
         qc.invalidateQueries({ queryKey: qk.twap }),

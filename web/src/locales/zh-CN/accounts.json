@@ -307,6 +307,13 @@
       "marketSlippage": "最大滑点",
       "marketSlippageHint": "Taker 成交相对中间价的最差幅度。",
       "marketSlippageHintPair": "第一条腿 Taker 成交相对中间价的最差幅度。对冲腿为市价单，成交价不超出交易所的价格限制区间。",
+      "startOnce": "按价差平仓",
+      "spreadHintOnce": "按整笔可配对数量估算买回均价减去卖出均价。超限或深度不足时等待，达标后自动提交。实际成交价差可能变化。",
+      "maxCloseSpread": "最大平仓价差",
+      "noLimit": "不限制",
+      "spreadSummary": "平仓价差 ≤ {{limit}} USD / {{coin}}",
+      "spreadHint": "每片按盘口估算买回均价减去卖出均价。超限或深度不足时等待，达标后自动继续。实际成交价差可能变化。",
+      "spreadInvalid": "请输入数字，最多 8 位小数，可填 0 或负数。",
       "marketSlippageHintMaker": "挂单腿 Taker 成交相对中间价的最差幅度。对冲腿为市价单，成交价不超出交易所的价格限制区间。"
     }
   },

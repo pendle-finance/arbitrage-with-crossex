@@ -106,6 +106,9 @@ export function runLockOf(twaps: readonly TwapRunView[], rebalance: RebalanceJob
 }
 
 function lockTextOf(lock: RunLock): string {
+  if ((lock.kind === 'twap' || lock.kind === 'clash') && lock.job.twap?.singleClose) {
+    return i18nT('trade.twap.run.onceLocked');
+  }
   if (lock.kind === 'twap') return i18nT(LOCK_TEXT[lock.key]);
   if (lock.kind === 'clearDebt') return i18nT(lock.job.status === 'halted' ? 'trade.twap.lock.clearDebtHalted' : 'trade.twap.lock.clearDebt');
   const { pair, exchange } = parseSymbol(lock.symbol);
@@ -157,7 +160,8 @@ interface Props {
    * open the card: they must never be silent. */
   hoverCard?: boolean;
   dealOpts?: DealOpts;
-  twap?: { plan: TwapPlanView; blocked: boolean } | null;
+  singleCloseSpread?: number;
+  twap?: { plan: TwapPlanView; blocked: boolean; maxCloseSpread?: number } | null;
   /** The form shows the run in its own place. Without it the run opens in
    * its own window. */
   onRun?: (run: RunRef) => void;
@@ -197,6 +201,7 @@ export function ExecuteControl({
   holdMs,
   hoverCard = true,
   dealOpts,
+  singleCloseSpread,
   twap = null,
   onRun,
   trackShown,
@@ -211,7 +216,8 @@ export function ExecuteControl({
   const twaps = useTwaps();
   const rebalance = useRebalance();
   const openRebalance = useRebalanceOpener();
-  const startSymbols = twap ? (actions ?? []).map((action) => action.symbol) : null;
+  const managedRun = twap !== null || singleCloseSpread !== undefined;
+  const startSymbols = managedRun ? (actions ?? []).map((action) => action.symbol) : null;
   const lock = runLockOf(liveTwapsOf(twaps.data), rebalance.data?.job ?? null, startSymbols);
   const lockUnknown = twaps.isError && !twaps.data;
   const showRun = (run: RunRef) => (onRun ? onRun(run) : flow.openRun(run));
@@ -376,7 +382,7 @@ export function ExecuteControl({
    * genuinely needs the hedge loop that one deal buys.
    */
   const splitClose =
-    !twap &&
+    !managedRun &&
     !!actions &&
     !!previews &&
     !!probeActions &&
@@ -476,7 +482,7 @@ export function ExecuteControl({
         },
         warnings: previews.flatMap((p) => p.warnings),
       }));
-    if (twap) {
+    if (twap || singleCloseSpread !== undefined) {
       if (!deal) {
         blocked('send', 'unmappable');
         return;
@@ -486,7 +492,11 @@ export function ExecuteControl({
       setPlacedResting(null);
       setReplayedDeal(null);
       onSent?.();
-      startTwap.mutate(twapStartFrom(deal, twap.plan, clientId), {
+      const { id: _id, ...ticket } = deal;
+      const request = twap
+        ? { ...twapStartFrom(deal, twap.plan, clientId), maxCloseSpread: twap.maxCloseSpread }
+        : { clientId, deal: ticket, maxCloseSpread: singleCloseSpread! };
+      startTwap.mutate(request, {
         onSuccess: (r) => {
           basketIdRef.current = null;
           clearPendingBasket(inflightIntentRef.current);

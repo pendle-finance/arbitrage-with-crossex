@@ -60,7 +60,7 @@ export interface RunViewProps {
   lines: ReactNode[];
   acts: ReactNode;
   footer: boolean;
-  ownAccount?: boolean;
+  ownAccount?: string;
 }
 
 export function useOwnAccountNote(): boolean {
@@ -102,7 +102,7 @@ export function RunView({ title, chip, progress, busy, firstLine, slices = 1, sl
           {chip}
         </div>
       </div>
-      {ownAccount && showOwnAccount && <div className="text-[12px] text-ink-300">{tr('trade.twap.ownAccount')}</div>}
+      {ownAccount && showOwnAccount && <div className="text-[12px] text-ink-300">{ownAccount}</div>}
       {progress && <ProgressBar ratio={progress.ratio} tone={progress.tone} segments={slices} />}
       {sliceRows.length > 0 && (
         <div className="flex flex-col gap-1">
@@ -206,6 +206,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   const even = pair && sameQty(filled[0] ?? 0, filled[1] ?? 0);
   const gap = pair && !even ? Math.abs((filled[0] ?? 0) - (filled[1] ?? 0)) : 0;
   const endTone = OUTCOME_TONE[outcomeOf(twapLegs(job))];
+  const single = twap?.singleClose === true;
   const slice = twap?.slice ?? 0;
   const of = twap?.of ?? 0;
   const running = job.status === 'running';
@@ -292,7 +293,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     boros ? [{ label: t('trade.twap.run.boros'), value: t('trade.twap.run.borosValue', { before: qtyText(boros.beforeYu), now: qtyText(boros.nowYu) }) }] : [];
   const resumeRow: RunRow = {
     label: t('trade.twap.run.onResume'),
-    value: t('trade.twap.run.onResumeValue', { count: Math.max(0, of - slice), interval: spanText(twap?.intervalSec ?? 0) }),
+    value: single ? t('trade.twap.run.checkAgain') : t('trade.twap.run.onResumeValue', { count: Math.max(0, of - slice), interval: spanText(twap?.intervalSec ?? 0) }),
   };
 
   const titleKey = TITLE_KEY[shape];
@@ -300,6 +301,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   const titleText =
     job.kind === 'delever'
       ? t('accounts.sliceRun.deleverHeader', { coin, long: venueOn('LONG'), short: venueOn('SHORT') })
+      : single ? t('trade.twap.run.onceTitle', { coin })
       : t(`trade.twap.run.${titleKey}`, { coin, side, venue: maker?.name ?? '' });
   const title = (
     <div className="flex flex-col gap-0.5">
@@ -311,12 +313,16 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
             {' · '}
           </>
         )}
-        {t('trade.twap.run.plan', { n: of, duration: spanText(twap?.durationSec ?? 0) })}
+        {single ? t('accounts.closePair.twap.spreadSummary', { limit: twap?.maxCloseSpread, coin })
+          : t('trade.twap.run.plan', { n: of, duration: spanText(twap?.durationSec ?? 0) })}
       </span>
     </div>
   );
 
-  const chip = running || stopping ? (
+  const spreadWait = running && !pausing ? twap?.spreadWait : undefined;
+  const chip = spreadWait ? (
+    <Chip tone="amber">{t('trade.twap.run.waitSpread')}</Chip>
+  ) : running || stopping ? (
     <Chip tone="info">{t('common.running')}</Chip>
   ) : job.status === 'done' ? null : job.status === 'abandoned' ? (
     <Chip>{t('common.stopped')}</Chip>
@@ -344,8 +350,8 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
   // Taker + taker (a taker wait of 0) never rests a limit order: no book fold.
   const canRest = twap?.takerAfterSec !== 0;
 
-  const base = { title, chip, progress, busy: running || stopping, graph, bookSlot: running && canRest, priceBox, orders: job.orders ?? [], lines, footer: running || halted, ownAccount: true, slices: of };
-  const sliceLabel = t('trade.twap.run.slice', { i: slice, n: of });
+  const base = { title, chip, progress, busy: running || stopping, graph, bookSlot: running && canRest, priceBox, orders: job.orders ?? [], lines, footer: running || halted, ownAccount: t(single ? 'trade.twap.closeAccount' : 'trade.twap.ownAccount'), slices: of };
+  const sliceLabel = single ? t('trade.twap.run.onceTitle', { coin }) : t('trade.twap.run.slice', { i: slice, n: of });
 
   if (job.status === 'done') {
     const usd = usdOf(makerFilled);
@@ -396,7 +402,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
       ...costRows(true),
       ...(gap > 0 ? notHedgedRow() : []),
     ];
-    const result = <ResultBox tone={job.kind === 'twap' ? endTone : 'stop'} title={t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
+    const result = <ResultBox tone={job.kind === 'twap' ? endTone : 'stop'} title={single ? t('common.stopped') : t('trade.twap.run.stopped', { i: slice, n: of })} rows={toResultRows(stopRows)} />;
     const borosGap = job.kind === 'delever' ? (job.borosGapYu ?? 0) : 0;
     if (borosGap <= 0) return { ...base, firstLine: result, rows: [], acts: null };
     const firstLine = (
@@ -410,7 +416,7 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
 
   if (pausing) {
     const firstLine = (
-      <div className="text-[12px] text-amber-300">{t('trade.twap.run.pausing', { i: slice })}</div>
+      <div className="text-[12px] text-amber-300">{single ? t('trade.twap.run.oncePausing') : t('trade.twap.run.pausing', { i: slice })}</div>
     );
     return { ...base, firstLine, sliceRows: [{ label: sliceLabel, value: '' }], rows: [...filledRows(), ...borosRow(), ...notHedgedRow()], acts: <TwapActs {...press} state="pausing" holds={null} borosHold={null} /> };
   }
@@ -420,14 +426,15 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
     let firstLine: ReactNode = null;
     let rows: RunRow[] = [...filledRows(), leftRow, ...borosRow(), resumeRow, ...notHedgedRow()];
     let sliceRows: RunRow[] = [];
-    if (kind === null) sliceRows = [{ label: t('trade.twap.run.paused', { i: slice, n: of }), value: t('trade.twap.run.since', { time: fmtClock(job.updatedAt) }) }];
+    if (kind === null) sliceRows = [{ label: single ? t('common.paused') : t('trade.twap.run.paused', { i: slice, n: of }), value: t('trade.twap.run.since', { time: fmtClock(job.updatedAt) }) }];
     // A restart or sleep stops the live slice; between slices nothing was
     // live, and the line must not say a slice stopped.
     const idle = (kind === 'restart' || kind === 'sleep') && child === null && job.orders !== undefined && sliceEndedWhole(job.orders, slice, makerLegOf(job));
-    if (kind === 'restart') {
+    if (single && (kind === 'restart' || kind === 'sleep')) {
+      firstLine = <VerdictAlert tone="warn" text={t(`trade.runStrip.${kind}`, { what: titleText })} />;
+    } else if (kind === 'restart') {
       firstLine = <VerdictAlert tone="warn" text={idle ? t('trade.twap.run.restartedIdle') : t('trade.twap.run.restarted', { time: fmtClock(job.updatedAt), i: slice })} />;
-    }
-    if (kind === 'sleep') {
+    } else if (kind === 'sleep') {
       const from = job.sleptFrom ?? job.updatedAt;
       const to = job.sleptTo ?? job.updatedAt;
       const oneDay = new Date(from).toDateString() === new Date(to).toDateString();
@@ -510,6 +517,31 @@ export function twapRunProps(job: SliceRunJob, now: number): RunViewProps {
           : null;
     const acts = <TwapActs {...press} state="halted" holds={holds} borosHold={borosHold} noResume={stuck} />;
     return { ...base, firstLine, sliceRows, rows, acts };
+  }
+
+  if (!single && twap?.maxCloseSpread !== undefined) {
+    lines.push(t('accounts.closePair.twap.spreadSummary', { limit: twap.maxCloseSpread, coin }));
+  }
+  if (spreadWait) {
+    const sliceRows = [
+      { label: single ? t('trade.twap.run.onceSize') : t('trade.twap.run.slice', { i: slice + 1, n: of }), value: spreadWait.qty + ' ' + coin },
+      { label: t(single ? 'trade.twap.run.onceSpread' : 'trade.twap.run.currentSpread'), value: spreadWait.spread === null ? t('trade.twap.run.noDepth') : spreadWait.spread + ' USD / ' + coin },
+    ];
+    return {
+      ...base,
+      firstLine: <VerdictAlert tone="warn" text={t(single ? 'trade.twap.run.onceWait' : 'trade.twap.run.autoContinue')} />,
+      sliceRows,
+      rows: [...filledRows(), ...avgRows(), ...notHedgedRow(), feeRow],
+      acts: <TwapActs {...press} state="running" holds={null} borosHold={null} />,
+    };
+  }
+
+  if (single) {
+    return {
+      ...base, firstLine: null, sliceRows: [],
+      rows: [...filledRows(), leftRow, ...avgRows(), ...slippageRow(t('trade.twap.run.slippageSoFar')), ...notHedgedRow(), feeRow],
+      acts: <TwapActs {...press} state="running" holds={null} borosHold={null} />,
+    };
   }
 
   const firstRow: RunRow =

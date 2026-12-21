@@ -245,6 +245,7 @@
     "deleverOne": "Delever · {{what}}"
   },
   "twap": {
+    "closeAccount": "This close runs on this terminal's Gate account.",
     "ownAccount": "This TWAP runs on this terminal's Gate account.",
     "area": {
       "title": "TWAP",
@@ -342,6 +343,17 @@
       "slice": "Slice {{i}} of {{n}}",
       "left": "Est. {{time}} left",
       "nextSlice": "Next slice in",
+      "onceLocked": "A spread close is active. Wait for it to finish or stop it first.",
+      "onceTitle": "{{coin}} spread close",
+      "onceSize": "Size per side",
+      "onceSpread": "Estimated close spread",
+      "onceWait": "No order sent yet. The full close will start automatically within the limit even if you dismiss this dialog. Hold Stop to cancel.",
+      "oncePausing": "Pausing spread close",
+      "checkAgain": "Recheck the spread for the remaining size",
+      "waitSpread": "Waiting for close spread",
+      "currentSpread": "Estimated slice spread",
+      "noDepth": "Book unavailable or too thin",
+      "autoContinue": "This slice has not been sent. It resumes automatically within the limit.",
       "nextSliceWait": "Next slice",
       "afterSliceEnds": "after slice {{i}} ends",
       "filledEach": "Filled · each leg",

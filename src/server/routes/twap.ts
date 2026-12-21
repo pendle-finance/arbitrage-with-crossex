@@ -1,18 +1,20 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { classifyPlain, CoreError, describeError } from '../../core/errors';
+import { BOOK_VENUES } from '../../core/estimate/books';
 import { parseSymbol } from '../../core/numbers';
 import type { TwapInput, TwapPlan } from '../../core/twap';
-import type { DealRequest } from '../../engine/create';
+import { type DealRequest, timeoutOf } from '../../engine/create';
 import { fx, FX_ZERO } from '../../engine/fx';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
-import { autoMakerLeg, createChildFor, fxOrZero, repegOf, runViewFor, sliceEngineOf, takerAfterOf, twapPlanFor } from '../childDeals';
+import { autoMakerLeg, createChildFor, fxOrZero, repegOf, rulesForLegs, runViewFor, sliceEngineOf, takerAfterOf, twapPlanFor } from '../childDeals';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
 import { catchRateLimit, refuse, sendError } from '../errorReply';
 import { haltReasonFor, isChildOf, jobIdOf } from '../rebalanceJob';
 import { resumeLock, startLock } from '../runLocks';
 import { isDealLegInput, newTwapJob, type TwapJob, type TwapStore } from '../twap/twapJob';
 import { fixTwap, runTwapLoop, SleepWatch, type TwapEngineDeps, type TwapFixAction, type TwapFixDeps } from '../twap/twapRunner';
+import { breachOf } from '../slices/size';
 import { ENGINE_MISSING, stopLiveChild } from '../slices/child';
 import { haltTwap, resumeNextAt } from '../twap/twapPlugin';
 import type { DealBody } from './deals';
@@ -45,6 +47,7 @@ const isShownPlan = (plan: TwapPlan | null, shown: ShownPlan, slices: number): b
   plan !== null && plan.slices === slices && plan.intervalSec === shown.intervalSec && fx(plan.sliceQty) === fx(shown.sliceQty);
 
 export interface TwapStartBody {
+  maxCloseSpread?: unknown;
   clientId?: unknown;
   deal?: unknown;
   durationSec?: unknown;
@@ -61,7 +64,7 @@ const isLive = (job: TwapJob): boolean => job.status === 'running' || job.status
 interface TwapService {
   twaps: TwapStore | null;
   start(id: string): void;
-  startTwap(body: TwapStartBody, reply: FastifyReply): Promise<FastifyReply>;
+  startTwap(body: TwapStartBody, reply: FastifyReply, singleClose?: boolean): Promise<FastifyReply>;
   currentUserId(): Promise<string | null>;
   engine: TwapEngineDeps & { sleep: (ms: number) => Promise<void> };
   fixDeps: TwapFixDeps;
@@ -164,8 +167,10 @@ function twapServiceOf(deps: AppDeps): TwapService {
   const refuse400 = (reply: FastifyReply, message: string): FastifyReply =>
     refuse(reply, { code: 400, category: 'validation', message, retryable: false });
 
-  const startTwap = async (body: TwapStartBody, reply: FastifyReply): Promise<FastifyReply> => {
-    const { clientId, durationSec, slices } = body;
+  const startTwap = async (body: TwapStartBody, reply: FastifyReply, singleClose = false): Promise<FastifyReply> => {
+    const { clientId } = body;
+    const durationSec = singleClose ? 0 : body.durationSec;
+    const slices = singleClose ? 1 : body.slices;
     const deal = (body.deal ?? null) as Partial<DealBody> | null;
     if (typeof clientId !== 'string' || clientId === '' || typeof durationSec !== 'number' || typeof slices !== 'number') {
       throw new CoreError(TWAP_NEEDS);
@@ -175,11 +180,25 @@ function twapServiceOf(deps: AppDeps): TwapService {
       throw new CoreError(TWAP_NEEDS);
     }
     if (!isDecimalQty(deal.qty)) throw new CoreError('qty must be a positive decimal string');
+    const { maxCloseSpread } = body;
+    if (maxCloseSpread !== undefined) {
+      if (typeof maxCloseSpread !== 'number' || !Number.isFinite(maxCloseSpread)) throw new CoreError('Invalid maximum close spread');
+      if (!deal.a.reduceOnly || !deal.b?.reduceOnly || deal.a.side === deal.b.side) throw new CoreError('A spread limit requires a paired close');
+      const left = parseSymbol(deal.a.symbol);
+      const right = parseSymbol(deal.b.symbol);
+      const supported = [left, right].every((s) => s.business === 'FUTURE' && BOOK_VENUES.has(s.exchange) && ['USD', 'USDT', 'USDC'].includes(s.quote));
+      if (!supported || !left.base || left.base !== right.base || left.exchange === right.exchange) {
+        throw new CoreError('A spread limit requires matching perpetual markets on two supported venues');
+      }
+    }
     const shown = shownPlanOf(body);
     if (deal.makerLeg !== undefined && !['auto', 'a', 'b'].includes(deal.makerLeg)) throw new CoreError(`unknown maker leg ${String(deal.makerLeg)}`);
     const store = requireTwaps();
     const seen = sameTwap(store, clientId);
-    if (seen) return reply.code(202).ok({ id: seen.id });
+    const existing = (job: TwapJob) => job.twap.maxCloseSpread === maxCloseSpread && !!job.twap.singleClose === singleClose
+      ? reply.code(202).ok({ id: job.id })
+      : conflict(reply, 'This TWAP already exists with a different close spread limit');
+    if (seen) return existing(seen);
     const a = { symbol: deal.a.symbol, side: deal.a.side, opens: deal.a.reduceOnly !== true };
     const b = deal.b ? { symbol: deal.b.symbol, side: deal.b.side, opens: deal.b.reduceOnly !== true } : null;
     const legs = b ? [a, b] : [a];
@@ -187,7 +206,19 @@ function twapServiceOf(deps: AppDeps): TwapService {
     const locked = startLock(deps, want);
     if (locked) return conflict(reply, locked);
     const planFor = (input: TwapInput) => catchRateLimit(twapPlanFor(deps, legs, deal.qty as string, input, true, null));
-    let planned = await planFor(shown ? { intervalSec: shown.intervalSec, slices } : { durationSec, slices });
+    // A conditional close shares the run lock, book check and stop controls,
+    // but never sizes or schedules a TWAP, even when the book is thin.
+    const qtyText = deal.qty;
+    const plannedClose = async () => {
+      const rules = await rulesForLegs(deps, legs, true);
+      const breach = breachOf(fx(qtyText), rules, null, 1);
+      if (breach) throw new CoreError(breach.line);
+      const plan: TwapPlan = { slices: 1, sliceQty: qtyText, lastQty: qtyText, intervalSec: 0, durationSec: 0, takerAfterSec: 0 };
+      return { rules, result: { ok: true as const, plan } };
+    };
+    let planned = singleClose
+      ? await catchRateLimit(plannedClose())
+      : await planFor(shown ? { intervalSec: shown.intervalSec, slices } : { durationSec, slices });
     if (planned && shown && !isShownPlan(planned.result.plan, shown, slices)) {
       planned = await planFor({ intervalSec: shown.intervalSec, sliceQty: shown.sliceQty });
     }
@@ -198,13 +229,15 @@ function twapServiceOf(deps: AppDeps): TwapService {
     if (shown && !isShownPlan(planned.result.plan, shown, slices)) return conflict(reply, TWAP_PLAN_CHANGED_TEXT, PLAN_CHANGED_LABEL);
     if (!planned.result.ok) return refuse400(reply, planned.result.refusal.text);
     const plan = planned.result.plan;
-    const takerAfterSec = takerAfterOf(deal, plan);
+    const takerAfterSec = singleClose
+      ? deal.execution === 'taker' ? 0 : timeoutOf({ timeoutSec: deal.timeoutSec })
+      : takerAfterOf(deal, plan);
     const repegBehindBp = repegOf(deal);
-    const makerLeg = !b ? 'a' : deal.makerLeg === 'a' || deal.makerLeg === 'b' ? deal.makerLeg : await autoMakerLeg(deps, a, b, deal.qty);
+    const makerLeg = !b || (singleClose && deal.execution === 'taker') ? 'a' : deal.makerLeg === 'a' || deal.makerLeg === 'b' ? deal.makerLeg : await autoMakerLeg(deps, a, b, deal.qty);
     const userId = await currentUserId();
     // From here to the write there is no await, so two starts cannot both pass.
     const again = sameTwap(store, clientId);
-    if (again) return reply.code(202).ok({ id: again.id });
+    if (again) return existing(again);
     const lockedNow = startLock(deps, want);
     if (lockedNow) return conflict(reply, lockedNow);
     const { id: _id, qty, price: _price, pricePolicy: _policy, timeoutSec: _timeout, deadlineCapSec: _cap, repegBehindBp: _repeg, makerLeg: _leg, ...template } =
@@ -216,6 +249,8 @@ function twapServiceOf(deps: AppDeps): TwapService {
         deal: { ...template, totalQty: qty, coin: parseSymbol(a.symbol).base, rules: planned.rules },
         plan,
         makerLeg,
+        singleClose: singleClose || undefined,
+        maxCloseSpread,
         repegBehindBp,
         takerAfterSec,
         clientId,
@@ -272,11 +307,20 @@ export function twapRoutes(deps: AppDeps) {
       return reply.ok(await viewOf(job));
     });
 
-    app.post('/twap', async (req, reply) => {
-      const envPath = deps.credentials?.envPath;
-      if (envPath && !isDisclaimerAccepted(envPath)) return reply.code(403).send(DISCLAIMER_NOT_ACCEPTED);
-      return service.startTwap((req.body ?? {}) as TwapStartBody, reply);
-    });
+    // A guarded start must fail on older servers that would ignore the new field.
+    for (const route of ['/twap', '/twap/close-spread', '/twap/close-once']) {
+      app.post(route, async (req, reply) => {
+        const body = (req.body ?? {}) as TwapStartBody;
+        const singleClose = route === '/twap/close-once';
+        if (singleClose && [body.slices, body.durationSec, body.sliceQty, body.intervalSec].some((v) => v !== undefined)) {
+          throw new CoreError('A single close cannot have a TWAP schedule');
+        }
+        if (route !== '/twap' && body.maxCloseSpread === undefined) throw new CoreError('Missing maximum close spread');
+        const envPath = deps.credentials?.envPath;
+        if (envPath && !isDisclaimerAccepted(envPath)) return reply.code(403).send(DISCLAIMER_NOT_ACCEPTED);
+        return service.startTwap(body, reply, singleClose);
+      });
+    }
 
     app.post('/twap/:id/pause', async (req, reply) => {
       const store = requireTwaps();
@@ -329,6 +373,7 @@ export function twapRoutes(deps: AppDeps) {
       const ended = jobOr404(store, id);
       ended.status = 'abandoned';
       ended.twap.nextAt = null;
+      delete ended.twap.spreadWait;
       store.write(ended);
       return reply.ok(ended);
     });

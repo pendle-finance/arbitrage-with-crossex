@@ -123,6 +123,60 @@ describe('ClosePairForm, close perps with TWAP and unequal legs', () => {
     { symbol: 'HYPERLIQUID_FUTURE_BTC_USDT', qty: hl, venue: 'HYPERLIQUID' },
   ];
 
+  it.each(['maker', 'taker'])('starts a guarded %s close for the full matched size with TWAP off', async (execution) => {
+    const starts: Array<{ deal: DealRequest; maxCloseSpread: number }> = [];
+    const previews: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
+    server.use(
+      heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.4', HYPERLIQUID_FUTURE_BTC_USDT: '4.03' }, previews),
+      http.post('/api/twap/close-once', async ({ request }) => {
+        starts.push((await request.json()) as typeof starts[number]);
+        return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
+      }),
+    );
+    renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.4, 4.03)} allowTwap />);
+    if (execution === 'taker') await userEvent.click(await screen.findByRole('radio', { name: /^Taker \+ taker/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Order settings/ }));
+    const input = screen.getByRole('textbox', { name: 'Max close spread' });
+    fireEvent.change(input, { target: { value: '0.10%' } });
+    expect(screen.getByRole('button', { name: /Close at spread limit/ })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '0' } });
+    const btn = screen.getByRole('button', { name: /Close at spread limit/ });
+    await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
+    expect(await afterRow('0.37 BTC')).toMatch(/^LONGGate/);
+    expect(previews.every((preview) => !preview.twap)).toBe(true);
+    fireEvent.pointerDown(btn);
+    await waitFor(() => expect(starts).toHaveLength(1), { timeout: 4000 });
+    expect(starts[0]).toMatchObject({ maxCloseSpread: 0, deal: { execution, qty: '4.03', a: { reduceOnly: true }, b: { reduceOnly: true } } });
+    expect(starts[0]).not.toHaveProperty('slices');
+  });
+
+  it('checks a custom spread before starting a guarded close', async () => {
+    const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
+    const starts: TwapStartBody[] = [];
+    server.use(
+      heldPreviewHandler({ GATE_FUTURE_BTC_USDT: '4.4', HYPERLIQUID_FUTURE_BTC_USDT: '4.03' }, bodies),
+      http.post('/api/twap/close-spread', async ({ request }) => {
+        starts.push((await request.json()) as TwapStartBody);
+        return HttpResponse.json(env({ id: 'job-1' }), { status: 202 });
+      }),
+    );
+    renderWithClient(<ClosePairForm base="BTC" legs={btcLegs(4.4, 4.03)} allowTwap />);
+    await twapOn();
+    expect(await afterRow('0.37 BTC')).toMatch(/^LONGGate/);
+    const btn = await screen.findByRole('button', { name: /Start TWAP close/ });
+    await waitFor(() => expect(btn).toBeEnabled(), { timeout: 4000 });
+    await userEvent.click(screen.getByRole('button', { name: /Order settings/ }));
+    const input = screen.getByRole('textbox', { name: 'Max close spread' });
+    expect(input).toHaveValue('');
+    fireEvent.change(input, { target: { value: '0.1%' } });
+    expect(btn).toBeDisabled();
+    fireEvent.change(input, { target: { value: '0.1' } });
+    expect(btn).toBeEnabled();
+    fireEvent.pointerDown(btn);
+    await waitFor(() => expect(starts).toHaveLength(1), { timeout: 4000 });
+    expect(starts[0].maxCloseSpread).toBe(0.1);
+  });
+
   it('plans the matched size on both legs, names the rest and arms the hold', async () => {
     const bodies: Array<{ actions: ActionInput[]; twap?: unknown }> = [];
     const starts: TwapStartBody[] = [];

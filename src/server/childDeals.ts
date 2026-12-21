@@ -102,14 +102,18 @@ export const readRules = (deps: AppDeps, fresh = false) =>
 export const perpBooks = async (deps: AppDeps, symbols: string[]): Promise<Record<string, NormalizedBook | null>> =>
   Object.fromEntries(await Promise.all(symbols.map(async (symbol) => [symbol, await deepBookOf(deps, symbol)] as const)));
 
-/** The TWAP plan for `legs`, on the venue rules and the books now. */
-export async function twapPlanFor(deps: AppDeps, legs: OrderLeg[], totalQty: string, input: TwapInput, fresh: boolean, markUsd: number | null) {
-  const [rules, books] = await Promise.all([readRules(deps, fresh), perpBooks(deps, legs.map((leg) => leg.symbol))]);
-  const twapRules = legs.map((leg) => {
+export async function rulesForLegs(deps: AppDeps, legs: OrderLeg[], fresh: boolean): Promise<TwapLegRule[]> {
+  const rules = await readRules(deps, fresh);
+  return legs.map((leg) => {
     const row = rules.value.find((rule) => rule.symbol === leg.symbol);
     if (!row) throw new CoreError(`No venue rule for ${leg.symbol}, so the TWAP is not planned.`);
     return twapRuleOf(row as TwapRuleRow, leg.symbol);
   });
+}
+
+/** The TWAP plan for `legs`, on the venue rules and the books now. */
+export async function twapPlanFor(deps: AppDeps, legs: OrderLeg[], totalQty: string, input: TwapInput, fresh: boolean, markUsd: number | null) {
+  const [twapRules, books] = await Promise.all([rulesForLegs(deps, legs, fresh), perpBooks(deps, legs.map((leg) => leg.symbol))]);
   const lead = legs[0];
   const refPrice = touchOf(books[lead.symbol])?.mid ?? markUsd ?? Number(await deps.engine!.venue.refPrice(lead.symbol).catch(() => null));
   if (!(refPrice > 0)) throw new CoreError(`No price for ${lead.symbol}, so the TWAP is not planned. Try again.`);
