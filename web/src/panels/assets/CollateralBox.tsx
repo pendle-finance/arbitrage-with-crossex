@@ -149,12 +149,8 @@ export function CollateralBox({ coin, heldShorts, costs, onCloseHedge }: Props) 
                     <td className="whitespace-nowrap">
                       <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
                     </td>
-                    <td className="num whitespace-nowrap text-right text-ink-400">
-                      <Trans
-                        i18nKey="assetCard.hedgeBox.sizeOf"
-                        values={{ qty: `<w>${fmtTokenAmount(mark.size)}</w>`, total: fmtTokenAmount(mark.positionQty), coin }}
-                        components={{ w: <span className="text-ink-100" /> }}
-                      />
+                    <td className="num whitespace-nowrap text-right text-ink-100">
+                      {fmtTokenAmount(mark.size)} {coin}
                     </td>
                     <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
                     <td className="num whitespace-nowrap text-right text-ink-100">

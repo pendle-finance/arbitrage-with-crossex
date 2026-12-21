@@ -455,10 +455,12 @@
   "hedge": {
     "choice": {
       "title": "Your Boros {{coin}} balance",
-      "total": "Total",
       "hedged": "Hedged",
-      "unhedged": "Unhedged",
-      "why": "Unhedged {{coin}} moves with the {{coin}} price. Hedge opens a short to cover it.",
+      "ofTotal": "{{hedged}} of {{total}} {{coin}}",
+      "hedgeLine": "<b>Hedge</b> if you want no {{coin}} price risk on it. This opens a short for the unhedged {{qty}} {{coin}} (≈{{usd}}).",
+      "hedgeLineNoUsd": "<b>Hedge</b> if you want no {{coin}} price risk on it. This opens a short for the unhedged {{qty}} {{coin}}.",
+      "skipLine": "<b>View position</b> if you are happy to hold {{coin}}.",
+      "why": "Your Boros balance is in {{coin}}, so its value follows the {{coin}} price.",
       "notRead": "Your Boros balance did not load. Hedge it from the {{coin}} card on Positions.",
       "checking": "Checking your Boros balance…",
       "hedge": "Hedge Boros collateral (optional)",

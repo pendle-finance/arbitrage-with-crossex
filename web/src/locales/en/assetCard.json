@@ -405,7 +405,7 @@
     "closePriceTitle": "Realized price PnL on the close."
   },
   "bundle": {
-    "inclHedge": "incl. {{usd}} from Boros balance hedge",
+    "inclHedge": "incl. {{usd}} from Boros collateral hedge",
     "completeTitle": "Open {{ask}} to complete this bundle.",
     "borosMissing": "Boros position missing",
     "perpMissing": "Perp leg missing",
@@ -508,7 +508,7 @@
     "noPerps": "no perps"
   },
   "breakdown": {
-    "hedgeNote": "{{qty}} {{base}} is collateral hedge (price PnL {{usd}} not counted)",
+    "openHedge": "open ({{qty}} {{base}} collateral hedge)",
     "title": "{{base}} — PnL breakdown",
     "open": "open",
     "closedCount": "{{n}} closed",
@@ -556,14 +556,13 @@
     "pricePnlTitle": "Left out of Total PnL. It offsets your Boros collateral's own price move.",
     "headFunding": "Funding",
     "headFees": "Fees",
-    "sizeOf": "{{qty}} of {{total}} {{coin}}",
     "remove": "Remove from hedge",
     "close": "Close position",
     "perpsHedged": "Perps hedged",
     "useAsHedge": "Use as hedge",
     "useAsHedgeSending": "A hedge is being sent.",
     "useAsHedgeAllHedged": "All your {{coin}} on Boros is hedged.",
-    "bundlesHedgeTitle": "Boros balance hedge",
+    "bundlesHedgeTitle": "Boros collateral hedge",
     "closing": "Closing",
     "useAsHedgeClosing": "A hedge is being closed."
   }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { useBorosMargin, usePositions, useSymbolDetail } from '../api/queries';
 import type { CrossexPosition, SymbolDetail } from '../api/types';
 import { Chip } from '../components/Chip';
@@ -296,8 +296,9 @@ function offOf(t: TFunction, offer: Offer, coin: string, shortSymbol: string | n
   return t('trade.hedge.choice.notHere', { coin });
 }
 
-/** The coin's Boros balance after the open: how much is still unhedged, and
- * the one line that says why Hedge is off (`offId` ties it to the button). */
+/** The coin's Boros balance after the open: how much of it is hedged, and
+ * either when to hedge it or the one line that says why Hedge is off
+ * (`offId` ties that line to the button). */
 function BalancePanel({
   coin,
   balance,
@@ -314,27 +315,44 @@ function BalancePanel({
   checking: boolean;
 }) {
   const { t } = useTranslation();
-  const qty = (n: number) => `${fmtTokenAmount(n)} ${coin}`;
+  const bold = { b: <span className="font-semibold text-ink-50" /> };
   return (
     <section className="flex flex-col gap-2 rounded-lg border border-ink-700 p-4" aria-label={t('trade.hedge.choice.title', { coin })}>
-      <p className="text-sm font-semibold text-ink-50">{t('trade.hedge.choice.title', { coin })}</p>
-      {balance && (
-        <dl className="num grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-xs">
-          <dt className="text-ink-400">{t('trade.hedge.choice.total')}</dt>
-          <dd className="text-right text-ink-100">{qty(balance.onBoros)}</dd>
-          <dt className="text-ink-400">{t('trade.hedge.choice.hedged')}</dt>
-          <dd className="text-right text-ink-100">{qty(balance.hedged)}</dd>
-          <dt className="font-medium text-ink-100">{t('trade.hedge.choice.unhedged')}</dt>
-          <dd className="text-right font-medium text-ink-50">
-            {qty(balance.left)}
-            {priceUsd !== null && balance.left > 0 && <span className="text-ink-400"> (≈{fmtUsd(balance.left * priceUsd, 0)})</span>}
-          </dd>
-        </dl>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <p className="text-sm font-semibold text-ink-50">{t('trade.hedge.choice.title', { coin })}</p>
+        {balance && (
+          <p className="num text-xs text-ink-400">
+            {t('trade.hedge.choice.hedged')}{' '}
+            <span className="text-ink-100">
+              {t('trade.hedge.choice.ofTotal', { hedged: fmtTokenAmount(balance.hedged), total: fmtTokenAmount(balance.onBoros), coin })}
+            </span>
+          </p>
+        )}
+      </div>
+      {off === undefined && balance ? (
+        <ul className="flex list-disc flex-col gap-1.5 pl-5 text-xs leading-5 text-ink-200">
+          <li>{t('trade.hedge.choice.why', { coin })}</li>
+          <li>
+            {priceUsd === null ? (
+              <Trans i18nKey="trade.hedge.choice.hedgeLineNoUsd" values={{ coin, qty: fmtTokenAmount(balance.left) }} components={bold} />
+            ) : (
+              <Trans
+                i18nKey="trade.hedge.choice.hedgeLine"
+                values={{ coin, qty: fmtTokenAmount(balance.left), usd: fmtUsd(balance.left * priceUsd, 0) }}
+                components={bold}
+              />
+            )}
+          </li>
+          <li>
+            <Trans i18nKey="trade.hedge.choice.skipLine" values={{ coin }} components={bold} />
+          </li>
+        </ul>
+      ) : (
+        <p id={offId} className="flex items-center gap-2 text-xs text-ink-400">
+          {checking && <Spinner className="h-3 w-3" />}
+          {off}
+        </p>
       )}
-      <p id={offId} className="flex items-center gap-2 text-xs text-ink-400">
-        {checking && <Spinner className="h-3 w-3" />}
-        {off ?? t('trade.hedge.choice.why', { coin })}
-      </p>
     </section>
   );
 }
