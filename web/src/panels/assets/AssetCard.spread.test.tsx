@@ -302,6 +302,17 @@ describe('AssetCard with a spread leg', () => {
     expect(spreadRows[0].textContent).not.toContain('in Hyperliquid');
   });
 
+  it('the per-leg breakdown names a spread market by its spread, on one line', async () => {
+    const user = userEvent.setup();
+    renderCard(book([spreadLeg], [spreadHistory]));
+    await user.click(await screen.findByRole('button', { name: 'ETH PnL breakdown' }));
+    await user.click(await screen.findByRole('button', { name: 'Per-leg breakdown' }));
+    const modal = await screen.findByRole('dialog');
+    const rows = within(modal).getAllByText('ETH Spread HL-GATE').map((el) => el.closest('tr') as HTMLElement);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent('$12.34');
+  });
+
   it('second venue shows in Hyperliquid', async () => {
     const user = userEvent.setup();
     renderCard(book([spreadLeg]));
@@ -335,7 +346,8 @@ describe('AssetCard with a spread leg', () => {
     renderCard(book([spreadLeg]));
     await showPairs(user);
     await user.click(screen.getByRole('button', { name: /^Gate\s*LONG/ }));
-    await user.click(await screen.findByRole('button', { name: 'Close Boros' }));
+    await user.click(await screen.findByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close Boros' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toMatch(/^Close Boros position/);
     expect(dialog.textContent).not.toContain('Close pair');
@@ -372,8 +384,9 @@ describe('AssetCard with a spread leg', () => {
       [1, 2],
     ] as const) {
       await user.click(screen.getAllByRole('button', { name: /^Gate\s*LONG/ })[i]);
-      const closes = await screen.findAllByRole('button', { name: 'Close Boros' });
-      await user.click(closes[closes.length - 1]);
+      const reduces = await screen.findAllByRole('button', { name: 'Reduce this pair' });
+      await user.click(reduces[reduces.length - 1]);
+      await user.click(screen.getByRole('menuitem', { name: 'Close Boros' }));
       const dialog = await screen.findByRole('dialog');
       // One row a market, always shown: the spread pair one, the singles two.
       expect(within(dialog).getAllByText(/^mark \d/)).toHaveLength(legs);

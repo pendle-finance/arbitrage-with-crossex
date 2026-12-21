@@ -387,6 +387,21 @@ export function unhedgedPartOf(leg: AssetPerpOpen, exclusions: Exclusions): Unhe
   };
 }
 
+/** The collateral hedge's slice of a perp: a marked part of a short. Its
+ * funding, fees and margin count in the card's totals; its price PnL does
+ * not, like the Boros balance it covers. Null for a leg with no hedge. */
+export interface HedgeSlice {
+  fundingUsd: number;
+  feesUsd: number;
+  imUsd: number;
+}
+
+export function hedgeSliceOf(leg: AssetPerpOpen, exclusions: Exclusions): HedgeSlice | null {
+  if (leg.side !== 'SHORT' || exclusionQty(exclusions[perpKey(leg.symbol)]) === null) return null;
+  const kept = unhedgedPartOf(leg, exclusions);
+  return { fundingUsd: leg.fundingUsd - kept.fundingUsd, feesUsd: leg.feesUsd - kept.feesUsd, imUsd: leg.imUsd - kept.imUsd };
+}
+
 // ---------------------------------------------------------------------------
 // Derived shapes
 // ---------------------------------------------------------------------------
@@ -471,7 +486,8 @@ export interface AssetTotals {
    * day a leg matures. `pnlUsd === carryGrossUsd − costUsd` by algebra.
    */
   costUsd: number;
-  /** Σ current initial margin across both sides, after exclusions. */
+  /** Σ current initial margin across both sides, after exclusions. The
+   * collateral hedge's margin counts: it is capital the book ties up. */
   capitalUsd: number;
   /** Mark value of the open Boros rate streams — info, not in pnlUsd. */
   mtmUsd: number;
@@ -479,6 +495,12 @@ export interface AssetTotals {
     perpUpnlUsd: number;
     perpFundingUsd: number;
     perpFeesUsd: number;
+    /** Funding and fees of the shorts marked as the Boros collateral hedge.
+     * Their price PnL stays out, like the balance they cover; what holding the
+     * hedge earned or cost counts. Inside pnlUsd, carry and cost; the hedge's
+     * margin is inside capitalUsd. */
+    hedgeFundingUsd: number;
+    hedgeFeesUsd: number;
     perpClosedPnlUsd: number;
     /** Net of settle fees (venue reports net). */
     borosSettleUsd: number;
@@ -1059,6 +1081,8 @@ export function deriveAsset(
   let perpUpnlUsd = 0;
   let perpFundingUsd = 0;
   let perpFeesUsd = 0;
+  let hedgeFundingUsd = 0;
+  let hedgeFeesUsd = 0;
   let capitalUsd = 0;
   let mtmUsd = 0;
   for (const l of group.perpOpen) {
@@ -1069,6 +1093,12 @@ export function deriveAsset(
     perpFundingUsd += part.fundingUsd;
     perpFeesUsd += part.feesUsd;
     capitalUsd += part.imUsd;
+    const hedge = hedgeSliceOf(l, exclusions);
+    if (hedge) {
+      hedgeFundingUsd += hedge.fundingUsd;
+      hedgeFeesUsd += hedge.feesUsd;
+      capitalUsd += hedge.imUsd;
+    }
   }
   // Closed rows and history sums cannot be split pro-rata (nothing attributes
   // a fraction of a finished position), so only a FULL exclusion of the same
@@ -1115,10 +1145,12 @@ export function deriveAsset(
     perpClosedPnlUsd +
     borosSettleUsd +
     borosTradePnlUsd +
-    borosRebateUsd;
+    borosRebateUsd +
+    hedgeFundingUsd -
+    hedgeFeesUsd;
   // The same sum, regrouped the way a trader reads it (identical by algebra).
-  const perpFundingAllUsd = perpFundingUsd + closedFundingUsd;
-  const perpFeesAllUsd = perpFeesUsd + closedFeesUsd;
+  const perpFundingAllUsd = perpFundingUsd + closedFundingUsd + hedgeFundingUsd;
+  const perpFeesAllUsd = perpFeesUsd + closedFeesUsd + hedgeFeesUsd;
   const priceResidualUsd = perpUpnlUsd + closedPriceUsd;
   // The rebate is carry — it gives back part of the settlement fee that lives
   // inside net settlement carry.
@@ -1623,6 +1655,8 @@ export function deriveAsset(
         perpUpnlUsd,
         perpFundingUsd,
         perpFeesUsd,
+        hedgeFundingUsd,
+        hedgeFeesUsd,
         perpClosedPnlUsd,
         borosSettleUsd,
         borosSettleFeeUsd,

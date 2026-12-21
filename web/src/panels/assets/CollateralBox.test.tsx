@@ -327,7 +327,7 @@ describe('CollateralBox', () => {
     unmount();
     hedgedBook({ collateral: 0.6262 });
     show();
-    expect(await screen.findByText(line('Hedged 0.62 of 0.6262 BTC (99%)'))).toBeInTheDocument();
+    expect(await screen.findByText(line('Hedged 0.62 of 0.626 BTC (99%)'))).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Hedge' })).toBeNull();
   });
 
@@ -664,6 +664,44 @@ describe('CollateralBox', () => {
     const modal = await screen.findByRole('dialog');
     expect(within(modal).getAllByText(/\$5,367\.96/).length).toBeGreaterThan(1);
     expect(within(modal).queryByText(/\$10,947\.96/)).toBeNull();
+  });
+
+  it('the per-leg breakdown counts all the funding and fees of a hedged short, so the table adds up', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    showCard(btcGroup([{ ...perp(HL, 'HYPERLIQUID', 'SHORT', 4.62), fundingUsd: 46.2, feesUsd: 4.62 }]));
+    await user.click(await screen.findByRole('button', { name: 'BTC PnL breakdown' }));
+    await user.click(await screen.findByRole('button', { name: 'Per-leg breakdown' }));
+    const modal = await screen.findByRole('dialog');
+    const row = within(modal).getByText(/is the collateral hedge/).closest('tr') as HTMLElement;
+    expect(row).toHaveTextContent('0.62 BTC is the collateral hedge; its price PnL $0.00 is left out');
+    expect(within(row).getByText('$46.20')).toBeInTheDocument();
+    expect(within(row).getByText('$4.62')).toBeInTheDocument();
+    const total = within(modal).getAllByText('Total')[0].closest('tr') as HTMLElement;
+    expect(within(total).getByText('$46.20')).toBeInTheDocument();
+    expect(within(total).getByText('$4.62')).toBeInTheDocument();
+  });
+
+  it('sizes below one show 3 significant figures, sizes above follow the token tiers', async () => {
+    hedgedBook({ collateral: 0.02103125, positions: [position(HL, -0.121)], marks: { [perpKey(HL)]: { qty: 0.021, at: PRICE } } });
+    const { unmount } = show();
+    expect(await screen.findByText(line('Hedged 0.021 of 0.021 BTC (99.9%)'))).toBeInTheDocument();
+    unmount();
+    hedgedBook({ collateral: 12.34567, positions: [position(HL, -20)], marks: { [perpKey(HL)]: { qty: 12.3, at: PRICE } } });
+    show();
+    expect(await screen.findByText(line('Hedged 12.3 of 12.35 BTC (99.6%)'))).toBeInTheDocument();
+  });
+
+  it('the hedge row shows its funding and fees, as the totals count them', async () => {
+    const user = userEvent.setup();
+    hedgedBook();
+    showCard(btcGroup([{ ...perp(HL, 'HYPERLIQUID', 'SHORT', 4.62), fundingUsd: 46.2, feesUsd: 4.62 }]));
+    await openBox(user);
+    const table = screen.getByRole('columnheader', { name: 'Avg price' }).closest('table') as HTMLElement;
+    const row = within(table).getAllByRole('row')[1];
+    expect(within(row).getByText('$6.20')).toBeInTheDocument();
+    expect(within(row).getByText('$0.62')).toBeInTheDocument();
+    for (const head of ['Funding', 'Fees']) expect(within(table).getByRole('columnheader', { name: head })).toBeInTheDocument();
   });
 
   it('the hedge close is one market order', async () => {

@@ -139,10 +139,17 @@ const withJob = (job: RebalanceJob | null) => {
 
 /** The pill once the pair is open. It reads no rebalance job (a job never
  * changes or blocks it), so there is nothing else to wait for. */
+/** Delever, Close perps and Close Boros sit in the pair's Reduce menu. */
+const openReduce = async (panel: HTMLElement) => {
+  await userEvent.click(within(panel).getByRole('button', { name: 'Reduce this pair' }));
+  return screen.getByRole('menu', { name: 'Reduce this pair' });
+};
+
 const pillAfterLoad = async () => {
   const panel = await openPair();
   await act(async () => {});
-  return within(panel).getByRole('button', { name: /^(Delever|Slice|Pausing|Paused|Stopped|Running)/ });
+  const menu = await openReduce(panel);
+  return within(menu).getByRole('menuitem', { name: /^(Delever|Slice|Pausing|Paused|Stopped|Running)/ });
 };
 
 beforeEach(() => {
@@ -156,24 +163,31 @@ beforeEach(() => {
 });
 
 describe('AssetCard — Delever on the pair row', () => {
-  it('delever before close perps', async () => {
+  it('delever before close perps, each saying what stays open', async () => {
     renderCard(derivedOf());
-    const panel = await openPair();
-    const delever = within(panel).getByRole('button', { name: 'Delever' });
-    const closePerps = within(panel).getByRole('button', { name: 'Close perps' });
+    const menu = await openReduce(await openPair());
+    const delever = within(menu).getByRole('menuitem', { name: 'Delever' });
+    const closePerps = within(menu).getByRole('menuitem', { name: 'Close perps' });
+    const closeBoros = within(menu).getByRole('menuitem', { name: 'Close Boros' });
     expect(delever.compareDocumentPosition(closePerps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(delever).toBeEnabled();
-    expect(delever).toHaveAttribute('title', 'Make this pair smaller: both perps by the same coin size, then Boros.');
+    expect(delever).not.toHaveAttribute('aria-disabled');
+    expect(delever).toHaveAccessibleDescription('Both sides smaller by the same size');
+    expect(closePerps).toHaveAccessibleDescription('Boros stays open');
+    expect(closeBoros).toHaveAccessibleDescription('The perps stay open');
   });
 
   it('delever disabled on dollar pairs', async () => {
     renderCard(derivedOf('usd'));
-    const panel = await openPair();
-    const delever = within(panel).getByRole('button', { name: 'Delever' });
-    const closePerps = within(panel).getByRole('button', { name: 'Close perps' });
-    expect(delever).toBeDisabled();
-    expect(closePerps).toBeDisabled();
-    expect(delever.getAttribute('title')).toBe(closePerps.getAttribute('title'));
+    const menu = await openReduce(await openPair());
+    const delever = within(menu).getByRole('menuitem', { name: 'Delever' });
+    const closePerps = within(menu).getByRole('menuitem', { name: 'Close perps' });
+    expect(delever).toHaveAttribute('aria-disabled', 'true');
+    expect(closePerps).toHaveAttribute('aria-disabled', 'true');
+    expect(within(menu).getByRole('menuitem', { name: 'Close Boros' })).not.toHaveAttribute('aria-disabled');
+    await userEvent.hover(delever);
+    expect(within(menu).getByText('This market sizes in USD. Close its perps from the Funding Bundles tab.')).toBeInTheDocument();
+    await userEvent.click(delever);
+    expect(screen.getByLabelText('opener')).toHaveTextContent('closed');
   });
 
   it('opens delever with the pair', async () => {
@@ -181,11 +195,12 @@ describe('AssetCard — Delever on the pair row', () => {
     renderCard(derived);
     const panel = await openPair();
     expect(screen.getByLabelText('opener')).toHaveTextContent('closed');
-    await userEvent.click(within(panel).getByRole('button', { name: 'Delever' }));
+    const menu = await openReduce(panel);
+    await userEvent.click(within(menu).getByRole('menuitem', { name: 'Delever' }));
     expect(screen.getByLabelText('opener')).toHaveTextContent(`delever|${openPairKey('ETH', derived.pairs[0])}`);
   });
 
-  it('a running, pausing, paused or stopped delever keeps the pill as Delever, and the pill opens the run', async () => {
+  it('a running, pausing, paused or stopped delever keeps the item as Delever, and the item opens the run', async () => {
     const jobs: RebalanceJob[] = [
       deleverJob({}),
       deleverJob({ pauseRequested: true }),
@@ -197,15 +212,17 @@ describe('AssetCard — Delever on the pair row', () => {
       const derived = derivedOf();
       const view = renderCard(derived);
       const panel = await openPair();
-      const pill = await within(panel).findByRole('button', { name: 'Delever' });
+      const menu = await openReduce(panel);
+      const pill = await within(menu).findByRole('menuitem', { name: 'Delever' });
       expect(within(panel).queryByRole('button', { name: /Slice|Stopped/ })).toBeNull();
+      expect(within(menu).queryByRole('menuitem', { name: /Slice|Stopped/ })).toBeNull();
       await userEvent.click(pill);
       expect(screen.getByLabelText('opener')).toHaveTextContent(`delever|${openPairKey('ETH', derived.pairs[0])}`);
       view.unmount();
     }
   });
 
-  it('a delever on another pair, a done job or a move job leaves the pill as Delever', async () => {
+  it('a delever on another pair, a done job or a move job leaves the item as Delever', async () => {
     const other = deleverJob({});
     const cases: RebalanceJob[] = [
       { ...other, delever: { ...other.delever!, boros: [{ marketId: 9, before: 100, after: 100, closed: 0 }] } },
@@ -217,8 +234,8 @@ describe('AssetCard — Delever on the pair row', () => {
       withJob(job);
       const view = renderCard(derivedOf());
       const pill = await pillAfterLoad();
-      expect(pill).toHaveTextContent(/^Delever$/);
-      expect(pill).toBeEnabled();
+      expect(pill).toHaveAccessibleName('Delever');
+      expect(pill).not.toHaveAttribute('aria-disabled');
       view.unmount();
     }
   });

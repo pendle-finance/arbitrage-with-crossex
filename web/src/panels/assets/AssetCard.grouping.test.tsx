@@ -240,7 +240,8 @@ describe('the card, by the grouping DoD', () => {
       return found[0];
     });
     await expand(user, card);
-    await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(card).getByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close perps' }));
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: '1', HYPERLIQUID_FUTURE_ETH_USDT: undefined });
@@ -280,7 +281,8 @@ describe('the card, by the grouping DoD', () => {
       return found;
     });
     await expand(user, card);
-    await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(card).getByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close perps' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByLabelText('Close size, applied to both legs')).toHaveValue('0.949');
     expect(within(dialog).getByRole('radio', { name: '100%' })).toHaveAttribute('aria-checked', 'true');
@@ -310,7 +312,8 @@ describe('the card, by the grouping DoD', () => {
       return found[0];
     });
     await expand(user, card);
-    await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(card).getByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close perps' }));
     await user.click(within(await screen.findByRole('dialog')).getByRole('radio', { name: /^Taker \+ taker/ }));
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     await waitFor(() =>

@@ -153,7 +153,12 @@
     "rollOver": "Roll over",
     "delever": "Delever",
     "deleverTitle": "Make this pair smaller: both perps by the same coin size, then Boros.",
-    "sizeUp": "Size up"
+    "sizeUp": "Size up",
+    "reduce": "Reduce",
+    "reduceLabel": "Reduce this pair",
+    "deleverDetail": "Both sides smaller by the same size",
+    "closePerpsDetail": "Boros stays open",
+    "closeBorosDetail": "The perps stay open"
   },
   "sizeUp": {
     "coin": "The app cannot open {{coin}} on Boros.",
@@ -505,6 +510,7 @@
     "noPerps": "no perps"
   },
   "breakdown": {
+    "hedgeNote": "{{qty}} {{base}} is the collateral hedge; its price PnL {{usd}} is left out",
     "title": "{{base}} — PnL breakdown",
     "open": "open",
     "closedCount": "{{n}} closed",
@@ -549,6 +555,8 @@
     "headAvgPrice": "Avg price",
     "headInitialMargin": "Initial margin",
     "headPricePnl": "Price PnL",
+    "headFunding": "Funding",
+    "headFees": "Fees",
     "sizeOf": "{{qty}} of {{total}} {{coin}}",
     "remove": "Remove from hedge",
     "close": "Close position",

@@ -37,6 +37,7 @@ import { SpreadIcon, TokenIcon, VenueIcon } from '../../components/AssetIcon';
 import { spreadName, venueLegsOf } from '../../lib/spread';
 import { borosSimLegs, borosSimShown, fundingShown, useTrackSubmit } from '../../lib/track';
 import { SpreadName } from '../../components/SpreadName';
+import { Caret } from '../../components/Caret';
 import { Chip } from '../../components/Chip';
 import { HoverCard } from '../../components/HoverCard';
 import { Spinner } from '../../components/Spinner';
@@ -95,6 +96,7 @@ import {
   sigGrouped,
   parseDateLocal,
   prettyVenue,
+  qtyGrouped,
   fieldValue,
 } from '../../lib/fmt';
 import { lineDetail, lineLabel, unknownLabel, type LiquidationLine } from '../../lib/liquidation';
@@ -132,6 +134,7 @@ import {
   type BorosOnlyPair,
   sizeIn,
   unhedgedPartOf,
+  hedgeSliceOf,
 } from './assetModel';
 import { DUST_USD, sameSize } from './grouping';
 import { daysLeftText, openPairKey, pairKey } from './pairs';
@@ -966,6 +969,7 @@ function PairCard({
   // full-round pill was this app's own shape; dapp-nitro keeps the 5px radius
   // on every button, and reserves colour for what the action does.
   const pill = 'btn !h-[30px] !px-3 !text-[12px]';
+  const perpsByUsd = pair.unit !== 'base' ? t('assetCard.actions.closePerpsUsdTitle') : undefined;
   const rollRates = useRollRateInputs(pair, rollMarkets, rollHeldSize, ROLL_PROBE_POLL_MS, probeTargets.length > 0, 'hold');
 
   return (
@@ -1220,39 +1224,42 @@ function PairCard({
                   </button>
                 </BlockedOpen>
               )}
-              <button
-                type="button"
-                className={pill}
-                // Not gated on the Boros login: like Close Boros, the dialog
-                // opens, shows the plan, and swaps its hold for Log in — no
-                // order can leave it without one.
-                disabled={pair.unit !== 'base'}
-                title={pair.unit !== 'base' ? t('assetCard.actions.closePerpsUsdTitle') : t('assetCard.actions.deleverTitle')}
-                onClick={onDelever}
-              >
-                {t('assetCard.actions.delever')}
-              </button>
-              <button
-                type="button"
-                className={`${pill} hover:!border-guava/60 hover:!text-guava`}
-                disabled={pair.unit !== 'base'}
-                title={
-                  pair.unit === 'base'
-                    ? t('assetCard.actions.closePerpsTitle')
-                    : t('assetCard.actions.closePerpsUsdTitle')
+              {/* The three that shrink the pair share one menu, each saying
+                  what it leaves open. Delever is not gated on the Boros login:
+                  like Close Boros, the dialog opens, shows the plan, and swaps
+                  its hold for Log in — no order can leave it without one. */}
+              <DropdownMenu
+                label={t('assetCard.actions.reduceLabel')}
+                trigger={
+                  <>
+                    {t('assetCard.actions.reduce')}
+                    <Caret size={12} />
+                  </>
                 }
-                onClick={onClosePerps}
-              >
-                {t('assetCard.actions.closePerps')}
-              </button>
-              <button
-                type="button"
-                className={`${pill} hover:!border-guava/60 hover:!text-guava`}
-                title={t('assetCard.actions.closeBorosTitle')}
-                onClick={onCloseBoros}
-              >
-                {t('assetCard.actions.closeBoros')}
-              </button>
+                triggerClassName={pill}
+                items={[
+                  {
+                    label: t('assetCard.actions.delever'),
+                    detail: t('assetCard.actions.deleverDetail'),
+                    disabledReason: perpsByUsd,
+                    onSelect: onDelever,
+                  },
+                  {
+                    label: t('assetCard.actions.closePerps'),
+                    detail: t('assetCard.actions.closePerpsDetail'),
+                    tone: 'danger',
+                    divider: true,
+                    disabledReason: perpsByUsd,
+                    onSelect: onClosePerps,
+                  },
+                  {
+                    label: t('assetCard.actions.closeBoros'),
+                    detail: t('assetCard.actions.closeBorosDetail'),
+                    tone: 'danger',
+                    onSelect: onCloseBoros,
+                  },
+                ]}
+              />
               {canRoll && (
                 <button
                   type="button"
@@ -5750,6 +5757,12 @@ export function AssetCard({
       />
     ) : null;
   const heldShorts = derived.unpairedPerps.filter((p) => p.side === 'SHORT').map((p) => ({ symbol: p.symbol, qty: p.sizeBase }));
+  const hedgeCosts = new Map(
+    group.perpOpen.flatMap((l) => {
+      const slice = hedgeSliceOf(l, exclusions);
+      return slice ? [[l.symbol, slice] as const] : [];
+    }),
+  );
 
   // Completed legs — matured Boros markets and closed perps — rendered inside
   // CARRY beside the open legs: same kind of fact, same ledger.
@@ -6631,7 +6644,12 @@ export function AssetCard({
       </div>
 
         {canHaveBox && (
-          <CollateralBox coin={group.base} heldShorts={heldShorts} onCloseHedge={(position, mark) => setCloseHedge({ position, mark })} />
+          <CollateralBox
+            coin={group.base}
+            heldShorts={heldShorts}
+            costs={hedgeCosts}
+            onCloseHedge={(position, mark) => setCloseHedge({ position, mark })}
+          />
         )}
         {excludedRows.length > 0 && (
           <div ref={excludedRef} className="mb-3 overflow-hidden rounded border border-ink-700">
@@ -6846,15 +6864,24 @@ export function AssetCard({
               ...group.perpOpen.map((l) => {
                 const whole = exclusions[perpKey(l.symbol)] === 'all';
                 const counted = whole ? l : unhedgedPartOf(l, exclusions);
+                // A short partly the collateral hedge: its funding and fees all
+                // count, as in the total; only the hedge part's price PnL is out.
+                const isHedge = !whole && hedgeSliceOf(l, exclusions) !== null;
                 return {
                   key: `o:${l.symbol}`,
                   venue: prettyVenue(l.venue),
                   status: t('assetCard.breakdown.open'),
-                  note: '',
-                  fundingUsd: counted.fundingUsd as number | null,
+                  note: isHedge
+                    ? t('assetCard.breakdown.hedgeNote', {
+                        qty: qtyGrouped(l.qty - unhedgedPartOf(l, exclusions).qty),
+                        base: group.base,
+                        usd: fmtUsd(l.upnlUsd - counted.upnlUsd),
+                      })
+                    : '',
+                  fundingUsd: (isHedge ? l.fundingUsd : counted.fundingUsd) as number | null,
                   priceUsd: counted.upnlUsd as number | null,
                   priceIsUpnl: true,
-                  feesUsd: counted.feesUsd,
+                  feesUsd: isHedge ? l.feesUsd : counted.feesUsd,
                   deduped: false,
                   excluded: whole,
                 };
@@ -6882,7 +6909,7 @@ export function AssetCard({
             );
             const borosRows = group.borosHistory.map((h) => ({
               key: h.marketId,
-              venue: prettyVenue(h.venue),
+              venue: h.spreadVenues ? spreadName(group.base, h.spreadVenues) : prettyVenue(h.venue),
               maturity: fmtDateLocal(h.maturity),
               keep: histKeep(h),
               // GROSS of their own fees: an open-only market then shows ≈$0

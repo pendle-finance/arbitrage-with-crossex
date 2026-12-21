@@ -6,13 +6,13 @@ import type { CrossexPosition } from '../../api/types';
 import { TokenIcon } from '../../components/AssetIcon';
 import { DropdownMenu } from '../../components/DropdownMenu';
 import { SignedNumber } from '../../components/SignedNumber';
-import { fmtUsd, qtyGrouped } from '../../lib/fmt';
+import { fmtTokenAmount, fmtUsd } from '../../lib/fmt';
 import { gateNumber } from '../../lib/liquidation';
 import { hedgeOffText } from '../../trade/HedgeOrder';
 import { bookKey, useBookId } from '../bookId';
 import { useTrackedAddress } from '../trackedAddress';
 import { BlockedOpen, LegName } from './AssetCard';
-import { perpKey, type ExclusionSlice } from './assetModel';
+import { perpKey, type ExclusionSlice, type HedgeSlice } from './assetModel';
 import { addToMark, shareText, type HedgeMark, type HedgeState } from './collateralHedge';
 import { HedgeWindow, type HeldShort } from './HedgeWindow';
 import { useCollateralHedge, useWatchedWallet } from './useCollateralHedge';
@@ -23,10 +23,12 @@ const usd0 = (value: number) => fmtUsd(value, 0);
 interface Props {
   coin: string;
   heldShorts: readonly HeldShort[];
+  /** Each hedge short's funding and fees, as the card's totals count them. */
+  costs?: ReadonlyMap<string, HedgeSlice>;
   onCloseHedge: (position: CrossexPosition, mark: HedgeMark) => void;
 }
 
-export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
+export function CollateralBox({ coin, heldShorts, costs, onCloseHedge }: Props) {
   const { t } = useTranslation();
   const view = useCollateralHedge(coin);
   const watched = useWatchedWallet();
@@ -53,7 +55,7 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
     const usd = qty === null ? null : loss(qty);
     if (qty === null || usd === null) return undefined;
     const key = state.level === 'under' ? 'assetCard.hedgeBox.underTitle' : 'assetCard.hedgeBox.overTitle';
-    return t(key, { qty: qtyGrouped(qty), coin, usd });
+    return t(key, { qty: fmtTokenAmount(qty), coin, usd });
   })();
 
   const showHedge = !watched && (state.level === 'under' || view.sending || view.closing);
@@ -131,58 +133,69 @@ export function CollateralBox({ coin, heldShorts, onCloseHedge }: Props) {
               <th className="th text-right">{t('assetCard.hedgeBox.headAvgPrice')}</th>
               <th className="th text-right">{t('assetCard.hedgeBox.headInitialMargin')}</th>
               <th className="th text-right">{t('assetCard.hedgeBox.headPricePnl')}</th>
+              <th className="th text-right">{t('assetCard.hedgeBox.headFunding')}</th>
+              <th className="th text-right">{t('assetCard.hedgeBox.headFees')}</th>
               <th className="th" />
             </tr>
           </thead>
           <tbody>
-            {marks.map((mark) => (
-              <tr key={mark.symbol}>
-                <td className="whitespace-nowrap">
-                  <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
-                </td>
-                <td className="num whitespace-nowrap text-right text-ink-400">
-                  <Trans
-                    i18nKey="assetCard.hedgeBox.sizeOf"
-                    values={{ qty: `<w>${qtyGrouped(mark.size)}</w>`, total: qtyGrouped(mark.positionQty), coin }}
-                    components={{ w: <span className="text-ink-100" /> }}
-                  />
-                </td>
-                <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
-                <td className="num whitespace-nowrap text-right text-ink-100">
-                  {mark.initialMarginUsd === null ? '—' : usd0(mark.initialMarginUsd)}
-                </td>
-                <td className="num whitespace-nowrap text-right">
-                  {mark.pricePnlUsd === null ? '—' : <SignedNumber value={mark.pricePnlUsd} format={usd0} />}
-                </td>
-                <td className="whitespace-nowrap text-right">
-                  {!watched && (
-                    <span className="inline-flex items-center gap-1">
-                      <BlockedOpen reason={busyText}>
+            {marks.map((mark) => {
+              const cost = costs?.get(mark.symbol);
+              return (
+                <tr key={mark.symbol}>
+                  <td className="whitespace-nowrap">
+                    <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
+                  </td>
+                  <td className="num whitespace-nowrap text-right text-ink-400">
+                    <Trans
+                      i18nKey="assetCard.hedgeBox.sizeOf"
+                      values={{ qty: `<w>${fmtTokenAmount(mark.size)}</w>`, total: fmtTokenAmount(mark.positionQty), coin }}
+                      components={{ w: <span className="text-ink-100" /> }}
+                    />
+                  </td>
+                  <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
+                  <td className="num whitespace-nowrap text-right text-ink-100">
+                    {mark.initialMarginUsd === null ? '—' : usd0(mark.initialMarginUsd)}
+                  </td>
+                  <td className="num whitespace-nowrap text-right">
+                    {mark.pricePnlUsd === null ? '—' : <SignedNumber value={mark.pricePnlUsd} format={usd0} />}
+                  </td>
+                  <td className="num whitespace-nowrap text-right">
+                    {cost ? <SignedNumber value={cost.fundingUsd} format={fmtUsd} /> : '—'}
+                  </td>
+                  <td className="num whitespace-nowrap text-right text-ink-100">
+                    {cost ? fmtUsd(cost.feesUsd) : '—'}
+                  </td>
+                  <td className="whitespace-nowrap text-right">
+                    {!watched && (
+                      <span className="inline-flex items-center gap-1">
+                        <BlockedOpen reason={busyText}>
+                          <button
+                            type="button"
+                            className="btn-ghost-xs"
+                            disabled={view.sending || view.closing || savePrefs.isPending}
+                            onClick={() => remove(mark.symbol)}
+                          >
+                            {t('assetCard.hedgeBox.remove')}
+                          </button>
+                        </BlockedOpen>
                         <button
                           type="button"
-                          className="btn-ghost-xs"
-                          disabled={view.sending || view.closing || savePrefs.isPending}
-                          onClick={() => remove(mark.symbol)}
+                          className="btn-ghost-xs hover:!border-guava/50 hover:!text-guava"
+                          disabled={!livePosition(mark.symbol)}
+                          onClick={() => {
+                            const position = livePosition(mark.symbol);
+                            if (position) onCloseHedge(position, mark);
+                          }}
                         >
-                          {t('assetCard.hedgeBox.remove')}
+                          {t('assetCard.hedgeBox.close')}
                         </button>
-                      </BlockedOpen>
-                      <button
-                        type="button"
-                        className="btn-ghost-xs hover:!border-guava/50 hover:!text-guava"
-                        disabled={!livePosition(mark.symbol)}
-                        onClick={() => {
-                          const position = livePosition(mark.symbol);
-                          if (position) onCloseHedge(position, mark);
-                        }}
-                      >
-                        {t('assetCard.hedgeBox.close')}
-                      </button>
-                    </span>
-                  )}
-                </td>
-              </tr>
-            ))}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -197,7 +210,7 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
   if (collateral === null) {
     return (
       <span className="num text-[12.5px] text-ink-300">
-        {t('assetCard.hedgeBox.hedgedOnly', { qty: qtyGrouped(hedged), coin })}
+        {t('assetCard.hedgeBox.hedgedOnly', { qty: fmtTokenAmount(hedged), coin })}
         {borosFailed && (
           <>
             {' '}
@@ -210,7 +223,7 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
   if (collateral === 0) {
     return (
       <span className="num text-[12.5px] text-amber-400">
-        {t('assetCard.hedgeBox.nothingOnBoros', { qty: qtyGrouped(hedged), coin })}
+        {t('assetCard.hedgeBox.nothingOnBoros', { qty: fmtTokenAmount(hedged), coin })}
       </span>
     );
   }
@@ -219,8 +232,8 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
       <Trans
         i18nKey="assetCard.hedgeBox.hedged"
         values={{
-          hedged: qtyGrouped(hedged),
-          collateral: qtyGrouped(collateral),
+          hedged: fmtTokenAmount(hedged),
+          collateral: fmtTokenAmount(collateral),
           coin,
           share: shareText(state.share ?? 0),
         }}
