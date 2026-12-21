@@ -3,7 +3,7 @@
 Only substantial releases are listed here — each one bumps `version.json` (which is what the
 in-app update check compares against).
 
-## 1.8.2 — 2026-12-18
+## 1.8.2 — 2026-12-22
 
 TLDR: a Fixed Rate Pair can grow from its own row, the coin you keep on Boros as collateral can
 be hedged with one short, and Realize, Spot loop and Roll over show the real cost or gain.
@@ -18,9 +18,14 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   The coin card has a Boros collateral box that shows how much of it a short perp covers, for
   example "Hedged 0.62 of 0.66 BTC (94%)". Under 99% a Hedge button sends one market short for
   the part that is not hedged, on the exchange where the coin's short already is. The size can be
-  lowered, never raised. After a coin-margined open, the wizard offers the same hedge as step 3
-  and ends on one result card. The hedge stays out of the pairs: closing a pair leaves it open,
-  and its profit shows in the box. Close position, Remove from hedge and Use as hedge change it.
+  lowered, never raised. After a coin-margined open or a Size up, the wizard shows the result
+  and the coin's Boros balance, and offers "Hedge Boros collateral (optional)" for all of the
+  part that is not hedged, or View position. When Hedge is off, one line says why. The hedge
+  stays out of the pairs: closing a pair leaves it open. Its funding, fees and margin count in
+  the coin's Total PnL and capital. Its price profit stays out, like the balance it covers, and
+  shows in the box. A coin that holds only the hedge shows no ROI and no APR. A short you had
+  partly excluded before this update now counts as a hedge, so its funding, fees and margin are
+  back in the totals. Close position, Remove from hedge and Use as hedge change it.
   Before sending a new hedge, the terminal checks the Boros balance again. If the balance
   is stale or unavailable, the order stops. A retry keeps the size you confirmed.
   If you close the short elsewhere, a replacement starts at its own entry price.
@@ -35,10 +40,17 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   your Boros address, to compare the terminal's Boros figures with the live ones. Pendle keeps
   that address with the shared data. If you turned on Share data with Pendle in 1.8.1 you are not
   asked again; turn it off in Settings to stop sharing.
+- **Reduce menu.** Each pair row has Size up, Reduce and Roll over. Reduce holds Delever, Close
+  perps and Close Boros, and each line says what stays open. After a trade, Positions reads
+  "Updating after your trade…" until the new figures land.
 - **Telegram set up.** Set up no longer opens the Boros notifications page or asks for a second
   wallet signature. A wallet that already has a Telegram chat is linked by the click, and that chat
-  gets a message. A wallet with no chat needs one press on Start in Telegram. After a switch to
-  another wallet, the row offers Set up for it instead of hiding the button.
+  gets a message. A wallet with no chat needs one press on Start in Telegram: the Telegram tab
+  opens only then, and a browser that blocks it gets an Open Telegram button. Alerts start right
+  after the link, not about two minutes later. After a switch to another wallet, the row offers
+  Set up for it instead of hiding the button.
+- **Guide.** The debt section adds a way to clear debt with cash from outside the exchange, with
+  its steps and cost.
 - **Fixes.** The result card of a market pair close shows slippage with the right sign: a close
   that cost money reads as a cost, in red. A running Realize compares "Fee so far" with the fee
   estimate. Both include losses from converting margin. A better conversion rate lowers total cost.

@@ -96,7 +96,7 @@ import {
   sigGrouped,
   parseDateLocal,
   prettyVenue,
-  fmtTokenAmount,
+  fmtTokenSize,
   fieldValue,
 } from '../../lib/fmt';
 import { lineDetail, lineLabel, unknownLabel, type LiquidationLine } from '../../lib/liquidation';
@@ -6947,7 +6947,7 @@ export function AssetCard({
                   key: `o:${l.symbol}`,
                   venue: prettyVenue(l.venue),
                   status: isHedge
-                    ? t('assetCard.breakdown.openHedge', { qty: fmtTokenAmount(l.qty - unhedgedPartOf(l, exclusions).qty), base: group.base })
+                    ? t('assetCard.breakdown.openHedge', { qty: fmtTokenSize(l.qty - unhedgedPartOf(l, exclusions).qty), base: group.base })
                     : t('assetCard.breakdown.open'),
                   note: '',
                   fundingUsd: (isHedge ? l.fundingUsd : counted.fundingUsd) as number | null,

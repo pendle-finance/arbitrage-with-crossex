@@ -6,7 +6,7 @@ import type { CrossexPosition, SymbolDetail } from '../api/types';
 import { Chip } from '../components/Chip';
 import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { Spinner } from '../components/Spinner';
-import { fmtPct, fmtTokenAmount, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { fmtPct, fmtTokenSize, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { collateralOf, hedgeSizeOf, sideOf } from '../panels/assets/collateralHedge';
 import { useCollateralHedge, type CollateralHedgeView } from '../panels/assets/useCollateralHedge';
 import { useTrackedAddress } from '../panels/trackedAddress';
@@ -286,7 +286,7 @@ function offOf(t: TFunction, offer: Offer, coin: string, shortSymbol: string | n
   if (offer.kind === 'ask') return offer.view.off ? hedgeOffText(t, offer.view.off) : undefined;
   if (offer.reason === 'alreadyHedged') return t('trade.hedge.choice.nothingLeft', { coin });
   if (offer.reason === 'belowMin' && offer.min) {
-    return t('trade.hedge.choice.tooSmall', { venue: prettyVenue(offer.min.exchange), min: fmtTokenAmount(offer.min.size), coin });
+    return t('trade.hedge.choice.tooSmall', { venue: prettyVenue(offer.min.exchange), min: fmtTokenSize(offer.min.size), coin });
   }
   if (offer.reason === 'belowMin') return t('trade.hedge.choice.tooSmallPlain');
   if (offer.why === 'unread') return t('trade.hedge.choice.notRead', { coin });
@@ -302,6 +302,7 @@ function offOf(t: TFunction, offer: Offer, coin: string, shortSymbol: string | n
 function BalancePanel({
   coin,
   balance,
+  qty,
   priceUsd,
   off,
   offId,
@@ -309,6 +310,8 @@ function BalancePanel({
 }: {
   coin: string;
   balance: BorosBalance | null;
+  /** The size the Hedge order sends, or null when there is none to send. */
+  qty: string | null;
   priceUsd: number | null;
   off: string | undefined;
   offId: string;
@@ -324,21 +327,21 @@ function BalancePanel({
           <p className="num text-xs text-ink-400">
             {t('trade.hedge.choice.hedged')}{' '}
             <span className="text-ink-100">
-              {t('trade.hedge.choice.ofTotal', { hedged: fmtTokenAmount(balance.hedged), total: fmtTokenAmount(balance.onBoros), coin })}
+              {t('trade.hedge.choice.ofTotal', { hedged: fmtTokenSize(balance.hedged), total: fmtTokenSize(balance.onBoros), coin })}
             </span>
           </p>
         )}
       </div>
-      {off === undefined && balance ? (
+      {off === undefined && qty !== null ? (
         <ul className="flex list-disc flex-col gap-1.5 pl-5 text-xs leading-5 text-ink-200">
           <li>{t('trade.hedge.choice.why', { coin })}</li>
           <li>
             {priceUsd === null ? (
-              <Trans i18nKey="trade.hedge.choice.hedgeLineNoUsd" values={{ coin, qty: fmtTokenAmount(balance.left) }} components={bold} />
+              <Trans i18nKey="trade.hedge.choice.hedgeLineNoUsd" values={{ coin, qty: qtyGrouped(qty) }} components={bold} />
             ) : (
               <Trans
                 i18nKey="trade.hedge.choice.hedgeLine"
-                values={{ coin, qty: fmtTokenAmount(balance.left), usd: fmtUsd(balance.left * priceUsd, 0) }}
+                values={{ coin, qty: qtyGrouped(qty), usd: fmtUsd(Number(qty) * priceUsd, 0) }}
                 components={bold}
               />
             )}
@@ -424,7 +427,7 @@ export function WizardEnd({ coin, shortSymbol, finished, rate, run, onExit, onSt
         hedge={{ kind: 'none' }}
         onExit={onExit}
         extra={
-          <BalancePanel coin={coin} balance={offer.balance} priceUsd={offer.kind === 'ask' ? offer.view.priceUsd : offer.priceUsd} off={off} offId={offId} checking={offer.kind === 'loading'} />
+          <BalancePanel coin={coin} balance={offer.balance} qty={offer.kind === 'ask' ? offer.qty : null} priceUsd={offer.kind === 'ask' ? offer.view.priceUsd : offer.priceUsd} off={off} offId={offId} checking={offer.kind === 'loading'} />
         }
         actionLeads={off === undefined}
         action={

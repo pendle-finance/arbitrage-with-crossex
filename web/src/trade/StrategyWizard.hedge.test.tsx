@@ -489,6 +489,15 @@ describe('StrategyWizard, the end screen', () => {
     expect(screen.queryByText('Hedge your Boros collateral')).toBeNull();
   }, 30_000);
 
+  it('the Hedge line names the size the order sends, not the raw balance', async () => {
+    // 0.4037 ETH is unhedged; the 0.01 lot sends 0.4.
+    await openToStepThree({ hedgedMark: 0.2, equity: 0.6037 });
+    await hedgeChoice();
+    await waitFor(() => expect(panel()).toHaveTextContent('This opens a short for the unhedged 0.4 ETH (≈$1,000).'));
+    await stepThree();
+    expect(await screen.findByRole('button', { name: 'Short 0.4 ETH' })).toBeInTheDocument();
+  }, 30_000);
+
   it('a small open still offers the whole unhedged balance', async () => {
     await openToStepThree({ marginEach: 0.002 });
     await stepThree();

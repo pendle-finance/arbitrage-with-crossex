@@ -1488,6 +1488,14 @@ describe('Total PnL with an open hedge', () => {
     expect(d.totals.capitalUsd).toBeCloseTo(1_000, 6);
   });
 
+  it('a book that holds only the hedge has no ROI and no APR', () => {
+    // $76,000 of closed-pair history over the hedge's $1,000 margin is no rate.
+    const d = hedgeBook(1, { qty: 0.62, at: 90_000 });
+    expect(d.roi).toBeNull();
+    expect(d.aprEst).toBeNull();
+    expect(d.unlockedEstimate).toBeNull();
+  });
+
   it('holds from a $50 hedge to a $6M one', () => {
     for (const scale of [0.001, 120]) {
       expect(hedgeBook(scale, { qty: 0.62, at: 90_000 }).totals.pnlUsd).toBeCloseTo(76_000 * scale, 4);
@@ -1539,6 +1547,8 @@ describe('the Boros collateral hedge in the totals', () => {
     expect(marked.pnlUsd).toBeCloseTo(plain.pnlUsd - 20_000);
     expect(marked.capitalUsd).toBeCloseTo(plain.capitalUsd);
     expect(marked.capitalUsd).toBeCloseTo(10_000);
+    // The other 800 ETH is a position to rate, over all the margin.
+    expect(deriveAsset(group({ perpOpen: [short] }), hedged, 0, NOW).roi).toBeCloseTo(marked.pnlUsd / 10_000);
     expect(marked.carryGrossUsd - marked.costUsd).toBeCloseTo(marked.pnlUsd);
     expect(marked.perpFundingAllUsd).toBeCloseTo(500);
     expect(marked.perpFeesAllUsd).toBeCloseTo(50);
