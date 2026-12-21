@@ -4820,7 +4820,7 @@ function PerpRow({
   );
 }
 
-/** A short held wholly as the Boros balance hedge. Its funding counts in the
+/** A short held wholly as the Boros collateral hedge. Its funding counts in the
  * bundle; its price PnL does not (it offsets the collateral's own move), so
  * that cell is a dash. It is closed from the Boros collateral box. */
 function HedgeLegRow({ leg, base, exclusions }: { leg: AssetPerpOpen; base: string; exclusions: Exclusions }) {
@@ -5202,7 +5202,7 @@ interface Bundle {
   historyTradeUsd: number;
   /** The collateral hedge's funding at this venue, inside settleUsd. */
   hedgeSettleUsd: number;
-  /** Shorts here that are wholly the Boros balance hedge: off the perp rows,
+  /** Shorts here that are wholly the Boros collateral hedge: off the perp rows,
    * shown on their own so the hedge funding above has a row to come from. */
   hedgeLegs: AssetPerpOpen[];
   /** Live only through such a short: no arbitrage leg here, so it is not
@@ -6030,7 +6030,7 @@ export function AssetCard({
     );
   })();
   const activeBundles = bundles.filter((b) => b.active);
-  // A venue live only through the Boros balance hedge is shown, but is no
+  // A venue live only through the Boros collateral hedge is shown, but is no
   // funding bundle: it stays out of the count and the cross-venue caption.
   const fundingBundles = activeBundles.filter((b) => !b.hedgeOnly);
   const closedBundles = bundles.filter((b) => !b.active);
@@ -6946,14 +6946,10 @@ export function AssetCard({
                 return {
                   key: `o:${l.symbol}`,
                   venue: prettyVenue(l.venue),
-                  status: t('assetCard.breakdown.open'),
-                  note: isHedge
-                    ? t('assetCard.breakdown.hedgeNote', {
-                        qty: fmtTokenAmount(l.qty - unhedgedPartOf(l, exclusions).qty),
-                        base: group.base,
-                        usd: fmtUsd(l.upnlUsd - counted.upnlUsd),
-                      })
-                    : '',
+                  status: isHedge
+                    ? t('assetCard.breakdown.openHedge', { qty: fmtTokenAmount(l.qty - unhedgedPartOf(l, exclusions).qty), base: group.base })
+                    : t('assetCard.breakdown.open'),
+                  note: '',
                   fundingUsd: (isHedge ? l.fundingUsd : counted.fundingUsd) as number | null,
                   priceUsd: counted.upnlUsd as number | null,
                   priceIsUpnl: true,

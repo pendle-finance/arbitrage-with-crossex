@@ -453,10 +453,12 @@
   "hedge": {
     "choice": {
       "title": "你的 Boros {{coin}} 余额",
-      "total": "总额",
       "hedged": "已对冲",
-      "unhedged": "未对冲",
-      "why": "未对冲的 {{coin}} 随 {{coin}} 价格变动。对冲会开空单来覆盖它。",
+      "ofTotal": "{{hedged}} / {{total}} {{coin}}",
+      "hedgeLine": "如果不想承担其 {{coin}} 价格风险，请选择<b>对冲</b>。这会为未对冲的 {{qty}} {{coin}}（≈{{usd}}）开空单。",
+      "hedgeLineNoUsd": "如果不想承担其 {{coin}} 价格风险，请选择<b>对冲</b>。这会为未对冲的 {{qty}} {{coin}} 开空单。",
+      "skipLine": "如果愿意持有 {{coin}}，请选择<b>查看仓位</b>。",
+      "why": "你的 Boros 余额以 {{coin}} 计，价值随 {{coin}} 价格变动。",
       "notRead": "Boros 余额未加载。请在仓位页的 {{coin}} 卡片中对冲。",
       "checking": "正在读取 Boros 余额…",
       "hedge": "对冲 Boros 抵押品（可选）",

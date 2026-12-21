@@ -479,9 +479,10 @@ describe('StrategyWizard, the end screen', () => {
     await openToStepThree({ hedgedMark: 0.2 });
     await hedgeChoice();
     expect(screen.getAllByText(/^Opened 1\.00 ETH each/)).toHaveLength(1);
-    expect(panel()).toHaveTextContent('Total0.6 ETH');
-    expect(panel()).toHaveTextContent('Hedged0.2 ETH');
-    expect(panel()).toHaveTextContent('Unhedged0.4 ETH (≈$1,000)');
+    expect(panel()).toHaveTextContent('Hedged 0.2 of 0.6 ETH');
+    expect(panel()).toHaveTextContent('Your Boros balance is in ETH, so its value follows the ETH price.');
+    expect(panel()).toHaveTextContent('Hedge if you want no ETH price risk on it. This opens a short for the unhedged 0.4 ETH (≈$1,000).');
+    expect(panel()).toHaveTextContent('View position if you are happy to hold ETH.');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Hedge Boros collateral (optional)' })).toBeEnabled());
     expect(screen.getByRole('button', { name: 'Hedge Boros collateral (optional)' })).toHaveClass('btn-primary');
     expect(screen.getByRole('button', { name: 'View position' })).not.toHaveClass('btn-primary');
@@ -513,7 +514,8 @@ describe('StrategyWizard, the end screen', () => {
     await openToStepThree({ equity: 0.005 });
     const hedge = await hedgeChoice();
     await waitFor(() => expect(panel()).toHaveTextContent("Too small to hedge: Gate's smallest order is 0.01 ETH."));
-    expect(panel()).toHaveTextContent('Unhedged0.005 ETH');
+    expect(panel()).toHaveTextContent('Hedged 0 of 0.005 ETH');
+    expect(panel()).not.toHaveTextContent('Hedge if you want');
     expect(hedge).toBeDisabled();
   }, 30_000);
 
@@ -535,7 +537,7 @@ describe('StrategyWizard, the end screen', () => {
     await openToStepThree({ equity: 0.009, hedgedMark: 0.004 });
     const hedge = await hedgeChoice();
     await waitFor(() => expect(panel()).toHaveTextContent("Too small to hedge: Gate's smallest order is 0.01 ETH."));
-    expect(panel()).toHaveTextContent('Unhedged0.005 ETH');
+    expect(panel()).toHaveTextContent('Hedged 0.004 of 0.009 ETH');
     expect(panel()).not.toHaveTextContent('already hedged');
     expect(hedge).toBeDisabled();
   }, 30_000);
