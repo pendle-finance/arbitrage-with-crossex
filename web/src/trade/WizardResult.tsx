@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { Trans, useTranslation } from 'react-i18next';
 import { useBorosMargin, usePositions, useSymbolDetail } from '../api/queries';
@@ -6,11 +6,11 @@ import type { CrossexPosition, SymbolDetail } from '../api/types';
 import { Chip } from '../components/Chip';
 import { ResultBox, type ResultRow } from '../components/ResultBox';
 import { Spinner } from '../components/Spinner';
-import { fmtPct, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
-import { hedgeSizeOf, sideOf } from '../panels/assets/collateralHedge';
+import { fmtPct, fmtTokenSize, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { collateralOf, hedgeSizeOf, sideOf } from '../panels/assets/collateralHedge';
 import { useCollateralHedge, type CollateralHedgeView } from '../panels/assets/useCollateralHedge';
 import { useTrackedAddress } from '../panels/trackedAddress';
-import { HedgeOrder, hedgeResultLine } from './HedgeOrder';
+import { HedgeOrder, hedgeOffText, hedgeResultLine } from './HedgeOrder';
 import { NoticeLine } from './PairTicketBits';
 import { RunDoneActions, RunDoneHead } from './RunPanel';
 import { type FinishedRun, sumOrUnknown } from './runOutcome';
@@ -32,7 +32,7 @@ export interface LockedRate {
   unit: string;
 }
 
-export type WizardEndStage = 'loading' | 'ask' | 'card' | 'none';
+export type WizardEndStage = 'choice' | 'ask' | 'card';
 
 interface LegTotal {
   symbol: string | null;
@@ -88,9 +88,14 @@ interface ResultProps {
   onExit: () => void;
   retry?: ReactNode;
   busy?: boolean;
+  /** Shown under the result, above the buttons. */
+  extra?: ReactNode;
+  /** A next step beside View position; `actionLeads` makes it the primary one. */
+  action?: ReactNode;
+  actionLeads?: boolean;
 }
 
-export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy = false }: ResultProps) {
+export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy = false, extra, action, actionLeads = false }: ResultProps) {
   const { t } = useTranslation();
   const long = legTotal(finished, 'LONG');
   const short = legTotal(finished, 'SHORT');
@@ -140,14 +145,43 @@ export function WizardResult({ coin, finished, rate, hedge, onExit, retry, busy 
           {note}
         </NoticeLine>
       ))}
-      <RunDoneActions onExit={onExit} quiet={retry !== undefined} disabled={retry !== undefined && busy} beside={retry} />
+      {extra}
+      <RunDoneActions onExit={onExit} quiet={retry !== undefined || actionLeads} disabled={retry !== undefined && busy} beside={retry ?? action} />
     </div>
   );
 }
 
-export type Offer = { kind: 'loading' } | { kind: 'none'; reason: HedgeSkipReason } | { kind: 'ask'; view: CollateralHedgeView; qty: string };
+/** The coin's Boros balance as Boros reads it. `left` is what is not
+ * hedged, a balance under one lot included: the panel and the reason Hedge is
+ * off both read it, so they cannot disagree. */
+export interface BorosBalance {
+  onBoros: number;
+  hedged: number;
+  left: number;
+}
 
-function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: number | null): Offer {
+/** What step 3 can hedge: the coin's whole unhedged Boros balance. Every kind
+ * carries the balance once it is read, so the end screen shows it beside the
+ * reason the hedge is off. `why` names a `notOffered` the trader can act on. */
+export type Offer =
+  | { kind: 'loading'; balance: BorosBalance | null; priceUsd: number | null }
+  | {
+      kind: 'none';
+      reason: HedgeSkipReason;
+      why: 'unread' | 'heldLong' | null;
+      balance: BorosBalance | null;
+      priceUsd: number | null;
+      min: HedgeMin | null;
+    }
+  | { kind: 'ask'; view: CollateralHedgeView; qty: string; balance: BorosBalance };
+
+/** The smallest hedge the short's exchange takes, for "too small to hedge". */
+export interface HedgeMin {
+  size: number;
+  exchange: string;
+}
+
+function useStepThreeOffer(coin: string, shortSymbol: string | null): Offer {
   const view = useCollateralHedge(coin);
   const { address } = useTrackedAddress();
   const borosMargin = useBorosMargin(address);
@@ -166,6 +200,7 @@ function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: num
       .catch(() => setRead('failed'));
   }, [refetchMargin, readMarks]);
 
+  const onBoros = collateralOf(coin, borosMargin.data?.borosMargin ?? null);
   const rows = positions.data?.positions ?? null;
   const mark = Number(rows?.find((position) => position.symbol === shortSymbol)?.markPrice);
   const priceUsd = Number.isFinite(mark) && mark > 0 ? mark : view.priceUsd;
@@ -183,16 +218,18 @@ function useStepThreeOffer(coin: string, shortSymbol: string | null, margin: num
   const priceGone = typeof reread === 'number' && positions.dataUpdatedAt >= reread;
 
   return useMemo(
-    () => stepThreeOfferOf({ margin, shortSymbol, read, view, rows, rule: rule.data ?? null, ruleFailed: rule.isError, priceUsd, priceGone }),
-    [margin, shortSymbol, read, view, rows, rule.data, rule.isError, priceUsd, priceGone],
+    () => stepThreeOfferOf({ shortSymbol, read, view, onBoros, rows, rule: rule.data ?? null, ruleFailed: rule.isError, priceUsd, priceGone }),
+    [shortSymbol, read, view, onBoros, rows, rule.data, rule.isError, priceUsd, priceGone],
   );
 }
 
 export interface OfferInput {
-  margin: number | null;
   shortSymbol: string | null;
   read: 'reading' | 'read' | 'failed';
   view: CollateralHedgeView;
+  /** The coin's balance on Boros, unrounded: the hedge state counts one under
+   * a lot as nothing. */
+  onBoros: number | null;
   rows: readonly CrossexPosition[] | null;
   rule: SymbolDetail | null;
   ruleFailed: boolean;
@@ -200,33 +237,132 @@ export interface OfferInput {
   priceGone: boolean;
 }
 
-export function stepThreeOfferOf({ margin, shortSymbol, read, view, rows, rule, ruleFailed, priceUsd, priceGone }: OfferInput): Offer {
-  if (margin === null || shortSymbol === null) return { kind: 'none', reason: 'notOffered' };
-  if (read === 'reading') return { kind: 'loading' };
-  const state = view.state;
-  if (read === 'failed' || !state || state.left === null || state.collateral === null || !rows) {
-    return { kind: 'none', reason: 'notOffered' };
+export function stepThreeOfferOf({ shortSymbol, read, view, onBoros, rows, rule, ruleFailed, priceUsd, priceGone }: OfferInput): Offer {
+  const state = read === 'read' ? (view.state ?? null) : null;
+  const balance: BorosBalance | null =
+    state === null || state.collateral === null || state.left === null
+      ? null
+      : {
+          onBoros: onBoros ?? state.collateral,
+          hedged: state.hedged,
+          left: state.collateral > 0 || onBoros === null ? state.left : Math.max(0, onBoros - state.hedged),
+        };
+  const none = (reason: HedgeSkipReason, why: 'unread' | 'heldLong' | null = null, min: HedgeMin | null = null): Offer => ({
+    kind: 'none',
+    reason,
+    why,
+    balance,
+    priceUsd,
+    min,
+  });
+  const loading: Offer = { kind: 'loading', balance, priceUsd };
+  if (read === 'reading') return loading;
+  if (read === 'failed' || balance === null || !rows) return none('notOffered', 'unread');
+  if (shortSymbol === null) return none('notOffered');
+  if (rows.some((position) => position.symbol === shortSymbol && sideOf(position) === 'LONG')) return none('notOffered', 'heldLong');
+  if (!rule) return ruleFailed ? none('notOffered') : loading;
+  if (priceUsd === null && Number(rule.minNotional) > 0) return priceGone ? none('notOffered') : loading;
+  // The whole unhedged balance, not only this open's margin: one step leaves
+  // the coin's Boros balance hedged.
+  const size = hedgeSizeOf(balance.left, balance.left, rule, priceUsd);
+  if (size.belowMin) {
+    if (!(balance.left > 0)) return none('alreadyHedged');
+    return none('belowMin', null, { size: size.minSize, exchange: parseSymbol(shortSymbol).exchange.toUpperCase() });
   }
-  if (rows.some((position) => position.symbol === shortSymbol && sideOf(position) === 'LONG')) return { kind: 'none', reason: 'notOffered' };
-  if (!rule) return ruleFailed ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
-  if (priceUsd === null && Number(rule.minNotional) > 0) return priceGone ? { kind: 'none', reason: 'notOffered' } : { kind: 'loading' };
-  const rest = hedgeSizeOf(state.left, state.left, rule, priceUsd);
-  if (rest.belowMin) return { kind: 'none', reason: state.hedged > 0 && state.level !== 'under' ? 'alreadyHedged' : 'belowMin' };
-  const size = hedgeSizeOf(margin, state.left, rule, priceUsd);
-  if (size.belowMin) return { kind: 'none', reason: 'belowMin' };
   const code = view.off?.code;
   const off = code === 'watched' || code === 'sending' || code === 'closing' || code === 'run' ? view.off : null;
   return {
     kind: 'ask',
     view: { ...view, venue: { symbol: shortSymbol, exchange: parseSymbol(shortSymbol).exchange.toUpperCase() }, rule, priceUsd, size, off },
     qty: size.text,
+    balance,
   };
+}
+
+/** Why Hedge is off on the end screen, said the way the trader can act on
+ * it; undefined when it can be pressed. */
+function offOf(t: TFunction, offer: Offer, coin: string, shortSymbol: string | null): string | undefined {
+  if (offer.kind === 'loading') return t('trade.hedge.choice.checking');
+  if (offer.kind === 'ask') return offer.view.off ? hedgeOffText(t, offer.view.off) : undefined;
+  if (offer.reason === 'alreadyHedged') return t('trade.hedge.choice.nothingLeft', { coin });
+  if (offer.reason === 'belowMin' && offer.min) {
+    return t('trade.hedge.choice.tooSmall', { venue: prettyVenue(offer.min.exchange), min: fmtTokenSize(offer.min.size), coin });
+  }
+  if (offer.reason === 'belowMin') return t('trade.hedge.choice.tooSmallPlain');
+  if (offer.why === 'unread') return t('trade.hedge.choice.notRead', { coin });
+  if (offer.why === 'heldLong' && shortSymbol) {
+    return t('trade.hedge.choice.heldLong', { venue: prettyVenue(parseSymbol(shortSymbol).exchange), coin });
+  }
+  return t('trade.hedge.choice.notHere', { coin });
+}
+
+/** The coin's Boros balance after the open: how much of it is hedged, and
+ * either when to hedge it or the one line that says why Hedge is off
+ * (`offId` ties that line to the button). */
+function BalancePanel({
+  coin,
+  balance,
+  qty,
+  priceUsd,
+  off,
+  offId,
+  checking,
+}: {
+  coin: string;
+  balance: BorosBalance | null;
+  /** The size the Hedge order sends, or null when there is none to send. */
+  qty: string | null;
+  priceUsd: number | null;
+  off: string | undefined;
+  offId: string;
+  checking: boolean;
+}) {
+  const { t } = useTranslation();
+  const bold = { b: <span className="font-semibold text-ink-50" /> };
+  return (
+    <section className="flex flex-col gap-2 rounded-lg border border-ink-700 p-4" aria-label={t('trade.hedge.choice.title', { coin })}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <p className="text-sm font-semibold text-ink-50">{t('trade.hedge.choice.title', { coin })}</p>
+        {balance && (
+          <p className="num text-xs text-ink-400">
+            {t('trade.hedge.choice.hedged')}{' '}
+            <span className="text-ink-100">
+              {t('trade.hedge.choice.ofTotal', { hedged: fmtTokenSize(balance.hedged), total: fmtTokenSize(balance.onBoros), coin })}
+            </span>
+          </p>
+        )}
+      </div>
+      {off === undefined && qty !== null ? (
+        <ul className="flex list-disc flex-col gap-1.5 pl-5 text-xs leading-5 text-ink-200">
+          <li>{t('trade.hedge.choice.why', { coin })}</li>
+          <li>
+            {priceUsd === null ? (
+              <Trans i18nKey="trade.hedge.choice.hedgeLineNoUsd" values={{ coin, qty: qtyGrouped(qty) }} components={bold} />
+            ) : (
+              <Trans
+                i18nKey="trade.hedge.choice.hedgeLine"
+                values={{ coin, qty: qtyGrouped(qty), usd: fmtUsd(Number(qty) * priceUsd, 0) }}
+                components={bold}
+              />
+            )}
+          </li>
+          <li>
+            <Trans i18nKey="trade.hedge.choice.skipLine" values={{ coin }} components={bold} />
+          </li>
+        </ul>
+      ) : (
+        <p id={offId} className="flex items-center gap-2 text-xs text-ink-400">
+          {checking && <Spinner className="h-3 w-3" />}
+          {off}
+        </p>
+      )}
+    </section>
+  );
 }
 
 interface EndProps {
   coin: string;
   shortSymbol: string | null;
-  margin: number | null;
   finished: FinishedRun;
   rate: LockedRate | null;
   run: HedgeRunApi;
@@ -234,20 +370,23 @@ interface EndProps {
   onStage: (stage: WizardEndStage) => void;
 }
 
-export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onExit, onStage }: EndProps) {
+export function WizardEnd({ coin, shortSymbol, finished, rate, run, onExit, onStage }: EndProps) {
   const { t } = useTranslation();
-  const offer = useStepThreeOffer(coin, shortSymbol, margin);
-  const [decided, setDecided] = useState<'ask' | HedgeSkipReason | null>(null);
+  const offer = useStepThreeOffer(coin, shortSymbol);
+  const offId = useId();
+  // Step 3 is the trader's choice, made on the end screen; the offer only
+  // decides whether Hedge can be pressed.
+  const [chose, setChose] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [onCard, setOnCard] = useState(false);
   const status = run.result.status;
   const landed = status !== 'idle' && status !== 'sending';
 
+  // The offer ended while step 3 was open (another tab hedged, Boros read an
+  // older balance): back to the choice, which now says why.
   useEffect(() => {
-    if (offer.kind === 'loading') return;
-    if (decided === null) setDecided(offer.kind === 'ask' ? 'ask' : offer.reason);
-    else if (decided === 'ask' && offer.kind === 'none' && !run.busy && status === 'idle' && !skipped) setDecided(offer.reason);
-  }, [decided, offer, run.busy, status, skipped]);
+    if (chose && offer.kind !== 'ask' && !run.busy && status === 'idle' && !skipped) setChose(false);
+  }, [chose, offer, run.busy, status, skipped]);
   useEffect(() => {
     if (landed || skipped) setOnCard(true);
   }, [landed, skipped]);
@@ -258,14 +397,18 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
   if (!run.busy && status === 'idle') frozen.current = liveQty;
   const qty = frozen.current;
 
-  const reason = decided !== null && decided !== 'ask' ? decided : null;
-  const card = reason !== null || onCard || landed || skipped;
-  const stage: WizardEndStage = reason !== null ? 'none' : card ? 'card' : decided === 'ask' ? 'ask' : 'loading';
+  // A send in flight keeps its form, even if the offer ends under it.
+  const lastAsk = useRef<Extract<Offer, { kind: 'ask' }> | null>(null);
+  if (offer.kind === 'ask') lastAsk.current = offer;
+  const ask = offer.kind === 'ask' ? offer : run.busy ? lastAsk.current : null;
+
+  const card = onCard || landed || skipped;
+  const stage: WizardEndStage = card ? 'card' : chose && ask ? 'ask' : 'choice';
   useEffect(() => onStage(stage), [stage, onStage]);
 
   if (card) {
     const hedge: HedgeEnd =
-      reason !== null ? { kind: 'reason', reason } : status !== 'idle' ? { kind: 'sent', result: run.result, more: offer.kind === 'ask' && offer.view.state?.level === 'under' } : { kind: 'skipped' };
+      status !== 'idle' ? { kind: 'sent', result: run.result, more: offer.kind === 'ask' && offer.view.state?.level === 'under' } : { kind: 'skipped' };
     const canRetry = status === 'refused' || status === 'nothing' || (status === 'sending' && onCard);
     const retry =
       canRetry && offer.kind === 'ask' && Number(qty) <= Number(liveQty)
@@ -274,21 +417,31 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
     return <WizardResult coin={coin} finished={finished} rate={rate} hedge={hedge} onExit={onExit} retry={retry} busy={run.busy} />;
   }
 
-  const skip = (
-    <button type="button" className="btn w-full" disabled={run.busy} onClick={() => setSkipped(true)}>
-      {t('trade.hedge.step.skipButton')}
-    </button>
-  );
-
-  if (stage === 'loading' || offer.kind !== 'ask') {
+  if (stage === 'choice' || !ask) {
+    const off = offOf(t, offer, coin, shortSymbol);
     return (
-      <div className="flex flex-col items-center gap-4 py-8">
-        <span className="flex items-center gap-2 text-xs text-ink-300">
-          <Spinner className="h-4 w-4" />
-          {t('common.loading')}
-        </span>
-        <div className="w-full max-w-sm">{skip}</div>
-      </div>
+      <WizardResult
+        coin={coin}
+        finished={finished}
+        rate={rate}
+        hedge={{ kind: 'none' }}
+        onExit={onExit}
+        extra={
+          <BalancePanel coin={coin} balance={offer.balance} qty={offer.kind === 'ask' ? offer.qty : null} priceUsd={offer.kind === 'ask' ? offer.view.priceUsd : offer.priceUsd} off={off} offId={offId} checking={offer.kind === 'loading'} />
+        }
+        actionLeads={off === undefined}
+        action={
+          <button
+            type="button"
+            className={`btn w-full ${off === undefined ? 'btn-primary' : ''}`}
+            disabled={off !== undefined}
+            aria-describedby={off === undefined ? undefined : offId}
+            onClick={() => setChose(true)}
+          >
+            {t('trade.hedge.choice.hedge')}
+          </button>
+        }
+      />
     );
   }
 
@@ -299,18 +452,12 @@ export function WizardEnd({ coin, shortSymbol, margin, finished, rate, run, onEx
           {t('trade.hedge.step.title')}
           <Chip sm>{t('trade.hedge.step.chip')}</Chip>
         </p>
-        <ul className="flex list-disc flex-col gap-1.5 pl-5 text-xs leading-5 text-ink-200">
-          <li>{t('trade.hedge.step.why', { coin })}</li>
-          <li>
-            <Trans i18nKey="trade.hedge.step.hedge" values={{ coin }} components={{ b: <span className="font-semibold text-ink-50" /> }} />
-          </li>
-          <li>
-            <Trans i18nKey="trade.hedge.step.skip" values={{ coin }} components={{ b: <span className="font-semibold text-ink-50" /> }} />
-          </li>
-        </ul>
+        <p className="text-xs leading-5 text-ink-200">{t('trade.hedge.step.line', { coin })}</p>
       </section>
-      <HedgeOrder coin={coin} view={offer.view} qty={qty} run={run} layout="step">
-        {skip}
+      <HedgeOrder coin={coin} view={ask.view} qty={qty} run={run} layout="step">
+        <button type="button" className="btn w-full" disabled={run.busy} onClick={() => setSkipped(true)}>
+          {t('trade.hedge.step.skipButton')}
+        </button>
       </HedgeOrder>
     </div>
   );

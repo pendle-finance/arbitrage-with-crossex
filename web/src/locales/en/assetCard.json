@@ -144,16 +144,18 @@
     "imTitleSlice": "Initial margin this part uses"
   },
   "actions": {
-    "closePerpsTitle": "Close both perp legs, reduce-only. A shared leg closes only this pair's share.",
     "closePerpsUsdTitle": "This market sizes in USD. Close its perps from the Funding Bundles tab.",
     "closePerps": "Close perps",
-    "closeBorosTitle": "Close this pair's Boros positions. The perps stay open. A shared position closes only this pair's share.",
     "closeBoros": "Close Boros",
     "rollOverTitle": "Move the Boros positions to a later maturity.",
     "rollOver": "Roll over",
     "delever": "Delever",
-    "deleverTitle": "Make this pair smaller: both perps by the same coin size, then Boros.",
-    "sizeUp": "Size up"
+    "sizeUp": "Size up",
+    "reduce": "Reduce",
+    "reduceLabel": "Reduce this pair",
+    "deleverDetail": "Shrinks perps and Boros together",
+    "closePerpsDetail": "Boros stays open",
+    "closeBorosDetail": "Perps stay open"
   },
   "sizeUp": {
     "coin": "The app cannot open {{coin}} on Boros.",
@@ -403,6 +405,7 @@
     "closePriceTitle": "Realized price PnL on the close."
   },
   "bundle": {
+    "inclHedge": "incl. {{usd}} from Boros collateral hedge",
     "completeTitle": "Open {{ask}} to complete this bundle.",
     "borosMissing": "Boros position missing",
     "perpMissing": "Perp leg missing",
@@ -505,6 +508,7 @@
     "noPerps": "no perps"
   },
   "breakdown": {
+    "openHedge": "open ({{qty}} {{base}} collateral hedge)",
     "title": "{{base}} — PnL breakdown",
     "open": "open",
     "closedCount": "{{n}} closed",
@@ -549,7 +553,9 @@
     "headAvgPrice": "Avg price",
     "headInitialMargin": "Initial margin",
     "headPricePnl": "Price PnL",
-    "sizeOf": "{{qty}} of {{total}} {{coin}}",
+    "pricePnlTitle": "Left out of Total PnL. It offsets your Boros collateral's own price move.",
+    "headFunding": "Funding",
+    "headFees": "Fees",
     "remove": "Remove from hedge",
     "close": "Close position",
     "perpsHedged": "Perps hedged",

@@ -237,7 +237,7 @@ describe('DropdownMenu', () => {
       expect(off1).toHaveAttribute('aria-disabled', 'true');
       await userEvent.hover(off1);
       expect(off1).toHaveFocus();
-      expect(screen.getByText('A hedge is being sent.')).toBeInTheDocument();
+      expect(screen.getByText('A hedge is being sent.', { selector: 'p' })).toBeInTheDocument();
       await userEvent.click(off1);
       expect(off).not.toHaveBeenCalled();
       expect(screen.getByRole('menu')).toBeInTheDocument();
@@ -248,12 +248,12 @@ describe('DropdownMenu', () => {
       trigger.focus();
       await userEvent.keyboard('{ArrowDown}');
       expect(item('Use as hedge')).toHaveFocus();
-      expect(screen.getByText('A hedge is being sent.')).toBeInTheDocument();
+      expect(screen.getByText('A hedge is being sent.', { selector: 'p' })).toBeInTheDocument();
       await userEvent.keyboard(key);
       expect(off).not.toHaveBeenCalled();
       expect(screen.getByRole('menu')).toBeInTheDocument();
       await userEvent.keyboard('{ArrowDown}');
-      expect(screen.queryByText('A hedge is being sent.')).toBeNull();
+      expect(screen.queryByText('A hedge is being sent.', { selector: 'p' })).toBeNull();
     });
   });
 

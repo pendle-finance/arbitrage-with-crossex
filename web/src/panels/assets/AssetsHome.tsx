@@ -15,6 +15,7 @@ import {
   importAssetPrefs,
   useAccount,
   useAssetPrefs,
+  isSettling,
   useAssetView,
   useAssetViewWindows,
   useBorosAgent,
@@ -28,6 +29,7 @@ import type { AssetGroup, AssetViewPrefs } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { QueryError } from '../../components/QueryError';
 import { TableSkeleton } from '../../components/Skeleton';
+import { Spinner } from '../../components/Spinner';
 import { SignedNumber } from '../../components/SignedNumber';
 import { fmtPct, fmtUsd } from '../../lib/fmt';
 import { lineFor as lineIn, liquidationLines } from '../../lib/liquidation';
@@ -243,11 +245,12 @@ export function AssetsHome() {
   // keeps its clock, so a young asset doesn't dilute an old one's rate.
   // Both sums cover the SAME assets: one with history but no capital would
   // add PnL to the numerator while contributing zero capital-years, which
-  // silently inflates the rate.
+  // silently inflates the rate. `roi` is null for those, and for a book that
+  // holds only the collateral hedge.
   const aprAgg = derived.reduce(
     (s, a) => {
       const d = a.derived;
-      if (d.clockStartSec === null || !data || !(d.totals.capitalUsd > 0)) return s;
+      if (d.clockStartSec === null || !data || d.roi === null) return s;
       return {
         pnl: s.pnl + d.totals.pnlUsd,
         capYears: s.capYears + d.totals.capitalUsd * ((data.nowSec - d.clockStartSec) / SECONDS_IN_YEAR),
@@ -265,6 +268,13 @@ export function AssetsHome() {
         {t('assets.home.heading')}
       </h2>
       {address && <span className="num text-xs text-ink-500">• {short(address)}</span>}
+      {/* After a trade the old figures stay up while the new ones load. */}
+      {address && isSettling(query) && (
+        <span className="flex items-center gap-1.5 self-center text-xs text-ink-400">
+          <Spinner className="h-3 w-3" />
+          {t('assets.home.updating')}
+        </span>
+      )}
       {address && (
         <label
           className="ml-auto flex cursor-pointer items-center gap-2 whitespace-nowrap text-xs text-ink-300"

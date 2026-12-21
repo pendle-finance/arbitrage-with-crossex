@@ -37,6 +37,7 @@ import { SpreadIcon, TokenIcon, VenueIcon } from '../../components/AssetIcon';
 import { spreadName, venueLegsOf } from '../../lib/spread';
 import { borosSimLegs, borosSimShown, fundingShown, useTrackSubmit } from '../../lib/track';
 import { SpreadName } from '../../components/SpreadName';
+import { Caret } from '../../components/Caret';
 import { Chip } from '../../components/Chip';
 import { HoverCard } from '../../components/HoverCard';
 import { Spinner } from '../../components/Spinner';
@@ -95,6 +96,7 @@ import {
   sigGrouped,
   parseDateLocal,
   prettyVenue,
+  fmtTokenSize,
   fieldValue,
 } from '../../lib/fmt';
 import { lineDetail, lineLabel, unknownLabel, type LiquidationLine } from '../../lib/liquidation';
@@ -132,6 +134,7 @@ import {
   type BorosOnlyPair,
   sizeIn,
   unhedgedPartOf,
+  hedgeSliceOf,
 } from './assetModel';
 import { DUST_USD, sameSize } from './grouping';
 import { daysLeftText, openPairKey, pairKey } from './pairs';
@@ -966,6 +969,7 @@ function PairCard({
   // full-round pill was this app's own shape; dapp-nitro keeps the 5px radius
   // on every button, and reserves colour for what the action does.
   const pill = 'btn !h-[30px] !px-3 !text-[12px]';
+  const perpsByUsd = pair.unit !== 'base' ? t('assetCard.actions.closePerpsUsdTitle') : undefined;
   const rollRates = useRollRateInputs(pair, rollMarkets, rollHeldSize, ROLL_PROBE_POLL_MS, probeTargets.length > 0, 'hold');
 
   return (
@@ -1220,39 +1224,43 @@ function PairCard({
                   </button>
                 </BlockedOpen>
               )}
-              <button
-                type="button"
-                className={pill}
-                // Not gated on the Boros login: like Close Boros, the dialog
-                // opens, shows the plan, and swaps its hold for Log in — no
-                // order can leave it without one.
-                disabled={pair.unit !== 'base'}
-                title={pair.unit !== 'base' ? t('assetCard.actions.closePerpsUsdTitle') : t('assetCard.actions.deleverTitle')}
-                onClick={onDelever}
-              >
-                {t('assetCard.actions.delever')}
-              </button>
-              <button
-                type="button"
-                className={`${pill} hover:!border-guava/60 hover:!text-guava`}
-                disabled={pair.unit !== 'base'}
-                title={
-                  pair.unit === 'base'
-                    ? t('assetCard.actions.closePerpsTitle')
-                    : t('assetCard.actions.closePerpsUsdTitle')
+              {/* The three that shrink the pair share one menu, each saying
+                  what it leaves open. Delever is not gated on the Boros login:
+                  like Close Boros, the dialog opens, shows the plan, and swaps
+                  its hold for Log in — no order can leave it without one. */}
+              <DropdownMenu
+                label={t('assetCard.actions.reduceLabel')}
+                trigger={
+                  <>
+                    {t('assetCard.actions.reduce')}
+                    <Caret size={12} />
+                  </>
                 }
-                onClick={onClosePerps}
-              >
-                {t('assetCard.actions.closePerps')}
-              </button>
-              <button
-                type="button"
-                className={`${pill} hover:!border-guava/60 hover:!text-guava`}
-                title={t('assetCard.actions.closeBorosTitle')}
-                onClick={onCloseBoros}
-              >
-                {t('assetCard.actions.closeBoros')}
-              </button>
+                triggerClassName={pill}
+                titled={false}
+                items={[
+                  {
+                    label: t('assetCard.actions.delever'),
+                    detail: t('assetCard.actions.deleverDetail'),
+                    disabledReason: perpsByUsd,
+                    onSelect: onDelever,
+                  },
+                  {
+                    label: t('assetCard.actions.closePerps'),
+                    detail: t('assetCard.actions.closePerpsDetail'),
+                    tone: 'danger',
+                    divider: true,
+                    disabledReason: perpsByUsd,
+                    onSelect: onClosePerps,
+                  },
+                  {
+                    label: t('assetCard.actions.closeBoros'),
+                    detail: t('assetCard.actions.closeBorosDetail'),
+                    tone: 'danger',
+                    onSelect: onCloseBoros,
+                  },
+                ]}
+              />
               {canRoll && (
                 <button
                   type="button"
@@ -4812,6 +4820,37 @@ function PerpRow({
   );
 }
 
+/** A short held wholly as the Boros collateral hedge. Its funding counts in the
+ * bundle; its price PnL does not (it offsets the collateral's own move), so
+ * that cell is a dash. It is closed from the Boros collateral box. */
+function HedgeLegRow({ leg, base, exclusions }: { leg: AssetPerpOpen; base: string; exclusions: Exclusions }) {
+  const slice = hedgeSliceOf(leg, exclusions);
+  if (!slice) return null;
+  const at = exclusionAt(exclusions[perpKey(leg.symbol)]) ?? leg.entryPrice;
+  return (
+    <tr>
+      <td className="whitespace-nowrap">
+        <LegIdentity venue={leg.venue} kind="perp" sub={t('assetCard.hedgeBox.bundlesHedgeTitle')} />
+      </td>
+      <td className="num whitespace-nowrap text-right">
+        {fmtTokenQty(leg.qty, base)}
+        <span className="ml-1 text-ink-500">({fmtUsdCompact(leg.notionalUsd)})</span>
+      </td>
+      <td className="num text-right text-ink-100">{at > 0 && leg.markPrice > 0 ? `${fmtUsd(at)} → ${fmtUsd(leg.markPrice)}` : '—'}</td>
+      <td
+        className="num text-right"
+        title={t('assetCard.row.perpFundingTitle', { funding: fmtUsd(slice.fundingUsd), fees: fmtUsd(slice.feesUsd), im: fmtUsd(slice.imUsd) })}
+      >
+        <SignedNumber value={slice.fundingUsd} format={fmtUsd} />
+      </td>
+      <td className="num text-right text-ink-600" title={t('assetCard.hedgeBox.pricePnlTitle')}>
+        —
+      </td>
+      <td />
+    </tr>
+  );
+}
+
 function BorosRow({
   leg,
   windowedGrossUsd,
@@ -5161,6 +5200,14 @@ interface Bundle {
   feesUsd: number;
   historySettleUsd: number;
   historyTradeUsd: number;
+  /** The collateral hedge's funding at this venue, inside settleUsd. */
+  hedgeSettleUsd: number;
+  /** Shorts here that are wholly the Boros collateral hedge: off the perp rows,
+   * shown on their own so the hedge funding above has a row to come from. */
+  hedgeLegs: AssetPerpOpen[];
+  /** Live only through such a short: no arbitrage leg here, so it is not
+   * counted as a funding bundle. */
+  hedgeOnly: boolean;
 }
 
 /**
@@ -5281,6 +5328,7 @@ function BundleCard({
                     {b.gapsHere.filter((g) => g.kind === 'deficit').map((g) => (
                       <DeficitChip key={`d-${g.leg}`} gap={g} base={base} />
                     ))}
+                    {b.hedgeOnly && <Chip sm tone="neutral">{t('assetCard.hedgeBox.bundlesHedgeTitle')}</Chip>}
                     {!b.active && <Chip sm tone="neutral">{t('assetCard.row.closed')}</Chip>}
                   </span>
                   {maturities.length > 0 && (
@@ -5323,6 +5371,11 @@ function BundleCard({
               {b.active && Math.abs(b.historySettleUsd) >= 0.005 && (
                 <div className="num mt-1 whitespace-nowrap text-[10px] text-ink-500">
                   {t('assetCard.history.incl', { usd: fmtUsd(b.historySettleUsd) })}
+                </div>
+              )}
+              {Math.abs(b.hedgeSettleUsd) >= 0.005 && (
+                <div className="num mt-1 whitespace-nowrap text-[10px] text-ink-500">
+                  {t('assetCard.bundle.inclHedge', { usd: fmtUsd(b.hedgeSettleUsd) })}
                 </div>
               )}
             </td>
@@ -5386,6 +5439,9 @@ function BundleCard({
                   deficit={i === 0 ? deficitFor(l.venue, 'perp') : undefined}
                   onOpenMore={(() => { const g = i === 0 ? deficitFor(l.venue, 'perp') : undefined; return g ? armGap(g) : undefined; })()}
                 />
+              ))}
+              {b.hedgeLegs.map((l) => (
+                <HedgeLegRow key={l.symbol} leg={l} base={base} exclusions={exclusions} />
               ))}
               {missing.filter((g) => g.leg === 'perp').map((g) => (
                 <MissingRow key="missing-perp" gap={g} base={base} onOpen={armGap(g)} asPair={!!pairPartner(g)} />
@@ -5750,6 +5806,12 @@ export function AssetCard({
       />
     ) : null;
   const heldShorts = derived.unpairedPerps.filter((p) => p.side === 'SHORT').map((p) => ({ symbol: p.symbol, qty: p.sizeBase }));
+  const hedgeCosts = new Map(
+    group.perpOpen.flatMap((l) => {
+      const slice = hedgeSliceOf(l, exclusions);
+      return slice ? [[l.symbol, slice] as const] : [];
+    }),
+  );
 
   // Completed legs — matured Boros markets and closed perps — rendered inside
   // CARRY beside the open legs: same kind of fact, same ledger.
@@ -5815,7 +5877,9 @@ export function AssetCard({
   }, [rollKeys, rollJson, group.base, publishRoll]);
   // Every close at the venue, whole or partial: a partial close's realised
   // price PnL is PnL the bundle must show, or its trade PnL reads short.
-  const closedPerpRows = group.perpClosed.flatMap((r) => {
+  // As the totals count them: a symbol excluded whole drops its closes.
+  const countedClosed = group.perpClosed.filter((r) => exclusions[perpKey(r.symbol)] !== 'all');
+  const closedPerpRows = countedClosed.flatMap((r) => {
     const rows: (AssetPerpClosedRow & { symbol: string; venue: string; older?: number })[] = r.rows.map((row) => ({ ...row, symbol: r.symbol, venue: r.venue }));
     if (r.count <= r.rows.length) return rows;
     const sum = (f: (row: AssetPerpClosedRow) => number) => r.rows.reduce((s, row) => s + f(row), 0);
@@ -5854,6 +5918,7 @@ export function AssetCard({
       ...closedPerpRows.map((r) => r.venue),
       ...group.borosHistory.map((h) => h.venue),
       ...gaps.map((g) => g.venue),
+      ...group.perpOpen.filter((l) => hedgeSliceOf(l, exclusions)).map((l) => l.venue),
     ]);
     const out: Bundle[] = [];
     for (const venue of venueSet) {
@@ -5863,11 +5928,25 @@ export function AssetCard({
       const activeIds = new Set(boros.map((l) => l.marketId));
       const inactiveBoros = group.borosHistory.filter((h) => h.venue === venue && !activeIds.has(h.marketId) && histKeep(h) > 0);
       const closedPerps = closedPerpRows.filter((r) => r.venue === venue);
-      const closedAgg = group.perpClosed.filter((r) => r.venue === venue);
+      const closedAgg = countedClosed.filter((r) => r.venue === venue);
       const gapsHere = gaps.filter((g) => g.venue === venue);
+      // The collateral hedge's funding and fees count here as in the totals,
+      // so the bundles still foot; its price PnL stays out, as there.
+      const hedgeSlices = group.perpOpen
+        .filter((l) => l.venue === venue)
+        .flatMap((l) => {
+          const slice = hedgeSliceOf(l, exclusions);
+          return slice ? [slice] : [];
+        });
+      const hedgeSettleUsd = hedgeSlices.reduce((t, h) => t + h.fundingUsd, 0);
       // A venue the spread hedges is live even with its own perp gone: the
-      // spread row sits here, and the missing perp is the gap to show.
-      const active = perps.length > 0 || boros.length > 0 || spreadHedges.length > 0;
+      // spread row sits here, and the missing perp is the gap to show. A
+      // hedge short held open is live too.
+      const arbitrage = perps.length > 0 || boros.length > 0 || spreadHedges.length > 0;
+      const active = arbitrage || hedgeSlices.length > 0;
+      const hedgeLegs = group.perpOpen.filter(
+        (l) => l.venue === venue && hedgeSliceOf(l, exclusions) && !(excludedFraction(exclusions, perpKey(l.symbol), l.qty) < 1),
+      );
       let w = 0;
       let apr = 0;
       let yuNotional = 0;
@@ -5895,6 +5974,7 @@ export function AssetCard({
       // Per-symbol AGGREGATES for the closed side, exactly as the model sums
       // them — so the bundles foot to the totals to the cent.
       const settleUsd =
+        hedgeSettleUsd +
         perpParts.reduce((t, l) => t + l.fundingUsd, 0) +
         closedAgg.reduce((t, r) => t + r.fundingUsd, 0) +
         hist.reduce((t, h) => t + h.settleUsd * histKeep(h), 0);
@@ -5903,6 +5983,7 @@ export function AssetCard({
         closedAgg.reduce((t, r) => t + r.closedPnlUsd, 0) +
         perpParts.reduce((t, l) => t + l.upnlUsd, 0);
       const feesUsd =
+        hedgeSlices.reduce((t, h) => t + h.feesUsd, 0) +
         perpParts.reduce((t, l) => t + l.feesUsd, 0) +
         closedAgg.reduce((t, r) => t + r.feesUsd, 0) +
         hist.reduce((t, h) => t + h.tradeFeeUsd * histKeep(h), 0);
@@ -5933,18 +6014,25 @@ export function AssetCard({
         historyTradeUsd:
           closedAgg.reduce((t, r) => t + r.closedPnlUsd, 0) +
           inactiveBoros.reduce((t, h) => t + (h.tradePnlUsd + h.tradeFeeUsd) * histKeep(h), 0),
+        hedgeSettleUsd,
+        hedgeLegs,
+        hedgeOnly: active && !arbitrage,
       });
     }
     const holdsSpread = (x: Bundle) => Number(x.boros.some((l) => l.spreadVenues));
     return out.sort(
       (x, y) =>
         Number(y.active) - Number(x.active) ||
+        Number(x.hedgeOnly) - Number(y.hedgeOnly) ||
         holdsSpread(y) - holdsSpread(x) ||
         orderOf(x.venue) - orderOf(y.venue) ||
         x.venue.localeCompare(y.venue),
     );
   })();
   const activeBundles = bundles.filter((b) => b.active);
+  // A venue live only through the Boros collateral hedge is shown, but is no
+  // funding bundle: it stays out of the count and the cross-venue caption.
+  const fundingBundles = activeBundles.filter((b) => !b.hedgeOnly);
   const closedBundles = bundles.filter((b) => !b.active);
   // Several asset cards share the page, so the tab/panel ids carry the coin.
   const tabsId = `asset-${group.base}`;
@@ -6141,7 +6229,8 @@ export function AssetCard({
     const m = new Map<string, number>();
     const add = (v: string, x: number) => m.set(v, (m.get(v) ?? 0) + x);
     for (const l of group.perpOpen) {
-      const keep = 1 - excludedFraction(exclusions, perpKey(l.symbol), l.qty);
+      // A hedge short's funding counts whole, as in the table above.
+      const keep = hedgeSliceOf(l, exclusions) ? 1 : 1 - excludedFraction(exclusions, perpKey(l.symbol), l.qty);
       if (keep > 0) add(l.venue, l.fundingUsd * keep);
     }
     for (const r of group.perpClosed) {
@@ -6381,7 +6470,7 @@ export function AssetCard({
         options={[
           // Fixed Rate Pairs first, and the default view (his call).
           { value: 'pairs', label: t('assetCard.tabs.pairs'), count: derived.pairs.length + derived.perpOnly.length + derived.borosOnly.length },
-          { value: 'bundles', label: t('assetCard.tabs.bundles'), count: activeBundles.length },
+          { value: 'bundles', label: t('assetCard.tabs.bundles'), count: fundingBundles.length },
         ]}
         right={
           excludedRows.length > 0 || view === 'bundles' ? (
@@ -6446,7 +6535,7 @@ export function AssetCard({
                 gapNet={gapNet}
                 gapFlip={gapFlipText}
                 pairPartner={gapPartner}
-                multiVenue={activeBundles.length > 1}
+                multiVenue={fundingBundles.length > 1 && !b.hedgeOnly}
               />
             ))}
             <HistoryCard
@@ -6631,7 +6720,12 @@ export function AssetCard({
       </div>
 
         {canHaveBox && (
-          <CollateralBox coin={group.base} heldShorts={heldShorts} onCloseHedge={(position, mark) => setCloseHedge({ position, mark })} />
+          <CollateralBox
+            coin={group.base}
+            heldShorts={heldShorts}
+            costs={hedgeCosts}
+            onCloseHedge={(position, mark) => setCloseHedge({ position, mark })}
+          />
         )}
         {excludedRows.length > 0 && (
           <div ref={excludedRef} className="mb-3 overflow-hidden rounded border border-ink-700">
@@ -6846,15 +6940,20 @@ export function AssetCard({
               ...group.perpOpen.map((l) => {
                 const whole = exclusions[perpKey(l.symbol)] === 'all';
                 const counted = whole ? l : unhedgedPartOf(l, exclusions);
+                // A short partly the collateral hedge: its funding and fees all
+                // count, as in the total; only the hedge part's price PnL is out.
+                const isHedge = !whole && hedgeSliceOf(l, exclusions) !== null;
                 return {
                   key: `o:${l.symbol}`,
                   venue: prettyVenue(l.venue),
-                  status: t('assetCard.breakdown.open'),
+                  status: isHedge
+                    ? t('assetCard.breakdown.openHedge', { qty: fmtTokenSize(l.qty - unhedgedPartOf(l, exclusions).qty), base: group.base })
+                    : t('assetCard.breakdown.open'),
                   note: '',
-                  fundingUsd: counted.fundingUsd as number | null,
+                  fundingUsd: (isHedge ? l.fundingUsd : counted.fundingUsd) as number | null,
                   priceUsd: counted.upnlUsd as number | null,
                   priceIsUpnl: true,
-                  feesUsd: counted.feesUsd,
+                  feesUsd: isHedge ? l.feesUsd : counted.feesUsd,
                   deduped: false,
                   excluded: whole,
                 };
@@ -6882,7 +6981,7 @@ export function AssetCard({
             );
             const borosRows = group.borosHistory.map((h) => ({
               key: h.marketId,
-              venue: prettyVenue(h.venue),
+              venue: h.spreadVenues ? spreadName(group.base, h.spreadVenues) : prettyVenue(h.venue),
               maturity: fmtDateLocal(h.maturity),
               keep: histKeep(h),
               // GROSS of their own fees: an open-only market then shows ≈$0
@@ -7053,7 +7152,7 @@ export function AssetCard({
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="text-left">
-                        <th className={th}>{t('common.venue')}</th>
+                        <th className={th}>{t('common.market')}</th>
                         <th className={th}>{t('common.maturity')}</th>
                         <th className={`${th} text-right`}>{t('common.settlement')}</th>
                         <th className={`${th} text-right`}>{t('assetCard.bundleHead.tradePnl')}</th>

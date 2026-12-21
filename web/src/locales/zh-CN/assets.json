@@ -17,6 +17,7 @@
     "caption": "资金费即 Boros 结算加永续资金费。其后是 Boros 交易盈亏、交易手续费、永续手续费和永续价格盈亏。"
   },
   "home": {
+    "updating": "交易后正在更新…",
     "headingTitle": "所有仓位按标的资产分组。",
     "heading": "按资产查看资金费收益",
     "hideInactiveTitle": "只显示有持仓的资产。账户合计仍包含所有资产。",

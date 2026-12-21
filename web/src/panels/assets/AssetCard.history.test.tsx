@@ -6,7 +6,7 @@ import { fmtTokenQty, fmtUsd } from '../../lib/fmt';
 import { server } from '../../test/server';
 import { renderWithClient } from '../../test/utils';
 import { AssetCard } from './AssetCard';
-import { deriveAsset } from './assetModel';
+import { deriveAsset, perpKey, type Exclusions } from './assetModel';
 
 const DAY = 86_400;
 const PX = 2500;
@@ -67,11 +67,11 @@ const matured = (venue: string, qty: number, settleUsd: number): AssetBorosHisto
   side: 'SHORT',
 });
 
-const renderCard = (group: AssetGroup) => {
+const renderCard = (group: AssetGroup, exclusions: Exclusions = {}) => {
   renderWithClient(
     <AssetCard
       group={group}
-      derived={deriveAsset(group, {}, 0, NOW)}
+      derived={deriveAsset(group, exclusions, 0, NOW)}
       sinceSec={0}
       windowPending={false}
       storedSinceSec={undefined}
@@ -79,7 +79,7 @@ const renderCard = (group: AssetGroup) => {
       backfilling={false}
       supportedCoins={['ETH']}
       onChangeSince={() => {}}
-      exclusions={{}}
+      exclusions={exclusions}
       onExclude={() => {}}
     />,
   );
@@ -151,6 +151,25 @@ describe('Funding Bundles History', () => {
       expect(within(card).queryByRole('table')).toBeNull();
     });
   }
+
+  it('a symbol excluded whole drops its closes from the bundles, as from the totals', () => {
+    const closed = closedAgg('HYPERLIQUID', [closedRow({ qty: 5, openPx: 2600, closePx: 2500, priceUsd: 500, fundingUsd: 40 })]);
+    renderCard(
+      {
+        base: 'ETH',
+        supported: true,
+        priceUsd: PX,
+        earliestSec: NOW - 30 * DAY,
+        perpOpen: [perp('GATE', 'LONG', 10, 20, 0)],
+        perpClosed: [closed],
+        borosOpen: [],
+        borosHistory: [],
+      },
+      { [perpKey(closed.symbol)]: 'all' },
+    );
+    expect(screen.queryByText('Closed funding bundles')).toBeNull();
+    expect(screen.queryByText('History')).toBeNull();
+  });
 
   it('a single bundle with history still gets the History card', () => {
     renderCard({

@@ -242,7 +242,7 @@ describe('AssetCard, Use as hedge', () => {
     const item = await menuOf(user);
     await waitFor(() => expect(item).toHaveAttribute('aria-disabled', 'true'));
     fireEvent.focus(item);
-    expect(await screen.findByText('A hedge is being sent.')).toBeInTheDocument();
+    expect(await screen.findByText('A hedge is being sent.', { selector: 'p' })).toBeInTheDocument();
     await user.click(item);
     expect(marked).toHaveLength(0);
   });
@@ -254,7 +254,7 @@ describe('AssetCard, Use as hedge', () => {
     const item = await menuOf(user);
     await waitFor(() => expect(item).toHaveAttribute('aria-disabled', 'true'));
     fireEvent.focus(item);
-    expect(await screen.findByText('All your BTC on Boros is hedged.')).toBeInTheDocument();
+    expect(await screen.findByText('All your BTC on Boros is hedged.', { selector: 'p' })).toBeInTheDocument();
   });
 
   it('a long cannot be the hedge', async () => {

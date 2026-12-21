@@ -451,15 +451,30 @@
     "bookIdle": "限价单挂单时显示"
   },
   "hedge": {
+    "choice": {
+      "title": "你的 Boros {{coin}} 余额",
+      "hedged": "已对冲",
+      "ofTotal": "{{hedged}} / {{total}} {{coin}}",
+      "hedgeLine": "如果不想承担其 {{coin}} 价格风险，请选择<b>对冲</b>。这会为未对冲的 {{qty}} {{coin}}（≈{{usd}}）开空单。",
+      "hedgeLineNoUsd": "如果不想承担其 {{coin}} 价格风险，请选择<b>对冲</b>。这会为未对冲的 {{qty}} {{coin}} 开空单。",
+      "skipLine": "如果愿意持有 {{coin}}，请选择<b>查看仓位</b>。",
+      "why": "你的 Boros 余额以 {{coin}} 计，价值随 {{coin}} 价格变动。",
+      "notRead": "Boros 余额未加载。请在仓位页的 {{coin}} 卡片中对冲。",
+      "checking": "正在读取 Boros 余额…",
+      "hedge": "对冲 Boros 抵押品（可选）",
+      "nothingLeft": "你在 Boros 上的 {{coin}} 已全部对冲。",
+      "tooSmall": "数量太小，无法对冲：{{venue}} 最小下单量为 {{min}} {{coin}}。",
+      "tooSmallPlain": "数量太小，无法对冲：低于最小下单量。",
+      "notHere": "无法在此对冲，请在仓位页的 {{coin}} 卡片中操作。",
+      "heldLong": "{{venue}} 持有 {{coin}} 多单。请在仓位页的 {{coin}} 卡片中对冲。"
+    },
     "step": {
-      "name": "对冲 Boros 保证金",
+      "name": "对冲 Boros 抵押品",
       "optional": "（可选）",
-      "title": "对冲你的 Boros 保证金？",
+      "title": "对冲你的 Boros 抵押品",
       "chip": "可选",
-      "why": "这笔交易的 Boros 保证金以 {{coin}} 计，价值随 {{coin}} 价格变动。",
-      "hedge": "如果不想承担其 {{coin}} 价格风险，请选择<b>对冲</b>。这会开一个同样大小的空单。",
-      "skip": "如果愿意持有 {{coin}}，请选择<b>跳过</b>。",
-      "skipButton": "跳过"
+      "line": "为未对冲的 {{coin}} 开市价空单。",
+      "skipButton": "暂不"
     },
     "rows": {
       "order": "订单",
@@ -506,7 +521,7 @@
       "move": "移动现金"
     },
     "result": {
-      "line": "Boros 保证金对冲",
+      "line": "Boros 抵押品对冲",
       "opened": "每边开仓 {{qty}} {{coin}}（{{usd}}）",
       "rateLocked": "Boros 利率已锁定",
       "venueLong": "{{venue}} 多单",

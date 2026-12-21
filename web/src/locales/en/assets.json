@@ -17,6 +17,7 @@
     "caption": "Funding is Boros settlements plus perp funding. Then Boros trade PnL, trade fees, perp fees and price PnL."
   },
   "home": {
+    "updating": "Updating after your trade…",
     "headingTitle": "Every position grouped by its underlying asset.",
     "heading": "Funding farm by asset",
     "hideInactiveTitle": "Show only assets with an open position. Account totals still include every asset.",
