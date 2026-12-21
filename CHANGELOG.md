@@ -40,15 +40,15 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   your Boros address, to compare the terminal's Boros figures with the live ones. Pendle keeps
   that address with the shared data. If you turned on Share data with Pendle in 1.8.1 you are not
   asked again; turn it off in Settings to stop sharing.
-- **Reduce menu.** Each pair row has Size up, Reduce and Roll over. Reduce holds Delever, Close
-  perps and Close Boros, and each line says what stays open. After a trade, Positions reads
-  "Updating after your trade…" until the new figures land.
+- **Reduce menu.** On a pair row, Delever, Close perps and Close Boros are now one Reduce menu,
+  and each line says what stays open. After a trade, Positions reads "Updating after your trade…"
+  while it reads your positions again, for at most 30 seconds.
 - **Telegram set up.** Set up no longer opens the Boros notifications page or asks for a second
   wallet signature. A wallet that already has a Telegram chat is linked by the click, and that chat
   gets a message. A wallet with no chat needs one press on Start in Telegram: the Telegram tab
-  opens only then, and a browser that blocks it gets an Open Telegram button. Alerts start right
-  after the link, not about two minutes later. After a switch to another wallet, the row offers
-  Set up for it instead of hiding the button.
+  opens only then, and a browser that blocks it gets an Open Telegram button. The first sync goes
+  out right after the link, so the row no longer reads "Checking…" for about two minutes. After a
+  switch to another wallet, the row offers Set up for it instead of hiding the button.
 - **Guide.** The debt section adds a way to clear debt with cash from outside the exchange, with
   its steps and cost.
 - **Fixes.** The result card of a market pair close shows slippage with the right sign: a close

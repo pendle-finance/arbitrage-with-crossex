@@ -280,7 +280,7 @@ Your own cash repays the debt first, so the realized gain never has to cross bet
 3. **Close and reopen the winning leg at once.** In Rebalance, open **Realize uPnL**, pick the winning leg's exchange, and type the debt as the amount. Its gain becomes cash in that leg's wallet. Your size stays the same.
 4. **Withdraw the realized cash** from that wallet with **Manual transfer**, and swap it back to the coin you started with outside the exchange.
 
-**Cost:** the trading fees to close and reopen that size, plus transfer fees (see **Manual transfer**). At the base fee tier the two orders cost 0.04% of the size (both maker) to 0.1% (both taker): $88 to $220 on the 2 BTC example. **Realize uPnL** shows the cost before you confirm. It needs no available margin beforehand.
+**Cost:** the trading fees to close and reopen that size, plus transfer fees (see **Manual transfer**). At the base fee tier the two orders cost 0.07% of the size (maker close, taker reopen) to 0.1% (both taker): $154 to $220 on the 2 BTC example. **Realize uPnL** shows the cost before you confirm. It needs no available margin beforehand.
 
 **Keep in mind:** your cash sits on the exchange until you withdraw it. A withdrawal must leave 112% of initial margin in the account, so part of the bridge can stay inside until margin improves.
 
