@@ -6,7 +6,7 @@ import type { CrossexPosition } from '../../api/types';
 import { TokenIcon } from '../../components/AssetIcon';
 import { DropdownMenu } from '../../components/DropdownMenu';
 import { SignedNumber } from '../../components/SignedNumber';
-import { fmtTokenAmount, fmtUsd } from '../../lib/fmt';
+import { fmtTokenSize, fmtUsd } from '../../lib/fmt';
 import { gateNumber } from '../../lib/liquidation';
 import { hedgeOffText } from '../../trade/HedgeOrder';
 import { bookKey, useBookId } from '../bookId';
@@ -55,7 +55,7 @@ export function CollateralBox({ coin, heldShorts, costs, onCloseHedge }: Props) 
     const usd = qty === null ? null : loss(qty);
     if (qty === null || usd === null) return undefined;
     const key = state.level === 'under' ? 'assetCard.hedgeBox.underTitle' : 'assetCard.hedgeBox.overTitle';
-    return t(key, { qty: fmtTokenAmount(qty), coin, usd });
+    return t(key, { qty: fmtTokenSize(qty), coin, usd });
   })();
 
   const showHedge = !watched && (state.level === 'under' || view.sending || view.closing);
@@ -150,7 +150,7 @@ export function CollateralBox({ coin, heldShorts, costs, onCloseHedge }: Props) 
                       <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
                     </td>
                     <td className="num whitespace-nowrap text-right text-ink-100">
-                      {fmtTokenAmount(mark.size)} {coin}
+                      {fmtTokenSize(mark.size)} {coin}
                     </td>
                     <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
                     <td className="num whitespace-nowrap text-right text-ink-100">
@@ -211,7 +211,7 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
   if (collateral === null) {
     return (
       <span className="num text-[12.5px] text-ink-300">
-        {t('assetCard.hedgeBox.hedgedOnly', { qty: fmtTokenAmount(hedged), coin })}
+        {t('assetCard.hedgeBox.hedgedOnly', { qty: fmtTokenSize(hedged), coin })}
         {borosFailed && (
           <>
             {' '}
@@ -224,7 +224,7 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
   if (collateral === 0) {
     return (
       <span className="num text-[12.5px] text-amber-400">
-        {t('assetCard.hedgeBox.nothingOnBoros', { qty: fmtTokenAmount(hedged), coin })}
+        {t('assetCard.hedgeBox.nothingOnBoros', { qty: fmtTokenSize(hedged), coin })}
       </span>
     );
   }
@@ -233,8 +233,8 @@ function HedgedLine({ state, coin, borosFailed }: { state: HedgeState; coin: str
       <Trans
         i18nKey="assetCard.hedgeBox.hedged"
         values={{
-          hedged: fmtTokenAmount(hedged),
-          collateral: fmtTokenAmount(collateral),
+          hedged: fmtTokenSize(hedged),
+          collateral: fmtTokenSize(collateral),
           coin,
           share: shareText(state.share ?? 0),
         }}

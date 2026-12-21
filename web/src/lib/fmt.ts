@@ -197,6 +197,13 @@ export function fmtTokenAmount(amount: number): string {
   return `${sign}${tier(abs)}`;
 }
 
+/** `fmtTokenAmount` for a size the trader sets against another size: where
+ * the k and M tiers would round ("1.9k of 1.9k ETH" hides 98 ETH), the digits. */
+export function fmtTokenSize(amount: number): string {
+  const short = fmtTokenAmount(amount);
+  return /[kM]$/.test(short) ? qtyGrouped(amount) : short;
+}
+
 /** Ratio → percent: fmtPct(0.1234) → "12.34%". */
 export function fmtPct(ratio: number | string, dp = 2): string {
   const n = typeof ratio === 'number' ? ratio : Number(ratio);

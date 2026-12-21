@@ -245,11 +245,12 @@ export function AssetsHome() {
   // keeps its clock, so a young asset doesn't dilute an old one's rate.
   // Both sums cover the SAME assets: one with history but no capital would
   // add PnL to the numerator while contributing zero capital-years, which
-  // silently inflates the rate.
+  // silently inflates the rate. `roi` is null for those, and for a book that
+  // holds only the collateral hedge.
   const aprAgg = derived.reduce(
     (s, a) => {
       const d = a.derived;
-      if (d.clockStartSec === null || !data || !(d.totals.capitalUsd > 0)) return s;
+      if (d.clockStartSec === null || !data || d.roi === null) return s;
       return {
         pnl: s.pnl + d.totals.pnlUsd,
         capYears: s.capYears + d.totals.capitalUsd * ((data.nowSec - d.clockStartSec) / SECONDS_IN_YEAR),

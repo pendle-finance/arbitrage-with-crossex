@@ -1083,6 +1083,7 @@ export function deriveAsset(
   let perpFeesUsd = 0;
   let hedgeFundingUsd = 0;
   let hedgeFeesUsd = 0;
+  let hedgeImUsd = 0;
   let capitalUsd = 0;
   let mtmUsd = 0;
   for (const l of group.perpOpen) {
@@ -1097,6 +1098,7 @@ export function deriveAsset(
     if (hedge) {
       hedgeFundingUsd += hedge.fundingUsd;
       hedgeFeesUsd += hedge.feesUsd;
+      hedgeImUsd += hedge.imUsd;
       capitalUsd += hedge.imUsd;
     }
   }
@@ -1176,12 +1178,15 @@ export function deriveAsset(
   const clockStartSec =
     group.earliestSec !== null ? Math.max(sinceSec, group.earliestSec) : sinceSec > 0 ? sinceSec : null;
   const elapsedSec = clockStartSec !== null ? nowSec - clockStartSec : 0;
+  // A book that holds only the collateral hedge has margin but no strategy:
+  // a rate on that margin alone would set the whole history against it.
+  const rated = capitalUsd - hedgeImUsd > 0;
   const aprEst =
-    clockStartSec !== null && elapsedSec > 3600 && capitalUsd > 0
+    clockStartSec !== null && elapsedSec > 3600 && rated
       ? pnlUsd / capitalUsd / (elapsedSec / SECONDS_IN_YEAR)
       : null;
   // APRs show at any capital (his call 2026-12-04): only no capital at all has none.
-  const roi = capitalUsd > 0 ? pnlUsd / capitalUsd : null;
+  const roi = rated ? pnlUsd / capitalUsd : null;
 
   // Forward locked numbers — deterministic only where the hedge holds.
   const coveredVenues = new Set([...byVenue.values()].filter((v) => v.coveredLoose).map((v) => v.venue));
@@ -1234,7 +1239,7 @@ export function deriveAsset(
     if (group.perpOpen.length === 0 && group.borosOpen.length === 0) return null;
     const leftOutCapitalUsd = [...dropBoros, ...dropPerps].reduce((t, l) => t + l.imUsd, 0);
     const cap = capitalUsd - leftOutCapitalUsd;
-    if (!(cap > 0)) return null;
+    if (!(cap - hedgeImUsd > 0)) return null;
     const droppedShare = new Map<number, number>();
     const droppedGap = new Map<string, number>();
     const addGap = (venue: string, signed: number) => droppedGap.set(venue, (droppedGap.get(venue) ?? 0) + signed);
