@@ -223,10 +223,14 @@ export function createTelegramSync(opts: TelegramSyncOptions): TelegramSync {
     const unlinked = opts.status.unlinkedWallet;
     if (unlinked !== null && unlinked === wallet && !recheck) return;
     if (unlinked !== null && unlinked !== wallet) opts.status.setUnlinkedWallet(null);
+    // The first sync of a key (after a link or a boot) is what the Telegram
+    // row waits on, and the roll probe can take a minute. That sync goes out
+    // on the stored roll signals; the probe follows with a second sync.
+    const isFirst = opts.status.lastSyncAt === null;
     try {
       const coins = await opts.readCoins();
       dropRollsOfOtherWallet();
-      await probeRolls();
+      if (!isFirst) await probeRolls();
       const syncedAt = opts.now();
       const reply = await opts.bot.putTriggers(key.key, {
         syncedAt: new Date(syncedAt).toISOString(),
@@ -234,7 +238,9 @@ export function createTelegramSync(opts: TelegramSyncOptions): TelegramSync {
         version: opts.version,
         coins: coins.map((coin) => ({ ...coin, rolls: rollsFor(coin.coin, syncedAt) })),
       });
-      if (keyKept()) opts.status.setSynced(syncedAt, reply.settings, reply.wallet ?? wallet);
+      if (!keyKept()) return;
+      opts.status.setSynced(syncedAt, reply.settings, reply.wallet ?? wallet);
+      if (isFirst && opts.probeRolls) again = true;
     } catch (err) {
       if (!keyKept()) return;
       if (err instanceof BotAuthError && err.reason === 'wallet-unlinked' && wallet !== null) {

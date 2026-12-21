@@ -30,6 +30,7 @@ export function SetupRowFrame({
   isWarn = false,
   alert,
   setupAction,
+  canToggle = false,
   skipConsequence,
   children,
 }: {
@@ -44,6 +45,9 @@ export function SetupRowFrame({
   isWarn?: boolean;
   alert?: ReactNode;
   setupAction?: ReactNode;
+  /** Settings: opens and closes by its chevron though not set up, for a row
+   * whose state is still loading or belongs to another wallet. */
+  canToggle?: boolean;
   skipConsequence?: string;
   children: ReactNode;
 }) {
@@ -59,7 +63,7 @@ export function SetupRowFrame({
 
   // Settings: a set-up row opens and closes like a card, by its chevron. A row
   // not set up yet keeps its "Set up" call to action.
-  const isDisclosure = isSettings && (isDone || row.open);
+  const isDisclosure = isSettings && (isDone || row.open || canToggle);
   const chevron = (
     <span aria-hidden className={`pp-chevron !p-1.5 transition-transform ${row.open ? 'rotate-180' : ''}`}>
       <ChevronDown size={14} aria-hidden />

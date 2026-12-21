@@ -330,6 +330,17 @@ describe('SettingsDrawer', () => {
     expect(within(telegram).queryByRole('button', { name: /Set up/ })).toBeNull();
   });
 
+  it('telegram while checking still opens and closes', async () => {
+    const user = userEvent.setup();
+    mockAllDone({ ...connectedTelegram(), settings: null, lastSyncAt: null, lastSyncError: null });
+    renderDrawer();
+    const telegram = row('Telegram alerts');
+    await user.click(await within(telegram).findByRole('button', { name: 'Expand' }));
+    expect(await within(telegram).findByText('Checking with the Telegram bot…')).toBeInTheDocument();
+    await user.click(within(telegram).getByRole('button', { name: 'Collapse' }));
+    expect(within(telegram).getByRole('button', { name: 'Expand' })).toBeInTheDocument();
+  });
+
   it('telegram links to the Boros notifications page', async () => {
     mockAllDone({ ...connectedTelegram(), alertWallet: WALLET, alertsPageUrl: 'https://bot.example/alerts' });
     renderDrawer();

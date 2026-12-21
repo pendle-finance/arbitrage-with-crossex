@@ -134,6 +134,7 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   const toast = useToast();
   const now = useNow(1000);
   const [phase, setPhase] = useState<Phase>('idle');
+  const [tabOpened, setTabOpened] = useState(false);
   const link = useTelegramLink(phase === 'waiting');
   const linkStatus = phase === 'waiting' ? link.data?.status : undefined;
   const unlinked = unlinkedOf(info);
@@ -167,22 +168,22 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
 
   const setUp = (addWallet: boolean) => {
     p.onOpen();
-    // Opened inside the click: a tab opened after the answer is blocked as a pop-up.
-    const tab = window.open('', '_blank');
-    if (tab) tab.opener = null;
+    // The tab opens on the answer, not in the click: the bot often links the
+    // wallet at once, and a blank tab opened up front flashed and closed. A
+    // browser can block a tab opened this late, so the page then gets a button.
     start.mutate({ wallet: viewed, addWallet }, {
       onSuccess: (started) => {
         if (started.url === null) {
-          tab?.close();
           setPhase('idle');
           return;
         }
         const pending: TelegramLinkStatus = { status: 'pending', url: started.url, expiresAt: started.expiresAt };
         qc.setQueryData(qk.telegramLink, pending);
-        if (tab) tab.location.href = started.url;
+        const tab = window.open(started.url, '_blank');
+        if (tab) tab.opener = null;
+        setTabOpened(tab !== null);
         setPhase('waiting');
       },
-      onError: () => tab?.close(),
     });
   };
 
@@ -368,18 +369,28 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
         <Spinner />
         <span>{isTelegramLink ? t('app.telegram.pressStart') : t('app.telegram.waiting')}</span>
       </div>
-      {pageUrl && <Ext href={pageUrl}>
+      {pageUrl && tabOpened && (
+        <Ext href={pageUrl}>
           {isTelegramLink ? t('app.telegram.openTelegramAgain') : t('app.telegram.openAgain')}{' '}
           <ArrowUpRight size={12} aria-hidden className="inline" />
-        </Ext>}
-      <button
-        type="button"
-        className="btn-ghost-xs w-fit"
-        disabled={cancelLink.isPending}
-        onClick={() => cancelLink.mutate(undefined, { onSuccess: () => setPhase('idle'), onError: showError })}
-      >
-        {t('common.cancel')}
-      </button>
+        </Ext>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {pageUrl && !tabOpened && (
+          <a href={pageUrl} target="_blank" rel="noreferrer" className="btn-primary w-fit">
+            {isTelegramLink ? t('app.telegram.openTelegram') : t('app.telegram.openPage')}
+            <ArrowUpRight size={12} aria-hidden className="inline" />
+          </a>
+        )}
+        <button
+          type="button"
+          className="btn w-fit"
+          disabled={cancelLink.isPending}
+          onClick={() => cancelLink.mutate(undefined, { onSuccess: () => setPhase('idle'), onError: showError })}
+        >
+          {t('common.cancel')}
+        </button>
+      </div>
     </>
   );
 
@@ -436,16 +447,11 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
           </p>
         )
       }
+      // Checking, or set up for another wallet: nothing to set up yet, but the
+      // row still opens and closes.
+      canToggle={checking || otherWallet !== null}
       setupAction={
-        checking || otherWallet ? (
-          <span />
-        ) : loginFirst && phase !== 'waiting' ? (
-          loginButton
-        ) : unlinked ? (
-          addWalletButton(unlinked, true)
-        ) : (
-          setupButton
-        )
+        loginFirst && phase !== 'waiting' ? loginButton : unlinked ? addWalletButton(unlinked, true) : setupButton
       }
       skipConsequence={t('app.telegram.skip')}
     >
