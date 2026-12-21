@@ -453,15 +453,28 @@
     "bookIdle": "Shown while a limit order rests"
   },
   "hedge": {
+    "choice": {
+      "title": "Your Boros {{coin}} balance",
+      "total": "Total",
+      "hedged": "Hedged",
+      "unhedged": "Unhedged",
+      "why": "Unhedged {{coin}} moves with the {{coin}} price. Hedge opens a short to cover it.",
+      "notRead": "Your Boros balance did not load. Hedge it from the {{coin}} card on Positions.",
+      "checking": "Checking your Boros balance…",
+      "hedge": "Hedge Boros collateral (optional)",
+      "nothingLeft": "Your {{coin}} on Boros is already hedged.",
+      "tooSmall": "Too small to hedge: {{venue}}'s smallest order is {{min}} {{coin}}.",
+      "tooSmallPlain": "Too small to hedge: below the smallest order.",
+      "notHere": "Can't hedge from here. Use the {{coin}} card on Positions.",
+      "heldLong": "{{venue}} holds {{coin}} long. Hedge from the {{coin}} card on Positions."
+    },
     "step": {
-      "name": "Hedge Boros margin",
+      "name": "Hedge Boros collateral",
       "optional": "(optional)",
-      "title": "Hedge your Boros margin?",
+      "title": "Hedge your Boros collateral",
       "chip": "Optional",
-      "why": "The Boros margin for this trade is in {{coin}}, so its value follows the {{coin}} price.",
-      "hedge": "<b>Hedge</b> if you want no {{coin}} price risk on it. This opens a short of the same size.",
-      "skip": "<b>Skip</b> if you are happy to hold {{coin}}.",
-      "skipButton": "Skip"
+      "line": "Opens a market short for the unhedged {{coin}}.",
+      "skipButton": "Not now"
     },
     "rows": {
       "order": "Order",
@@ -508,7 +521,7 @@
       "move": "Move cash"
     },
     "result": {
-      "line": "Boros margin hedge",
+      "line": "Boros collateral hedge",
       "opened": "Opened {{qty}} {{coin}} each ({{usd}})",
       "rateLocked": "Boros rate locked",
       "venueLong": "{{venue}} long",

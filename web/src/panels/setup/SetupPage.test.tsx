@@ -358,7 +358,7 @@ describe('SetupPage · Telegram alerts', () => {
     await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
 
     expect(await screen.findByText('Waiting for you to confirm on the Boros notifications page')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open the page again' })).toHaveAttribute('href', LINK_URL);
+    expect(screen.getByRole('link', { name: 'Open Boros notifications again' })).toHaveAttribute('href', LINK_URL);
     expect(tab.open).toHaveBeenCalledWith(LINK_URL, '_blank');
     expect(tab.opener).toBeNull();
     expect(within(row('Telegram alerts')).queryByText(/\d+:\d{2}|expires|left/i)).toBeNull();

@@ -242,7 +242,7 @@ describe('AssetCard, Use as hedge', () => {
     const item = await menuOf(user);
     await waitFor(() => expect(item).toHaveAttribute('aria-disabled', 'true'));
     fireEvent.focus(item);
-    expect(await screen.findByText('A hedge is being sent.')).toBeInTheDocument();
+    expect(await screen.findByText('A hedge is being sent.', { selector: 'p' })).toBeInTheDocument();
     await user.click(item);
     expect(marked).toHaveLength(0);
   });
@@ -254,7 +254,7 @@ describe('AssetCard, Use as hedge', () => {
     const item = await menuOf(user);
     await waitFor(() => expect(item).toHaveAttribute('aria-disabled', 'true'));
     fireEvent.focus(item);
-    expect(await screen.findByText('All your BTC on Boros is hedged.')).toBeInTheDocument();
+    expect(await screen.findByText('All your BTC on Boros is hedged.', { selector: 'p' })).toBeInTheDocument();
   });
 
   it('a long cannot be the hedge', async () => {
@@ -309,7 +309,7 @@ describe('AssetCard, Use as hedge', () => {
     await user.click(await screen.findByRole('tab', { name: /Funding Bundles/ }));
     const bundle = screen.getAllByRole('button', { expanded: false }).find((b) => /Hyperliquid/.test(b.textContent ?? ''))!;
     await user.click(bundle);
-    const row = (await screen.findByTitle('Boros collateral hedge')).closest('tr')!;
+    const row = (await screen.findByTitle('Boros balance hedge')).closest('tr')!;
     expect(row).toHaveTextContent(/4(\.0+)? BTC/);
     expect(row).toHaveTextContent('$76,000.00');
     await user.click(within(row).getByRole('button', { name: /Close/ }));

@@ -125,79 +125,84 @@ export function CollateralBox({ coin, heldShorts, costs, onCloseHedge }: Props) 
         )}
       </div>
       {open && hasHedge && (
-        <table className="w-full border-collapse text-[12.5px] [&_td]:border-t [&_td]:border-ink-800/70 [&_td]:px-3 [&_td]:py-[9px] [&_td:first-child]:pl-4 [&_td:last-child]:pr-4">
-          <thead>
-            <tr>
-              <th className="th pl-4 text-left">{t('assetCard.hedgeBox.headHedge')}</th>
-              <th className="th text-right">{t('assetCard.hedgeBox.headSize')}</th>
-              <th className="th text-right">{t('assetCard.hedgeBox.headAvgPrice')}</th>
-              <th className="th text-right">{t('assetCard.hedgeBox.headInitialMargin')}</th>
-              <th className="th text-right">{t('assetCard.hedgeBox.headPricePnl')}</th>
-              <th className="th text-right">{t('assetCard.hedgeBox.headFunding')}</th>
-              <th className="th text-right">{t('assetCard.hedgeBox.headFees')}</th>
-              <th className="th" />
-            </tr>
-          </thead>
-          <tbody>
-            {marks.map((mark) => {
-              const cost = costs?.get(mark.symbol);
-              return (
-                <tr key={mark.symbol}>
-                  <td className="whitespace-nowrap">
-                    <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
-                  </td>
-                  <td className="num whitespace-nowrap text-right text-ink-400">
-                    <Trans
-                      i18nKey="assetCard.hedgeBox.sizeOf"
-                      values={{ qty: `<w>${fmtTokenAmount(mark.size)}</w>`, total: fmtTokenAmount(mark.positionQty), coin }}
-                      components={{ w: <span className="text-ink-100" /> }}
-                    />
-                  </td>
-                  <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
-                  <td className="num whitespace-nowrap text-right text-ink-100">
-                    {mark.initialMarginUsd === null ? '—' : usd0(mark.initialMarginUsd)}
-                  </td>
-                  <td className="num whitespace-nowrap text-right">
-                    {mark.pricePnlUsd === null ? '—' : <SignedNumber value={mark.pricePnlUsd} format={usd0} />}
-                  </td>
-                  <td className="num whitespace-nowrap text-right">
-                    {cost ? <SignedNumber value={cost.fundingUsd} format={fmtUsd} /> : '—'}
-                  </td>
-                  <td className="num whitespace-nowrap text-right text-ink-100">
-                    {cost ? fmtUsd(cost.feesUsd) : '—'}
-                  </td>
-                  <td className="whitespace-nowrap text-right">
-                    {!watched && (
-                      <span className="inline-flex items-center gap-1">
-                        <BlockedOpen reason={busyText}>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-[12.5px] [&_td]:border-t [&_td]:border-ink-800/70 [&_td]:px-3 [&_td]:py-[9px] [&_td:first-child]:pl-4 [&_td:last-child]:pr-4">
+            <thead>
+              <tr>
+                <th className="th pl-4 text-left">{t('assetCard.hedgeBox.headHedge')}</th>
+                <th className="th text-right">{t('assetCard.hedgeBox.headSize')}</th>
+                <th className="th text-right">{t('assetCard.hedgeBox.headAvgPrice')}</th>
+                <th className="th text-right">{t('assetCard.hedgeBox.headInitialMargin')}</th>
+                <th className="th text-right">{t('assetCard.hedgeBox.headFunding')}</th>
+                <th className="th text-right">{t('assetCard.hedgeBox.headFees')}</th>
+                <th className="th text-right" title={t('assetCard.hedgeBox.pricePnlTitle')}>
+                  <span className="tip-label cursor-help">{t('assetCard.hedgeBox.headPricePnl')}</span>
+                </th>
+                <th className="th" />
+              </tr>
+            </thead>
+            <tbody>
+              {marks.map((mark) => {
+                const cost = costs?.get(mark.symbol);
+                return (
+                  <tr key={mark.symbol}>
+                    <td className="whitespace-nowrap">
+                      <LegName venue={mark.exchange} kind="perp" side="SHORT" base={coin} />
+                    </td>
+                    <td className="num whitespace-nowrap text-right text-ink-400">
+                      <Trans
+                        i18nKey="assetCard.hedgeBox.sizeOf"
+                        values={{ qty: `<w>${fmtTokenAmount(mark.size)}</w>`, total: fmtTokenAmount(mark.positionQty), coin }}
+                        components={{ w: <span className="text-ink-100" /> }}
+                      />
+                    </td>
+                    <td className="num whitespace-nowrap text-right text-ink-100">{fmtUsd(mark.at)}</td>
+                    <td className="num whitespace-nowrap text-right text-ink-100">
+                      {mark.initialMarginUsd === null ? '—' : fmtUsd(mark.initialMarginUsd)}
+                    </td>
+                    <td className="num whitespace-nowrap text-right">
+                      {cost ? <SignedNumber value={cost.fundingUsd} format={fmtUsd} /> : '—'}
+                    </td>
+                    <td className="num whitespace-nowrap text-right text-ink-100">
+                      {cost ? fmtUsd(cost.feesUsd) : '—'}
+                    </td>
+                    {/* Dim: it offsets the collateral's own move and is not in PnL. */}
+                    <td className="num whitespace-nowrap text-right opacity-60">
+                      {mark.pricePnlUsd === null ? '—' : <SignedNumber value={mark.pricePnlUsd} format={fmtUsd} />}
+                    </td>
+                    <td className="whitespace-nowrap text-right">
+                      {!watched && (
+                        <span className="inline-flex items-center gap-1">
+                          <BlockedOpen reason={busyText}>
+                            <button
+                              type="button"
+                              className="btn-ghost-xs"
+                              disabled={view.sending || view.closing || savePrefs.isPending}
+                              onClick={() => remove(mark.symbol)}
+                            >
+                              {t('assetCard.hedgeBox.remove')}
+                            </button>
+                          </BlockedOpen>
                           <button
                             type="button"
-                            className="btn-ghost-xs"
-                            disabled={view.sending || view.closing || savePrefs.isPending}
-                            onClick={() => remove(mark.symbol)}
+                            className="btn-ghost-xs hover:!border-guava/50 hover:!text-guava"
+                            disabled={!livePosition(mark.symbol)}
+                            onClick={() => {
+                              const position = livePosition(mark.symbol);
+                              if (position) onCloseHedge(position, mark);
+                            }}
                           >
-                            {t('assetCard.hedgeBox.remove')}
+                            {t('assetCard.hedgeBox.close')}
                           </button>
-                        </BlockedOpen>
-                        <button
-                          type="button"
-                          className="btn-ghost-xs hover:!border-guava/50 hover:!text-guava"
-                          disabled={!livePosition(mark.symbol)}
-                          onClick={() => {
-                            const position = livePosition(mark.symbol);
-                            if (position) onCloseHedge(position, mark);
-                          }}
-                        >
-                          {t('assetCard.hedgeBox.close')}
-                        </button>
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {hedgeWindow}
     </div>

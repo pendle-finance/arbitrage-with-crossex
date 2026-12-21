@@ -21,11 +21,14 @@ export function DropdownMenu({
   trigger,
   triggerClassName,
   items,
+  titled = true,
 }: {
   label: string;
   trigger: ReactNode;
   triggerClassName?: string;
   items: DropdownMenuItem[];
+  /** A hover title on the trigger; off for a trigger that already shows its words. */
+  titled?: boolean;
 }) {
   const [open, setOpen] = useState<FocusOnOpen | null>(null);
   const [reason, setReason] = useState<string | null>(null);
@@ -115,7 +118,7 @@ export function DropdownMenu({
         ref={button}
         type="button"
         aria-label={label}
-        title={label}
+        title={titled ? label : undefined}
         aria-haspopup="menu"
         aria-expanded={open !== null}
         aria-controls={open ? menuId : undefined}
@@ -145,15 +148,19 @@ export function DropdownMenu({
             className="pp-tooltip fixed z-50 min-w-32 p-px outline-none"
           >
             {items.map((item, i) => (
-              <div key={item.label} className={item.divider ? 'mt-px border-t border-ink-700/60 pt-px' : undefined}>
+              <div key={item.label}>
+                {item.divider && <div role="separator" className="my-px border-t border-ink-700/60" />}
                 <button
                   type="button"
                   role="menuitem"
                   tabIndex={-1}
                   aria-disabled={item.disabledReason ? true : undefined}
-                  // The detail is a description, so the item's name stays its label.
-                  aria-label={item.detail ? item.label : undefined}
-                  aria-describedby={item.detail ? `${menuId}-${i}` : undefined}
+                  // The detail and the reason are descriptions; the name stays the label.
+                  aria-label={item.label}
+                  aria-describedby={
+                    [item.detail && `${menuId}-${i}`, item.disabledReason && `${menuId}-${i}-why`].filter(Boolean).join(' ') ||
+                    undefined
+                  }
                   onFocus={() => setReason(item.disabledReason ?? null)}
                   onBlur={() => setReason(null)}
                   onMouseEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
@@ -162,8 +169,14 @@ export function DropdownMenu({
                 >
                   {item.label}
                   {item.detail && (
-                    <span id={`${menuId}-${i}`} className="text-[11px] text-ink-400">
+                    <span id={`${menuId}-${i}`} className={`text-[11px] ${item.disabledReason ? 'text-ink-500' : 'text-ink-400'}`}>
                       {item.detail}
+                    </span>
+                  )}
+                  {/* Read out on focus; the line under the menu shows it on screen. */}
+                  {item.disabledReason && (
+                    <span id={`${menuId}-${i}-why`} className="sr-only">
+                      {item.disabledReason}
                     </span>
                   )}
                 </button>

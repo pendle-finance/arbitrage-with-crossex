@@ -369,13 +369,13 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
         <Spinner />
         <span>{isTelegramLink ? t('app.telegram.pressStart') : t('app.telegram.waiting')}</span>
       </div>
-      {pageUrl && tabOpened && (
-        <Ext href={pageUrl}>
-          {isTelegramLink ? t('app.telegram.openTelegramAgain') : t('app.telegram.openAgain')}{' '}
-          <ArrowUpRight size={12} aria-hidden className="inline" />
-        </Ext>
-      )}
       <div className="flex flex-wrap items-center gap-3">
+        {pageUrl && tabOpened && (
+          <Ext href={pageUrl}>
+            {isTelegramLink ? t('app.telegram.openTelegramAgain') : t('app.telegram.openAgain')}{' '}
+            <ArrowUpRight size={12} aria-hidden className="inline" />
+          </Ext>
+        )}
         {pageUrl && !tabOpened && (
           <a href={pageUrl} target="_blank" rel="noreferrer" className="btn-primary w-fit">
             {isTelegramLink ? t('app.telegram.openTelegram') : t('app.telegram.openPage')}
