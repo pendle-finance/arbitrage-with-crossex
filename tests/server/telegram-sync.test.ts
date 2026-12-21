@@ -179,7 +179,7 @@ describe('the trigger sync', () => {
     ]);
   });
 
-  it('sends the targets the server probed, with no browser open', async () => {
+  it('the first sync goes out before the roll probe, and the probed targets follow with no browser open', async () => {
     link();
     const stub = botStub();
     const signal = rollSignal();
@@ -187,12 +187,28 @@ describe('the trigger sync', () => {
     const { sync } = makeSync(stub.bot, { probeRolls });
 
     sync.start();
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(1));
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
 
     expect(probeRolls).toHaveBeenCalledTimes(1);
-    expect(rollsOf(stub.puts()[0])).toEqual([
+    expect(rollsOf(stub.puts()[0])).toEqual([]);
+    expect(rollsOf(stub.puts()[1])).toEqual([
       { longVenue: 'GATE', shortVenue: 'HYPERLIQUID', maturity: signal.maturity, targets: signal.targets },
     ]);
+  });
+
+  it('a first sync the bot refuses is not followed by a probe', async () => {
+    vi.useFakeTimers();
+    link();
+    const stub = botStub(async () => ({ status: 503, body: {} }));
+    const probeRolls = vi.fn(async () => [rollSignal()]);
+    const { sync, status } = makeSync(stub.bot, { probeRolls });
+
+    sync.start();
+    await vi.advanceTimersByTimeAsync(FIVE_MIN - 1_000);
+
+    expect(stub.puts()).toHaveLength(1);
+    expect(probeRolls).not.toHaveBeenCalled();
+    expect(status.lastSyncError).not.toBeNull();
   });
 
   it('a probe that throws still syncs, on the last stored set', async () => {
@@ -204,13 +220,13 @@ describe('the trigger sync', () => {
     });
     const { sync } = makeSync(stub.bot, { probeRolls });
     sync.setRollSignals([signal]);
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(1));
-
-    sync.requestSync('check');
     await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
 
+    sync.requestSync('check');
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(3));
+
     expect(probeRolls).toHaveBeenCalled();
-    expect(rollsOf(stub.puts()[1])).toEqual([
+    expect(rollsOf(stub.puts()[2])).toEqual([
       { longVenue: 'GATE', shortVenue: 'HYPERLIQUID', maturity: signal.maturity, targets: signal.targets },
     ]);
   });
@@ -229,21 +245,21 @@ describe('the trigger sync', () => {
     const { sync } = makeSync(stub.bot, { probeRolls, now: () => clock });
 
     sync.start();
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(1));
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
     priced = false;
     clock += 5 * 60_000;
     sync.requestSync('check');
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(3));
     clock += 56 * 60_000;
     sync.requestSync('check');
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(3));
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(4));
 
     const expected = [{ longVenue: 'GATE', shortVenue: 'HYPERLIQUID', maturity: signal.maturity, targets: signal.targets }];
-    expect(rollsOf(stub.puts()[0])).toEqual(expected);
     expect(rollsOf(stub.puts()[1])).toEqual(expected);
+    expect(rollsOf(stub.puts()[2])).toEqual(expected);
     // 61 min after the probe that priced it: aged out, though the failed
     // probe five minutes in did not renew it.
-    expect(rollsOf(stub.puts()[2])).toEqual([{ ...expected[0], targets: [] }]);
+    expect(rollsOf(stub.puts()[3])).toEqual([{ ...expected[0], targets: [] }]);
   });
 
   it('a pair the probe could not price, with nothing stored, sends no targets', async () => {
@@ -253,8 +269,8 @@ describe('the trigger sync', () => {
     const probeRolls = vi.fn(async () => [{ ...signal, targets: [], unpriced: true }]);
     const { sync } = makeSync(stub.bot, { probeRolls });
     sync.start();
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(1));
-    expect(rollsOf(stub.puts()[0])).toEqual([
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
+    expect(rollsOf(stub.puts()[1])).toEqual([
       { longVenue: 'GATE', shortVenue: 'HYPERLIQUID', maturity: signal.maturity, targets: [] },
     ]);
   });
@@ -277,18 +293,18 @@ describe('the trigger sync', () => {
     const { sync } = makeSync(stub.bot, { probeRolls });
 
     sync.start();
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(1));
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
     priced = false;
     sync.requestSync('check');
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(3));
 
     const roll = { longVenue: 'GATE', shortVenue: 'HYPERLIQUID', maturity: base.maturity };
     const expected = [
       { ...roll, kind: 'spread', targets: [] },
       { ...roll, kind: 'singles', targets: singles.targets },
     ];
-    expect(rollsOf(stub.puts()[0])).toEqual(expected);
     expect(rollsOf(stub.puts()[1])).toEqual(expected);
+    expect(rollsOf(stub.puts()[2])).toEqual(expected);
   });
 
   it('a wallet switch drops the targets probed for the previous wallet', async () => {
@@ -307,14 +323,14 @@ describe('the trigger sync', () => {
     const { sync } = makeSync(stub.bot, { probeRolls, wallet: () => wallet });
 
     sync.start();
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(1));
-    expect(rollsOf(stub.puts()[0])).toHaveLength(1);
-    expect(rollsOf(stub.puts()[0])).toEqual([expect.objectContaining({ targets: signal.targets })]);
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
+    expect(rollsOf(stub.puts()[1])).toHaveLength(1);
+    expect(rollsOf(stub.puts()[1])).toEqual([expect.objectContaining({ targets: signal.targets })]);
 
     wallet = '0xBBBB000000000000000000000000000000000002';
     sync.requestSync('login');
-    await vi.waitFor(() => expect(stub.puts()).toHaveLength(2));
-    expect(rollsOf(stub.puts()[1])).toEqual([]);
+    await vi.waitFor(() => expect(stub.puts()).toHaveLength(3));
+    expect(rollsOf(stub.puts()[2])).toEqual([]);
 
     const file = JSON.parse(fs.readFileSync(path.join(dataDir, 'roll-signals.json'), 'utf8')) as { wallet: string };
     expect(file.wallet).toBe(wallet.toLowerCase());
