@@ -15,6 +15,7 @@ import {
   importAssetPrefs,
   useAccount,
   useAssetPrefs,
+  isSettling,
   useAssetView,
   useAssetViewWindows,
   useBorosAgent,
@@ -28,6 +29,7 @@ import type { AssetGroup, AssetViewPrefs } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { QueryError } from '../../components/QueryError';
 import { TableSkeleton } from '../../components/Skeleton';
+import { Spinner } from '../../components/Spinner';
 import { SignedNumber } from '../../components/SignedNumber';
 import { fmtPct, fmtUsd } from '../../lib/fmt';
 import { lineFor as lineIn, liquidationLines } from '../../lib/liquidation';
@@ -265,6 +267,13 @@ export function AssetsHome() {
         {t('assets.home.heading')}
       </h2>
       {address && <span className="num text-xs text-ink-500">• {short(address)}</span>}
+      {/* After a trade the old figures stay up while the new ones load. */}
+      {address && isSettling(query) && (
+        <span className="flex items-center gap-1.5 self-center text-xs text-ink-400">
+          <Spinner className="h-3 w-3" />
+          {t('assets.home.updating')}
+        </span>
+      )}
       {address && (
         <label
           className="ml-auto flex cursor-pointer items-center gap-2 whitespace-nowrap text-xs text-ink-300"

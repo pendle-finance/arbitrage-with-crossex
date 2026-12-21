@@ -1544,6 +1544,24 @@ describe('the Boros collateral hedge in the totals', () => {
     expect(marked.perpFeesAllUsd).toBeCloseTo(50);
   });
 
+  it('a short that is all hedge keeps its funding, fees and margin, and none of its price PnL', () => {
+    const plain = deriveAsset(group({ perpOpen: [short] }), {}, 0, NOW).totals;
+    // A mark at or above the live size: the whole short is the hedge.
+    const all = deriveAsset(group({ perpOpen: [short] }), { [perpKey(short.symbol)]: { qty: 1_500, at: 2000 } }, 0, NOW).totals;
+    expect(all.breakdown.hedgeFundingUsd).toBeCloseTo(500);
+    expect(all.breakdown.hedgeFeesUsd).toBeCloseTo(50);
+    expect(all.breakdown.perpUpnlUsd).toBeCloseTo(0);
+    expect(all.capitalUsd).toBeCloseTo(10_000);
+    expect(all.pnlUsd).toBeCloseTo(plain.pnlUsd - 100_000);
+  });
+
+  it('a bare-number mark (the older shape) counts as a hedge too', () => {
+    const marked = deriveAsset(group({ perpOpen: [short] }), { [perpKey(short.symbol)]: 200 }, 0, NOW).totals;
+    expect(marked.breakdown.hedgeFundingUsd).toBeCloseTo(100);
+    expect(marked.breakdown.hedgeFeesUsd).toBeCloseTo(10);
+    expect(marked.capitalUsd).toBeCloseTo(10_000);
+  });
+
   it('a long leg is never the hedge, and a short excluded whole is not one either', () => {
     const long = { ...short, side: 'LONG' as const, symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID' };
     const longMarked = deriveAsset(group({ perpOpen: [long] }), { [perpKey(long.symbol)]: { qty: 200, at: 2000 } }, 0, NOW).totals;

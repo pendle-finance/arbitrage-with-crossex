@@ -514,7 +514,7 @@ describe('the card, by the grouping DoD', () => {
     await user.click(await screen.findByRole('tab', { name: /^Funding Bundles/ }));
     const bundle = screen.getAllByRole('button', { name: /Hyperliquid/ }).find((b) => b.getAttribute('aria-expanded') === 'false');
     if (bundle) await user.click(bundle);
-    const whole = await screen.findByTitle('Boros collateral hedge');
+    const whole = await screen.findByTitle('Boros balance hedge');
     expect(whole).toHaveTextContent('of 12');
     expect(whole).toHaveClass('text-ink-400');
     expect(whole).not.toHaveClass('text-gold');

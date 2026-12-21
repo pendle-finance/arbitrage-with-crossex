@@ -171,9 +171,9 @@ describe('AssetCard — Delever on the pair row', () => {
     const closeBoros = within(menu).getByRole('menuitem', { name: 'Close Boros' });
     expect(delever.compareDocumentPosition(closePerps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(delever).not.toHaveAttribute('aria-disabled');
-    expect(delever).toHaveAccessibleDescription('Both sides smaller by the same size');
+    expect(delever).toHaveAccessibleDescription('Shrinks perps and Boros together');
     expect(closePerps).toHaveAccessibleDescription('Boros stays open');
-    expect(closeBoros).toHaveAccessibleDescription('The perps stay open');
+    expect(closeBoros).toHaveAccessibleDescription('Perps stay open');
   });
 
   it('delever disabled on dollar pairs', async () => {
@@ -184,8 +184,10 @@ describe('AssetCard — Delever on the pair row', () => {
     expect(delever).toHaveAttribute('aria-disabled', 'true');
     expect(closePerps).toHaveAttribute('aria-disabled', 'true');
     expect(within(menu).getByRole('menuitem', { name: 'Close Boros' })).not.toHaveAttribute('aria-disabled');
+    const reason = 'This market sizes in USD. Close its perps from the Funding Bundles tab.';
+    expect(delever).toHaveAccessibleDescription(`Shrinks perps and Boros together ${reason}`);
     await userEvent.hover(delever);
-    expect(within(menu).getByText('This market sizes in USD. Close its perps from the Funding Bundles tab.')).toBeInTheDocument();
+    expect(within(menu).getByText(reason, { selector: 'p' })).toBeInTheDocument();
     await userEvent.click(delever);
     expect(screen.getByLabelText('opener')).toHaveTextContent('closed');
   });

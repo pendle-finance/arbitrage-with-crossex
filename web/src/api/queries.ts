@@ -141,13 +141,27 @@ export function useCredentials() {
  * Calling it again just restarts the schedule.
  */
 const SETTLE_READS_MS = [0, 3_000, 10_000];
+/** Past this, a read still older than the trade is a read that failed, not
+ * one on its way. */
+const SETTLE_MARK_MS = 30_000;
 let freshUntil = 0;
+let tradedAt = 0;
 let settleTimers: ReturnType<typeof setTimeout>[] = [];
 let borosTimers: ReturnType<typeof setTimeout>[] = [];
 const settling = (): boolean => Date.now() < freshUntil;
+
+/** A trade's figures are still on their way: what a query holds is from before
+ * the last trade, or a re-read after it is running. For an "Updating" mark; a
+ * failed re-read ends it, as does the cap. */
+export const isSettling = (query: { dataUpdatedAt: number; isFetching: boolean; isError: boolean }): boolean => {
+  if (query.isError) return false;
+  const waiting = tradedAt > 0 && query.dataUpdatedAt < tradedAt && Date.now() < tradedAt + SETTLE_MARK_MS;
+  return waiting || (query.isFetching && settling());
+};
 const freshQuery = (): string => (settling() ? '?fresh=1' : '');
 
 export function refreshAfterTrade(qc: QueryClient, boros = false): void {
+  tradedAt = Date.now();
   freshUntil = Date.now() + SETTLE_READS_MS[SETTLE_READS_MS.length - 1] + 1_000;
   for (const timer of settleTimers) clearTimeout(timer);
   settleTimers = SETTLE_READS_MS.map((ms) =>

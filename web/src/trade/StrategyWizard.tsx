@@ -77,7 +77,6 @@ type SlotFill = {
    * named it. With it, `size` is the exposure this session is responsible
    * for; without it, the signed sum of fills. */
   baseline: number | null;
-  marginPerUnit: number | null;
 };
 
 /**
@@ -114,7 +113,7 @@ type StepOneBook = {
   counted: readonly string[];
 };
 
-const EMPTY_SLOT: SlotFill = { size: 0, marketId: 0, execApr: null, baseline: null, marginPerUnit: null };
+const EMPTY_SLOT: SlotFill = { size: 0, marketId: 0, execApr: null, baseline: null };
 export const EMPTY_BOOK: StepOneBook = {
   a: EMPTY_SLOT,
   b: EMPTY_SLOT,
@@ -136,18 +135,11 @@ type BorosExecution = {
 };
 
 
-type QuotedLeg = Partial<Pick<BorosSimulatedLeg, 'marginRequired' | 'sizing'>>;
-
-const marginPerUnitOf = (quote: QuotedLeg | null): number | null => {
-  const margin = quote?.marginRequired;
-  const resulting = Math.abs(quote?.sizing?.resultingSize ?? 0);
-  return typeof margin === 'number' && Number.isFinite(margin) && margin >= 0 && resulting > EPS ? margin / resulting : null;
-};
+type QuotedLeg = Partial<Pick<BorosSimulatedLeg, 'sizing'>>;
 
 const foldLeg = (slot: SlotFill, leg: BorosLegFill, quote: QuotedLeg | null): SlotFill => {
   if (!legSubmitted(leg)) return slot;
   const sizing = quote?.sizing ?? null;
-  const marginPerUnit = marginPerUnitOf(quote) ?? slot.marginPerUnit;
   // The venue's own defence: never trust the raw sign of filledSize.
   const signedFill = (leg.direction === 'long' ? 1 : -1) * Math.abs(leg.filledSize);
   const execApr = leg.execApr ?? slot.execApr;
@@ -163,9 +155,9 @@ const foldLeg = (slot: SlotFill, leg: BorosLegFill, quote: QuotedLeg | null): Sl
     const after = sizing.currentSize + signedFill;
     const sameSide = baseline !== 0 && Math.sign(after) === Math.sign(baseline);
     const owned = sameSide ? Math.sign(after) * Math.max(0, Math.abs(after) - Math.abs(baseline)) : after;
-    return { size: owned, marketId: leg.marketId, execApr, baseline, marginPerUnit };
+    return { size: owned, marketId: leg.marketId, execApr, baseline };
   }
-  return { size: slot.size + signedFill, marketId: leg.marketId, execApr, baseline: slot.baseline, marginPerUnit };
+  return { size: slot.size + signedFill, marketId: leg.marketId, execApr, baseline: slot.baseline };
 };
 
 /** Fills round-trip 18-decimal venue values through float64, so exact-zero
@@ -246,18 +238,6 @@ export function bookAfter(prev: StepOneBook, { result, collateral, estimate, fee
   return { ...next, asked };
 }
 
-export function marginOfOpen(book: StepOneBook, coin: string): number | null {
-  if (book.collateral.toUpperCase() !== coin.toUpperCase()) return null;
-  const slots = [book.a, book.b, book.spread].filter((slot) => Math.abs(slot.size) > EPS);
-  if (slots.length === 0) return null;
-  let sum = 0;
-  for (const slot of slots) {
-    if (slot.marginPerUnit === null) return null;
-    sum += Math.abs(slot.size) * slot.marginPerUnit;
-  }
-  return sum;
-}
-
 function WizardBody({
   w,
   flow,
@@ -283,7 +263,7 @@ function WizardBody({
    * response (and a partial fill's remediation) dies with the ticket. */
   const [executing, setExecuting] = useState(false);
   const [finishedRuns, setFinishedRuns] = useState<FinishedRun[]>([]);
-  const [endStage, setEndStage] = useState<WizardEndStage>('loading');
+  const [endStage, setEndStage] = useState<WizardEndStage>('choice');
   const marginHedge = useHedgeRun();
   const { address } = useActiveWallet();
   const pairContext = useBorosPairContext(address, false);
@@ -460,7 +440,6 @@ function WizardBody({
         ? sizeUpCollateral?.toUpperCase() === w.base.toUpperCase()
         : w.sizeBase !== undefined;
   const stepThree = !resuming && coinCollateral;
-  const threeSteps = stepThree && !(ended && endStage === 'none');
   const finished = joinFinished(finishedRuns);
   const shortSymbol = finished.legs.find((leg) => leg.side === 'SHORT')?.symbol ?? null;
   const realised = book.soleClean ? (book.lastResult?.realisedSpreadApr ?? null) : null;
@@ -471,7 +450,7 @@ function WizardBody({
       step={step}
       locked={stepOneDone}
       hedged={hedgeDone}
-      third={threeSteps ? { done: marginHedge.result.status === 'filled', active: ended && (endStage === 'loading' || endStage === 'ask') } : null}
+      third={stepThree ? { done: marginHedge.result.status === 'filled', active: ended && endStage === 'ask' } : null}
     />
   );
 
@@ -494,20 +473,19 @@ function WizardBody({
     // once. Capped to the viewport so a narrow window still stacks.
     <Modal
       title={title}
-      aside={threeSteps ? undefined : steps}
+      aside={stepThree ? undefined : steps}
       roomy
       locked={executing || sendingHedge}
       onClose={requestClose}
       widthClass="w-[1000px] max-w-[calc(100vw-32px)]"
     >
       <div className="flex flex-col gap-6">
-        {threeSteps && steps}
+        {stepThree && steps}
         {ended &&
           (stepThree ? (
             <WizardEnd
               coin={w.base}
               shortSymbol={shortSymbol}
-              margin={marginOfOpen(book, w.base)}
               finished={finished}
               rate={rate}
               run={marginHedge}

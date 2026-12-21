@@ -354,6 +354,27 @@ describe('the trigger sync', () => {
     expect(rollsOf(second.puts()[0])).toHaveLength(1);
   });
 
+  it('after a restart the fast first sync sends the stored signals, then the probe follows', async () => {
+    link();
+    const first = botStub();
+    const started = makeSync(first.bot);
+    const stored = rollSignal();
+    started.sync.setRollSignals([stored]);
+    await vi.waitFor(() => expect(first.puts()).toHaveLength(1));
+    started.sync.stop();
+
+    const second = botStub();
+    const probed = { ...rollSignal(), targets: [{ ...stored.targets[0], apr: 0.2 }] };
+    const probeRolls = vi.fn(async () => [probed]);
+    const restarted = makeSync(second.bot, { probeRolls });
+    restarted.sync.start();
+    await vi.waitFor(() => expect(second.puts()).toHaveLength(2));
+
+    expect(rollsOf(second.puts()[0])).toEqual([expect.objectContaining({ targets: stored.targets })]);
+    expect(rollsOf(second.puts()[1])).toEqual([expect.objectContaining({ targets: probed.targets })]);
+    expect(probeRolls).toHaveBeenCalledTimes(1);
+  });
+
   it('a target older than an hour is dropped, the maturity stays', async () => {
     link();
     const stub = botStub();
