@@ -135,8 +135,8 @@ describe('a pair with no Boros position', () => {
       ...g,
       borosOpen: [],
       perpOpen: [
-        { ...gate, fundingAprNow: -0.05, unhedged: { sinceSec: since + DAY, gapQty: 100, fundingUsd: -80 } },
-        { ...hl, fundingAprNow: 0.12, unhedged: { sinceSec: since, gapQty: 100, fundingUsd: 200 } },
+        { ...gate, fundingAprLast: -0.05, unhedged: { sinceSec: since + DAY, gapQty: 100, fundingUsd: -80 } },
+        { ...hl, fundingAprLast: 0.12, unhedged: { sinceSec: since, gapQty: 100, fundingUsd: 200 } },
       ],
     };
   };

@@ -3832,11 +3832,11 @@ function PerpOnlyPairCard({
                     <tr key={`p-${l.symbol}`}>
                       <td className={`${cell} whitespace-nowrap`}>{legName(l.venue, 'perp', l.side)}</td>
                       <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{sizeText(sizeIn(l, l.unit))}</td>
-                      {f.nowApr === null && avg === null ? (
+                      {f.lastApr === null && avg === null ? (
                         none
                       ) : (
                         <td className={`${cell} num whitespace-nowrap text-right`}>
-                          {f.nowApr !== null && <FixedRate apr={f.nowApr} />}
+                          {f.lastApr !== null && <FixedRate apr={f.lastApr} />}
                           {avg !== null && <div className={SUB_CELL}>{avg}</div>}
                         </td>
                       )}

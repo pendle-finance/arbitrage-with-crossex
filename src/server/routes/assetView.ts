@@ -27,7 +27,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   createRequestPacer,
   fetchBorosCollaterals,
-  fetchBorosIndicator,
+  fetchBorosIndicators,
   fetchBorosMarketsByIds,
   fetchBorosMarkets,
   fetchBorosTransactions,
@@ -52,7 +52,7 @@ import {
 import { normalizeVenue, type PerpPositionLike } from '../../core/boros/venue';
 import { isSupportedCoin, SUPPORTED_COINS } from '../../core/coins';
 import { convertFill } from '../../core/convert';
-import { fetchBybitFundingNow } from '../../core/estimate/books';
+import { fetchBybitLastFunding } from '../../core/estimate/books';
 import { classifyGateError, CoreError } from '../../core/errors';
 import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
@@ -61,7 +61,7 @@ import { TTL } from '../cache';
 import { jobIdOf } from '../rebalanceJob';
 import { currentRebateClient, loggedInRoot } from '../borosRebate';
 import { AssetPrefsFile, bookKeyOf, type ExclusionEntry } from '../assetPrefs';
-import { MATURITY_GRACE_SEC, unhedgedFunding, venueFunding7d, venueFundingNow, type UnhedgedFunding } from '../unhedgedFunding';
+import { MATURITY_GRACE_SEC, unhedgedFunding, venueFunding, type UnhedgedFunding } from '../unhedgedFunding';
 import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
 import { LedgerStore } from '../ledgerStore';
@@ -131,9 +131,9 @@ export interface AssetPerpOpenOut {
   openedAt: number | null;
   quoteTwin: boolean;
   held: AssetPerpHeldOut | null;
-  /** The venue's funding rate now, signed for this position (+ = received).
+  /** The venue's last settled funding rate, signed for this position (+ = received).
    * Null when neither a Boros market nor the venue tells it. */
-  fundingAprNow: number | null;
+  fundingAprLast: number | null;
   /** The part of this venue's perps with no Boros position behind it. Null
    * when all of it is covered, or when its history could not be read. */
   unhedged: UnhedgedFunding | null;
@@ -1240,7 +1240,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         quoteTwin: isQuoteTwin(exchange, quote),
         held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? [], sinceSec) : null,
-        fundingAprNow: signedFor(side, venueFundingNow(markets, base.toUpperCase(), normalizeVenue(exchange))),
+        fundingAprLast: null,
         unhedged: null,
       });
     }
@@ -1384,27 +1384,20 @@ export function createAssetViewBuilder(deps: AppDeps) {
       );
     }
 
-    const averageOf = async (marketId: number) =>
+    const hoursOf = async (marketId: number) =>
       (await readOrLast(
-        `boros:funding-7d:${marketId}`,
+        `boros:funding:${marketId}`,
         TTL.borosHistory,
-        () => fetchBorosIndicator(fetchImpl, marketId, 'udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
+        () => fetchBorosIndicators(fetchImpl, marketId, 'u,udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
         false,
       )).value;
-    /** Bybit's own rate, for a coin it has no Boros market of its own for. */
-    const bybitNow = async (perp: AssetPerpOpenOut): Promise<void> => {
-      const { base, quote } = parseSymbol(perp.symbol);
-      const { value } = await deps.cache.get(`bybit:funding-now:${base}${quote}`, TTL.boros, () => fetchBybitFundingNow(fetchImpl, base, quote).catch(() => null));
-      if (value !== null) perp.fundingAprNow = perp.side === 'SHORT' ? value : -value;
-    };
-    await Promise.all([
-      ...[...groups.values()].flatMap((g) => g.perpOpen).filter((p) => p.venue === 'BYBIT' && p.fundingAprNow === null).map(bybitNow),
-      ...[...groups.values()].map(async (g) => {
+    await Promise.all(
+      [...groups.values()].map(async (g) => {
         const venues = [...new Set([...g.perpOpen.map((p) => p.venue), ...g.borosOpen.flatMap((b) => b.spreadVenues ?? [b.venue])])];
-        const rates = await Promise.all(venues.map((venue) => venueFunding7d(markets, g.base, venue, averageOf).catch(() => null)));
-        const besideBoros = rates.some((r) => typeof r === 'number');
+        const funding = await Promise.all(venues.map((venue) => venueFunding(markets, g.base, venue, hoursOf).catch(() => ({ last: null, avg7d: null }))));
+        const besideBoros = funding.some((f) => typeof f?.avg7d === 'number');
         venues.forEach((venue, i) => {
-          let rate = rates[i];
+          let rate = funding[i]?.avg7d;
           if (rate === undefined) {
             // Beside a full week from Boros, a younger position's average is another window.
             const mine = own7d.filter((p) => p.base === g.base && p.venue === venue && (p.fullWeek || !besideBoros));
@@ -1413,16 +1406,26 @@ export function createAssetViewBuilder(deps: AppDeps) {
           }
           if (rate !== null) g.fundingApr7d[venue] = rate;
         });
+        await Promise.all(
+          g.perpOpen.map(async (perp) => {
+            let last = funding[venues.indexOf(perp.venue)]?.last ?? null;
+            if (last === null && perp.venue === 'BYBIT') {
+              const { base, quote } = parseSymbol(perp.symbol);
+              last = (await deps.cache.get(`bybit:last-funding:${base}${quote}`, TTL.borosHistory, () => fetchBybitLastFunding(fetchImpl, base, quote).catch(() => null))).value;
+            }
+            perp.fundingAprLast = signedFor(perp.side, last);
+          }),
+        );
       }),
-    ]);
+    );
     /** The coin's price when a dollar leg was opened; null when unreadable. */
     const coinPriceAt = async (marketId: number, sec: number): Promise<number | null> => {
       try {
         const { value } = await deps.cache.get(`boros:price-at:${marketId}:${sec}`, TTL.version, async () => {
-          const [hour] = await fetchBorosIndicator(fetchImpl, marketId, 'ap', sec, sec);
+          const [hour] = await fetchBorosIndicators(fetchImpl, marketId, 'ap', sec, sec);
           // Thrown, so an hour not published yet is asked for again.
-          if (!hour || hour.value <= 0) throw new CoreError(`Boros has no price for market ${marketId} at ${sec}`, 'network');
-          return hour.value;
+          if (!hour?.ap || hour.ap <= 0) throw new CoreError(`Boros has no price for market ${marketId} at ${sec}`, 'network');
+          return hour.ap;
         });
         return value;
       } catch {

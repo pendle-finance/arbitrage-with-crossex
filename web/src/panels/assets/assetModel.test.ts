@@ -626,7 +626,7 @@ describe('the estimated APR of a book that is not fully locked', () => {
 
   it('gives no estimate when one venue has no 7-day average, never the rate of the moment', () => {
     const g = book(6, { HYPERLIQUID: 0.1 });
-    g.perpOpen[1].fundingAprNow = 0.5;
+    g.perpOpen[1].fundingAprLast = 0.5;
     expect(deriveAsset(g, {}, 0, NOW).unlockedEstimate).toBeNull();
   });
 
@@ -1075,8 +1075,8 @@ describe('when a pair started', () => {
 
 it('an unhedged pair is estimated on the two 7-day averages, whatever the rates are now', () => {
   const BTC = 44_900;
-  const leg = (venue: string, side: 'LONG' | 'SHORT', imUsd: number, fundingAprNow: number | null) =>
-    perp({ symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1.07, notionalUsd: 1.07 * BTC, imUsd, fundingAprNow });
+  const leg = (venue: string, side: 'LONG' | 'SHORT', imUsd: number, fundingAprLast: number | null) =>
+    perp({ symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1.07, notionalUsd: 1.07 * BTC, imUsd, fundingAprLast });
   const d = deriveAsset(
     group({ base: 'BTC', priceUsd: BTC, fundingApr7d: { BYBIT: 0.04, HYPERLIQUID: 0.0715 }, perpOpen: [leg('BYBIT', 'LONG', 1_957, null), leg('HYPERLIQUID', 'SHORT', 1_237, -0.0233)] }),
     {},
@@ -1086,8 +1086,8 @@ it('an unhedged pair is estimated on the two 7-day averages, whatever the rates 
   // 3.15% of $48,043 a year on $3,194 of margin.
   expect(d.perpOnly[0].floating.perYearUsd).toBeCloseTo(0.0315 * 1.07 * BTC, 6);
   expect(d.unlockedEstimate?.apr).toBeCloseTo((0.0315 * 1.07 * BTC) / 3_194, 9);
-  expect(d.perpOnly[0].floating.long).toMatchObject({ nowApr: null, avg7dApr: -0.04 });
-  expect(d.perpOnly[0].floating.short).toMatchObject({ nowApr: -0.0233, avg7dApr: 0.0715 });
+  expect(d.perpOnly[0].floating.long).toMatchObject({ lastApr: null, avg7dApr: -0.04 });
+  expect(d.perpOnly[0].floating.short).toMatchObject({ lastApr: -0.0233, avg7dApr: 0.0715 });
 });
 
 describe('pair timeline on a shared axis', () => {
