@@ -150,7 +150,11 @@ function leanOf(snapshot: Snapshot): ChatSnapshot {
     ...snapshot,
     app: { version, latestVersion, updateAvailable },
     deals: snapshot.deals && [...snapshot.deals, ...perpPairsOf(snapshot)].map((d) => ({ ...d, maturity: d.maturity > 0 ? d.maturity : null })),
-    perps: snapshot.perps && snapshot.perps.map((p) => ({ ...p, feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd, collateralHedgeQty: hedges.get(p.symbol) })),
+    perps: snapshot.perps && snapshot.perps.map((p) => ({
+      ...p,
+      feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd,
+      collateralHedgeQty: p.side === 'short' ? hedges.get(p.symbol) : undefined,
+    })),
   };
   return JSON.parse(JSON.stringify(lean, roundNumbers)) as ChatSnapshot;
 }

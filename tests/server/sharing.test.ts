@@ -1563,7 +1563,7 @@ describe('Ask AI request body', () => {
   it('the part of a short that hedges Boros collateral goes to the chat, and not to the backend', () => {
     const short = (coin: string, qty: string) => ({ ...gatePerp(coin, qty, '3000'), positionSide: 'SHORT' }) as CrossexPosition;
     const snapshot = snapshotWith({
-      positions: [short('ETH', '-0.258'), short('BTC', '-1'), short('SOL', '-5'), gatePerp('HYPE', '2', '60')],
+      positions: [short('ETH', '-0.258'), short('BTC', '-1'), short('SOL', '-5'), gatePerp('HYPE', '2', '60'), gatePerp('ETH', '0.05', '3000')],
       exclusions: {
         'perp:GATE_FUTURE_ETH_USDT': { qty: 0.1, at: 3000 },
         'perp:GATE_FUTURE_BTC_USDT': { qty: 4, at: 3000 },
@@ -1577,8 +1577,9 @@ describe('Ask AI request body', () => {
       ['BTC', 1, 1],
       ['SOL', 5, undefined],
       ['HYPE', 2, undefined],
+      ['ETH', 0.05, undefined],
     ]);
-    expect(sent.map((p) => 'collateralHedgeQty' in p)).toEqual([true, true, false, false]);
+    expect(sent.map((p) => 'collateralHedgeQty' in p)).toEqual([true, true, false, false, false]);
     expect(JSON.stringify(snapshot)).not.toContain('collateralHedgeQty');
   });
 
