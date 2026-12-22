@@ -96,12 +96,7 @@ describe('the asset hero APR', () => {
     // (8% − 4%) on 100 ETH = $10,000 a year.
     expect(screen.getByText('$27.40')).toBeInTheDocument();
     expect(screen.queryByText('Floating')).not.toBeInTheDocument();
-    await userEvent.hover(label);
-    const tip = await screen.findByRole('tooltip');
-    expect(tip).toHaveTextContent('Locked on Boros');
-    expect(tip).not.toHaveTextContent('Floating');
-    // $10,000 on $500,000 of position size.
-    expect(tip).toHaveTextContent('Capital: $70,000.00On notional: 2.00% of $500.0k');
+    expect(label.title).toBe('Fixed on Boros: 14.29% APR, $27.40 a day');
   });
 
   it('a part-locked book shows the estimate where the dash was, and its hover splits it', async () => {
@@ -115,13 +110,21 @@ describe('the asset hero APR', () => {
     expect(screen.queryByText('9.68%')).not.toBeInTheDocument();
 
     await userEvent.hover(screen.getByText('Current APR'));
-    const rows = within(await screen.findByRole('tooltip')).getAllByRole('row').map((r) => r.textContent);
-    expect(rows.find((r) => r?.startsWith('Fixed'))).toMatch(/9\.68%\$16\.44$/);
-    expect(rows.find((r) => r?.startsWith('Floating'))).toMatch(/9\.68%≈ \$16\.44$/);
-    // Gate's LONG pays 4% on $100k = $4,000; Hyperliquid's SHORT gets 10% = $10,000.
-    expect(rows.find((r) => r?.startsWith('Gate'))).toMatch(/Long \$100(\.0)?k.*4\.00%.*[-−]6\.45%.*[-−]\$10\.96/);
-    expect(rows.find((r) => r?.startsWith('Hyperliquid'))).toMatch(/Short \$100(\.0)?k.*10\.00%.*16\.13%.*\$27\.40/);
-    expect(rows.at(-1)).toMatch(/^Total\+?19\.35%≈ \$32\.88/);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip).toHaveTextContent('Fixed 9.68%$16.44/day');
+    expect(tip).toHaveTextContent('Floating 9.68%≈ $16.44/day');
+    // Gate's LONG pays 4% on $100k = $4,000 a year; Hyperliquid's SHORT gets 10% = $10,000.
+    expect(tip).toHaveTextContent(/Gate long pays 4\.00%≈ [-−]\$10\.96/);
+    expect(tip).toHaveTextContent('Hyperliquid short receives 10.00%≈ $27.40');
+    expect(tip.querySelector('i[style*="width"]')).toHaveStyle({ width: '50%' });
+  });
+
+  it('draws no bar when the floating part costs money', async () => {
+    renderCard({ ...book(60), fundingApr7d: { GATE: 0.1, HYPERLIQUID: 0.04 } });
+    await userEvent.hover(screen.getByText('Current APR'));
+    const tip = await screen.findByRole('tooltip');
+    expect(tip).toHaveTextContent(/Floating [-−]9\.68%≈ [-−]\$16\.44\/day/);
+    expect(tip.querySelector('i')).toBeNull();
   });
 });
 

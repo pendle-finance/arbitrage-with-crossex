@@ -445,18 +445,13 @@
     "severalClosesTitle": "该仓位多次平仓并重新开仓。Gate 给出的均价无法还原其盈亏。"
   },
   "estimate": {
-    "locked": "已在 Boros 锁定，扣除结算手续费",
+    "fixedOnBoros": "已在 Boros 固定：{{apr}} APR，每日 {{usd}}",
     "fixed": "固定",
     "floating": "浮动",
-    "total": "合计",
-    "apr": "APR",
-    "perDay": "每日",
-    "leg": "{{side}} {{size}}，{{rate}}",
-    "legNote": "浮动：7 天平均资金费率",
-    "basis": "资金：{{usd}}",
-    "onSize": "按名义价值：{{usd}} 的 {{rate}}",
-    "leftOut": "未计入：无对冲的仓位，保证金 {{usd}}",
-    "noPrice": "价格变动：不计入"
+    "legPays": "{{venue}} {{side}}支付 {{rate}}",
+    "legReceives": "{{venue}} {{side}}收取 {{rate}}",
+    "note": "资金费率按 7 天平均计算。",
+    "leftOut": "未计入无对冲的仓位，保证金 {{usd}}。"
   },
   "overlapHeld": "{{venue}} {{side}} 在 {{dates}} 到期的市场持有 {{size}}。",
   "head": {
