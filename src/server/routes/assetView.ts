@@ -58,7 +58,7 @@ import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { jobIdOf } from '../rebalanceJob';
 import { currentRebateClient, loggedInRoot } from '../borosRebate';
-import { AssetPrefsFile, bookKeyOf } from '../assetPrefs';
+import { AssetPrefsFile, bookKeyOf, type ExclusionEntry } from '../assetPrefs';
 import { unhedgedFunding, venueFundingNow, type UnhedgedFunding } from '../unhedgedFunding';
 import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
@@ -80,8 +80,15 @@ const MAX_PAGES = INTEREST_MAX_PAGES;
 const SECONDS_PER_YEAR = 365 * 24 * 3600;
 /** The window a perp's trailing funding rate is averaged over. */
 const TRAILING_FUNDING_SEC = 7 * 24 * 3600;
-/** Younger than this, a position has no funding history worth annualising. */
-const MIN_TRAILING_FUNDING_SEC = 3600;
+/** Younger than this, a position has no funding history worth annualising:
+ * a venue that pays every 8 hours has settled at most twice. */
+const MIN_TRAILING_FUNDING_SEC = 24 * 3600;
+
+const excludedShare = (entry: ExclusionEntry | undefined, size: number): number => {
+  if (entry === undefined) return 0;
+  if (entry === 'all') return 1;
+  return size > 0 ? Math.min(1, (typeof entry === 'object' ? entry.qty : entry) / size) : 0;
+};
 
 const fin = (v: string | number | undefined | null): number => {
   const n = Number(v);
@@ -135,6 +142,8 @@ export interface AssetPerpOpenOut {
 export interface AssetPerpHeldOut {
   sinceSec: number;
   bookedUsd: number;
+  /** Fees of the closed positions this one continues, after a Realize. */
+  feesUsd: number;
 }
 
 /** Closed positions since `since`, aggregated per symbol. Whole-lifetime
@@ -530,13 +539,14 @@ function heldOf(
   side: 'LONG' | 'SHORT',
   openedAt: number | null,
   closes: readonly CloseWindow[],
+  windowFromSec: number,
 ): AssetPerpHeldOut | null {
   if (openedAt === null) return null;
   const mine = rows.flatMap((r) => {
     const rowSide = (r.positionSide ?? '').toUpperCase();
     const closedAt = fin(r.updateTime) > 0 ? epochToSec(fin(r.updateTime)) : null;
     if (r.symbol !== symbol || closedAt === null || ((rowSide === 'LONG' || rowSide === 'SHORT') && rowSide !== side)) return [];
-    return [{ closedAt, openedAt: fin(r.createTime) > 0 ? epochToSec(fin(r.createTime)) : null, pnl: fin(r.closedPnl) }];
+    return [{ closedAt, openedAt: fin(r.createTime) > 0 ? epochToSec(fin(r.createTime)) : null, pnl: fin(r.closedPnl), fee: Math.abs(fin(r.fee)) }];
   });
   const byReopen = (closedAt: number): boolean => closes.some((w) => closedAt >= w.fromSec - CLOCK_SKEW_SEC && closedAt <= w.toSec + CLOCK_SKEW_SEC);
   let sinceSec = openedAt;
@@ -547,7 +557,14 @@ function heldOf(
     if (before.length === 0) break;
     sinceSec = Math.min(...before);
   }
-  return { sinceSec, bookedUsd: mine.reduce((s, r) => (r.closedAt >= sinceSec ? s + r.pnl : s), 0) };
+  const continued = mine.filter(
+    (r) => r.openedAt !== null && r.openedAt >= sinceSec && r.openedAt < openedAt && r.closedAt >= windowFromSec,
+  );
+  return {
+    sinceSec,
+    bookedUsd: mine.reduce((s, r) => (r.closedAt >= sinceSec ? s + r.pnl : s), 0),
+    feesUsd: continued.reduce((s, r) => s + r.fee, 0),
+  };
 }
 
 async function fetchClosedPositions(
@@ -999,7 +1016,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let fundingWindow: Map<string, number> | null = null; // positionId → USD
     let feesWindow: Map<string, number> | null = null; // symbol → USD
     let ticks: { rows: Array<{ pid: string; sec: number; usd: number }>; coversFromSec: number } | null = null;
-    let fills: { rows: Array<{ symbol: string; sec: number; qty: number }>; coversFromSec: number } | null = null;
+    let fills: { rows: Array<{ symbol: string; sec: number; qty: number; price: number }>; coversFromSec: number } | null = null;
     if (perpAvailable && sinceSec > 0) {
       try {
         const { value, readAt } = await deps.cache.get(
@@ -1054,7 +1071,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
           TTL.boros,
           async () => {
             const bySymbol = new Map<string, number>();
-            const fills: Array<{ symbol: string; sec: number; qty: number }> = [];
+            const fills: Array<{ symbol: string; sec: number; qty: number; price: number }> = [];
             let capped = true;
             for (let page = 1; page <= 25; page += 1) {
               const { body } = await deps.getClients().crossEx.listCrossexHistoryTrades({
@@ -1062,12 +1079,12 @@ export function createAssetViewBuilder(deps: AppDeps) {
                 limit: PAGE_LIMIT,
                 from: sinceSec * 1000,
               });
-              for (const f of body as Array<{ symbol?: string; fee?: string; side?: string; qty?: string; createTime?: string }>) {
+              for (const f of body as Array<{ symbol?: string; fee?: string; side?: string; qty?: string; price?: string; createTime?: string }>) {
                 const sym = String(f.symbol ?? '');
                 if (!sym) continue;
                 bySymbol.set(sym, (bySymbol.get(sym) ?? 0) + Math.abs(Number(f.fee) || 0));
                 const qty = Math.abs(fin(f.qty));
-                fills.push({ symbol: sym, sec: epochToSec(fin(f.createTime)), qty: String(f.side).toUpperCase() === 'SELL' ? -qty : qty });
+                fills.push({ symbol: sym, sec: epochToSec(fin(f.createTime)), qty: String(f.side).toUpperCase() === 'SELL' ? -qty : qty, price: fin(f.price) });
               }
               if ((body as unknown[]).length < PAGE_LIMIT) {
                 capped = false;
@@ -1076,7 +1093,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
             }
             return { bySymbol, fills, capped };
           },
-          { fresh },
+          { fresh: liveFresh },
         );
         reads.feesWindow = readAt;
         feesWindow = value.bySymbol;
@@ -1137,12 +1154,20 @@ export function createAssetViewBuilder(deps: AppDeps) {
       }
     }
     /** A position's realised funding over the trailing week (or its life,
-     * if younger), annualised on its current notional. Signed, + = received. */
-    const fundingApr7dOf = (pid: string, notionalUsd: number, openedAt: number | null): number | null => {
+     * if younger), annualised on its average size over that time at today's
+     * price. Signed, + = received. */
+    const fundingApr7dOf = (pid: string, symbol: string, signedQty: number, notionalUsd: number, openedAt: number | null): number | null => {
       if (funding7d === null || !pid || notionalUsd <= 0) return null;
-      const spanSec = nowSec - Math.max(trailingFromSec, openedAt ?? trailingFromSec);
+      const spanFromSec = Math.max(trailingFromSec, openedAt ?? trailingFromSec);
+      const spanSec = nowSec - spanFromSec;
       if (spanSec < MIN_TRAILING_FUNDING_SEC) return null;
-      return (funding7d.get(pid) ?? 0) / notionalUsd / (spanSec / SECONDS_PER_YEAR);
+      const averageQty = (fills?.rows ?? []).reduce(
+        (q, f) => (f.symbol === symbol && f.sec > spanFromSec ? q - (f.qty * (f.sec - spanFromSec)) / spanSec : q),
+        signedQty,
+      );
+      const averageShare = averageQty / signedQty;
+      if (!(averageShare > 0)) return null;
+      return (funding7d.get(pid) ?? 0) / (notionalUsd * averageShare) / (spanSec / SECONDS_PER_YEAR);
     };
 
     // --- Group by asset --------------------------------------------------
@@ -1207,9 +1232,9 @@ export function createAssetViewBuilder(deps: AppDeps) {
         feesUsd,
         imUsd: Math.abs(fin(pos.initialMargin)),
         openedAt,
-        fundingApr7d: fundingApr7dOf(pid, notionalUsd, openedAt),
+        fundingApr7d: fundingApr7dOf(pid, pos.symbol ?? '', side === 'SHORT' ? -absQty : absQty, notionalUsd, openedAt),
         quoteTwin: isQuoteTwin(exchange, quote),
-        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? []) : null,
+        held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? [], sinceSec) : null,
         fundingAprNow: signedFor(side, venueFundingNow(markets, base.toUpperCase(), normalizeVenue(exchange))),
         unhedged: null,
       });
@@ -1360,31 +1385,53 @@ export function createAssetViewBuilder(deps: AppDeps) {
       const coversFromSec = Math.max(ticks.coversFromSec, fills.coversFromSec);
       for (const g of groups.values()) {
         const boros = [...txnsByToken].flatMap(([tokenId, txns]) => {
-          const px = tokenPrice(tokenId);
-          const perCoin = BOROS_TOKEN_SYMBOLS[tokenId]?.toUpperCase() === g.base ? 1 : px !== null && g.priceUsd > 0 ? px / g.priceUsd : 0;
-          return txns.flatMap((t) => {
-            const market = marketById.get(t.marketId);
-            const excluded = exclusions[`boros:${t.marketId}`];
-            if (market?.base.toUpperCase() !== g.base || excluded === 'all') return [];
-            return [{ market, sec: t.time, qty: (t.post - t.prev) * perCoin }];
+          const inCoins = BOROS_TOKEN_SYMBOLS[tokenId]?.toUpperCase() === g.base;
+          const tokenUsd = tokenPrice(tokenId) ?? 0;
+          return [...new Set(txns.map((t) => t.marketId))].flatMap((marketId) => {
+            const market = marketById.get(marketId);
+            if (market?.base.toUpperCase() !== g.base) return [];
+            const changes = txns.filter((t) => t.marketId === marketId);
+            const held = Math.abs(changes.reduce((q, t) => q + t.post - t.prev, 0));
+            const size = held > 1e-9 ? held : Math.max(...changes.map((t) => Math.abs(t.post)));
+            const keep = 1 - excludedShare(exclusions[`boros:${marketId}`], size);
+            return keep > 0 ? [{ market, changes, keep, inCoins, tokenUsd, firstSec: Math.min(...changes.map((t) => t.time)) }] : [];
           });
         });
         for (const perp of g.perpOpen) {
           const excluded = exclusions[`perp:${perp.symbol}`];
           if (excluded === 'all') continue;
+          const symbolFills = fills.rows.filter((f) => f.symbol === perp.symbol);
+          // A dollar leg was sized at the price when it was opened.
+          const priceAt = (sec: number): number =>
+            symbolFills.reduce<{ off: number; price: number }>(
+              (best, f) => (f.price > 0 && Math.abs(f.sec - sec) < best.off ? { off: Math.abs(f.sec - sec), price: f.price } : best),
+              { off: Number.POSITIVE_INFINITY, price: g.priceUsd },
+            ).price;
+          const heldFromSec = perp.held?.sinceSec ?? perp.openedAt ?? 0;
+          const fromSec = Math.max(sinceSec, heldFromSec);
+          // A matured Boros market is known only once the settlement read reaches it.
+          if (ledger.coversFromSec > fromSec) continue;
           perp.unhedged = unhedgedFunding({
             side: perp.side,
             perpNow: perp.side === 'LONG' ? perp.qty : -perp.qty,
             excluded: typeof excluded === 'object' ? excluded.qty : (excluded ?? 0),
-            fills: fills.rows.filter((f) => f.symbol === perp.symbol),
-            boros: boros.flatMap(({ market, sec, qty }) => {
+            fills: symbolFills,
+            boros: boros.flatMap(({ market, changes, keep, inCoins, tokenUsd, firstSec }) => {
               const [first, second] = (market.spreadVenues ?? [market.venue]).map(normalizeVenue);
-              const signed = first === perp.venue ? qty : second === perp.venue ? -qty : 0;
-              return signed === 0 ? [] : [{ maturity: market.maturity, sec, qty: signed }];
+              const sign = first === perp.venue ? keep : second === perp.venue ? -keep : 0;
+              if (sign === 0 || !(g.priceUsd > 0)) return [];
+              const perCoinThen = inCoins ? 1 : tokenUsd / priceAt(firstSec);
+              const perCoinNow = inCoins ? 1 : tokenUsd / g.priceUsd;
+              return changes.map((t) => ({
+                maturity: market.maturity,
+                sec: t.time,
+                qty: (t.post - t.prev) * sign * perCoinThen,
+                qtyNow: (t.post - t.prev) * sign * perCoinNow,
+              }));
             }),
             ticks: ticks.rows.filter((r) => symbolByPid.get(r.pid) === perp.symbol),
-            fromSec: Math.max(sinceSec, coversFromSec),
-            capped: coversFromSec > 0,
+            fromSec: Math.max(fromSec, coversFromSec),
+            capped: coversFromSec > fromSec,
             nowSec,
           });
         }

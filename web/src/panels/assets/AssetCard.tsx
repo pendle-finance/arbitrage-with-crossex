@@ -1088,17 +1088,7 @@ function PairCard({
               {/* The one affordance on the row besides the disclosure: the
                   fees that set this figure, and the switches that change it,
                   live in a popup so the row and the expansion stay short. */}
-              <button
-                type="button"
-                className="ml-2 text-[11px] text-ink-400 underline decoration-dotted underline-offset-2 hover:text-ink-200"
-                title={t('assetCard.pair.feesChargedTitle', { usd: fmtUsd(chargedUsd) })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setFeesOpen(true);
-                }}
-              >
-                {t('assetCard.pair.feesLink')}
-              </button>
+              <FeesLink title={t('assetCard.pair.feesChargedTitle', { usd: fmtUsd(chargedUsd) })} onOpen={() => setFeesOpen(true)} />
             </td>
             <td className="whitespace-nowrap pl-3 pr-4 text-right">
               <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
@@ -3577,6 +3567,23 @@ const LockNow = ({ apr }: { apr: number | null }) =>
  * is to get the missing Boros legs opened: both at once, or the single one
  * a side still lacks (his call 2026-09-20).
  */
+function FeesLink({ title, onOpen }: { title: string; onOpen: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      className="ml-2 text-[11px] font-medium text-ink-400 underline decoration-dotted underline-offset-2 hover:text-ink-200"
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+    >
+      {t('assetCard.pair.feesLink')}
+    </button>
+  );
+}
+
 function PerpOnlyPairCard({
   pair,
   base,
@@ -3620,6 +3627,14 @@ function PerpOnlyPairCard({
   const spread = bothEven ? listedSpread : null;
   const held = pair.longYu ?? pair.shortYu;
   const { perYearUsd, unhedged } = pair.floating;
+  const [feesOpen, setFeesOpen] = useState(false);
+  const fees = [
+    { label: t('assetCard.fees.perpEntry'), title: t('assetCard.fees.perpEntryTileTitle'), usd: pair.long.feesUsd + pair.short.feesUsd },
+    ...(held ? [{ label: t('assetCard.fees.borosTrade'), title: undefined, usd: held.feesUsd ?? 0 }] : []),
+    { label: t('assetCard.fees.perpExit'), title: t('assetCard.perpOnly.exitTitle'), usd: pair.long.exitFeeUsd + pair.short.exitFeeUsd },
+  ];
+  const feesUsd = fees.reduce((sum, f) => sum + f.usd, 0);
+  const feesLink = <FeesLink title={`${t('assetCard.perpOnly.feesTotal')}\t−${fmtUsd(feesUsd)}`} onOpen={() => setFeesOpen(true)} />;
   const rowMissing = (yu: PendingLeg | null, missing: number) => !yu || missing > 0;
   const cell = 'border-b border-ink-850 px-2.5 py-2';
   const heldMenus = {
@@ -3764,17 +3779,23 @@ function PerpOnlyPairCard({
               <>
                 <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium" title={t('assetCard.perpOnly.floatingTitle')}>
                   <SignedNumber value={perYearUsd / pair.imUsd} format={fmtPct} />{' '}
-                  <span className="text-[11.5px] font-normal text-warning">{t(held ? 'assetCard.perpOnly.partFloating' : 'assetCard.perpOnly.floating')}</span>
+                  <span className="ml-1 text-[11.5px] text-ink-400">{t(held ? 'assetCard.perpOnly.partFloating' : 'assetCard.perpOnly.floating')}</span>
                 </td>
-                <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium" title={t('assetCard.perpOnly.floatingTitle')}>
-                  ≈ <SignedNumber value={perYearUsd / 365} format={fmtUsd} />
-                  <span className="text-[11.5px] font-normal text-ink-400">{t('assetCard.head.perDay')}</span>
+                <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium">
+                  <span title={t('assetCard.perpOnly.floatingTitle')}>
+                    ≈ <SignedNumber value={perYearUsd / 365} format={fmtUsd} />
+                    <span className="text-[11.5px] font-normal text-ink-400">{t('assetCard.head.perDay')}</span>
+                  </span>
+                  {feesLink}
                 </td>
               </>
             ) : (
               <>
                 <td className="px-3 text-right text-[13px] text-ink-600" title={t(borosListed ? 'assetCard.perpOnly.noRateUntil' : 'assetCard.perpOnly.noRate')}>—</td>
-                <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRate')}>—</td>
+                <td className="whitespace-nowrap px-3 text-right text-[13px] text-ink-600">
+                  <span title={t('assetCard.perpOnly.noRate')}>—</span>
+                  {feesLink}
+                </td>
               </>
             )}
             <td className="whitespace-nowrap pl-3 pr-4 text-right">
@@ -3928,6 +3949,29 @@ function PerpOnlyPairCard({
             )}
           </div>
         </div>
+      )}
+      {feesOpen && (
+        <Modal
+          title={t('assetCard.fees.modalTitle', { long: prettyVenue(pair.longVenue), short: prettyVenue(pair.shortVenue) })}
+          onClose={() => setFeesOpen(false)}
+          widthClass="w-[480px]"
+        >
+          <p className="mb-3 text-[11.5px] text-ink-300">{t('assetCard.perpOnly.feesIntro')}</p>
+          <div className="rounded-lg border border-wash/[0.08] px-3 py-2.5">
+            <div className="grid grid-cols-3 gap-x-6">
+              {fees.map((f) => (
+                <div key={f.label} title={f.title}>
+                  <div className={statLabel}>{f.label}</div>
+                  <div className={`${statValue} text-ink-100`}>−{fmtUsd(f.usd)}</div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-ink-800 pt-3">
+              <span className={microLabelClass}>{t('assetCard.perpOnly.feesTotal')}</span>
+              <span className="num text-base font-semibold text-ink-100">−{fmtUsd(feesUsd)}</span>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );
@@ -6272,8 +6316,8 @@ export function AssetCard({
     const short = at({ long: false, short: true }).short;
     const spread = at({ long: true, short: true }).spread;
     return {
-      long: long ? -long.midApr : null,
-      short: short ? short.midApr : null,
+      long: long && knownRate(long.midApr) ? -long.midApr : null,
+      short: short && knownRate(short.midApr) ? short.midApr : null,
       spread: spread ? (same(spread.spreadVenues?.[0] ?? '', p.shortVenue) ? spread.midApr : -spread.midApr) : null,
     };
   };
@@ -6509,22 +6553,14 @@ export function AssetCard({
                 </HoverCard>
               )}
             </div>
-            <div className="mt-1.5 flex items-baseline justify-end gap-2.5">
-              <span className="num text-[20px] font-bold leading-[24.2px]">
-                {aprNow === null ? '—' : <SignedNumber value={aprNow} format={fmtPct} />}
-              </span>
-              {aprNow !== null && carryPerYearUsd !== null && (
-                <span className="num text-[12.5px] text-ink-200">
-                  <PerDay perYearUsd={carryPerYearUsd} approx={estimate !== null} />
-                  {t('assetCard.head.perDay')}
-                </span>
-              )}
+            <div className="num mt-1.5 text-[20px] font-bold leading-[24.2px]">
+              {aprNow === null ? '—' : <SignedNumber value={aprNow} format={fmtPct} />}
             </div>
-            {estimate !== null && (
-              <div className="num mt-1.5 text-[11.5px] leading-tight text-ink-400">
-                {t('assetCard.estimate.fixed')} <SignedNumber value={estimate.fixedApr} format={fmtPct} className="!text-ink-400" />
-                {' · '}
-                {t('assetCard.estimate.floating')} <SignedNumber value={estimate.floatingApr} format={fmtPct} className="!text-ink-400" />
+            {aprNow !== null && carryPerYearUsd !== null && (
+              <div className="num mt-2 text-[11px] leading-none text-ink-400">
+                {estimate !== null && '≈ '}
+                <SignedNumber value={carryPerYearUsd / 365} format={fmtUsd} className="!text-ink-400" />
+                {t('assetCard.head.perDay')}
               </div>
             )}
           </div>

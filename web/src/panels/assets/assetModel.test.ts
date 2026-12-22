@@ -1046,11 +1046,11 @@ describe('when a pair started', () => {
     boros({ marketId: 1, venue: 'GATE', side: 'LONG', sizeToken: 10, notionalUsd: 10 * PX }),
     boros({ marketId: 2, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 10, notionalUsd: 10 * PX }),
   ];
-  const perps = (held: { sinceSec: number; bookedUsd: number } | null) => [
+  const perps = (held: AssetPerpOpen['held']) => [
     perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 10, notionalUsd: 10 * PX, openedAt: NOW - 60 * DAY }),
     perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, openedAt: NOW - 5 * DAY, held }),
   ];
-  const pairOf = (held: { sinceSec: number; bookedUsd: number } | null) =>
+  const pairOf = (held: AssetPerpOpen['held']) =>
     deriveAsset(group({ priceUsd: PX, perpOpen: perps(held), borosOpen: rates }), {}, 0, NOW).pairs[0];
 
   it('a perp Realize closed and opened again keeps its first start', () => {
@@ -1059,11 +1059,27 @@ describe('when a pair started', () => {
     expect(p.hedgedSinceSec === null || p.hedgedSinceSec < NOW - 5 * DAY).toBe(true);
   });
 
+  it('counts the fees of the positions it continues', () => {
+    const before = pairOf({ sinceSec: NOW - 60 * DAY, bookedUsd: 100, feesUsd: 0 });
+    const after = pairOf({ sinceSec: NOW - 60 * DAY, bookedUsd: 100, feesUsd: 900 });
+    expect(after.perpFeesPaidUsd - before.perpFeesPaidUsd).toBeCloseTo(900, 9);
+  });
+
   it('a perp opened late starts the pair late', () => {
     const p = pairOf(null);
     expect(p.perpOpenedSec).toBe(NOW - 5 * DAY);
     expect(p.hedgedSinceSec).toBe(NOW - 5 * DAY);
   });
+});
+
+it('a perp too young for a 7-day average is estimated at the rate now', () => {
+  const at = (venue: string, side: 'LONG' | 'SHORT', now: number) =>
+    perp({ symbol: `${venue}_FUTURE_ETH_USDT`, venue, side, qty: 10, notionalUsd: 25_000, imUsd: 2_500, fundingApr7d: null, fundingAprNow: now });
+  const d = deriveAsset(group({ priceUsd: 2_500, perpOpen: [at('GATE', 'LONG', -0.1), at('HYPERLIQUID', 'SHORT', 0.12)], borosOpen: [] }), {}, 0, NOW);
+  // 2% of $25,000 a year, on $5,000 of margin.
+  expect(d.unlockedEstimate?.apr).toBeCloseTo(0.1, 9);
+  expect(d.unlockedEstimate?.venues.map((v) => v.source)).toEqual(['current', 'current']);
+  expect(d.perpOnly[0].floating.perYearUsd).toBeCloseTo(500, 6);
 });
 
 describe('pair timeline on a shared axis', () => {

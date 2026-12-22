@@ -270,7 +270,10 @@
     "unhedgedFunding": "资金费 <v/>",
     "floating": "浮动",
     "partFloating": "部分浮动",
-    "floatingTitle": "估算：未覆盖规模 × 7 天平均资金费率，除以该组合的资金。不含价格变动。",
+    "feesIntro": "本组合的手续费。每日估算未扣除这些费用。",
+    "exitTitle": "两条永续现在按您的吃单费率平仓。",
+    "feesTotal": "手续费合计",
+    "floatingTitle": "估算：未覆盖规模 × 7 天平均资金费率（不足 24 小时用当前费率），加上已锁定的 Boros 利率，除以该组合的资金。不含价格变动。",
     "lockNow": "现在可锁定：{{rate}}",
     "lockNowTitle": "Boros 当前中间利率，未计手续费和价格影响。"
   },
@@ -450,11 +453,11 @@
     "perDay": "每日",
     "leg": "{{side}} {{size}}，{{rate}}",
     "legNow": "{{side}} {{size}}，当前 {{rate}}",
-    "legNote": "浮动部分按各交易所 7 天平均资金费率和未对冲规模计算。",
-    "basis": "APR 以 {{usd}} 资金计算。",
-    "onSize": "按 {{usd}} 仓位规模计算，为每年 {{rate}}。",
-    "leftOut": "不含无对冲的仓位及其 {{usd}} 保证金。",
-    "noPrice": "不含价格变动。"
+    "legNote": "浮动：7 天平均资金费率，不足 24 小时用当前费率",
+    "basis": "资金：{{usd}}",
+    "onSize": "按名义价值：{{usd}} 的 {{rate}}",
+    "leftOut": "未计入：无对冲的仓位，保证金 {{usd}}",
+    "noPrice": "价格变动：不计入"
   },
   "overlapHeld": "{{venue}} {{side}} 在 {{dates}} 到期的市场持有 {{size}}。",
   "head": {

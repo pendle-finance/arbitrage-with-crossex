@@ -270,7 +270,10 @@
     "unhedgedFunding": "<v/> funding",
     "floating": "floating",
     "partFloating": "part floating",
-    "floatingTitle": "Estimate: 7-day average funding on the uncovered size, over this pair's capital. Excludes price moves.",
+    "feesIntro": "Fees on this pair. The estimate per day does not take them out.",
+    "exitTitle": "Both perps closed now, at your taker rates.",
+    "feesTotal": "Total fees",
+    "floatingTitle": "Estimate: 7-day average funding on the uncovered size (the rate now under 24h), plus any locked Boros rate, over this pair's capital. Excludes price moves.",
     "lockNow": "lock now: {{rate}}",
     "lockNowTitle": "The Boros mid rate now, before fees and price impact."
   },
@@ -454,11 +457,11 @@
     "perDay": "Per day",
     "leg": "{{side}} {{size}}, {{rate}}",
     "legNow": "{{side}} {{size}}, {{rate}} now",
-    "legNote": "Floating uses each exchange's 7-day average funding on the unhedged size.",
-    "basis": "APR is over {{usd}} of capital.",
-    "onSize": "On {{usd}} of position size, that is {{rate}} a year.",
-    "leftOut": "Leaves out positions with no hedge and their {{usd}} margin.",
-    "noPrice": "Excludes price moves."
+    "legNote": "Floating: 7-day average funding, or the rate now under 24h",
+    "basis": "Capital: {{usd}}",
+    "onSize": "On notional: {{rate}} of {{usd}}",
+    "leftOut": "Left out: unhedged positions, {{usd}} margin",
+    "noPrice": "Price moves: not included"
   },
   "overlapHeld": "{{venue}} {{side}} holds {{size}} at {{dates}}.",
   "head": {

@@ -72,6 +72,33 @@ describe('unhedgedFunding', () => {
     expect(unhedgedFunding(history({ excluded: 10 }))).toBeNull();
   });
 
+  it('funding from an earlier position on the same perp does not count', () => {
+    const u = unhedgedFunding(history({ fills: [{ sec: ago(4 * DAY), qty: 10 }, { sec: ago(3 * DAY), qty: -10 }, { sec: ago(2 * DAY), qty: 10 }], fromSec: ago(2 * DAY) }))!;
+    expect(u).toEqual({ sinceSec: ago(2 * DAY), gapQty: 10, fundingUsd: 48 });
+  });
+
+  it('a perp that grew with no hedge keeps the funding from its smaller days', () => {
+    const u = unhedgedFunding(history({ fills: [{ sec: ago(4 * DAY), qty: 1 }, { sec: ago(DAY), qty: 9 }], fromSec: ago(4 * DAY) }))!;
+    expect(u).toEqual({ sinceSec: ago(4 * DAY), gapQty: 10, fundingUsd: 96 });
+  });
+
+  it('a dollar hedge that matured counts from the maturity, however far the price moved', () => {
+    const maturity = ago(2 * DAY);
+    const u = unhedgedFunding(history({ boros: [{ maturity, sec: ago(9 * DAY), qty: 10, qtyNow: 6 }] }))!;
+    expect(u.fundingUsd).toBe(48);
+  });
+
+  it('says nothing when only the price opened the gap', () => {
+    const maturity = NOW + 20 * DAY;
+    expect(unhedgedFunding(history({ boros: [{ maturity, sec: ago(9 * DAY), qty: 10, qtyNow: 6 }] }))).toBeNull();
+  });
+
+  it('a Boros leg on the wrong side adds no coins to the gap', () => {
+    const maturity = NOW + 20 * DAY;
+    const u = unhedgedFunding(history({ boros: [{ maturity, sec: ago(3 * DAY), qty: -10 }], fromSec: ago(4 * DAY) }))!;
+    expect(u).toEqual({ sinceSec: ago(4 * DAY), gapQty: 10, fundingUsd: 96 });
+  });
+
   it('says nothing when the read stopped before the gap opened', () => {
     expect(unhedgedFunding(history({ fills: [], capped: true }))).toBeNull();
   });
@@ -92,6 +119,8 @@ describe('venueFundingNow', () => {
   });
 
   it('is null when no market tells it', () => {
+    // The feed writes 0 for a market with no rate.
+    expect(venueFundingNow([single('GATE', 0)], 'BTC', 'GATE')).toBeNull();
     expect(venueFundingNow([spread('HYPERLIQUID', 'BYBIT', 0.03)], 'BTC', 'BYBIT')).toBeNull();
     expect(venueFundingNow([single('GATE', 0.04)], 'ETH', 'GATE')).toBeNull();
   });

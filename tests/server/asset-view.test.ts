@@ -271,6 +271,32 @@ describe('GET /api/asset-view/:address', () => {
     expect(rateOf('OKX')).toBeCloseTo(-150 / 1_000_000 / week, 9);
   });
 
+  it('the trailing rate uses the average size of the week, and waits for a day of history', async () => {
+    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    const [hl, okx] = gatePositions;
+    mockGateGet('/positions', {
+      body: [{ ...hl, position_id: 'hl-1' }, { ...okx, position_id: 'okx-1', create_time: String((NOW - 2 * 3600) * 1000) }],
+    });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    // The Hyperliquid short doubled to 531 halfway through the week.
+    mockGateGet('/history_trades', {
+      body: [{ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', side: 'SELL', qty: '265.5', price: '1883', fee: '1', create_time: String((NOW - 3.5 * DAY) * 1000) }],
+    }).persist();
+    const tick = (pid: string, usd: number, ageDays: number) => ({
+      business_id: `${pid}_${ageDays}`,
+      change: String(usd),
+      create_time: String((NOW - ageDays * DAY) * 1000),
+      statement_type: 'FUNDING_FEE',
+    });
+    mockGateGet('/account_book', { body: [...[1, 2, 3, 4, 5, 6].map((d) => tick('hl-1', 100, d)), tick('okx-1', -50, 0.05)] }).persist();
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 20 * DAY}`);
+    const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
+    const rateOf = (venue: string) => eth.perpOpen.find((l: { venue: string }) => l.venue === venue).fundingApr7d;
+    expect(rateOf('HYPERLIQUID')).toBeCloseTo(600 / 750_000 / (7 / 365), 4);
+    expect(rateOf('OKX')).toBeNull();
+  });
+
   it('reads what each perp settled since its Boros leg was closed, and its funding rate now', async () => {
     const bodies = borosBodies();
     const fills = (id: number) => bodies[`/apis/v1/accounts/position-update-events?marketId=${id}`] as { results: object[] };
@@ -1128,8 +1154,8 @@ describe('open perp held window', () => {
       [pos(GATE, 'LONG', NOW - 30 * DAY, 'g1'), pos(HL, 'SHORT', NOW - 15 * DAY, 'h2')],
       [closed(HL, 'SHORT', NOW - 40 * DAY, NOW - 20 * DAY, 40_000, 'h1')],
     );
-    expect(held(HL)).toEqual({ sinceSec: NOW - 15 * DAY, bookedUsd: 0 });
-    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 0 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 15 * DAY, bookedUsd: 0, feesUsd: 0 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 0, feesUsd: 0 });
   });
 
   it.each([29_447.48, 0.49])('follows Realize close-and-reopen steps back, at %s', async (realized) => {
@@ -1137,17 +1163,19 @@ describe('open perp held window', () => {
     const { held } = await view(
       [pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', reopen, 'h3')],
       [
-        { ...closed(HL, 'SHORT', reopen, NOW - 2 * DAY, 100, 'h3'), closed_type: 'PARTIAL_CLOSED' },
+        { ...closed(HL, 'SHORT', reopen, NOW - 2 * DAY, 100, 'h3'), closed_type: 'PARTIAL_CLOSED', fee: '-7' },
         closed(HL, 'LONG', NOW - 8 * DAY, NOW - 5 * DAY, 777, 'x1'),
-        closed(HL, 'SHORT', NOW - 40 * DAY, reopen - 300, realized, 'h2'),
-        closed(HL, 'SHORT', NOW - 60 * DAY, NOW - 40 * DAY - 120, 1_000, 'h1'),
-        closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'),
+        { ...closed(HL, 'SHORT', NOW - 40 * DAY, reopen - 300, realized, 'h2'), fee: '-20' },
+        { ...closed(HL, 'SHORT', NOW - 60 * DAY, NOW - 40 * DAY - 120, 1_000, 'h1'), fee: '-20' },
+        { ...closed(HL, 'SHORT', NOW - 80 * DAY, NOW - 70 * DAY, 5_000, 'h0'), fee: '-20' },
       ],
       0,
       [realizeDeal(HL, reopen - 300), realizeDeal(HL, NOW - 40 * DAY - 120)],
     );
     expect(held(HL).sinceSec).toBe(NOW - 60 * DAY);
     expect(held(HL).bookedUsd).toBeCloseTo(100 + realized + 1_000, 6);
+    // The two closed positions it continues; its own part close is in the open row.
+    expect(held(HL).feesUsd).toBe(40);
   });
 
   it('a perp-only pair whose two legs were both realized counts both closes', async () => {
@@ -1160,8 +1188,8 @@ describe('open perp held window', () => {
       0,
       [realizeDeal(GATE, NOW - 3 * DAY - 30, 'SELL'), realizeDeal(HL, NOW - 3 * DAY)],
     );
-    expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98 });
-    expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: -52_240.98, feesUsd: 0 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48, feesUsd: 0 });
   });
 
   it.each([12.4, 5_871_204.37])('a pair closed and opened again within 10 min starts fresh, at %s', async (earlier) => {
@@ -1172,15 +1200,15 @@ describe('open perp held window', () => {
         closed(HL, 'SHORT', NOW - 20 * DAY, NOW - 298, earlier, 'h1'),
       ],
     );
-    expect(held(GATE)).toEqual({ sinceSec: NOW - 120, bookedUsd: 0 });
-    expect(held(HL)).toEqual({ sinceSec: NOW - 115, bookedUsd: 0 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 120, bookedUsd: 0, feesUsd: 0 });
+    expect(held(HL)).toEqual({ sinceSec: NOW - 115, bookedUsd: 0, feesUsd: 0 });
   });
 
   const C = NOW - 3 * DAY;
   const hlChain = (deals: Deal[]) =>
-    view([pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', C + 30, 'h2')], [closed(HL, 'SHORT', NOW - 20 * DAY, C, 29_447.48, 'h1')], 0, deals);
-  const joined = { sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48 };
-  const fresh = { sinceSec: C + 30, bookedUsd: 0 };
+    view([pos(GATE, 'LONG', NOW - 60 * DAY, 'g1'), pos(HL, 'SHORT', C + 30, 'h2')], [{ ...closed(HL, 'SHORT', NOW - 20 * DAY, C, 29_447.48, 'h1'), fee: '-450' }], 0, deals);
+  const joined = { sinceSec: NOW - 20 * DAY, bookedUsd: 29_447.48, feesUsd: 450 };
+  const fresh = { sinceSec: C + 30, bookedUsd: 0, feesUsd: 0 };
 
   it('a plain close 8 min after a Realize does not join the windows', async () => {
     const { held } = await hlChain([realizeDeal(HL, C - 480), { id: 'plain-close', a: leg(HL, 'BUY', true), b: leg(GATE, 'SELL', true), fills: [['A', C - 1, C], ['B', C, C + 1]] }]);
@@ -1230,6 +1258,6 @@ describe('open perp held window', () => {
       NOW - 25 * DAY,
     );
     expect(eth.perpClosed.find((c: { symbol: string }) => c.symbol === GATE)).toMatchObject({ closedPnlUsd: 10, count: 1 });
-    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 10 });
+    expect(held(GATE)).toEqual({ sinceSec: NOW - 30 * DAY, bookedUsd: 10, feesUsd: 0 });
   });
 });

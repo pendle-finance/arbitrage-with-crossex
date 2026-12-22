@@ -130,9 +130,12 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
     openGuide();
   }, [openGuide]);
 
-  const selectTab = (id: TabId) => {
+  const showTab = (id: TabId) => {
     setChosenTab(id);
     writeJson(ACTIVE_TAB_KEY, id);
+  };
+  const selectTab = (id: TabId) => {
+    showTab(id);
     // A tall tab (Positions) must not leave a short one (Fees) scrolled past
     // its content.
     window.scrollTo({ top: 0 });
@@ -194,7 +197,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
             {/* INSIDE the sticky header: a hedge about to mature must stay on
                 screen while the trader scrolls a long tab, and it is news for
                 every tab, not just Positions (his call 2026-09-20). */}
-            {isTrading && <RollOverBanner onShowPositions={() => activeTab !== 'positions' && selectTab('positions')} />}
+            {isTrading && <RollOverBanner onShowPositions={() => showTab('positions')} />}
           </header>
 
           {credentials.data?.configured && <RecoveryBanner onOpenTab={selectTab} />}
