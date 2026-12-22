@@ -2072,13 +2072,10 @@ export interface AssetPerpOpen {
   feesUsd: number;
   imUsd: number;
   openedAt: number | null;
-  /** Funding realised over the trailing 7 days (or the position's life, if
-   * younger), annualised on its current notional. Signed, + = received. Null
-   * when unknown. Absent from older servers. */
-  fundingApr7d?: number | null;
   quoteTwin?: boolean;
   held?: { sinceSec: number; bookedUsd: number; feesUsd?: number } | null;
-  /** The venue's funding rate now, signed as fundingApr7d. */
+  /** The venue's funding rate now, signed for this position (+ = received).
+   * Null for a venue with no Boros market of its own. */
   fundingAprNow?: number | null;
   /** This venue's perps with no Boros position behind them, in coins, and the
    * funding they settled since the gap opened. Null when covered or unknown. */
@@ -2217,6 +2214,8 @@ export interface AssetGroup {
   priceUsd: number;
   /** Earliest activity instant in THIS asset's sums (APR clock floor). */
   earliestSec: number | null;
+  /** Each held venue's 7-day average funding rate, longs-pay sign. */
+  fundingApr7d?: Record<string, number>;
   perpOpen: AssetPerpOpen[];
   perpClosed: AssetPerpClosed[];
   borosOpen: AssetBorosOpen[];

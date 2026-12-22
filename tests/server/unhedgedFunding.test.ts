@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { unhedgedFunding, venueFundingNow, type VenueHistory } from '../../src/server/unhedgedFunding';
+import { unhedgedFunding, venueFunding7d, venueFundingNow, type VenueHistory } from '../../src/server/unhedgedFunding';
 
 const NOW = 1_800_000_000;
 const H = 3600;
@@ -104,24 +104,37 @@ describe('unhedgedFunding', () => {
   });
 });
 
+const single = (marketId: number, venue: string, floatingApr = 0.05) => ({ marketId, base: 'BTC', venue, spreadVenues: null, floatingApr });
+const spread = (marketId: number, a: string, b: string, floatingApr = 0.05) => ({ marketId, base: 'BTC', venue: a, spreadVenues: [a, b] as [string, string], floatingApr });
+
 describe('venueFundingNow', () => {
-  const single = (venue: string, floatingApr: number) => ({ base: 'BTC', venue, spreadVenues: null, floatingApr });
-  const spread = (a: string, b: string, floatingApr: number) => ({ base: 'BTC', venue: a, spreadVenues: [a, b] as [string, string], floatingApr });
-
-  it('reads the venue own market first', () => {
-    expect(venueFundingNow([spread('HYPERLIQUID', 'GATE', 0.5), single('GATE', 0.04)], 'BTC', 'GATE')).toBe(0.04);
-  });
-
-  it('else takes it from a spread and the other venue, on either side of the spread', () => {
-    const markets = [single('HYPERLIQUID', 0.1), spread('HYPERLIQUID', 'BYBIT', 0.03), spread('OKX', 'HYPERLIQUID', 0.02)];
-    expect(venueFundingNow(markets, 'BTC', 'BYBIT')).toBeCloseTo(0.07, 12);
-    expect(venueFundingNow(markets, 'BTC', 'OKX')).toBeCloseTo(0.12, 12);
-  });
-
-  it('is null when no market tells it', () => {
+  it("reads the venue's own market, and never works a rate out from a spread", () => {
+    const markets = [spread(1, 'HYPERLIQUID', 'BYBIT', 0.0521), single(2, 'HYPERLIQUID', -0.023), single(3, 'GATE', 0), single(4, 'GATE', 0.04)];
+    expect(venueFundingNow(markets, 'BTC', 'HYPERLIQUID')).toBe(-0.023);
     // The feed writes 0 for a market with no rate.
-    expect(venueFundingNow([single('GATE', 0)], 'BTC', 'GATE')).toBeNull();
-    expect(venueFundingNow([spread('HYPERLIQUID', 'BYBIT', 0.03)], 'BTC', 'BYBIT')).toBeNull();
-    expect(venueFundingNow([single('GATE', 0.04)], 'ETH', 'GATE')).toBeNull();
+    expect(venueFundingNow(markets, 'BTC', 'GATE')).toBe(0.04);
+    expect(venueFundingNow(markets, 'BTC', 'BYBIT')).toBeNull();
+    expect(venueFundingNow(markets, 'ETH', 'GATE')).toBeNull();
+  });
+});
+
+describe('venueFunding7d', () => {
+  // Boros, 22 Dec: the spread last settled two hours before the newest hour.
+  const hours: Record<number, number[]> = { 1: [0.0318, 0.0315, 0.0315, 0.0315], 2: [0.072, 0.0715, 0.074, 0.0748], 3: [0.05, 0.05, 0.05, 0.052] };
+  const averageOf = async (id: number) => (hours[id] ?? []).map((value, i) => ({ sec: NOW + i * H, value }));
+  const at = (markets: ReturnType<typeof single | typeof spread>[], venue: string) => venueFunding7d(markets, 'BTC', venue, averageOf);
+
+  it("is the newest average of the venue's own market", async () => {
+    expect(await at([spread(1, 'HYPERLIQUID', 'GATE'), single(3, 'GATE')], 'GATE')).toBe(0.052);
+  });
+
+  it('is worked out from a spread at the hour it last settled, on either side of it', async () => {
+    expect(await at([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BYBIT')).toBeCloseTo(0.04, 12);
+    expect(await at([spread(1, 'OKX', 'HYPERLIQUID'), single(2, 'HYPERLIQUID')], 'OKX')).toBeCloseTo(0.103, 12);
+  });
+
+  it('tells a venue with no market from a market with no average', async () => {
+    expect(await at([single(2, 'HYPERLIQUID')], 'BYBIT')).toBeUndefined();
+    expect(await at([single(9, 'BYBIT')], 'BYBIT')).toBeNull();
   });
 });

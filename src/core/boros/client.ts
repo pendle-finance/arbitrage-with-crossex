@@ -446,6 +446,29 @@ export async function fetchBorosMarket(fetchImpl: FetchLike, marketId: number): 
 }
 
 /**
+ * GET {gateway}/v1/indicators: one market's hourly values, oldest first, for
+ * 1 CU. Matured markets are served too. `udma:7` is the 7-day average of the
+ * market's settled funding rate, longs-pay sign; `ap` is the coin's USD price.
+ */
+export async function fetchBorosIndicator(
+  fetchImpl: FetchLike,
+  marketId: number,
+  indicator: 'udma:7' | 'ap',
+  fromSec: number,
+  toSec: number,
+): Promise<Array<{ sec: number; value: number }>> {
+  const body = (await requestJson(
+    fetchImpl,
+    `${BOROS_GATEWAY_BASE_URL}/v1/indicators?marketId=${marketId}&timeFrame=1h&select=${indicator}&startTimestamp=${fromSec}&endTimestamp=${toSec}`,
+  )) as { results?: Array<{ ts?: number; ap?: number; udma?: Record<string, number> }> };
+  if (!Array.isArray(body?.results)) throw new CoreError('Boros /indicators: unexpected response shape (no results[])', 'network');
+  return body.results.flatMap((r) => {
+    const value = indicator === 'ap' ? r.ap : r.udma?.['7'];
+    return typeof value === 'number' && Number.isFinite(value) && typeof r.ts === 'number' ? [{ sec: r.ts, value }] : [];
+  });
+}
+
+/**
  * The same read for many ids: up to 100 ids a call, for 2 CU. Boros leaves
  * out an id it does not serve (no 404), so the map simply lacks it.
  */

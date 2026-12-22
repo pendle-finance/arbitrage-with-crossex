@@ -78,24 +78,46 @@ export function unhedgedFunding(h: VenueHistory): UnhedgedFunding | null {
   return { sinceSec: opened ?? h.fromSec, gapQty: now.gap, fundingUsd };
 }
 
-type FundingMarket = { base: string; venue: string; spreadVenues: [string, string] | null; floatingApr: number };
+type FundingMarket = { marketId: number; base: string; venue: string; spreadVenues: [string, string] | null; floatingApr: number };
+
+const singleOf = (markets: readonly FundingMarket[], base: string, venue: string): FundingMarket | undefined =>
+  markets.find((m) => m.base.toUpperCase() === base && !m.spreadVenues && normalizeVenue(m.venue) === venue);
 
 /**
- * A venue's funding rate now, longs-pay sign, from the listed Boros markets.
- * A spread floats at its first venue's rate minus its second's, so a venue
- * with no market of its own is read from a spread and the other venue.
+ * A venue's funding rate now, longs-pay sign, from its own Boros market. Never
+ * worked out from a spread: a spread's rate averages the faster venue over the
+ * open period, so it is not the difference of the two rates now.
  */
 export function venueFundingNow(markets: readonly FundingMarket[], base: string, venue: string): number | null {
-  const listed = markets.filter((m) => m.base.toUpperCase() === base && Number.isFinite(m.floatingApr));
-  const single = (v: string) => listed.find((m) => !m.spreadVenues && normalizeVenue(m.venue) === v && knownRate(m.floatingApr))?.floatingApr ?? null;
-  const own = single(venue);
-  if (own !== null) return own;
-  for (const m of listed) {
-    if (!m.spreadVenues) continue;
+  return singleOf(markets.filter((m) => knownRate(m.floatingApr)), base, venue)?.floatingApr ?? null;
+}
+
+/**
+ * A venue's 7-day average funding rate, longs-pay sign. A venue with only a
+ * spread market is worked out from the other venue at the hour the spread last
+ * settled, so both averages cover the same week. Undefined when no Boros
+ * market tells it, null when the market has no average yet.
+ */
+export async function venueFunding7d(
+  markets: readonly FundingMarket[],
+  base: string,
+  venue: string,
+  averageOf: (marketId: number) => Promise<ReadonlyArray<{ sec: number; value: number }>>,
+): Promise<number | null | undefined> {
+  const own = singleOf(markets, base, venue);
+  if (own) return (await averageOf(own.marketId)).at(-1)?.value ?? null;
+  for (const m of markets) {
+    if (m.base.toUpperCase() !== base || !m.spreadVenues) continue;
     const [first, second] = m.spreadVenues.map(normalizeVenue);
     if (first !== venue && second !== venue) continue;
-    const other = single(first === venue ? second : first);
-    if (other !== null) return first === venue ? other + m.floatingApr : other - m.floatingApr;
+    const other = singleOf(markets, base, first === venue ? second : first);
+    if (!other) continue;
+    const [spread, others] = await Promise.all([averageOf(m.marketId), averageOf(other.marketId)]);
+    const gap = spread.at(-1)?.value;
+    const settledSec = spread.find((p) => p.value === gap)?.sec;
+    const rate = (others.find((p) => p.sec === settledSec) ?? others.at(-1))?.value;
+    if (gap === undefined || rate === undefined) return null;
+    return first === venue ? rate + gap : rate - gap;
   }
-  return null;
+  return undefined;
 }

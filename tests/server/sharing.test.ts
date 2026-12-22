@@ -805,7 +805,7 @@ describe('snapshot allow-list', () => {
         perpClosed: [],
         borosHistory: [],
         perpOpen: [
-          { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 30000, entryPrice: 2990, markPrice: 3000, leverage: 20, upnlUsd: 100, fundingUsd: 5, feesUsd: 2, imUsd: 1500, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null, uid: SECRETS[2] },
+          { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 30000, entryPrice: 2990, markPrice: 3000, leverage: 20, upnlUsd: 100, fundingUsd: 5, feesUsd: 2, imUsd: 1500, openedAt: 1_790_000_000, quoteTwin: false, held: null, uid: SECRETS[2] },
         ],
         borosOpen: [
           { marketId: 101, venue: 'HYPERLIQUID', spreadVenues: null, maturity: 1_798_156_800, collateral: 'WETH', side: 'SHORT', sizeToken: 10, notionalUsd: 30000, entryApr: 0.06, markApr: 0.061, floatingApr: 0.05, liquidationApr: 0.2, suggestedLiquidationApr: 0.15, toSuggestedUsd: 0, toSuggestedToken: 0, marginMode: 'cross', settleUsd: 0, mtmUsd: 0, imUsd: 900, settleFeeApr: 0.001, apiKey: SECRETS[0] },
@@ -1547,7 +1547,7 @@ describe('Ask AI request body', () => {
   it('a fee the trader paid goes to the chat as a negative number, and to the backend as a cost', () => {
     const open = (coin: string, feesUsd: number) => ({
       symbol: `GATE_FUTURE_${coin}_USDT`, venue: 'GATE', side: 'LONG', qty: 60, notionalUsd: 6_000_000, entryPrice: 100_000, markPrice: 100_000,
-      leverage: 10, upnlUsd: 0, fundingUsd: -120, feesUsd, imUsd: 600_000, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null,
+      leverage: 10, upnlUsd: 0, fundingUsd: -120, feesUsd, imUsd: 600_000, openedAt: 1_790_000_000, quoteTwin: false, held: null,
     });
     const group = (base: string, feesUsd: number) => ({ base, supported: true, priceUsd: 100_000, earliestSec: null, perpOpen: [open(base, feesUsd)], perpClosed: [], borosOpen: [], borosHistory: [] });
     const snapshot = snapshotWith({
@@ -1586,7 +1586,7 @@ describe('Ask AI request body', () => {
   it('two perps grouped with no Boros leg go to the chat as a deal, and not to the backend', () => {
     const perp = (venue: string, side: 'LONG' | 'SHORT') => ({
       symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1, notionalUsd: 100_000, entryPrice: 100_000, markPrice: 100_000,
-      leverage: 10, upnlUsd: 0, fundingUsd: 0, feesUsd: 0, imUsd: 10_000, openedAt: 1_790_000_000, fundingApr7d: null, quoteTwin: false, held: null,
+      leverage: 10, upnlUsd: 0, fundingUsd: 0, feesUsd: 0, imUsd: 10_000, openedAt: 1_790_000_000, quoteTwin: false, held: null,
     });
     const group = { base: 'BTC', supported: true, priceUsd: 100_000, earliestSec: null, perpOpen: [perp('GATE', 'LONG'), perp('OKX', 'SHORT')], perpClosed: [], borosOpen: [], borosHistory: [] };
     const snapshot = snapshotWith({ view: viewOf({ assets: [group] as unknown as AssetViewOut['assets'] }) });

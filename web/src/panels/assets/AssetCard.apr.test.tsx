@@ -17,7 +17,7 @@ import { deriveAsset } from './assetModel';
 const DAY = 86_400;
 const PX = 2500;
 
-const perp = (venue: string, side: 'LONG' | 'SHORT', fundingApr7d: number): AssetPerpOpen => ({
+const perp = (venue: string, side: 'LONG' | 'SHORT'): AssetPerpOpen => ({
   symbol: `${venue}_FUTURE_ETH_USDT`,
   venue,
   side,
@@ -31,7 +31,6 @@ const perp = (venue: string, side: 'LONG' | 'SHORT', fundingApr7d: number): Asse
   feesUsd: 0,
   imUsd: 25_000,
   openedAt: Math.floor(Date.now() / 1000) - 10 * DAY,
-  fundingApr7d,
 });
 
 const yu = (marketId: number, venue: string, side: 'LONG' | 'SHORT', sizeToken: number, entryApr: number): AssetBorosOpen => ({
@@ -57,8 +56,8 @@ const book = (locked: number): AssetGroup => ({
   supported: true,
   priceUsd: PX,
   earliestSec: Math.floor(Date.now() / 1000) - 10 * DAY,
-  // Gate's LONG paid 4%; Hyperliquid's SHORT received 10%.
-  perpOpen: [perp('GATE', 'LONG', -0.04), perp('HYPERLIQUID', 'SHORT', 0.1)],
+  fundingApr7d: { GATE: 0.04, HYPERLIQUID: 0.1 },
+  perpOpen: [perp('GATE', 'LONG'), perp('HYPERLIQUID', 'SHORT')],
   perpClosed: [],
   borosOpen: [yu(1, 'GATE', 'LONG', locked, 0.04), yu(2, 'HYPERLIQUID', 'SHORT', locked, 0.08)],
   borosHistory: [],
