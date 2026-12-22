@@ -9,8 +9,8 @@ import { CoreError } from '../../core/errors';
 import { TTL } from '../cache';
 import { FIT_SECTIONS, fitSnapshot, sizeOf } from './fit';
 import type { AbortReason } from './service';
-import { perpPairsOf, type SnapshotReads } from './snapshot';
-import type { Snapshot, SnapshotDeal } from './types';
+import { collateralHedgesOf, perpPairsOf, type SnapshotReads } from './snapshot';
+import type { Snapshot, SnapshotDeal, SnapshotPerp } from './types';
 
 /** The chat product the answers come from; the bot team set it up for this terminal, and it is also the platform. */
 export const CHAT_PRODUCT = 'arbitrage_tool';
@@ -115,9 +115,13 @@ function staleSections(reads: SnapshotReads, readAt: number): ChatStale {
 
 type ChatDeal = Omit<SnapshotDeal, 'maturity'> & { maturity: number | null };
 
-type ChatSnapshot = Omit<Snapshot, 'app' | 'deals'> & {
+/** `collateralHedgeQty`: the coins of this short that hedge Boros collateral. Absent when none do. */
+type ChatPerp = SnapshotPerp & { collateralHedgeQty?: number };
+
+type ChatSnapshot = Omit<Snapshot, 'app' | 'deals' | 'perps'> & {
   app: Pick<Snapshot['app'], 'version' | 'latestVersion' | 'updateAvailable'>;
   deals: ChatDeal[] | null;
+  perps: ChatPerp[] | null;
 };
 
 export interface ChatClientContext {
@@ -141,11 +145,12 @@ const roundNumbers = (_key: string, value: unknown): unknown =>
 
 function leanOf(snapshot: Snapshot): ChatSnapshot {
   const { version, latestVersion, updateAvailable } = snapshot.app;
+  const hedges = collateralHedgesOf(snapshot);
   const lean: ChatSnapshot = {
     ...snapshot,
     app: { version, latestVersion, updateAvailable },
     deals: snapshot.deals && [...snapshot.deals, ...perpPairsOf(snapshot)].map((d) => ({ ...d, maturity: d.maturity > 0 ? d.maturity : null })),
-    perps: snapshot.perps && snapshot.perps.map((p) => ({ ...p, feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd })),
+    perps: snapshot.perps && snapshot.perps.map((p) => ({ ...p, feesUsd: p.feesUsd ? -p.feesUsd : p.feesUsd, collateralHedgeQty: hedges.get(p.symbol) })),
   };
   return JSON.parse(JSON.stringify(lean, roundNumbers)) as ChatSnapshot;
 }
