@@ -864,10 +864,6 @@ export interface AssetDerived {
   /** Each covered Boros leg's fixed carry accrued to ITS maturity — the
    * farm's deterministic future PnL from now. */
   lockedToMaturityUsd: number | null;
-  /** Σ |notional| of the legs behind lockedCarryPerYearUsd — so the locked
-   * rate can also be quoted ON NOTIONAL (the cross-farm comparison basis),
-   * not only on margin. */
-  lockedNotionalUsd: number | null;
   /**
    * The APR a book that is NOT fully locked earns, estimated — only ever set
    * where `lockedAprFwd` is null, so a book that shows its fixed rate keeps
@@ -1217,7 +1213,6 @@ export function deriveAsset(
   const coveredVenues = new Set([...byVenue.values()].filter((v) => v.coveredLoose).map((v) => v.venue));
   let lockedCarryPerYearUsd = 0;
   let lockedToMaturityUsd = 0;
-  let lockedNotionalUsd = 0;
   let anyLocked = false;
   let hasUnknownRate = false;
   for (const l of group.borosOpen) {
@@ -1247,7 +1242,6 @@ export function deriveAsset(
       rebatedSettleApr(l.settleFeeApr ?? 0, rebate, l.marketId) * l.notionalUsd * keep;
     lockedCarryPerYearUsd += perYear;
     lockedToMaturityUsd += (perYear * (l.maturity - nowSec)) / SECONDS_IN_YEAR;
-    lockedNotionalUsd += l.notionalUsd * keep;
   }
   // "Locked" means the whole book is: a venue with a missing or short leg
   // has no deterministic carry to quote, however good the covered half.
@@ -1725,7 +1719,6 @@ export function deriveAsset(
     unlockedEstimate,
     lockedAprFwd,
     lockedToMaturityUsd: lockedOk ? lockedToMaturityUsd : null,
-    lockedNotionalUsd: lockedOk && lockedNotionalUsd > 0 ? lockedNotionalUsd : null,
     pairs,
     perpOnly,
     borosOnly,

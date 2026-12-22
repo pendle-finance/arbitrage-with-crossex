@@ -449,18 +449,13 @@
     "severalClosesTitle": "Closed and reopened more than once. Gate's averages for this position cannot rebuild its PnL."
   },
   "estimate": {
-    "locked": "Locked on Boros, net of settlement fees",
+    "fixedOnBoros": "Fixed on Boros: {{apr}} APR, {{usd}} a day",
     "fixed": "Fixed",
     "floating": "Floating",
-    "total": "Total",
-    "apr": "APR",
-    "perDay": "Per day",
-    "leg": "{{side}} {{size}}, {{rate}}",
-    "legNote": "Floating: 7-day average funding",
-    "basis": "Capital: {{usd}}",
-    "onSize": "On notional: {{rate}} of {{usd}}",
-    "leftOut": "Left out: unhedged positions, {{usd}} margin",
-    "noPrice": "Price moves: not included"
+    "legPays": "{{venue}} {{side}} pays {{rate}}",
+    "legReceives": "{{venue}} {{side}} receives {{rate}}",
+    "note": "Funding uses the 7-day average.",
+    "leftOut": "Leaves out unhedged positions, {{usd}} margin."
   },
   "overlapHeld": "{{venue}} {{side}} holds {{size}} at {{dates}}.",
   "head": {

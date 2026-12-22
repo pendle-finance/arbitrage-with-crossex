@@ -3447,89 +3447,51 @@ function RollOption({
   );
 }
 
-const PerDay = ({ perYearUsd, approx }: { perYearUsd: number; approx: boolean }) => (
-  <>
-    {approx && '≈ '}
-    <SignedNumber value={perYearUsd / 365} format={fmtUsd} />
-  </>
-);
-
-/** How Current APR adds up. Every APR is over the same capital, so the
- * exchange lines sum to Floating, and Fixed plus Floating to the total. */
-function AprWorking({
-  estimate,
-  fixed,
-}: {
-  estimate: UnlockedEstimate | null;
-  fixed: { apr: number; perYearUsd: number; notionalUsd: number | null; capitalUsd: number };
-}) {
+/** How Current APR adds up. Every APR is over the same capital. */
+function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
   const { t } = useTranslation();
-  const row = (name: ReactNode, apr: number, perYearUsd: number, { approx = false, className = '' } = {}) => (
-    <tr className={className}>
-      <td className="py-1 pr-3 text-left align-top">{name}</td>
-      <td className="num whitespace-nowrap py-1 pl-3 text-right align-top"><SignedNumber value={apr} format={fmtPct} /></td>
-      <td className="num whitespace-nowrap py-1 pl-4 text-right align-top"><PerDay perYearUsd={perYearUsd} approx={approx} /></td>
-    </tr>
+  const { fixedApr, floatingApr } = estimate;
+  // A bar cannot draw a negative part.
+  const bar = fixedApr > 0 && floatingApr > 0;
+  const usd = (perYearUsd: number) => fmtUsd(perYearUsd / 365);
+  const row = (label: ReactNode, value: string) => (
+    <div className="flex items-baseline justify-between gap-7 whitespace-nowrap">
+      <span className="text-ink-300">{label}</span>
+      <span className="num">{value}</span>
+    </div>
   );
-  const note = 'text-[11px] leading-snug text-ink-400';
-  const fixedName = (
+  const part = (tone: string, name: string, apr: number) => (
     <>
-      {t('assetCard.estimate.fixed')}
-      <div className={note}>{t('assetCard.estimate.locked')}</div>
+      {bar && <i aria-hidden className={`mr-1.5 inline-block h-2 w-2 rounded-sm ${tone}`} />}
+      {name} <span className="num">{fmtPct(apr)}</span>
     </>
   );
   return (
-    <div className="text-[12.5px] text-ink-100">
-      <table className="w-full border-collapse">
-        <thead>
-          <tr className="text-[11px] text-ink-400">
-            <th />
-            <th className="pb-1 text-right font-normal">{t('assetCard.estimate.apr')}</th>
-            <th className="pb-1 text-right font-normal">{t('assetCard.estimate.perDay')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {estimate === null ? (
-            row(fixedName, fixed.apr, fixed.perYearUsd)
-          ) : (
-            <>
-              {row(fixedName, estimate.fixedApr, estimate.fixedCarryPerYearUsd)}
-              {row(<span className="text-warning">{t('assetCard.estimate.floating')}</span>, estimate.floatingApr, estimate.floatingCarryPerYearUsd, { approx: true })}
-              {estimate.venues.map((v) => {
-                const side = v.gapUsd > 0 ? 'LONG' : 'SHORT';
-                return (
-                  <Fragment key={v.venue}>
-                    {row(
-                      <div className="pl-3">
-                        {prettyVenue(v.venue)}
-                        <div className={note}>
-                          {t('assetCard.estimate.leg', {
-                            side: sideWord(side),
-                            size: fmtUsdCompact(Math.abs(v.gapUsd)),
-                            rate: fixedRateText(t, side === 'SHORT' ? v.fundingApr : -v.fundingApr),
-                          })}
-                        </div>
-                      </div>,
-                      v.carryPerYearUsd / estimate.capitalUsd,
-                      v.carryPerYearUsd,
-                      { approx: true, className: 'text-ink-200' },
-                    )}
-                  </Fragment>
-                );
-              })}
-              {row(t('assetCard.estimate.total'), estimate.apr, estimate.apr * estimate.capitalUsd, { approx: true, className: 'border-t border-ink-700 font-semibold' })}
-            </>
+    <div className="flex min-w-[260px] flex-col gap-1.5 py-1 text-ink-50">
+      {bar && (
+        <div aria-hidden className="mb-0.5 flex h-1.5 gap-0.5">
+          <i className="rounded-sm bg-grass" style={{ width: `${(fixedApr / (fixedApr + floatingApr)) * 100}%` }} />
+          <i className="flex-1 rounded-sm bg-info" />
+        </div>
+      )}
+      {row(part('bg-grass', t('assetCard.estimate.fixed'), fixedApr), `${usd(estimate.fixedCarryPerYearUsd)}${t('assetCard.head.perDay')}`)}
+      {row(part('bg-info', t('assetCard.estimate.floating'), floatingApr), `≈ ${usd(estimate.floatingCarryPerYearUsd)}${t('assetCard.head.perDay')}`)}
+      {estimate.venues.length > 0 && <div className="my-0.5 border-t border-ink-600" />}
+      {estimate.venues.map((v) => (
+        <Fragment key={v.venue}>
+          {row(
+            t(v.carryPerYearUsd < 0 ? 'assetCard.estimate.legPays' : 'assetCard.estimate.legReceives', {
+              venue: prettyVenue(v.venue),
+              side: sideWord(v.gapUsd > 0 ? 'LONG' : 'SHORT').toLowerCase(),
+              rate: fmtPct(Math.abs(v.fundingApr)),
+            }),
+            `≈ ${usd(v.carryPerYearUsd)}`,
           )}
-        </tbody>
-      </table>
-      <div className={`mt-2 flex flex-col gap-0.5 border-t border-ink-800 pt-2 ${note}`}>
-        <span>{t('assetCard.estimate.basis', { usd: fmtUsd(estimate?.capitalUsd ?? fixed.capitalUsd) })}</span>
-        {estimate === null && fixed.notionalUsd !== null && (
-          <span>{t('assetCard.estimate.onSize', { usd: fmtUsdCompact(fixed.notionalUsd), rate: fmtPct(fixed.perYearUsd / fixed.notionalUsd) })}</span>
-        )}
-        {estimate !== null && <span>{t('assetCard.estimate.legNote')}</span>}
-        {estimate !== null && estimate.leftOutCapitalUsd > 0 && <span>{t('assetCard.estimate.leftOut', { usd: fmtUsd(estimate.leftOutCapitalUsd) })}</span>}
-        <span>{t('assetCard.estimate.noPrice')}</span>
+        </Fragment>
+      ))}
+      <div className="max-w-[300px] text-[11px] leading-[1.45] text-ink-500">
+        {t('assetCard.estimate.note')}
+        {estimate.leftOutCapitalUsd > 0 && ` ${t('assetCard.estimate.leftOut', { usd: fmtUsd(estimate.leftOutCapitalUsd) })}`}
       </div>
     </div>
   );
@@ -6544,12 +6506,16 @@ export function AssetCard({
             <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
               {aprNow === null || carryPerYearUsd === null ? (
                 <span className="tip-label" title={t('assetCard.head.aprDashTitle')}>{t('assetCard.head.currentApr')}</span>
+              ) : estimate === null ? (
+                <span
+                  className="tip-label"
+                  title={t('assetCard.estimate.fixedOnBoros', { apr: fmtPct(aprNow), usd: fmtUsd(carryPerYearUsd / 365) })}
+                >
+                  {t('assetCard.head.currentAprFixed')}
+                </span>
               ) : (
-                <HoverCard icon={false} widthPx={360} label={t(estimate ? 'assetCard.head.currentApr' : 'assetCard.head.currentAprFixed')}>
-                  <AprWorking
-                    estimate={estimate}
-                    fixed={{ apr: aprNow, perYearUsd: carryPerYearUsd, notionalUsd: derived.lockedNotionalUsd, capitalUsd: totals.capitalUsd }}
-                  />
+                <HoverCard icon={false} widthPx={320} label={t('assetCard.head.currentApr')}>
+                  <AprWorking estimate={estimate} />
                 </HoverCard>
               )}
             </div>
