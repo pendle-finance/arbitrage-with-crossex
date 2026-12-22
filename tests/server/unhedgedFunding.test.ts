@@ -117,6 +117,11 @@ describe('venueFunding', () => {
     expect(await at([spread(1, 'HYPERLIQUID', 'GATE'), single(3, 'GATE')], 'GATE')).toEqual({ avg24h: 0.104, avg7d: 0.052 });
   });
 
+  it('is the newest day average also when the week stays flat', async () => {
+    const flatWeek = async () => [0.03, 0.09, 0.09].map((day, i) => ({ ts: NOW + i * H, udma: { 1: day, 7: 0.05 } }));
+    expect(await venueFunding([single(1, 'GATE')], 'BTC', 'GATE', flatWeek)).toEqual({ avg24h: 0.09, avg7d: 0.05 });
+  });
+
   it('works both averages out from a spread at the hour it last settled, on either side of it', async () => {
     expect(await at([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BYBIT')).toEqual({ avg24h: expect.closeTo(0.08, 12), avg7d: expect.closeTo(0.04, 12) });
     expect(await at([spread(1, 'OKX', 'HYPERLIQUID'), single(2, 'HYPERLIQUID')], 'OKX')).toEqual({ avg24h: expect.closeTo(0.206, 12), avg7d: expect.closeTo(0.103, 12) });

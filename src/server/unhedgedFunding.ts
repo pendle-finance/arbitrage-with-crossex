@@ -84,10 +84,11 @@ type FundingMarket = { marketId: number; base: string; venue: string; spreadVenu
 const singleOf = (markets: readonly FundingMarket[], base: string, venue: string): FundingMarket | undefined =>
   markets.find((m) => m.base.toUpperCase() === base && !m.spreadVenues && normalizeVenue(m.venue) === venue);
 
-/** The hour of the last settlement. Boros repeats the average in every later hour. */
+/** The hour of the last settlement. Boros repeats both averages in every later
+ * hour. One of them alone can also stay flat across a settlement. */
 const lastSettled = (hours: readonly BorosIndicators[]): BorosIndicators | undefined => {
-  const avg = hours.at(-1)?.udma?.['7'];
-  return avg === undefined ? undefined : hours.find((h) => h.udma?.['7'] === avg);
+  const newest = hours.at(-1)?.udma;
+  return newest && hours.find((h) => h.udma?.['1'] === newest['1'] && h.udma?.['7'] === newest['7']);
 };
 
 /**
