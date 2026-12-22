@@ -1246,6 +1246,54 @@ describe('stop on an in-doubt maker (the slow-stop fix)', () => {
   });
 });
 
+describe('a lost maker cancel while a hedge is in doubt', () => {
+  /** Maker resting and part-filled, its hedge lost, and the first maker cancel lost too. */
+  async function lostHedgeAndCancel(): Promise<{ w: World; makerText: string }> {
+    const w = mkWorld();
+    await stepChecked(w);
+    const makerText = w.venue.liveOrder(A_CONTRACT)!.clientText;
+    w.venue.nextCreate = ['unknown-lost'];
+    w.venue.cancelsFail = true;
+    w.venue.fill(makerText, '0.01');
+    await stepChecked(w, 2);
+    const orders = w.store.listOrders(w.pairId);
+    expect(orders.find((o) => o.leg === 'A')).toMatchObject({ state: 'OPEN', cancelRequested: 1 });
+    expect(orders.find((o) => o.leg === 'B')!.state).toBe('PENDING');
+    w.venue.cancelsFail = false;
+    return { w, makerText };
+  }
+
+  it('sends the cancel again as soon as the venue answers', async () => {
+    const { w, makerText } = await lostHedgeAndCancel();
+    await stepChecked(w, 3);
+    expect(w.venue.orders.get(makerText)!.rawStatus).toBe('CANCELLED');
+  });
+
+  it('sends the cancel again after Stop, then hedges what filled', async () => {
+    const { w, makerText } = await lostHedgeAndCancel();
+    commands.stop(w.store, w.pairId);
+    await stepChecked(w, 3);
+    expect(w.venue.orders.get(makerText)!.rawStatus).toBe('CANCELLED');
+    await stepChecked(w, 120);
+    const { aTrue, bTrue } = w.venue.truth();
+    expect(fxStr(aTrue)).toBe('0.01');
+    expect(fxStr(bTrue)).toBe('0.01');
+    expect(w.store.getPair(w.pairId)!.mode).toBe('DONE');
+  });
+
+  it('still hedges after Stop when the venue refuses every cancel', async () => {
+    const w = mkWorld();
+    await stepChecked(w);
+    const makerText = w.venue.liveOrder(A_CONTRACT)!.clientText;
+    w.venue.cancelsFail = true;
+    commands.stop(w.store, w.pairId);
+    await stepChecked(w);
+    w.venue.fill(makerText, '0.1');
+    await stepChecked(w, 5);
+    expect(fxStr(w.venue.truth().bTrue)).toBe('0.1');
+  });
+});
+
 describe('recovery is the loop', () => {
   it('a "restart" mid-flight (fresh tick over the same DB) continues seamlessly', async () => {
     const w = mkWorld();
