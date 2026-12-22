@@ -6,7 +6,8 @@
  * of the perp left uncovered. A gap that grew midway counts only what was open
  * at each tick.
  */
-import { knownRate, normalizeVenue } from '../core/boros/venue';
+import type { BorosIndicators } from '../core/boros/client';
+import { normalizeVenue } from '../core/boros/venue';
 
 /** A past gap under this share of today's gap and of the perp then, or under
  * the smaller share of the perp, counts as hedged. Boros sizes held in dollars
@@ -14,7 +15,7 @@ import { knownRate, normalizeVenue } from '../core/boros/venue';
 const DUST_OF_GAP = 0.2;
 const DUST_OF_PERP = 0.02;
 /** The settlement at maturity can post a little after it. */
-const MATURITY_GRACE_SEC = 300;
+export const MATURITY_GRACE_SEC = 300;
 
 export interface VenueHistory {
   side: 'LONG' | 'SHORT';
@@ -78,46 +79,40 @@ export function unhedgedFunding(h: VenueHistory): UnhedgedFunding | null {
   return { sinceSec: opened ?? h.fromSec, gapQty: now.gap, fundingUsd };
 }
 
-type FundingMarket = { marketId: number; base: string; venue: string; spreadVenues: [string, string] | null; floatingApr: number };
+type FundingMarket = { marketId: number; base: string; venue: string; spreadVenues: [string, string] | null };
 
 const singleOf = (markets: readonly FundingMarket[], base: string, venue: string): FundingMarket | undefined =>
   markets.find((m) => m.base.toUpperCase() === base && !m.spreadVenues && normalizeVenue(m.venue) === venue);
 
 /**
- * A venue's funding rate now, longs-pay sign, from its own Boros market. Never
- * worked out from a spread: a spread's rate averages the faster venue over the
- * open period, so it is not the difference of the two rates now.
+ * A venue's funding, longs-pay sign: the last settled rate and the 7-day
+ * average. A venue with only a spread market gets its average from the other
+ * venue at the hour the spread last settled, so both cover the same week. It
+ * gets no last rate: a spread's rate averages the faster venue over the
+ * period. Undefined when no Boros market tells it.
  */
-export function venueFundingNow(markets: readonly FundingMarket[], base: string, venue: string): number | null {
-  return singleOf(markets.filter((m) => knownRate(m.floatingApr)), base, venue)?.floatingApr ?? null;
-}
-
-/**
- * A venue's 7-day average funding rate, longs-pay sign. A venue with only a
- * spread market is worked out from the other venue at the hour the spread last
- * settled, so both averages cover the same week. Undefined when no Boros
- * market tells it, null when the market has no average yet.
- */
-export async function venueFunding7d(
+export async function venueFunding(
   markets: readonly FundingMarket[],
   base: string,
   venue: string,
-  averageOf: (marketId: number) => Promise<ReadonlyArray<{ sec: number; value: number }>>,
-): Promise<number | null | undefined> {
+  hoursOf: (marketId: number) => Promise<readonly BorosIndicators[]>,
+): Promise<{ last: number | null; avg7d: number | null } | undefined> {
   const own = singleOf(markets, base, venue);
-  if (own) return (await averageOf(own.marketId)).at(-1)?.value ?? null;
+  if (own) {
+    const newest = (await hoursOf(own.marketId)).at(-1);
+    return { last: newest?.u ?? null, avg7d: newest?.udma?.['7'] ?? null };
+  }
   for (const m of markets) {
     if (m.base.toUpperCase() !== base || !m.spreadVenues) continue;
     const [first, second] = m.spreadVenues.map(normalizeVenue);
     if (first !== venue && second !== venue) continue;
     const other = singleOf(markets, base, first === venue ? second : first);
     if (!other) continue;
-    const [spread, others] = await Promise.all([averageOf(m.marketId), averageOf(other.marketId)]);
-    const gap = spread.at(-1)?.value;
-    const settledSec = spread.find((p) => p.value === gap)?.sec;
-    const rate = (others.find((p) => p.sec === settledSec) ?? others.at(-1))?.value;
-    if (gap === undefined || rate === undefined) return null;
-    return first === venue ? rate + gap : rate - gap;
+    const [spread, others] = await Promise.all([hoursOf(m.marketId), hoursOf(other.marketId)]);
+    const gap = spread.at(-1)?.udma?.['7'];
+    const settledTs = spread.find((h) => h.udma?.['7'] === gap)?.ts;
+    const rate = others.find((h) => h.ts === settledTs)?.udma?.['7'];
+    return { last: null, avg7d: gap === undefined || rate === undefined ? null : first === venue ? rate + gap : rate - gap };
   }
   return undefined;
 }

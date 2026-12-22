@@ -681,7 +681,7 @@ export interface UnpairedPerp {
  */
 export interface FloatingLeg {
   /** Funding rates, signed for this perp: + = received. */
-  nowApr: number | null;
+  lastApr: number | null;
   avg7dApr: number | null;
   /** This pair's share of the funding settled since the gap opened; null when
    * the perp is covered or its history is not known. */
@@ -1535,7 +1535,7 @@ export function deriveAsset(
         open: open > 0,
         carry: open > 0 ? (received === null ? null : received * open * px) : 0,
         leg: {
-          nowApr: row?.fundingAprNow ?? null,
+          lastApr: row?.fundingAprLast ?? null,
           avg7dApr: received,
           // A server gap well under this pair's own means the two disagree.
           unhedged:

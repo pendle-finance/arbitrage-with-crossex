@@ -3582,7 +3582,7 @@ function FeesLink({ title, onOpen }: { title: string; onOpen: () => void }) {
  * the hedge a roll was missed on. Drawn on the pairs list's own columns so
  * it reads as a pair that is INCOMPLETE, not as loose legs — and its one job
  * is to get the missing Boros legs opened: both at once, or the single one
- * a side still lacks (his call 2026-09-20).
+ * a side still lacks.
  */
 function PerpOnlyPairCard({
   pair,
@@ -3832,11 +3832,11 @@ function PerpOnlyPairCard({
                     <tr key={`p-${l.symbol}`}>
                       <td className={`${cell} whitespace-nowrap`}>{legName(l.venue, 'perp', l.side)}</td>
                       <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{sizeText(sizeIn(l, l.unit))}</td>
-                      {f.nowApr === null && avg === null ? (
+                      {f.lastApr === null && avg === null ? (
                         none
                       ) : (
                         <td className={`${cell} num whitespace-nowrap text-right`}>
-                          {f.nowApr !== null && <FixedRate apr={f.nowApr} />}
+                          {f.lastApr !== null && <FixedRate apr={f.lastApr} />}
                           {avg !== null && <div className={SUB_CELL}>{avg}</div>}
                         </td>
                       )}

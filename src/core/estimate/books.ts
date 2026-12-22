@@ -5,6 +5,7 @@
  * `estimateFill` down its fallback chain.
  */
 import axios from 'axios';
+import type { FetchLike } from '../boros/client';
 import { parseSymbol } from '../numbers';
 
 export interface NormalizedBook {
@@ -470,3 +471,15 @@ export const symbolBook = (symbol: string): Promise<NormalizedBook | null> => {
   const { exchange, base, quote } = parseSymbol(symbol);
   return fetchVenueBook(exchange, base, quote);
 };
+
+/** Bybit's last settled funding rate, a year, longs-pay sign. Read from Bybit
+ * because Boros lists only spreads for some of its coins. */
+export async function fetchBybitLastFunding(fetchImpl: FetchLike, base: string, quote: string): Promise<number | null> {
+  const resp = await fetchImpl(`https://api.bybit.com/v5/market/funding/history?category=linear&symbol=${nativeSymbol('BYBIT', base, quote)}&limit=2`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const [last, before] = ((await resp.json()) as { result?: { list?: Array<{ fundingRate: string; fundingRateTimestamp: string }> } } | null)?.result?.list ?? [];
+  if (!last || !before) return null;
+  const perYear = (Number(last.fundingRate) * 365 * 86_400_000) / (Number(last.fundingRateTimestamp) - Number(before.fundingRateTimestamp));
+  return Number.isFinite(perYear) ? perYear : null;
+}
