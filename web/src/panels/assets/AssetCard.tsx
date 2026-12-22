@@ -3447,7 +3447,7 @@ function RollOption({
   );
 }
 
-/** How Current APR adds up. Every APR is over the same capital. */
+/** How Current APR adds up: fixed and floating over the same capital, then each venue at its own funding rate. */
 function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
   const { t } = useTranslation();
   const { fixedApr, floatingApr } = estimate;
@@ -3463,7 +3463,7 @@ function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
   const part = (tone: string, name: string, apr: number) => (
     <>
       {bar && <i aria-hidden className={`mr-1.5 inline-block h-2 w-2 rounded-sm ${tone}`} />}
-      {name} <span className="num">{fmtPct(apr)}</span>
+      {name} <span className="num">{fmtPct(Math.abs(apr) < 0.00005 ? 0 : apr)}</span>
     </>
   );
   return (
@@ -3481,8 +3481,8 @@ function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
         <Fragment key={v.venue}>
           {row(
             t(v.carryPerYearUsd < 0 ? 'assetCard.estimate.legPays' : 'assetCard.estimate.legReceives', {
-              venue: prettyVenue(v.venue),
-              side: sideWord(v.gapUsd > 0 ? 'LONG' : 'SHORT').toLowerCase(),
+              venue: v.onBoros ? `${prettyVenue(v.venue)} Boros` : prettyVenue(v.venue),
+              side: sideWord(v.gapUsd > 0 !== v.onBoros ? 'LONG' : 'SHORT').toLowerCase(),
               rate: fmtPct(Math.abs(v.fundingApr)),
             }),
             <>≈ {usd(v.carryPerYearUsd)}</>,

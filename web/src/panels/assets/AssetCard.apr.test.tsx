@@ -126,6 +126,21 @@ describe('the asset hero APR', () => {
     expect(tip).toHaveTextContent(/Floating [-−]9\.68%≈ [-−]\$16\.44\/day/);
     expect(tip.querySelector('i')).toBeNull();
   });
+
+  it('names the Boros side when a venue holds more Boros than perp', async () => {
+    const g = book(100);
+    renderCard({ ...g, borosOpen: [yu(1, 'GATE', 'LONG', 100.05, 0.04)] });
+    await userEvent.hover(screen.getByText('Current APR'));
+    const tip = await screen.findByRole('tooltip');
+    expect(tip).toHaveTextContent('Gate Boros long receives 4.00%');
+    expect(tip).toHaveTextContent('Hyperliquid short receives 10.00%');
+  });
+
+  it('shows a floating part that rounds to zero without a minus', async () => {
+    renderCard({ ...book(60), fundingApr7d: { GATE: 0.10001, HYPERLIQUID: 0.1 } });
+    await userEvent.hover(screen.getByText('Current APR'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Floating 0.00%');
+  });
 });
 
 describe('a pair with no Boros position', () => {
