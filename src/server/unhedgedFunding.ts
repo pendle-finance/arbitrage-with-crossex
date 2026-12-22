@@ -84,30 +84,28 @@ type FundingMarket = { marketId: number; base: string; venue: string; spreadVenu
 const singleOf = (markets: readonly FundingMarket[], base: string, venue: string): FundingMarket | undefined =>
   markets.find((m) => m.base.toUpperCase() === base && !m.spreadVenues && normalizeVenue(m.venue) === venue);
 
-/** The hour of the last settlement. In every later hour Boros repeats the
- * average and gives the live rate, which can have the other sign. */
+/** The hour of the last settlement. Boros repeats the average in every later hour. */
 const lastSettled = (hours: readonly BorosIndicators[]): BorosIndicators | undefined => {
   const avg = hours.at(-1)?.udma?.['7'];
   return avg === undefined ? undefined : hours.find((h) => h.udma?.['7'] === avg);
 };
 
 /**
- * A venue's funding, longs-pay sign: the last settled rate and the 7-day
- * average. A venue with only a spread market gets its average from the other
- * venue at the hour the spread last settled, so both cover the same week. It
- * gets no last rate: a spread's rate averages the faster venue over the
- * period. Undefined when no Boros market tells it.
+ * A venue's funding, longs-pay sign: its averages over 24 hours and
+ * 7 days. A venue with only a spread market gets its average from the other
+ * venue at the hour the spread last settled, so both cover the same
+ * time. Undefined when no Boros market tells it.
  */
 export async function venueFunding(
   markets: readonly FundingMarket[],
   base: string,
   venue: string,
   hoursOf: (marketId: number) => Promise<readonly BorosIndicators[]>,
-): Promise<{ last: number | null; avg7d: number | null } | undefined> {
+): Promise<{ avg24h: number | null; avg7d: number | null } | undefined> {
   const own = singleOf(markets, base, venue);
   if (own) {
     const settled = lastSettled(await hoursOf(own.marketId));
-    return { last: settled?.u ?? null, avg7d: settled?.udma?.['7'] ?? null };
+    return { avg24h: settled?.udma?.['1'] ?? null, avg7d: settled?.udma?.['7'] ?? null };
   }
   for (const m of markets) {
     if (m.base.toUpperCase() !== base || !m.spreadVenues) continue;
@@ -117,9 +115,13 @@ export async function venueFunding(
     if (!other) continue;
     const [spread, others] = await Promise.all([hoursOf(m.marketId), hoursOf(other.marketId)]);
     const settled = lastSettled(spread);
-    const gap = settled?.udma?.['7'];
-    const rate = others.find((h) => h.ts === settled?.ts)?.udma?.['7'];
-    return { last: null, avg7d: gap === undefined || rate === undefined ? null : first === venue ? rate + gap : rate - gap };
+    const otherThen = others.find((h) => h.ts === settled?.ts);
+    const average = (days: string): number | null => {
+      const gap = settled?.udma?.[days];
+      const rate = otherThen?.udma?.[days];
+      return gap === undefined || rate === undefined ? null : first === venue ? rate + gap : rate - gap;
+    };
+    return { avg24h: average('1'), avg7d: average('7') };
   }
   return undefined;
 }

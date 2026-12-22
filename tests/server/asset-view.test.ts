@@ -318,8 +318,8 @@ describe('GET /api/asset-view/:address', () => {
   const hyperliquidUnhedged = async (coinUsdThen: number | null, change: (bodies: Record<string, unknown>) => void = () => {}, okx: object = {}) => {
     const bodies = borosBodies();
     const fills = (id: number) => bodies[`/apis/v1/accounts/position-update-events?marketId=${id}`] as { results: object[] };
-    const indicators = (id: number, u: number, udma: number) => {
-      bodies[`/apis/v1/indicators?marketId=${id}`] = { results: [{ ts: NOW - 3600, ...(coinUsdThen === null ? {} : { ap: coinUsdThen }), u, udma: { 7: udma } }] };
+    const indicators = (id: number, day: number, week: number) => {
+      bodies[`/apis/v1/indicators?marketId=${id}`] = { results: [{ ts: NOW - 3600, ...(coinUsdThen === null ? {} : { ap: coinUsdThen }), udma: { 1: day, 7: week } }] };
     };
     indicators(155, 0.09, 0.071);
     indicators(158, 0.02, 0.04);
@@ -351,14 +351,14 @@ describe('GET /api/asset-view/:address', () => {
     return { eth, hl: hlOut, okx: okxOut };
   };
 
-  it('reads what each perp settled since its Boros leg was closed, and its last funding rate', async () => {
+  it('reads what each perp settled since its Boros leg was closed, and its average funding rates', async () => {
     // The coin was at $1,883 when both $1,000,000 legs were opened.
     const { eth, hl, okx } = await hyperliquidUnhedged(1883);
     // Three payments since the close; the two before it were hedged.
     expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
     expect(okx.unhedged).toBeNull();
-    // The SHORT received Hyperliquid's last 9%, the LONG paid OKX's last 2%.
-    expect([hl.fundingAprLast, okx.fundingAprLast]).toEqual([0.09, -0.02]);
+    // Over the day the SHORT received Hyperliquid's 9%, the LONG paid OKX's 2%.
+    expect([hl.fundingApr24h, okx.fundingApr24h]).toEqual([0.09, -0.02]);
     expect(eth.fundingApr7d).toEqual({ HYPERLIQUID: 0.071, OKX: 0.04 });
   });
 
@@ -408,24 +408,6 @@ describe('GET /api/asset-view/:address', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("reads Bybit's last rate from Bybit when Boros has only a spread there, and shows none when Bybit is down", async () => {
-    const lastRates = async (history: Record<string, unknown>) => {
-      app = makeTestApp({ borosFetch: borosStub({ ...borosBodies(), ...history }) });
-      mockGateGet('/positions', { body: [gatePositions[0], { ...gatePositions[1], symbol: 'BYBIT_FUTURE_ETH_USDT' }] });
-      mockGateGet('/history_positions', { body: [] });
-      mockGateGet('/history_margin_interests', { body: [] });
-      mockGateGet('/account_book', { body: [] });
-      const res = await get(`/api/asset-view/${ADDR}?since=0`);
-      await app!.close();
-      const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
-      return eth.perpOpen.map((p: { fundingAprLast: number | null }) => p.fundingAprLast);
-    };
-    // 0.01% every 8 hours is 10.95% a year, and the LONG paid it.
-    const list = [NOW - 3600, NOW - 9 * 3600].map((sec) => ({ fundingRate: '0.0001', fundingRateTimestamp: String(sec * 1000) }));
-    expect(await lastRates({ '/v5/market/funding/history': { result: { list } } })).toEqual([null, expect.closeTo(-0.1095, 9)]);
-    expect(await lastRates({})).toEqual([null, null]);
   });
 
   it('serves the Boros accounts alone, the same rows the asset view carries, with balance in the token', async () => {

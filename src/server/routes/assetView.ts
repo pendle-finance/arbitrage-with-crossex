@@ -52,7 +52,6 @@ import {
 import { normalizeVenue, type PerpPositionLike } from '../../core/boros/venue';
 import { isSupportedCoin, SUPPORTED_COINS } from '../../core/coins';
 import { convertFill } from '../../core/convert';
-import { fetchBybitLastFunding } from '../../core/estimate/books';
 import { classifyGateError, CoreError } from '../../core/errors';
 import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
@@ -131,9 +130,9 @@ export interface AssetPerpOpenOut {
   openedAt: number | null;
   quoteTwin: boolean;
   held: AssetPerpHeldOut | null;
-  /** The venue's last settled funding rate, signed for this position (+ = received).
-   * Null when neither a Boros market nor the venue tells it. */
-  fundingAprLast: number | null;
+  /** The venue's average funding rate over 24 hours, signed for this position (+ = received).
+   * Null when no Boros market tells it. */
+  fundingApr24h: number | null;
   /** The part of this venue's perps with no Boros position behind it. Null
    * when all of it is covered, or when its history could not be read. */
   unhedged: UnhedgedFunding | null;
@@ -844,7 +843,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
       (await readOrLast(
         `boros:funding:${marketId}`,
         TTL.borosHistory,
-        () => fetchBorosIndicators(fetchImpl, marketId, 'u,udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
+        () => fetchBorosIndicators(fetchImpl, marketId, 'udma:1;7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
         false,
       )).value;
     // Only fills the cache: the rates are read below, once the coins are grouped.
@@ -1284,7 +1283,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         quoteTwin: isQuoteTwin(exchange, quote),
         held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? [], sinceSec) : null,
-        fundingAprLast: null,
+        fundingApr24h: null,
         unhedged: null,
       });
     }
@@ -1431,7 +1430,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     await Promise.all(
       [...groups.values()].map(async (g) => {
         const venues = [...new Set([...g.perpOpen.map((p) => p.venue), ...g.borosOpen.flatMap((b) => b.spreadVenues ?? [b.venue])])];
-        const funding = await Promise.all(venues.map((venue) => venueFunding(markets, g.base, venue, hoursOf).catch(() => ({ last: null, avg7d: null }))));
+        const funding = await Promise.all(venues.map((venue) => venueFunding(markets, g.base, venue, hoursOf).catch(() => ({ avg24h: null, avg7d: null }))));
         const besideBoros = funding.some((f) => typeof f?.avg7d === 'number');
         venues.forEach((venue, i) => {
           let rate = funding[i]?.avg7d;
@@ -1443,16 +1442,9 @@ export function createAssetViewBuilder(deps: AppDeps) {
           }
           if (rate !== null) g.fundingApr7d[venue] = rate;
         });
-        await Promise.all(
-          g.perpOpen.map(async (perp) => {
-            let last = funding[venues.indexOf(perp.venue)]?.last ?? null;
-            if (last === null && perp.venue === 'BYBIT') {
-              const { base, quote } = parseSymbol(perp.symbol);
-              last = (await deps.cache.get(`bybit:last-funding:${base}${quote}`, TTL.borosHistory, () => fetchBybitLastFunding(fetchImpl, base, quote).catch(() => null))).value;
-            }
-            perp.fundingAprLast = signedFor(perp.side, last);
-          }),
-        );
+        for (const perp of g.perpOpen) {
+          perp.fundingApr24h = signedFor(perp.side, funding[venues.indexOf(perp.venue)]?.avg24h ?? null);
+        }
       }),
     );
     /** The coin's price when a dollar leg was opened; null when unreadable. */
