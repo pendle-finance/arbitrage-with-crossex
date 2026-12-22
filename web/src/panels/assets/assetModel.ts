@@ -639,6 +639,8 @@ export interface PendingLeg {
    * rebate — what a unit's spread is net of, as a 4-leg pair's is. */
   settleFeeApr?: number;
   imUsd: number;
+  /** Trade fees paid on this slice. */
+  feesUsd?: number;
   /** Fraction of the venue leg (after exclusions) that no unit claimed —
    * 1 when the whole leg is pending. A close from the ungrouped list is
    * capped at this slice, so a leg partly in a pair keeps the pair's share. */
@@ -662,6 +664,9 @@ export interface UnpairedPerp {
   notionalUsd: number;
   unit: 'base' | 'usd';
   imUsd: number;
+  /** Trading fees paid on the slice, and what closing it at the taker rate costs. */
+  feesUsd: number;
+  exitFeeUsd: number;
   share: number;
   quoteTwin: boolean;
 }
@@ -1254,7 +1259,8 @@ export function deriveAsset(
 
   // Each venue's funding, longs-pay sign: from the perps held there (what
   // a SHORT received is the rate; a LONG's is its negative), weighted by
-  // notional; else Boros's current floating rate on the venue's rate legs.
+  // notional; else the venue's rate now, for perps too young to have one;
+  // else Boros's current floating rate on the venue's rate legs.
   const ownFunding = (venue: string): { rate: number; source: '7d' | 'current' } | null => {
     let num = 0;
     let den = 0;
@@ -1264,6 +1270,8 @@ export function deriveAsset(
       den += p.notionalUsd;
     }
     if (den > 0) return { rate: num / den, source: '7d' };
+    const young = group.perpOpen.find((p) => p.venue === venue && p.fundingAprNow != null);
+    if (young) return { rate: (young.side === 'SHORT' ? 1 : -1) * young.fundingAprNow!, source: 'current' };
     for (const b of group.borosOpen) {
       if (b.venue !== venue || isSpreadLeg(b) || !Number.isFinite(b.floatingApr) || !(b.notionalUsd > 0)) continue;
       num += b.floatingApr * b.notionalUsd;
@@ -1376,6 +1384,8 @@ export function deriveAsset(
     const total = at.reduce((t, l) => t + legSize(l), 0);
     return total > 0 ? at.map((l) => ({ l, share: size / total })) : [];
   };
+  /** Fees over the time the position is held, as its start date counts it. */
+  const heldFeesUsd = (l: AssetPerpOpen) => l.feesUsd + (l.held?.feesUsd ?? 0);
   const unpairedOf = (l: AssetPerpOpen, share: number): UnpairedPerp => {
     const f = keepOf(l) * share;
     return {
@@ -1386,6 +1396,8 @@ export function deriveAsset(
       notionalUsd: l.notionalUsd * f,
       unit,
       imUsd: l.imUsd * f,
+      feesUsd: heldFeesUsd(l) * f,
+      exitFeeUsd: l.notionalUsd * f * (takerOf(l.symbol) ?? FALLBACK_TAKER_RATE),
       share: f,
       quoteTwin: l.quoteTwin ?? false,
     };
@@ -1395,7 +1407,7 @@ export function deriveAsset(
     const [first, ...rest] = perpSharesOf(row.venue, row.side, row.size).map(({ l, share }) => unpairedOf(l, share));
     if (!first) return null;
     return rest.reduce(
-      (t, p) => ({ ...t, sizeBase: t.sizeBase + p.sizeBase, notionalUsd: t.notionalUsd + p.notionalUsd, imUsd: t.imUsd + p.imUsd }),
+      (t, p) => ({ ...t, sizeBase: t.sizeBase + p.sizeBase, notionalUsd: t.notionalUsd + p.notionalUsd, imUsd: t.imUsd + p.imUsd, feesUsd: t.feesUsd + p.feesUsd, exitFeeUsd: t.exitFeeUsd + p.exitFeeUsd }),
       first,
     );
   };
@@ -1416,6 +1428,7 @@ export function deriveAsset(
       lockedApr: entry === null ? null : (b.side === 'SHORT' ? 1 : -1) * entry,
       settleFeeApr: rebatedSettleApr(b.settleFeeApr ?? 0, rebate, b.marketId),
       imUsd: b.imUsd * f,
+      feesUsd: (histByMarket.get(b.marketId)?.tradeFeeUsd ?? 0) * f,
       share: kept > 0 ? size / kept : 0,
       rowSizeToken: sameSize(token, b.sizeToken) ? b.sizeToken : Number(token.toPrecision(12)),
       ...(wrongSide ? { wrongSide } : {}),
@@ -1448,7 +1461,8 @@ export function deriveAsset(
       cap += l.imUsd * f;
       notionalUsd += l.notionalUsd * f;
       exitFeeUsd += l.notionalUsd * f * (takerOf(l.symbol) ?? FALLBACK_TAKER_RATE);
-      perpFeesPaidUsd += l.feesUsd * f;
+      const feesUsd = heldFeesUsd(l);
+      perpFeesPaidUsd += feesUsd * f;
       // Gate restarts openedAt when Realize closes and reopens the perp.
       const perpSince = l.held?.sinceSec ?? l.openedAt;
       legStart(perpSince);
@@ -1462,7 +1476,7 @@ export function deriveAsset(
         sizeBase: l.qty * f,
         notionalUsd: l.notionalUsd * f,
         lockedApr: null,
-        feesUsd: l.feesUsd * f,
+        feesUsd: feesUsd * f,
         symbol: l.symbol,
         maturity: 0,
         imUsd: l.imUsd * f,
@@ -1630,7 +1644,7 @@ export function deriveAsset(
     const heldTotal = borosLegs.reduce((t, y) => t + sizeIn(y, y.unit), 0);
     const parts = borosLegs.length > 0 ? borosLegs.map((y) => ({ y, f: heldTotal > 0 ? sizeIn(y, y.unit) / heldTotal : 1 })) : [{ y: null, f: 1 }];
     parts.forEach(({ y, f }, i) => {
-      const scale = (p: UnpairedPerp): UnpairedPerp => ({ ...p, sizeBase: p.sizeBase * f, notionalUsd: p.notionalUsd * f, imUsd: p.imUsd * f, share: p.share * f });
+      const scale = (p: UnpairedPerp): UnpairedPerp => ({ ...p, sizeBase: p.sizeBase * f, notionalUsd: p.notionalUsd * f, imUsd: p.imUsd * f, feesUsd: p.feesUsd * f, exitFeeUsd: p.exitFeeUsd * f, share: p.share * f });
       const long = scale(longPerp);
       const short = scale(shortPerp);
       const size = card.size * f;

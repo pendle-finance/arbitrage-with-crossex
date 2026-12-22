@@ -2077,7 +2077,7 @@ export interface AssetPerpOpen {
    * when unknown. Absent from older servers. */
   fundingApr7d?: number | null;
   quoteTwin?: boolean;
-  held?: { sinceSec: number; bookedUsd: number } | null;
+  held?: { sinceSec: number; bookedUsd: number; feesUsd?: number } | null;
   /** The venue's funding rate now, signed as fundingApr7d. */
   fundingAprNow?: number | null;
   /** This venue's perps with no Boros position behind them, in coins, and the

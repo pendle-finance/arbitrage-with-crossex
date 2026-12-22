@@ -46,8 +46,9 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   its Boros position, an estimated APR and dollars a day, and the rate you could lock now. The
   funding since then is left out when the card is set to All time, or when the history is too long
   to read.
-- **Current APR.** The coin card shows dollars a day next to it. The hover splits it into fixed
-  and floating, with a line for each exchange.
+- **Current APR.** The coin card shows dollars a day under it, also when part of the coin floats.
+  The hover splits it into fixed and floating, with a line for each exchange. The 7-day average
+  follows a position that changed size, and a position under 24 hours old uses the rate now.
 - **Reduce menu.** On a pair row, Delever, Close perps and Close Boros are now one Reduce menu,
   and each line says what stays open. After a trade, Positions reads "Updating after your trade…"
   while it reads your positions again, for at most 30 seconds.
@@ -66,8 +67,8 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   Ask AI flags old profit data when the exchange fails to refresh it. The Share data with Pendle
   box in Settings no longer has extra space under its last line. If a cancel is lost while an
   order is being confirmed, the terminal sends it again. A pair keeps its first start
-  date after Realize closes and opens a perp again, so its bar and its estimated APR cover the
-  whole time. In the Roll over now bar, a click on a pair scrolls to that pair, with no jump to
+  date after Realize closes and opens a perp again, so its bar, its estimated APR and its perp fees
+  cover the whole time. In the Roll over now bar, a click on a pair scrolls to that pair, with no jump to
   the top first.
 - **Security policy.** SECURITY.md says how to report a security problem and what is out of scope.
 
