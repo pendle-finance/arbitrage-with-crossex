@@ -4,7 +4,8 @@
  * estimate instead, labelled without "(Fixed)" and split into its fixed and
  * floating parts (his call 2026-10-01).
  */
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetBorosOpen, AssetGroup, AssetPerpOpen } from '../../api/types';
@@ -90,29 +91,93 @@ beforeEach(() => {
 });
 
 describe('the asset hero APR', () => {
-  it('a fully locked book keeps "Current APR (Fixed)" and its fixed rate, with no split', () => {
+  it('a fully locked book keeps "Current APR (Fixed)", its fixed rate and what it pays a day, with no split', async () => {
     renderCard(book(100));
-    expect(screen.getByText('Current APR (fixed)')).toBeInTheDocument();
-    expect(screen.queryByText(/· Floating/)).not.toBeInTheDocument();
+    const label = screen.getByText('Current APR (fixed)');
+    // (8% − 4%) on 100 ETH = $10,000 a year.
+    expect(screen.getByText('$27.40')).toBeInTheDocument();
+    expect(screen.queryByText('Floating')).not.toBeInTheDocument();
+    await userEvent.hover(label);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip).toHaveTextContent('Locked on Boros');
+    expect(tip).not.toHaveTextContent('Floating');
+    // $10,000 on $500,000 of position size.
+    expect(tip).toHaveTextContent('2.00% a year');
   });
 
-  it('a part-locked book shows the estimate where the dash was, split fixed and floating', () => {
+  it('a part-locked book shows the estimate where the dash was, and its hover splits it', async () => {
     renderCard(book(60));
     expect(screen.queryByText('Current APR (fixed)')).not.toBeInTheDocument();
-    const label = screen.getByText('Current APR');
-    // The hover names each venue's unlocked size and the funding it used —
-    // as two-cell rows, so the value cell stays short enough not to overflow.
-    const title = label.getAttribute('title') ?? '';
-    expect(title).toMatch(/^Gate\tLong \$100(\.0)?k · 4\.00%$/m);
-    expect(title).toMatch(/^Hyperliquid\tShort \$100(\.0)?k · 10\.00%$/m);
-    for (const row of title.split('\n').filter((l) => l.includes('\t'))) {
-      expect(row.split('\t')).toHaveLength(2);
-    }
-
     // Capital: 2 × $25,000 perps + 2 × 6,000 rate legs = $62,000.
     // Fixed: (8% − 4%) on 60 ETH = $6,000. Floating: 40 ETH × (10% − 4%) = $6,000.
-    const split = screen.getByText(/· Floating/).closest('div') as HTMLElement;
-    expect(split).toHaveTextContent('Fixed 9.68% · Floating 9.68%');
     expect(screen.getByText('19.35%')).toBeInTheDocument();
+    expect(screen.getByText('$32.88')).toBeInTheDocument();
+    expect(screen.getByText(/· Floating/)).toHaveTextContent('Fixed 9.68% · Floating 9.68%');
+
+    await userEvent.hover(screen.getByText('Current APR'));
+    const rows = within(await screen.findByRole('tooltip')).getAllByRole('row').map((r) => r.textContent);
+    expect(rows.find((r) => r?.startsWith('Fixed'))).toMatch(/9\.68%\$16\.44$/);
+    expect(rows.find((r) => r?.startsWith('Floating'))).toMatch(/9\.68%≈ \$16\.44$/);
+    // Gate's LONG pays 4% on $100k = $4,000; Hyperliquid's SHORT gets 10% = $10,000.
+    expect(rows.find((r) => r?.startsWith('Gate'))).toMatch(/Long \$100(\.0)?k.*4\.00%.*[-−]6\.45%.*[-−]\$10\.96/);
+    expect(rows.find((r) => r?.startsWith('Hyperliquid'))).toMatch(/Short \$100(\.0)?k.*10\.00%.*16\.13%.*\$27\.40/);
+    expect(rows.at(-1)).toMatch(/^Total\+?19\.35%≈ \$32\.88/);
+  });
+});
+
+describe('a pair with no Boros position', () => {
+  const pairPanel = () => screen.getByRole('tabpanel', { name: /^Fixed Rate Pairs/ });
+  const since = Math.floor(Date.now() / 1000) - 3 * DAY;
+  const unhedgedBook = (): AssetGroup => {
+    const g = book(0);
+    const [gate, hl] = g.perpOpen;
+    return {
+      ...g,
+      borosOpen: [],
+      perpOpen: [
+        { ...gate, fundingAprNow: -0.05, unhedged: { sinceSec: since + DAY, gapQty: 100, fundingUsd: -80 } },
+        { ...hl, fundingAprNow: 0.12, unhedged: { sinceSec: since, gapQty: 100, fundingUsd: 200 } },
+      ],
+    };
+  };
+
+  it('shows the funding rate and what it settled on each leg, and says it is unhedged once', () => {
+    renderCard(unhedgedBook());
+    const panel = pairPanel();
+    expect(within(panel).getByText(/Boros positions missing/)).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent('No Boros position');
+    expect(panel).not.toHaveTextContent('Missing 100 ETH');
+    // −$80 on Gate and +$200 on Hyperliquid, from the earlier of the two gaps.
+    expect(within(panel).getByRole('button', { name: /Unhedged since .* \$120\.00 funding/ })).toBeInTheDocument();
+    const row = (re: RegExp) => within(panel).getAllByRole('row').find((r) => re.test(r.textContent ?? ''));
+    expect(row(/^Gate.*7d avg/)).toHaveTextContent(/5\.00%.*7d avg.*4\.00%.*[-−]\$80\.00/);
+    expect(row(/^Hyperliquid.*7d avg/)).toHaveTextContent(/12\.00%.*7d avg.*10\.00%.*\$200\.00/);
+    // (10% − 4%) on $250,000 a side = $15,000 a year on $50,000 of margin.
+    expect(panel).toHaveTextContent(/30\.00% floating/);
+    expect(panel).toHaveTextContent(/≈ \$41\.10\/day/);
+  });
+
+  it('leaves the time and the amount out when the history of one leg is not known', () => {
+    const g = unhedgedBook();
+    g.perpOpen[0].unhedged = null;
+    renderCard(g);
+    expect(pairPanel()).not.toHaveTextContent('Unhedged since');
+    expect(pairPanel()).toHaveTextContent('$200.00');
+  });
+
+  it('shows the rate a missing side could lock now', async () => {
+    const market = (marketId: number, venue: string, midApr: number) => ({
+      marketId, venue, base: 'ETH', symbol: `${venue}-ETH`, spreadVenues: null, maturity: Math.floor(Date.now() / 1000) + 40 * DAY,
+      collateral: 'ETH', tokenId: 2, midApr, markApr: midApr, bestBid: midApr, bestAsk: midApr, floatingApr: 0.09, isolatedOnly: false,
+    });
+    server.use(
+      http.get('/api/boros/pair/context', () =>
+        HttpResponse.json({ ok: true, data: { markets: [market(1, 'Gate', 0.06), market(2, 'Hyperliquid', 0.09)], spreadMarkets: [], crossByToken: [], isolatedByMarket: [], defaultSlippageApr: 0.005, maxSlippageApr: 0.05 } }),
+      ),
+    );
+    localStorage.setItem('crossex.strategy.v1', JSON.stringify({ address: '0x1111111111111111111111111111111111111111' }));
+    renderCard(unhedgedBook());
+    expect(await within(pairPanel()).findByText(/lock now:.*6\.00%/)).toHaveTextContent(/pay/i);
+    expect(within(pairPanel()).getByText(/lock now:.*9\.00%/)).toHaveTextContent(/receive/i);
   });
 });

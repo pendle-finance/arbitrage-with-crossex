@@ -194,7 +194,7 @@ export default function App({ settingsOpenOnMount = false }: { settingsOpenOnMou
             {/* INSIDE the sticky header: a hedge about to mature must stay on
                 screen while the trader scrolls a long tab, and it is news for
                 every tab, not just Positions (his call 2026-09-20). */}
-            {isTrading && <RollOverBanner onShowPositions={() => selectTab('positions')} />}
+            {isTrading && <RollOverBanner onShowPositions={() => activeTab !== 'positions' && selectTab('positions')} />}
           </header>
 
           {credentials.data?.configured && <RecoveryBanner onOpenTab={selectTab} />}

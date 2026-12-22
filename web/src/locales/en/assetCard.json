@@ -259,7 +259,20 @@
     "openSpreadTitle": "Open the {{name}} position, at {{size}}",
     "openBothTitle": "Open both Boros positions together — Long {{long}}, Short {{short}}, {{size}} each",
     "openBorosLeg": "Open Boros position",
-    "openBothBoros": "Open both Boros positions"
+    "openBothBoros": "Open both Boros positions",
+    "fundingRate": "Funding rate",
+    "fundingRateTitle": "The exchange funding rate each perp pays or receives now. Below it, what this position paid or received over the last 7 days.",
+    "whileUnhedged": "While unhedged",
+    "whileUnhedgedTitle": "Funding settled since this perp lost its Boros position. A part-covered perp counts only the uncovered part.",
+    "avg7d": "7d avg {{rate}}",
+    "since": "since {{date}}",
+    "unhedgedSince": "Unhedged since {{date}}",
+    "unhedgedFunding": "<v/> funding",
+    "floating": "floating",
+    "partFloating": "part floating",
+    "floatingTitle": "Estimate: 7-day average funding on the uncovered size, over this pair's capital. Excludes price moves.",
+    "lockNow": "lock now: {{rate}}",
+    "lockNowTitle": "The Boros mid rate now, before fees and price impact."
   },
   "pending": "pending",
   "openLeg": "Open position",
@@ -433,13 +446,19 @@
     "severalClosesTitle": "Closed and reopened more than once. Gate's averages for this position cannot rebuild its PnL."
   },
   "estimate": {
-    "head": "Estimate: part of this book floats.",
+    "locked": "Locked on Boros, net of settlement fees",
     "fixed": "Fixed",
     "floating": "Floating",
-    "now": "now",
-    "floatingNote": "* Floating = unhedged size × funding (7-day average, or today's where marked now).",
-    "leftOut": "* Leaves out positions with no hedge and their {{usd}} margin.",
-    "noPrice": "* Excludes price moves."
+    "total": "Total",
+    "apr": "APR",
+    "perDay": "Per day",
+    "leg": "{{side}} {{size}}, {{rate}}",
+    "legNow": "{{side}} {{size}}, {{rate}} now",
+    "legNote": "Floating uses each exchange's 7-day average funding on the unhedged size.",
+    "basis": "APR is over {{usd}} of capital.",
+    "onSize": "On {{usd}} of position size, that is {{rate}} a year.",
+    "leftOut": "Leaves out positions with no hedge and their {{usd}} margin.",
+    "noPrice": "Excludes price moves."
   },
   "overlapHeld": "{{venue}} {{side}} holds {{size}} at {{dates}}.",
   "head": {
@@ -464,10 +483,7 @@
     "breakdown": "{{base}} PnL breakdown",
     "perLeg": "Per-leg breakdown",
     "currentApr": "Current APR",
-    "currentFixedTitle": "The rate the hedge locks now, net of Boros settlement fees. A dash means the hedge is incomplete.",
     "currentAprFixed": "Current APR (fixed)",
-    "perDayTitle": "The locked rate in dollars per day.",
-    "onNotional": "On notional",
     "perDay": "/day",
     "capitalTitle": "Initial margin required across every counted position.",
     "currentCapital": "Current capital",
@@ -485,7 +501,8 @@
     "closedCount_other": "{{count}} venues, every position closed or matured",
     "closedModalTitle": "Closed funding bundles — {{base}}",
     "closedIntro": "Venues where every position is closed or matured. Their funding settlement and realized PnL stay in this asset's totals.",
-    "noLegsToPair": "No open positions to pair."
+    "noLegsToPair": "No open positions to pair.",
+    "aprDashTitle": "A dash means a position has no rate to read."
   },
   "tabs": {
     "bundles": "Funding Bundles",

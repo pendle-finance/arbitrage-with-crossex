@@ -107,6 +107,13 @@ const publicPrefs = ({ sinceByAsset, exclusions, legSince }: StoredBook): AssetP
   legSince,
 });
 
+/** The Positions page keys exclusions by wallet and the masked Gate key. */
+export function bookKeyOf(wallet: string): string {
+  const key = process.env.GATE_API_KEY;
+  const masked = key ? `${key.slice(0, 4)}…${key.slice(-4)}` : 'none';
+  return `${wallet}|${masked}`.toLowerCase();
+}
+
 export class AssetPrefsFile {
   private readonly file: string;
   private readonly marker: string;

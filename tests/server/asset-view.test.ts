@@ -271,6 +271,41 @@ describe('GET /api/asset-view/:address', () => {
     expect(rateOf('OKX')).toBeCloseTo(-150 / 1_000_000 / week, 9);
   });
 
+  it('reads what each perp settled since its Boros leg was closed, and its funding rate now', async () => {
+    const bodies = borosBodies();
+    const fills = (id: number) => bodies[`/apis/v1/accounts/position-update-events?marketId=${id}`] as { results: object[] };
+    // Hyperliquid's Boros SHORT was closed two days ago; OKX's LONG is still on.
+    fills(155).results.push({ marketId: 155, timestamp: NOW - 2 * DAY, fee: raw(1), pnl: raw(0), prevPositionS: raw(-1_000_000), postPositionS: '0', tradeRate: 0.08 });
+    app = makeTestApp({ borosFetch: borosStub(bodies) });
+    mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1' }, { ...gatePositions[1], position_id: 'okx-1' }] });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    mockGateGet('/history_trades', {
+      body: [
+        { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', side: 'SELL', qty: '531', fee: '1', create_time: String((NOW - 12 * DAY) * 1000) },
+        { symbol: 'OKX_FUTURE_ETH_USDT', side: 'BUY', qty: '531', fee: '1', create_time: String((NOW - 12 * DAY) * 1000) },
+      ],
+    }).persist();
+    const tick = (pid: string, usd: number, ageDays: number) => ({
+      business_id: `${pid}_${ageDays}`,
+      change: String(usd),
+      create_time: String((NOW - ageDays * DAY) * 1000),
+      statement_type: 'FUNDING_FEE',
+    });
+    mockGateGet('/account_book', {
+      body: [...[0.5, 1, 1.5, 3, 4].map((d) => tick('hl-1', 100, d)), ...[0.5, 1].map((d) => tick('okx-1', -50, d))],
+    }).persist();
+
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 20 * DAY}`);
+    const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
+    const [hl, okx] = ['HYPERLIQUID', 'OKX'].map((venue) => eth.perpOpen.find((l: { venue: string }) => l.venue === venue));
+    // Three payments since the close; the two before it were hedged.
+    expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
+    expect(okx.unhedged).toBeNull();
+    // Both venues fund at 7.5% now: the SHORT receives it, the LONG pays it.
+    expect([hl.fundingAprNow, okx.fundingAprNow]).toEqual([0.075, -0.075]);
+  });
+
   it('serves the Boros accounts alone, the same rows the asset view carries, with balance in the token', async () => {
     // The header polls this on every tab; the asset view is far heavier.
     app = makeTestApp({ borosFetch: borosStub(borosBodies()) });

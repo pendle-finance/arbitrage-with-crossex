@@ -1040,6 +1040,32 @@ describe('a roll that keeps the old legs: the further maturity takes the perps',
   });
 });
 
+describe('when a pair started', () => {
+  const PX = 2_500;
+  const rates = [
+    boros({ marketId: 1, venue: 'GATE', side: 'LONG', sizeToken: 10, notionalUsd: 10 * PX }),
+    boros({ marketId: 2, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 10, notionalUsd: 10 * PX }),
+  ];
+  const perps = (held: { sinceSec: number; bookedUsd: number } | null) => [
+    perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 10, notionalUsd: 10 * PX, openedAt: NOW - 60 * DAY }),
+    perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, openedAt: NOW - 5 * DAY, held }),
+  ];
+  const pairOf = (held: { sinceSec: number; bookedUsd: number } | null) =>
+    deriveAsset(group({ priceUsd: PX, perpOpen: perps(held), borosOpen: rates }), {}, 0, NOW).pairs[0];
+
+  it('a perp Realize closed and opened again keeps its first start', () => {
+    const p = pairOf({ sinceSec: NOW - 60 * DAY, bookedUsd: 100 });
+    expect(p.perpOpenedSec).toBe(NOW - 60 * DAY);
+    expect(p.hedgedSinceSec === null || p.hedgedSinceSec < NOW - 5 * DAY).toBe(true);
+  });
+
+  it('a perp opened late starts the pair late', () => {
+    const p = pairOf(null);
+    expect(p.perpOpenedSec).toBe(NOW - 5 * DAY);
+    expect(p.hedgedSinceSec).toBe(NOW - 5 * DAY);
+  });
+});
+
 describe('pair timeline on a shared axis', () => {
   const T = 1_800_000_000;
   const D = 86_400;

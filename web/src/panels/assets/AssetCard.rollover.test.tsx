@@ -126,6 +126,43 @@ describe('AssetCard — roll over', () => {
     expect(within(panel).getByRole('button', { name: 'Roll over' })).toBeInTheDocument();
   });
 
+  it('with two coins on the page, a click scrolls only to the pair it names', async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    const eth = book(5);
+    const btc = { ...book(6), base: 'BTC' };
+    const card = (group: AssetGroup) => (
+      <AssetCard
+        group={group}
+        derived={deriveAsset(group, {}, 0, NOW)}
+        sinceSec={0}
+        windowPending={false}
+        storedSinceSec={undefined}
+        defaultSinceSec={null}
+        backfilling={false}
+        supportedCoins={['ETH', 'BTC']}
+        onChangeSince={() => {}}
+        exclusions={{}}
+        onExclude={() => {}}
+      />
+    );
+    renderWithClient(
+      <RollSignalProvider>
+        <RollOverBanner onShowPositions={() => {}} />
+        <section aria-label="eth">{card(eth)}</section>
+        <section aria-label="btc">{card(btc)}</section>
+      </RollSignalProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /^ETH.*matures in 5d/ }));
+    expect(scrolled).toHaveLength(1);
+    expect(screen.getByRole('region', { name: 'eth' })).toContainElement(scrolled[0] as HTMLElement);
+    await userEvent.click(screen.getByRole('button', { name: /^BTC.*matures in 6d/ }));
+    expect(scrolled).toHaveLength(2);
+    expect(screen.getByRole('region', { name: 'btc' })).toContainElement(scrolled[1] as HTMLElement);
+  });
+
   it('a pair maturing in 8 days: one banner, a flag and a button on its card, a placeholder popup', async () => {
     renderCard(book(8));
     // The banner counts pairs and sends the trader to the pairs tab — which
@@ -164,8 +201,7 @@ describe('AssetCard — roll over', () => {
 
     // Loud says what to do and why, nothing else — no count, no "you have".
     renderCard(book(5));
-    const loudBtn = await screen.findByRole('button', { name: /Roll over now/ });
-    const loud = loudBtn.closest('[data-tone]')! as HTMLElement;
+    const loud = (await screen.findByText('Roll over now')).closest('[data-tone]')! as HTMLElement;
     expect(loud).toHaveAttribute('data-tone', 'loud');
     expect(within(loud).getByText(/Gate \/ Hyperliquid matures in 5d/)).toBeInTheDocument();
     expect(within(loud).queryByText(/due to roll/)).not.toBeInTheDocument();
@@ -335,7 +371,7 @@ describe('AssetCard — roll over', () => {
     // full suite runs this file under load.
     expect(await within(panel).findByText('Roll opportunity', undefined, { timeout: 10_000 })).toBeInTheDocument();
     expect(within(panel).queryByText('Ready to roll')).not.toBeInTheDocument();
-    const banner = await screen.findByRole('button', { name: /Roll over now/ }, { timeout: 10_000 });
+    const banner = await screen.findByRole('button', { name: /\/ Hyperliquid.* now$/ }, { timeout: 10_000 });
     expect(banner.closest('[data-tone]')).toHaveAttribute('data-tone', 'loud');
     // The new rate is the bold figure; the current one sits dimmed beside it.
     const promised = within(banner).getByText(/^\+?\d+\.\d+%$/);
@@ -433,7 +469,7 @@ describe('AssetCard — roll over', () => {
     const row = within(panel).getByRole('button', { name: /Gate LONG \/ Hyperliquid SHORT Boros positions missing/ });
     expect(row).toHaveAttribute('aria-expanded', 'true');
     // Both gaps are named, each with its own action, plus the one for both.
-    expect(within(panel).getAllByText('Missing 100 ETH')).toHaveLength(2);
+    expect(within(panel).getAllByText('0 / 100 ETH')).toHaveLength(2);
     expect(within(panel).getAllByRole('button', { name: 'Open position' })).toHaveLength(2);
     expect(within(panel).getByRole('button', { name: 'Open both Boros positions' })).toBeInTheDocument();
     // … and the other way out: stop farming it.
@@ -449,7 +485,7 @@ describe('AssetCard — roll over', () => {
     renderCard(g);
     const panel = screen.getByRole('tabpanel', { name: /^Fixed Rate Pairs/ });
     expect(within(panel).getByRole('button', { name: /Gate LONG \/ Hyperliquid SHORT Boros position missing/ })).toBeInTheDocument();
-    expect(within(panel).getAllByText('Missing 100 ETH')).toHaveLength(1);
+    expect(within(panel).getAllByText('0 / 100 ETH')).toHaveLength(1);
     expect(within(panel).getAllByRole('button', { name: 'Open position' })).toHaveLength(1);
     expect(within(panel).queryByRole('button', { name: 'Open both Boros positions' })).not.toBeInTheDocument();
     expect(within(panel).getByRole('button', { name: 'Close perps' })).toBeEnabled();
