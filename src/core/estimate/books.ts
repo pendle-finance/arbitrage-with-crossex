@@ -22,6 +22,16 @@ export const TIMEOUT_MS = 2500;
 
 export const NEAR_MID = 0.02;
 
+// CrossEx lists ANT both as an uppercase alias and as xyz:ANT. Keep the
+// alias for Gate and only qualify the coin when reading Hyperliquid books.
+export const hyperliquidDex = (base: string, quote: string): string =>
+  base === 'ANT' && quote === 'USDC' ? 'xyz' : '';
+
+function hyperliquidCoin(base: string, quote: string): string {
+  const dex = hyperliquidDex(base, quote);
+  return dex ? `${dex}:${base}` : base;
+}
+
 /** The venue's own instrument id for a CrossEx BASE/QUOTE; null = venue unsupported. */
 export function nativeSymbol(exchange: string, base: string, quote: string): string | null {
   switch (exchange.toUpperCase()) {
@@ -35,6 +45,7 @@ export function nativeSymbol(exchange: string, base: string, quote: string): str
     case 'OKX':
       return `${base}-${quote}-SWAP`;
     case 'HYPERLIQUID':
+      return hyperliquidCoin(base, quote);
     case 'LIGHTER':
       return base;
     // Kraken linear perps are PF_<BASE>USD regardless of the CrossEx quote label.
@@ -264,7 +275,7 @@ const BOOK_SOURCES: Record<string, BookSource> = {
     method: 'POST',
     levels: HL_LEVELS,
     url: () => 'https://api.hyperliquid.xyz/info',
-    body: (base) => ({ type: 'l2Book', coin: base }),
+    body: (base, quote) => ({ type: 'l2Book', coin: hyperliquidCoin(base, quote) }),
     parse: parseHlBook,
   },
   KRAKEN: {
@@ -361,11 +372,11 @@ async function gateContract(contract: string): Promise<{ multiplier: number; tic
   return found;
 }
 
-async function deepHlBook(base: string): Promise<NormalizedBook | null> {
+async function deepHlBook(coin: string): Promise<NormalizedBook | null> {
   const read = (sigFigs?: number): Promise<NormalizedBook | null> =>
     orNull(
       axios
-        .post(HL_INFO_URL, { type: 'l2Book', coin: base, ...(sigFigs ? { nSigFigs: sigFigs } : {}) }, { timeout: TIMEOUT_MS })
+        .post(HL_INFO_URL, { type: 'l2Book', coin, ...(sigFigs ? { nSigFigs: sigFigs } : {}) }, { timeout: TIMEOUT_MS })
         .then(({ data }) => withCut(parseHlBook(data), HL_LEVELS)),
     );
   const [fine, ...coarse] = await Promise.all([read(), ...HL_COARSE_SIG_FIGS.map((sigFigs) => read(sigFigs))]);
@@ -392,7 +403,7 @@ export async function fetchDeepBook(exchange: string, base: string, quote: strin
   try {
     switch (exchange.toUpperCase()) {
       case 'HYPERLIQUID':
-        return await deepHlBook(base);
+        return await deepHlBook(hyperliquidCoin(base, quote));
       case 'GATE':
         return await deepGateBook(base, quote);
       default:
