@@ -58,6 +58,8 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   opens only then, and a browser that blocks it gets an Open Telegram button. The first sync goes
   out right after the link, so the row no longer reads "Checking…" for about two minutes. After a
   switch to another wallet, the row offers Set up for it instead of hiding the button.
+- **Faster Positions.** The Positions page reads Gate and Boros side by side, so it opens in about
+  half the time.
 - **Guide.** The debt section adds a way to clear debt with cash from outside the exchange, with
   its steps and cost.
 - **Fixes.** The result card of a market pair close shows slippage with the right sign: a close
