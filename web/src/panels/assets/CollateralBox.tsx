@@ -81,7 +81,7 @@ export function CollateralBox({ coin, heldShorts, costs, onCloseHedge }: Props) 
   const titleClass = `text-[13.5px] font-semibold text-ink-50 ${hover ? 'tip-label cursor-help' : ''}`;
 
   return (
-    <div className="mb-3 overflow-hidden rounded-lg border border-ink-700 bg-ink-950/40">
+    <div className="mb-3 overflow-hidden rounded-lg border border-wash/[0.08] bg-ink-950/40">
       <div
         className={`flex flex-wrap items-center gap-3 px-4 py-3 ${hasHedge ? 'cursor-pointer transition-colors hover:bg-ink-850/30' : ''}`}
         onClick={hasHedge ? toggle : undefined}
