@@ -233,6 +233,9 @@ trade journal out from under a live process that is still placing orders.
 - **It can't withdraw your funds** — and if you created the key as described above,
   Gate.io enforces that at the account level too.
 
+Found a security problem? [SECURITY.md](SECURITY.md) says how to report it and what is out of
+scope, such as network or exchange outages.
+
 ## Install exactly what you audited
 
 The one-line installers above fetch the current tip of `main`. That is the right default
