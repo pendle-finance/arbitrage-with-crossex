@@ -5,7 +5,7 @@
  */
 import * as os from 'node:os';
 import type { AssetGroup, AssetPerpOpen, CrossexAccount, CrossexPosition, PositionsResponse, Rebate } from '../../../web/src/api/types';
-import { deriveAsset, entryAprOf, shortMarksOnly, type Exclusions } from '../../../web/src/panels/assets/assetModel';
+import { deriveAsset, entryAprOf, exclusionQty, perpKey, shortMarksOnly, type Exclusions } from '../../../web/src/panels/assets/assetModel';
 import { gateNumber, liquidationLines, liquidationSides, type MarginTiers } from '../../../web/src/lib/liquidation';
 import { rememberMarks } from '../../core/marks';
 import { parseSymbol } from '../../core/numbers';
@@ -230,6 +230,20 @@ const perpPairsBySnapshot = new WeakMap<Snapshot, SnapshotDeal[]>();
 
 export const perpPairsOf = (snapshot: Snapshot): SnapshotDeal[] => perpPairsBySnapshot.get(snapshot) ?? [];
 
+const hedgesBySnapshot = new WeakMap<Snapshot, Map<string, number>>();
+
+/** Per symbol, how many coins of a short hedge Boros collateral. */
+export const collateralHedgesOf = (snapshot: Snapshot): ReadonlyMap<string, number> => hedgesBySnapshot.get(snapshot) ?? new Map();
+
+function hedgesOf(perps: SnapshotPerp[], exclusions: Exclusions): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of perps) {
+    const marked = p.side === 'short' ? exclusionQty(exclusions[perpKey(p.symbol)]) : null;
+    if (marked !== null) out.set(p.symbol, Math.min(marked, p.qty));
+  }
+  return out;
+}
+
 /** Null unless every source was read in full: a partial sum would read as a loss. */
 function realisedOf(view: AssetViewOut, nowSec: number): number | null {
   const { coverage, interest, convertLoss, sinceSec } = view;
@@ -308,6 +322,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
     },
   };
   perpPairsBySnapshot.set(snapshot, perpPairs);
+  hedgesBySnapshot.set(snapshot, hedgesOf(perps ?? [], input.exclusions));
   return snapshot;
 }
 

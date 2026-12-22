@@ -36,10 +36,11 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   impact as the average of the last 60 seconds. A refused Roll over shows an "Open fees" row that
   explains why.
 - **Ask AI.** The assistant gets your account as data, so it can answer for a large book, and it
-  says when it sees only part of it, for example "showing 80 of 120 perps". It now also receives
-  your Boros address, to compare the terminal's Boros figures with the live ones. Pendle keeps
-  that address with the shared data. If you turned on Share data with Pendle in 1.8.1 you are not
-  asked again; turn it off in Settings to stop sharing.
+  says when it sees only part of it, for example "showing 80 of 120 perps". It is also sent how
+  much of each short hedges your Boros collateral. It now also receives your Boros address, to
+  compare the terminal's Boros figures with the live ones. Pendle keeps that address with the
+  shared data. If you turned on Share data with Pendle in 1.8.1 you are not asked again; turn it
+  off in Settings to stop sharing.
 - **Reduce menu.** On a pair row, Delever, Close perps and Close Boros are now one Reduce menu,
   and each line says what stays open. After a trade, Positions reads "Updating after your trade…"
   while it reads your positions again, for at most 30 seconds.
