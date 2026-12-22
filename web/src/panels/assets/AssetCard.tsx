@@ -6272,8 +6272,8 @@ export function AssetCard({
     const short = at({ long: false, short: true }).short;
     const spread = at({ long: true, short: true }).spread;
     return {
-      long: long ? -long.midApr : null,
-      short: short ? short.midApr : null,
+      long: long && knownRate(long.midApr) ? -long.midApr : null,
+      short: short && knownRate(short.midApr) ? short.midApr : null,
       spread: spread ? (same(spread.spreadVenues?.[0] ?? '', p.shortVenue) ? spread.midApr : -spread.midApr) : null,
     };
   };
@@ -6509,22 +6509,14 @@ export function AssetCard({
                 </HoverCard>
               )}
             </div>
-            <div className="mt-1.5 flex items-baseline justify-end gap-2.5">
-              <span className="num text-[20px] font-bold leading-[24.2px]">
-                {aprNow === null ? '—' : <SignedNumber value={aprNow} format={fmtPct} />}
-              </span>
-              {aprNow !== null && carryPerYearUsd !== null && (
-                <span className="num text-[12.5px] text-ink-200">
-                  <PerDay perYearUsd={carryPerYearUsd} approx={estimate !== null} />
-                  {t('assetCard.head.perDay')}
-                </span>
-              )}
+            <div className="num mt-1.5 text-[20px] font-bold leading-[24.2px]">
+              {aprNow === null ? '—' : <SignedNumber value={aprNow} format={fmtPct} />}
             </div>
-            {estimate !== null && (
-              <div className="num mt-1.5 text-[11.5px] leading-tight text-ink-400">
-                {t('assetCard.estimate.fixed')} <SignedNumber value={estimate.fixedApr} format={fmtPct} className="!text-ink-400" />
-                {' · '}
-                {t('assetCard.estimate.floating')} <SignedNumber value={estimate.floatingApr} format={fmtPct} className="!text-ink-400" />
+            {aprNow !== null && carryPerYearUsd !== null && (
+              <div className="num mt-2 text-[11px] leading-none text-ink-400">
+                {estimate !== null && '≈ '}
+                <SignedNumber value={carryPerYearUsd / 365} format={fmtUsd} className="!text-ink-400" />
+                {t('assetCard.head.perDay')}
               </div>
             )}
           </div>

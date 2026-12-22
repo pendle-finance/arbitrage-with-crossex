@@ -102,7 +102,7 @@ describe('the asset hero APR', () => {
     expect(tip).toHaveTextContent('Locked on Boros');
     expect(tip).not.toHaveTextContent('Floating');
     // $10,000 on $500,000 of position size.
-    expect(tip).toHaveTextContent('2.00% a year');
+    expect(tip).toHaveTextContent('Capital: $70,000.00On notional: 2.00% of $500.0k');
   });
 
   it('a part-locked book shows the estimate where the dash was, and its hover splits it', async () => {
@@ -112,7 +112,8 @@ describe('the asset hero APR', () => {
     // Fixed: (8% − 4%) on 60 ETH = $6,000. Floating: 40 ETH × (10% − 4%) = $6,000.
     expect(screen.getByText('19.35%')).toBeInTheDocument();
     expect(screen.getByText('$32.88')).toBeInTheDocument();
-    expect(screen.getByText(/· Floating/)).toHaveTextContent('Fixed 9.68% · Floating 9.68%');
+    // The split is in the hover only.
+    expect(screen.queryByText('9.68%')).not.toBeInTheDocument();
 
     await userEvent.hover(screen.getByText('Current APR'));
     const rows = within(await screen.findByRole('tooltip')).getAllByRole('row').map((r) => r.textContent);
@@ -179,5 +180,21 @@ describe('a pair with no Boros position', () => {
     renderCard(unhedgedBook());
     expect(await within(pairPanel()).findByText(/lock now:.*6\.00%/)).toHaveTextContent(/pay/i);
     expect(within(pairPanel()).getByText(/lock now:.*9\.00%/)).toHaveTextContent(/receive/i);
+  });
+
+  it('a market with no mid rate offers no rate to lock', async () => {
+    const market = (marketId: number, venue: string, midApr: number) => ({
+      marketId, venue, base: 'ETH', symbol: `${venue}-ETH`, spreadVenues: null, maturity: Math.floor(Date.now() / 1000) + 40 * DAY,
+      collateral: 'ETH', tokenId: 2, midApr, markApr: midApr, bestBid: midApr, bestAsk: midApr, floatingApr: 0.09, isolatedOnly: false,
+    });
+    server.use(
+      http.get('/api/boros/pair/context', () =>
+        HttpResponse.json({ ok: true, data: { markets: [market(1, 'Gate', 0), market(2, 'Hyperliquid', 0.09)], spreadMarkets: [], crossByToken: [], isolatedByMarket: [], defaultSlippageApr: 0.005, maxSlippageApr: 0.05 } }),
+      ),
+    );
+    localStorage.setItem('crossex.strategy.v1', JSON.stringify({ address: '0x1111111111111111111111111111111111111111' }));
+    renderCard(unhedgedBook());
+    expect(await within(pairPanel()).findByText(/lock now:.*9\.00%/)).toBeInTheDocument();
+    expect(within(pairPanel()).getAllByText(/lock now:/)).toHaveLength(1);
   });
 });

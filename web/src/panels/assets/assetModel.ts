@@ -1254,7 +1254,8 @@ export function deriveAsset(
 
   // Each venue's funding, longs-pay sign: from the perps held there (what
   // a SHORT received is the rate; a LONG's is its negative), weighted by
-  // notional; else Boros's current floating rate on the venue's rate legs.
+  // notional; else the venue's rate now, for perps too young to have one;
+  // else Boros's current floating rate on the venue's rate legs.
   const ownFunding = (venue: string): { rate: number; source: '7d' | 'current' } | null => {
     let num = 0;
     let den = 0;
@@ -1264,6 +1265,8 @@ export function deriveAsset(
       den += p.notionalUsd;
     }
     if (den > 0) return { rate: num / den, source: '7d' };
+    const young = group.perpOpen.find((p) => p.venue === venue && p.fundingAprNow != null);
+    if (young) return { rate: (young.side === 'SHORT' ? 1 : -1) * young.fundingAprNow!, source: 'current' };
     for (const b of group.borosOpen) {
       if (b.venue !== venue || isSpreadLeg(b) || !Number.isFinite(b.floatingApr) || !(b.notionalUsd > 0)) continue;
       num += b.floatingApr * b.notionalUsd;
@@ -1448,7 +1451,9 @@ export function deriveAsset(
       cap += l.imUsd * f;
       notionalUsd += l.notionalUsd * f;
       exitFeeUsd += l.notionalUsd * f * (takerOf(l.symbol) ?? FALLBACK_TAKER_RATE);
-      perpFeesPaidUsd += l.feesUsd * f;
+      // The pair's fees cover the same time as its start date does.
+      const feesUsd = l.feesUsd + (l.held?.feesUsd ?? 0);
+      perpFeesPaidUsd += feesUsd * f;
       // Gate restarts openedAt when Realize closes and reopens the perp.
       const perpSince = l.held?.sinceSec ?? l.openedAt;
       legStart(perpSince);
@@ -1462,7 +1467,7 @@ export function deriveAsset(
         sizeBase: l.qty * f,
         notionalUsd: l.notionalUsd * f,
         lockedApr: null,
-        feesUsd: l.feesUsd * f,
+        feesUsd: feesUsd * f,
         symbol: l.symbol,
         maturity: 0,
         imUsd: l.imUsd * f,
