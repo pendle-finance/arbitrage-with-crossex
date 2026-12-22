@@ -112,8 +112,7 @@ describe('the asset hero APR', () => {
     // Fixed: (8% − 4%) on 60 ETH = $6,000. Floating: 40 ETH × (10% − 4%) = $6,000.
     expect(screen.getByText('19.35%')).toBeInTheDocument();
     expect(screen.getByText('$32.88')).toBeInTheDocument();
-    // The split is in the hover only.
-    expect(screen.queryByText('9.68%')).not.toBeInTheDocument();
+    expect(screen.getByText(/· Floating/)).toHaveTextContent('Fixed 9.68% · Floating 9.68%');
 
     await userEvent.hover(screen.getByText('Current APR'));
     const rows = within(await screen.findByRole('tooltip')).getAllByRole('row').map((r) => r.textContent);

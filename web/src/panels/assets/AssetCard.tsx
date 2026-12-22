@@ -6520,6 +6520,13 @@ export function AssetCard({
                 </span>
               )}
             </div>
+            {estimate !== null && (
+              <div className="num mt-1.5 text-[11.5px] leading-tight text-ink-400">
+                {t('assetCard.estimate.fixed')} <SignedNumber value={estimate.fixedApr} format={fmtPct} className="!text-ink-400" />
+                {' · '}
+                {t('assetCard.estimate.floating')} <SignedNumber value={estimate.floatingApr} format={fmtPct} className="!text-ink-400" />
+              </div>
+            )}
           </div>
           <div className="border-l border-ink-700 pl-7">
             <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
