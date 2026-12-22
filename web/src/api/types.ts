@@ -2078,6 +2078,11 @@ export interface AssetPerpOpen {
   fundingApr7d?: number | null;
   quoteTwin?: boolean;
   held?: { sinceSec: number; bookedUsd: number } | null;
+  /** The venue's funding rate now, signed as fundingApr7d. */
+  fundingAprNow?: number | null;
+  /** This venue's perps with no Boros position behind them, in coins, and the
+   * funding they settled since the gap opened. Null when covered or unknown. */
+  unhedged?: { sinceSec: number; gapQty: number; fundingUsd: number } | null;
 }
 
 /** Closed positions since the start date, aggregated per symbol. */

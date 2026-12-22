@@ -38,16 +38,17 @@ interface RollSignalApi {
   signals: RollSignal[];
   /** Cards call this on every change; passing null clears that pair. */
   publish: (key: string, signal: RollSignal | null) => void;
-  /** Bumped by the banner's "Show me" — the Positions tab watches it. */
-  showNonce: number;
-  requestShow: () => void;
+  /** The pair the banner asked for, until its card has scrolled to it. */
+  showKey: string | null;
+  requestShow: (key: string) => void;
+  shown: () => void;
 }
 
 const Ctx = createContext<RollSignalApi | null>(null);
 
 export function RollSignalProvider({ children }: { children: ReactNode }) {
   const [byKey, setByKey] = useState<Record<string, RollSignal>>({});
-  const [showNonce, setShowNonce] = useState(0);
+  const [showKey, setShowKey] = useState<string | null>(null);
   const publish = useCallback((key: string, signal: RollSignal | null) => {
     setByKey((prev) => {
       const cur = prev[key];
@@ -62,7 +63,7 @@ export function RollSignalProvider({ children }: { children: ReactNode }) {
       return { ...prev, [key]: signal };
     });
   }, []);
-  const requestShow = useCallback(() => setShowNonce((n) => n + 1), []);
+  const shown = useCallback(() => setShowKey(null), []);
   const signals = useMemo(
     () =>
       Object.values(byKey).sort(
@@ -70,7 +71,7 @@ export function RollSignalProvider({ children }: { children: ReactNode }) {
       ),
     [byKey],
   );
-  const value = useMemo(() => ({ signals, publish, showNonce, requestShow }), [signals, publish, showNonce, requestShow]);
+  const value = useMemo(() => ({ signals, publish, showKey, requestShow: setShowKey, shown }), [signals, publish, showKey, shown]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

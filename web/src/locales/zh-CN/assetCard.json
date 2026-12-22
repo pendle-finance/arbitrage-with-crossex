@@ -259,7 +259,20 @@
     "openSpreadTitle": "开 {{name}} 仓位，规模 {{size}}",
     "openBothTitle": "同时开两个 Boros 仓位 — 做多 {{long}}，做空 {{short}}，各 {{size}}",
     "openBorosLeg": "开 Boros 仓位",
-    "openBothBoros": "开两个 Boros 仓位"
+    "openBothBoros": "开两个 Boros 仓位",
+    "fundingRate": "资金费率",
+    "fundingRateTitle": "每个永续当前支付或收取的交易所资金费率。下方为该仓位过去 7 天的实际平均值。",
+    "whileUnhedged": "未对冲期间",
+    "whileUnhedgedTitle": "该永续失去 Boros 仓位后结算的资金费。仅部分覆盖时，只计未覆盖的部分。",
+    "avg7d": "7 天平均 {{rate}}",
+    "since": "自 {{date}}",
+    "unhedgedSince": "自 {{date}} 起未对冲",
+    "unhedgedFunding": "资金费 <v/>",
+    "floating": "浮动",
+    "partFloating": "部分浮动",
+    "floatingTitle": "估算：未覆盖规模 × 7 天平均资金费率，除以该组合的资金。不含价格变动。",
+    "lockNow": "现在可锁定：{{rate}}",
+    "lockNowTitle": "Boros 当前中间利率，未计手续费和价格影响。"
   },
   "pending": "待定",
   "openLeg": "开仓",
@@ -429,13 +442,19 @@
     "severalClosesTitle": "该仓位多次平仓并重新开仓。Gate 给出的均价无法还原其盈亏。"
   },
   "estimate": {
-    "head": "估算：该资产部分仓位为浮动利率。",
+    "locked": "已在 Boros 锁定，扣除结算手续费",
     "fixed": "固定",
     "floating": "浮动",
-    "now": "当前",
-    "floatingNote": "* 浮动 = 未对冲规模 × 资金费率（7 天平均；标注“当前”的为今日值）。",
-    "leftOut": "* 不含无对冲的仓位及其 {{usd}} 保证金。",
-    "noPrice": "* 不含价格变动。"
+    "total": "合计",
+    "apr": "APR",
+    "perDay": "每日",
+    "leg": "{{side}} {{size}}，{{rate}}",
+    "legNow": "{{side}} {{size}}，当前 {{rate}}",
+    "legNote": "浮动部分按各交易所 7 天平均资金费率和未对冲规模计算。",
+    "basis": "APR 以 {{usd}} 资金计算。",
+    "onSize": "按 {{usd}} 仓位规模计算，为每年 {{rate}}。",
+    "leftOut": "不含无对冲的仓位及其 {{usd}} 保证金。",
+    "noPrice": "不含价格变动。"
   },
   "overlapHeld": "{{venue}} {{side}} 在 {{dates}} 到期的市场持有 {{size}}。",
   "head": {
@@ -460,10 +479,7 @@
     "breakdown": "{{base}} 盈亏明细",
     "perLeg": "按仓位明细",
     "currentApr": "当前 APR",
-    "currentFixedTitle": "对冲当前锁定的利率，已扣除 Boros 结算手续费。显示短横表示对冲不完整。",
     "currentAprFixed": "当前 APR（固定）",
-    "perDayTitle": "按锁定利率折算的每日美元收益。",
-    "onNotional": "按名义规模",
     "perDay": "/天",
     "capitalTitle": "所有计入的仓位所需的初始保证金。",
     "currentCapital": "总占用本金",
@@ -480,7 +496,8 @@
     "closedCount_other": "{{count}} 个交易所，所有仓位已平仓或到期",
     "closedModalTitle": "已结束的资金费分组 — {{base}}",
     "closedIntro": "所有仓位都已平仓或到期的交易所。其资金费结算和已实现盈亏仍计入该资产的合计。",
-    "noLegsToPair": "没有可配对的未平仓位。"
+    "noLegsToPair": "没有可配对的未平仓位。",
+    "aprDashTitle": "显示短横表示有仓位暂无可用利率。"
   },
   "tabs": {
     "bundles": "资金费分组",

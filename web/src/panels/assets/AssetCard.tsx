@@ -110,6 +110,7 @@ import {
   type PairLegDetail,
   type PendingLeg,
   type PerpOnlyPair,
+  type UnlockedEstimate,
   type ExcludedNet,
   type UnpairedPerp,
   type VenueHedge,
@@ -772,14 +773,14 @@ function PairCard({
   timelineAxis,
   borosOpen,
   defaultOpen,
-  showRollNonce = 0,
+  showNow = false,
+  onShown,
   sizeUp,
   onDelever,
   onClosePerps,
   onCloseBoros,
   onRollOver,
   onRollSignal,
-  focusOnShow = false,
   excludeMenu,
 }: {
   pair: PairEstimate;
@@ -791,11 +792,9 @@ function PairCard({
    * by marketId — never threaded through the pair's share/merge machinery). */
   borosOpen: AssetBorosOpen[];
   defaultOpen: boolean;
-  /** The roll-over banner's click counter: a rollable card opens on each bump. */
-  showRollNonce?: number;
-  /** This card is the one "Show me" scrolls to — the first that can roll,
-   * with `scroll-mt-36` clearing the sticky header and the column band. */
-  focusOnShow?: boolean;
+  /** The roll-over banner asked for this pair. */
+  showNow?: boolean;
+  onShown?: () => void;
   sizeUp: SizeUpAction | null;
   onDelever: () => void;
   onClosePerps: () => void;
@@ -813,20 +812,16 @@ function PairCard({
   // chips, the probes, "Show me", the button's colour — waits for the window.
   const canRoll = pairCanRoll(pair, nowSec);
   const rollDue = pairRollDue(pair, nowSec);
-  // "Show me" on the banner: expand every rollable pair, whatever the user
-  // last left it at, and bring the one that matters to the top of the
-  // viewport — the banner sits above the hero, the pairs list under it,
-  // so a click that only switched tabs left the roll off-screen (his call
-  // 2026-09-20). Only on the click (nonce > 0), never on mount.
+  // The banner asked for this pair: open it even if the user folded it, and
+  // scroll from where the page is.
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!(showRollNonce > 0 && rollDue)) return;
+    if (!showNow) return;
     setOpen(true);
-    if (focusOnShow && typeof rootRef.current?.scrollIntoView === 'function') {
-      rootRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    rootRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    onShown?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showRollNonce]);
+  }, [showNow]);
   // Perp-side costs are optional because the perp legs are the part you can
   // choose to roll instead of close. The BOROS fees carry no switch: that side
   // is held to maturity by construction, so they are structural, never a
@@ -3462,6 +3457,94 @@ function RollOption({
   );
 }
 
+const PerDay = ({ perYearUsd, approx }: { perYearUsd: number; approx: boolean }) => (
+  <>
+    {approx && '≈ '}
+    <SignedNumber value={perYearUsd / 365} format={fmtUsd} />
+  </>
+);
+
+/** How Current APR adds up. Every APR is over the same capital, so the
+ * exchange lines sum to Floating, and Fixed plus Floating to the total. */
+function AprWorking({
+  estimate,
+  fixed,
+}: {
+  estimate: UnlockedEstimate | null;
+  fixed: { apr: number; perYearUsd: number; notionalUsd: number | null; capitalUsd: number };
+}) {
+  const { t } = useTranslation();
+  const row = (name: ReactNode, apr: number, perYearUsd: number, { approx = false, className = '' } = {}) => (
+    <tr className={className}>
+      <td className="py-1 pr-3 text-left align-top">{name}</td>
+      <td className="num whitespace-nowrap py-1 pl-3 text-right align-top"><SignedNumber value={apr} format={fmtPct} /></td>
+      <td className="num whitespace-nowrap py-1 pl-4 text-right align-top"><PerDay perYearUsd={perYearUsd} approx={approx} /></td>
+    </tr>
+  );
+  const note = 'text-[11px] leading-snug text-ink-400';
+  const fixedName = (
+    <>
+      {t('assetCard.estimate.fixed')}
+      <div className={note}>{t('assetCard.estimate.locked')}</div>
+    </>
+  );
+  return (
+    <div className="text-[12.5px] text-ink-100">
+      <table className="w-full border-collapse">
+        <thead>
+          <tr className="text-[11px] text-ink-400">
+            <th />
+            <th className="pb-1 text-right font-normal">{t('assetCard.estimate.apr')}</th>
+            <th className="pb-1 text-right font-normal">{t('assetCard.estimate.perDay')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {estimate === null ? (
+            row(fixedName, fixed.apr, fixed.perYearUsd)
+          ) : (
+            <>
+              {row(fixedName, estimate.fixedApr, estimate.fixedCarryPerYearUsd)}
+              {row(<span className="text-warning">{t('assetCard.estimate.floating')}</span>, estimate.floatingApr, estimate.floatingCarryPerYearUsd, { approx: true })}
+              {estimate.venues.map((v) => {
+                const side = v.gapUsd > 0 ? 'LONG' : 'SHORT';
+                return (
+                  <Fragment key={v.venue}>
+                    {row(
+                      <div className="pl-3">
+                        {prettyVenue(v.venue)}
+                        <div className={note}>
+                          {t(v.source === 'current' ? 'assetCard.estimate.legNow' : 'assetCard.estimate.leg', {
+                            side: sideWord(side),
+                            size: fmtUsdCompact(Math.abs(v.gapUsd)),
+                            rate: fixedRateText(t, side === 'SHORT' ? v.fundingApr : -v.fundingApr),
+                          })}
+                        </div>
+                      </div>,
+                      v.carryPerYearUsd / estimate.capitalUsd,
+                      v.carryPerYearUsd,
+                      { approx: true, className: 'text-ink-200' },
+                    )}
+                  </Fragment>
+                );
+              })}
+              {row(t('assetCard.estimate.total'), estimate.apr, estimate.apr * estimate.capitalUsd, { approx: true, className: 'border-t border-ink-700 font-semibold' })}
+            </>
+          )}
+        </tbody>
+      </table>
+      <div className={`mt-2 flex flex-col gap-0.5 border-t border-ink-800 pt-2 ${note}`}>
+        <span>{t('assetCard.estimate.basis', { usd: fmtUsd(estimate?.capitalUsd ?? fixed.capitalUsd) })}</span>
+        {estimate === null && fixed.notionalUsd !== null && (
+          <span>{t('assetCard.estimate.onSize', { usd: fmtUsdCompact(fixed.notionalUsd), rate: fmtPct(fixed.perYearUsd / fixed.notionalUsd) })}</span>
+        )}
+        {estimate !== null && <span>{t('assetCard.estimate.legNote')}</span>}
+        {estimate !== null && estimate.leftOutCapitalUsd > 0 && <span>{t('assetCard.estimate.leftOut', { usd: fmtUsd(estimate.leftOutCapitalUsd) })}</span>}
+        <span>{t('assetCard.estimate.noPrice')}</span>
+      </div>
+    </div>
+  );
+}
+
 type NamedNet = ExcludedNet & { name: string };
 
 const excludedNetText = (n: NamedNet) => t('assetCard.excludedNet', { name: n.name, date: fmtDateShort(n.maturity) });
@@ -3471,6 +3554,21 @@ type ExcludedNets = {
   short: NamedNet | null;
   pair: { long: NamedNet | null; short: NamedNet | null };
 };
+
+const SUB_CELL = 'mt-0.5 text-[11px] leading-tight text-ink-400';
+
+/** What each missing Boros position would lock now, signed: + = received. */
+type LockRates = { long: number | null; short: number | null; spread: number | null };
+
+/** The rate a missing Boros position could lock, where its locked rate goes. */
+const LockNow = ({ apr }: { apr: number | null }) =>
+  apr === null ? (
+    <span className="text-ink-600">—</span>
+  ) : (
+    <span className="text-ink-400" title={t('assetCard.perpOnly.lockNowTitle')}>
+      {t('assetCard.perpOnly.lockNow', { rate: fixedRateText(t, apr) })}
+    </span>
+  );
 
 /**
  * Two perps that offset each other with the rate side missing behind them:
@@ -3485,6 +3583,7 @@ function PerpOnlyPairCard({
   nowSec,
   borosListed,
   listedSpread,
+  lockRates,
   excludedNet,
   excludeMenu,
   wrongSideLegs,
@@ -3497,6 +3596,7 @@ function PerpOnlyPairCard({
   nowSec: number;
   borosListed: boolean;
   listedSpread: [string, string] | null;
+  lockRates: LockRates;
   excludedNet: ExcludedNets;
   excludeMenu: ExcludeMenu;
   wrongSideLegs: PendingLeg[];
@@ -3519,6 +3619,7 @@ function PerpOnlyPairCard({
   const bothEven = both && gapsEven(pair);
   const spread = bothEven ? listedSpread : null;
   const held = pair.longYu ?? pair.shortYu;
+  const { perYearUsd, unhedged } = pair.floating;
   const rowMissing = (yu: PendingLeg | null, missing: number) => !yu || missing > 0;
   const cell = 'border-b border-ink-850 px-2.5 py-2';
   const heldMenus = {
@@ -3544,6 +3645,12 @@ function PerpOnlyPairCard({
   const pairNet = (side: 'long' | 'short') => (bothEven && !held ? excludedNet.pair[side] : null);
   const eitherNet = pairNet('long') ?? pairNet('short');
   const ofTarget = (held: number) => heldOfTarget(held, pair.size, pair.unit, base);
+  const none = <td className={`${cell} num text-right text-ink-600`}>—</td>;
+  const lockCell = (apr: number | null) => (
+    <td className={`${cell} num whitespace-nowrap text-right`}>
+      <LockNow apr={apr} />
+    </td>
+  );
   /** One rate-leg row: the leg that is there, or the gap where one belongs. */
   const yuRow = (venue: string, side: 'LONG' | 'SHORT', yu: PendingLeg | null, missing: number, blocked: boolean, net: NamedNet | null) => {
     const heldHere = yu ? sizeIn(yu, yu.unit) : 0;
@@ -3558,11 +3665,15 @@ function PerpOnlyPairCard({
         <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{sizeText(sizeIn(yu, yu.unit))}</td>
         <td className={`${cell} num whitespace-nowrap text-right`}>
           {yu.lockedApr !== null ? (
-            <FixedRate apr={yu.lockedApr} />
+            <>
+              <FixedRate apr={yu.lockedApr} />
+              <div className={SUB_CELL}>{t('common.locked')}</div>
+            </>
           ) : (
             <span className="text-ink-500">{t('assetCard.pending')}</span>
           )}
         </td>
+        {none}
         <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{fmtUsdCompact(yu.imUsd)}</td>
         <MenuCell show={hasMenu} cell={cell}>
           {heldMenus[side]}
@@ -3570,16 +3681,12 @@ function PerpOnlyPairCard({
       </tr>
     ) : (
       <tr key={`yu-${venue}`} className="bg-warning/[0.04]">
-        <td className={`${cell} whitespace-nowrap`}>
-          <span className="inline-flex items-center gap-[7px]">
-            {legName(venue, 'yu', side)}
-            <MissingChip held={heldHere} target={pair.size} unit={pair.unit} base={base} />
-          </span>
-        </td>
+        <td className={`${cell} whitespace-nowrap`}>{legName(venue, 'yu', side)}</td>
         <td className={`${cell} num whitespace-nowrap text-right ${missing > 0 ? 'text-warning' : 'text-ink-400'}`} title={t('assetCard.heldOfTargetTitle')}>
           {ofTarget(heldHere)}
         </td>
-        <td className={`${cell} num text-right text-ink-600`}>—</td>
+        {lockCell(missing > 0 ? lockRates[side === 'LONG' ? 'long' : 'short'] : null)}
+        {none}
         <td className={`${cell} whitespace-nowrap text-right`}>
           {(canOpen || why.length > 0) && (
             <BlockedOpen reason={canOpen ? undefined : why.join(' ')}>
@@ -3635,7 +3742,14 @@ function PerpOnlyPairCard({
                       {t('assetCard.maturesDot', { date: fmtDateLocal(held.maturity), left: daysLeftText(held.maturity, nowSec) })}
                     </span>
                   ) : (
-                    <span className="text-ink-600">{t('assetCard.perpOnly.noRateLeg')}</span>
+                    !borosListed && <span className="text-ink-600">{t('assetCard.perpOnly.noRateLeg')}</span>
+                  )}
+                  {held && unhedged && ' · '}
+                  {unhedged && (
+                    <span title={t('assetCard.perpOnly.whileUnhedgedTitle')}>
+                      {t('assetCard.perpOnly.unhedgedSince', { date: fmtDateShort(unhedged.sinceSec) })} ·{' '}
+                      <Trans i18nKey="assetCard.perpOnly.unhedgedFunding" components={{ v: <SignedNumber value={unhedged.fundingUsd} format={fmtUsd} /> }} />
+                    </span>
                   )}
                 </span>
               </button>
@@ -3646,8 +3760,23 @@ function PerpOnlyPairCard({
             <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium text-ink-50" title={t('assetCard.imTitle', { usd: exactUsd(pair.imUsd) })}>
               {fmtUsdCompact(pair.imUsd)}
             </td>
-            <td className="px-3 text-right text-[13px] text-ink-600" title={t(borosListed ? 'assetCard.perpOnly.noRateUntil' : 'assetCard.perpOnly.noRate')}>—</td>
-            <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRate')}>—</td>
+            {perYearUsd !== null && pair.imUsd > 0 ? (
+              <>
+                <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium" title={t('assetCard.perpOnly.floatingTitle')}>
+                  <SignedNumber value={perYearUsd / pair.imUsd} format={fmtPct} />{' '}
+                  <span className="text-[11.5px] font-normal text-warning">{t(held ? 'assetCard.perpOnly.partFloating' : 'assetCard.perpOnly.floating')}</span>
+                </td>
+                <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium" title={t('assetCard.perpOnly.floatingTitle')}>
+                  ≈ <SignedNumber value={perYearUsd / 365} format={fmtUsd} />
+                  <span className="text-[11.5px] font-normal text-ink-400">{t('assetCard.head.perDay')}</span>
+                </td>
+              </>
+            ) : (
+              <>
+                <td className="px-3 text-right text-[13px] text-ink-600" title={t(borosListed ? 'assetCard.perpOnly.noRateUntil' : 'assetCard.perpOnly.noRate')}>—</td>
+                <td className="px-3 text-right text-[13px] text-ink-600" title={t('assetCard.perpOnly.noRate')}>—</td>
+              </>
+            )}
             <td className="whitespace-nowrap pl-3 pr-4 text-right">
               <span aria-hidden className={`pp-chevron transition-transform ${open ? 'rotate-180' : ''}`}>
                 <ChevronDown size={14} aria-hidden />
@@ -3664,33 +3793,55 @@ function PerpOnlyPairCard({
                 <tr>
                   <th className="th text-left">{t('common.position')}</th>
                   <th className="th text-right">{t('common.size')}</th>
-                  <th className="th text-right">{t('common.locked')}</th>
+                  <th className="th text-right">
+                    <span className="tip-label" title={t('assetCard.perpOnly.fundingRateTitle')}>{t('assetCard.perpOnly.fundingRate')}</span>
+                  </th>
+                  <th className="th text-right">
+                    <span className="tip-label" title={t('assetCard.perpOnly.whileUnhedgedTitle')}>{t('assetCard.perpOnly.whileUnhedged')}</span>
+                  </th>
                   <th className="th text-right">{t('common.initialMargin')}</th>
                   <MenuHead show={hasMenu} />
                 </tr>
               </thead>
               <tbody>
-                {[pair.long, pair.short].map((l) => (
-                  <tr key={`p-${l.symbol}`}>
-                    <td className={`${cell} whitespace-nowrap`}>{legName(l.venue, 'perp', l.side)}</td>
-                    <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{sizeText(sizeIn(l, l.unit))}</td>
-                    <td className={`${cell} num text-right text-ink-600`}>—</td>
-                    <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{fmtUsdCompact(l.imUsd)}</td>
-                    <MenuCell show={hasMenu} cell={cell} />
-                  </tr>
-                ))}
+                {[pair.long, pair.short].map((l) => {
+                  const f = pair.floating[l.side === 'LONG' ? 'long' : 'short'];
+                  const avg = f.avg7dApr === null ? null : t('assetCard.perpOnly.avg7d', { rate: fixedRateText(t, f.avg7dApr) });
+                  return (
+                    <tr key={`p-${l.symbol}`}>
+                      <td className={`${cell} whitespace-nowrap`}>{legName(l.venue, 'perp', l.side)}</td>
+                      <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{sizeText(sizeIn(l, l.unit))}</td>
+                      {f.nowApr === null && avg === null ? (
+                        none
+                      ) : (
+                        <td className={`${cell} num whitespace-nowrap text-right`}>
+                          {f.nowApr !== null && <FixedRate apr={f.nowApr} />}
+                          {avg !== null && <div className={SUB_CELL}>{avg}</div>}
+                        </td>
+                      )}
+                      {f.unhedged === null ? (
+                        none
+                      ) : (
+                        <td className={`${cell} num whitespace-nowrap text-right`}>
+                          <SignedNumber value={f.unhedged.fundingUsd} format={fmtUsd} />
+                          <div className={SUB_CELL}>{t('assetCard.perpOnly.since', { date: fmtDateShort(f.unhedged.sinceSec) })}</div>
+                        </td>
+                      )}
+                      <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{fmtUsdCompact(l.imUsd)}</td>
+                      <MenuCell show={hasMenu} cell={cell} />
+                    </tr>
+                  );
+                })}
                 {spread ? (
                   <tr className="bg-warning/[0.04]">
                     <td className={`${cell} whitespace-nowrap`}>
-                      <span className="inline-flex items-center gap-[7px]">
-                        {legName(spread[0], 'yu', spread[0].toLowerCase() === pair.shortVenue.toLowerCase() ? 'SHORT' : 'LONG', spread)}
-                        <MissingChip held={0} target={pair.size} unit={pair.unit} base={base} />
-                      </span>
+                      {legName(spread[0], 'yu', spread[0].toLowerCase() === pair.shortVenue.toLowerCase() ? 'SHORT' : 'LONG', spread)}
                     </td>
                     <td className={`${cell} num whitespace-nowrap text-right text-warning`} title={t('assetCard.heldOfTargetTitle')}>
                       {ofTarget(0)}
                     </td>
-                    <td className={`${cell} num text-right text-ink-600`}>—</td>
+                    {lockCell(lockRates.spread)}
+                    {none}
                     {eitherNet ? (
                       <td className={`${cell} whitespace-nowrap text-right`}>
                         <BlockedOpen reason={excludedNetText(eitherNet)}>
@@ -3700,7 +3851,7 @@ function PerpOnlyPairCard({
                         </BlockedOpen>
                       </td>
                     ) : (
-                      <td className={`${cell} num text-right text-ink-600`}>—</td>
+                      none
                     )}
                     <MenuCell show={hasMenu} cell={cell} />
                   </tr>
@@ -3721,7 +3872,8 @@ function PerpOnlyPairCard({
                         </span>
                       </td>
                       <td className={`${cell} num whitespace-nowrap text-right text-ink-100`}>{size}</td>
-                      <td className={`${cell} num text-right text-ink-600`}>—</td>
+                      {none}
+                      {none}
                       <td className={`${cell} whitespace-nowrap text-right`}>
                         <button
                           type="button"
@@ -5703,9 +5855,6 @@ export function AssetCard({
    * the estimate (4-leg pairs). Per card — an ETH book open on pairs says
    * nothing about the BTC card below it. */
   const [view, setView] = useState<'bundles' | 'pairs'>('pairs');
-  /** Bumped by the roll-over banner: every rollable pair card re-opens on it,
-   * even one the user folded by hand — "Show me" must show them. */
-  const [showRollNonce, setShowRollNonce] = useState(0);
   /** Each rollable pair's best roll opportunity, keyed as the cards are —
    * what the banner shouts about, when there is one. */
   const [rollSignals, setRollSignals] = useState<Record<string, RollOpportunity[]>>({});
@@ -5713,16 +5862,11 @@ export function AssetCard({
    * "Show me" as the cue to open them here. */
   const publishRoll = useRollPublisher();
   const rollApi = useRollSignalsOptional();
-  const appShowNonce = rollApi?.showNonce ?? 0;
+  const showKey = rollApi?.showKey ?? null;
+  const showsHere = showKey !== null && derived.pairs.some((p) => openPairKey(group.base, p) === showKey);
   useEffect(() => {
-    // Only on a real click: the provider starts at 0, and opening every
-    // rollable card on mount would fight the user's own folding. The tab
-    // moves with it — the banner's job is to put the roll on screen, and
-    // the actions live in the pairs view.
-    if (appShowNonce === 0) return;
-    setView('pairs');
-    setShowRollNonce((n) => n + 1);
-  }, [appShowNonce]);
+    if (showsHere) setView('pairs');
+  }, [showsHere]);
   const [closedOpen, setClosedOpen] = useState(false);
   const [closePerps, setClosePerps] = useState<PairEstimate | null>(null);
   const openRebalance = useRebalanceOpener();
@@ -5819,34 +5963,12 @@ export function AssetCard({
   /** The part-hedged book's estimated APR, shown only where the fixed rate
    * would be a dash. Its hover says what it is made of. */
   const estimate = derived.lockedAprFwd === null ? derived.unlockedEstimate : null;
-  const estimateTitle =
-    estimate === null
-      ? undefined
-      : // The tooltip's own conventions: two-cell rows (the value cell never
-        // wraps, so it stays short) and "* " footnotes, which wrap.
-        [
-          t('assetCard.estimate.head'),
-          `${t('assetCard.estimate.fixed')}\t${fmtPct(estimate.fixedApr)}`,
-          `${t('assetCard.estimate.floating')}\t${fmtPct(estimate.floatingApr)}`,
-          ...(estimate.venues.length > 0 ? ['---'] : []),
-          ...estimate.venues.map(
-            (v) =>
-              `${prettyVenue(v.venue)}\t${sideWord(v.gapUsd > 0 ? 'LONG' : 'SHORT')} ${fmtUsdCompact(Math.abs(v.gapUsd))} · ${fmtPct(v.fundingApr)}${v.source === 'current' ? ` ${t('assetCard.estimate.now')}` : ''}`,
-          ),
-          t('assetCard.estimate.floatingNote'),
-          ...(estimate.leftOutCapitalUsd > 0
-            ? [t('assetCard.estimate.leftOut', { usd: fmtUsd(estimate.leftOutCapitalUsd) })]
-            : []),
-          t('assetCard.estimate.noPrice'),
-        ].join('\n');
+  const aprNow = derived.lockedAprFwd ?? estimate?.apr ?? null;
+  const carryPerYearUsd = derived.lockedAprFwd !== null ? derived.lockedCarryPerYearUsd : (estimate?.apr != null ? estimate.apr * estimate.capitalUsd : null);
   // Pairs inside the roll window — the banner's count, and the cards it
   // points at carry the same flag.
   const rollable = derived.pairs.filter((p) => pairRollDue(p, nowSec));
   const timelineAxis = pairTimelineAxis(derived.pairs, nowSec);
-  /** Where "Show me" lands: the FIRST pair inside the window, so every
-   * rollable pair below it is in view too. Landing on the best opportunity
-   * scrolled the first pair off the top (his catch 2026-09-20). */
-  const showTarget: PairEstimate | null = rollable[0] ?? null;
   /**
    * What this asset contributes to the app-wide banner: one entry per
    * rollable pair, carrying its opportunity when a card found one. Keyed by
@@ -6143,6 +6265,18 @@ export function AssetCard({
       },
     };
   };
+  const lockRatesFor = (p: PerpOnlyPair): LockRates => {
+    const { markets = [], spreadMarkets = [] } = spreadCtx.data ?? {};
+    const at = (sides: { long: boolean; short: boolean }) => pickOpenMarkets(markets, spreadMarkets, openPrefillFor(p, sides));
+    const long = at({ long: true, short: false }).long;
+    const short = at({ long: false, short: true }).short;
+    const spread = at({ long: true, short: true }).spread;
+    return {
+      long: long ? -long.midApr : null,
+      short: short ? short.midApr : null,
+      spread: spread ? (same(spread.spreadVenues?.[0] ?? '', p.shortVenue) ? spread.midApr : -spread.midApr) : null,
+    };
+  };
   const ungroupedCount = derived.unpairedPerps.length + derived.pendingLegs.length;
   const excludeMenu: ExcludeMenu = (y) => {
     const leg = group.borosOpen.find((b) => b.marketId === y.marketId);
@@ -6363,45 +6497,29 @@ export function AssetCard({
         </div>
         <div className="ml-auto flex flex-wrap items-start justify-end gap-x-7 gap-y-4 text-right">
           <div>
-            {/* A book that is not fully locked shows an ESTIMATE in place of
-                the dash, and drops "(Fixed)": part of it floats. A book that
-                shows its fixed rate is untouched (his call 2026-10-01). */}
-            {estimate !== null ? (
-              <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
-                <span className="tip-label" title={estimateTitle}>{t('assetCard.head.currentApr')}</span>
-              </div>
-            ) : (
-              <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
-                <span className="tip-label" title={t('assetCard.head.currentFixedTitle')}>{t('assetCard.head.currentAprFixed')}</span>
-              </div>
-            )}
-            <div className="num mt-1.5 text-[20px] font-bold leading-[24.2px]">
-              {derived.lockedAprFwd !== null ? (
-                <SignedNumber value={derived.lockedAprFwd} format={fmtPct} />
-              ) : estimate !== null ? (
-                <SignedNumber value={estimate.apr} format={fmtPct} />
+            <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
+              {aprNow === null || carryPerYearUsd === null ? (
+                <span className="tip-label" title={t('assetCard.head.aprDashTitle')}>{t('assetCard.head.currentApr')}</span>
               ) : (
-                '—'
+                <HoverCard icon={false} widthPx={360} label={t(estimate ? 'assetCard.head.currentApr' : 'assetCard.head.currentAprFixed')}>
+                  <AprWorking
+                    estimate={estimate}
+                    fixed={{ apr: aprNow, perYearUsd: carryPerYearUsd, notionalUsd: derived.lockedNotionalUsd, capitalUsd: totals.capitalUsd }}
+                  />
+                </HoverCard>
               )}
             </div>
-            {estimate !== null && (
-              <div className="num mt-2 text-[11px] leading-none text-ink-400" title={estimateTitle}>
-                {t('assetCard.estimate.fixed')} <SignedNumber value={estimate.fixedApr} format={fmtPct} className="!text-ink-400" /> · {t('assetCard.estimate.floating')}{' '}
-                <SignedNumber value={estimate.floatingApr} format={fmtPct} className="!text-ink-400" />
-              </div>
-            )}
-            {/* Gated on the APR, not just the carry: the APR also needs a
-                capital floor, and "—" over a live "$0.41/day" read as two
-                answers to one question. */}
-            {derived.lockedAprFwd !== null && derived.lockedCarryPerYearUsd !== null && (
-              <div
-                className="num mt-2 text-[11px] leading-none text-ink-400"
-                title={`${t('assetCard.head.perDayTitle')}${derived.lockedNotionalUsd !== null ? `\n${t('assetCard.head.onNotional')}\t${fmtPct(derived.lockedCarryPerYearUsd / derived.lockedNotionalUsd)}\n${t('common.notional')}\t${fmtUsdCompact(derived.lockedNotionalUsd)}` : ''}`}
-              >
-                ≈ <SignedNumber value={derived.lockedCarryPerYearUsd / 365} format={fmtUsd} className="!text-ink-400" />
-                {t('assetCard.head.perDay')}
-              </div>
-            )}
+            <div className="mt-1.5 flex items-baseline justify-end gap-2.5">
+              <span className="num text-[20px] font-bold leading-[24.2px]">
+                {aprNow === null ? '—' : <SignedNumber value={aprNow} format={fmtPct} />}
+              </span>
+              {aprNow !== null && carryPerYearUsd !== null && (
+                <span className="num text-[12.5px] text-ink-200">
+                  <PerDay perYearUsd={carryPerYearUsd} approx={estimate !== null} />
+                  {t('assetCard.head.perDay')}
+                </span>
+              )}
+            </div>
           </div>
           <div className="border-l border-ink-700 pl-7">
             <div className="text-[12px] font-normal leading-[14.52px] text-ink-300">
@@ -6646,8 +6764,8 @@ export function AssetCard({
                 // lives in the expansion, and the flag on the summary row
                 // is the reason the user came to this tab.
                 defaultOpen={pairRollDue(p, nowSec)}
-                showRollNonce={showRollNonce}
-                focusOnShow={p === showTarget}
+                showNow={view === 'pairs' && showKey === openPairKey(group.base, p)}
+                onShown={rollApi?.shown}
                 sizeUp={sizeUpFor(p)}
                 onDelever={() => openRebalance({ tab: 'delever', pairKey: openPairKey(group.base, p) })}
                 onClosePerps={() => setClosePerps(p)}
@@ -6676,6 +6794,7 @@ export function AssetCard({
                   nowSec={nowSec}
                   borosListed={group.supported}
                   listedSpread={listedSpreadFor(p)}
+                  lockRates={lockRatesFor(p)}
                   excludedNet={excludedNetFor(p)}
                   excludeMenu={excludeMenu}
                   wrongSideLegs={wrongSideLegs}

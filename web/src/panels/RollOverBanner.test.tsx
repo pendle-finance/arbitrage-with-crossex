@@ -3,13 +3,13 @@
  * order of its two controls. Signals are published straight into the
  * provider here — the cards' own arithmetic is covered where they live.
  */
-import { screen, within } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { renderWithClient } from '../test/utils';
 import { RollOverBanner } from './RollOverBanner';
-import { RollSignalProvider, useRollPublisher, type RollSignal } from './rollSignal';
+import { RollSignalProvider, useRollPublisher, useRollSignalsOptional, type RollSignal } from './rollSignal';
 
 const DAY = 86_400;
 const NOW = () => Math.floor(Date.now() / 1000);
@@ -33,11 +33,16 @@ function Publish({ signals }: { signals: RollSignal[] }) {
   return null;
 }
 
+function ShowKey() {
+  return <output>{useRollSignalsOptional()?.showKey ?? 'none'}</output>;
+}
+
 const render = (signals: RollSignal[], onShow = () => {}) =>
   renderWithClient(
     <RollSignalProvider>
       <Publish signals={signals} />
       <RollOverBanner onShowPositions={onShow} />
+      <ShowKey />
     </RollSignalProvider>,
   );
 
@@ -46,22 +51,22 @@ describe('RollOverBanner', () => {
     const opp = { maturity: NOW() + 60 * DAY, rate: 0.2, current: 0.1, currentMaturity: NOW() + 5 * DAY };
     render([signal('ETH', 5, opp), signal('BTC', 4, opp), signal('SOL', 3, opp), signal('HYPE', 2, opp)]);
 
-    const bar = await screen.findByRole('button', { name: /Roll over now/ });
+    const bar = (await screen.findByText('Roll over now')).closest('[data-tone]') as HTMLElement;
     // Soonest first, so the two most urgent are named …
     expect(bar).toHaveTextContent('HYPE');
     expect(bar).toHaveTextContent('SOL');
     // … and the rest fold away rather than wrapping the bar.
     expect(bar).not.toHaveTextContent('ETH');
     expect(bar).not.toHaveTextContent('BTC');
-    const more = within(bar).getByText('+2 more');
+    const more = screen.getByRole('button', { name: '+2 more' });
     expect(more.getAttribute('title')).toContain('BTC');
     expect(more.getAttribute('title')).toContain('ETH');
   });
 
   it('with two or fewer there is no overflow chip', async () => {
     render([signal('ETH', 5), signal('BTC', 4)]);
-    const bar = await screen.findByRole('button', { name: /Roll over now/ });
-    expect(within(bar).queryByText(/more$/)).not.toBeInTheDocument();
+    await screen.findByText('Roll over now');
+    expect(screen.queryByText(/more$/)).not.toBeInTheDocument();
   });
 
   it('puts Show Me to the RIGHT of the explain pill, and it opens Positions', async () => {
@@ -75,6 +80,19 @@ describe('RollOverBanner', () => {
 
     await userEvent.click(show);
     expect(seen).toEqual(['positions']);
+  });
+
+  it('each pair on the bar asks for its own card', async () => {
+    render([signal('ETH', 5), signal('BTC', 4), signal('SOL', 3)]);
+    const asked = () => screen.getByRole('status').textContent;
+    await userEvent.click(await screen.findByRole('button', { name: /^BTC/ }));
+    expect(asked()).toBe('BTC:k');
+    await userEvent.click(screen.getByRole('button', { name: /^SOL/ }));
+    expect(asked()).toBe('SOL:k');
+    await userEvent.click(screen.getByRole('button', { name: '+1 more' }));
+    expect(asked()).toBe('ETH:k');
+    await userEvent.click(screen.getByRole('button', { name: 'Show me ›' }));
+    expect(asked()).toBe('SOL:k');
   });
 
   it('nothing published, nothing rendered', () => {

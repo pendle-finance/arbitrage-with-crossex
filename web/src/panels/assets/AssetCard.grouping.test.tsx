@@ -160,7 +160,7 @@ describe('the card, by the grouping DoD', () => {
     renderCard(groupOf(['G L 2', 'H S 2', ...B15_CLOSED_FOUR]));
     await showPairs(user);
     const [card] = await waitFor(() => {
-      const found = cardsTitled(/No Boros position/);
+      const found = cardsTitled(/0 \/ 2 ETH/);
       expect(found).toHaveLength(1);
       return found;
     });
@@ -206,7 +206,7 @@ describe('the card, by the grouping DoD', () => {
     const first = renderCard(groupOf(book));
     await showPairs(user);
     const [card] = await waitFor(() => {
-      const found = cardsTitled(/No Boros position/);
+      const found = cardsTitled(/0 \/ 2 ETH/);
       expect(found).toHaveLength(1);
       return found;
     });
@@ -220,7 +220,7 @@ describe('the card, by the grouping DoD', () => {
     renderCard(groupOf(book));
     await showPairs(user);
     const [again] = await waitFor(() => {
-      const found = cardsTitled(/No Boros position/);
+      const found = cardsTitled(/0 \/ 2 ETH/);
       expect(found).toHaveLength(1);
       return found;
     });
