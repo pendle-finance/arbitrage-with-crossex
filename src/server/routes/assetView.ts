@@ -783,6 +783,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
     }
   };
 
+  /** A read started now and awaited later. Without a handler until then, a
+   * failure in between would stop the process. */
+  const early = <T>(read: Promise<T>): Promise<T> => {
+    read.catch(() => undefined);
+    return read;
+  };
+
   return async function buildAssetView(params: AssetViewParams): Promise<AssetViewOut> {
     const { address, requestedSinceSec, legSince, fresh } = params;
     const liveFresh = fresh || params.freshLive === true;
@@ -794,6 +801,32 @@ export function createAssetViewBuilder(deps: AppDeps) {
       positions: null, closedPositions: null, borosMarkets: null, borosCollaterals: null,
       fundingWindow: null, feesWindow: null, interest: null, convertLoss: null,
     };
+    // Started together: none of these needs another's answer, except the
+    // balances, which need the markets.
+    const closedP = early(readOrLast(
+      'crossex:closed-positions',
+      TTL.boros,
+      () => fetchClosedPositions(deps),
+      liveFresh,
+    ));
+    const marketsP = early(deps.cache
+      .get('boros:markets', TTL.boros, () => fetchBorosMarkets(fetchImpl), { fresh })
+      .then((r) => {
+        reads.borosMarkets = r.readAt;
+        return r.value;
+      }));
+    const zonesP = early(marketsP.then((ms) =>
+      deps.cache
+        // The account's Boros positions: one unpaced read, so a post-trade
+        // refresh (fresh=live) re-reads it too.
+        .get(`boros:collaterals:${address}`, TTL.boros, () => fetchBorosCollaterals(fetchImpl, address, ms), {
+          fresh: liveFresh,
+        })
+        .then((r) => {
+          reads.borosCollaterals = r.readAt;
+          return r.value;
+        }),
+    ));
     let perpPositions: PerpPositionLike[] = [];
     let perpAvailable = true;
     try {
@@ -815,17 +848,27 @@ export function createAssetViewBuilder(deps: AppDeps) {
       }
     }
 
+    const hoursOf = async (marketId: number) =>
+      (await readOrLast(
+        `boros:funding:${marketId}`,
+        TTL.borosHistory,
+        () => fetchBorosIndicators(fetchImpl, marketId, 'u,udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
+        false,
+      )).value;
+    // Only fills the cache: the rates are read below, once the coins are grouped.
+    void early(marketsP.then((ms) =>
+      Promise.all(perpPositions.map((p) => {
+        const { exchange, base } = parseSymbol(p.symbol ?? '');
+        return venueFunding(ms, base.toUpperCase(), normalizeVenue(exchange), hoursOf);
+      })),
+    ));
+
     let closedRows: HistoryPositionLike[] = [];
     let closedAvailable = false;
     let perpClosedFromSec = 0;
     if (perpAvailable) {
       try {
-        const { value, readAt } = await readOrLast(
-          'crossex:closed-positions',
-          TTL.boros,
-          () => fetchClosedPositions(deps),
-          liveFresh,
-        );
+        const { value, readAt } = await closedP;
         reads.closedPositions = readAt;
         closedRows = value.rows;
         perpClosedFromSec = value.coversFromSec;
@@ -869,27 +912,115 @@ export function createAssetViewBuilder(deps: AppDeps) {
     const sinceSec = requestedSinceSec ?? defaultSinceSec ?? 0;
     const floorFor = (marketId: number): number => Math.max(sinceSec, legSince.get(marketId) ?? 0);
 
+    // The reads that needed the start date, started together. They are awaited
+    // where they are used, so their warnings keep one order.
+    const trailingFromSec = nowSec - TRAILING_FUNDING_SEC;
+    const windowed = perpAvailable && sinceSec > 0;
+    const fundingWindowP = windowed ? early(deps.cache.get(
+      `crossex:funding-window:${Math.floor(sinceSec / 3600)}`,
+      TTL.boros,
+      async () => {
+        const rows: Array<{ businessId?: string; change?: string; createTime?: string }> = [];
+        let capped = true;
+        for (let page = 1; page <= 25; page += 1) {
+          const { body } = await deps.getClients().crossEx.listCrossexAccountBook({
+            statementType: 'FUNDING_FEE',
+            from: sinceSec * 1000 - 3_600_000,
+            limit: PAGE_LIMIT,
+            page,
+          });
+          rows.push(...(body as typeof rows));
+          if ((body as unknown[]).length < PAGE_LIMIT) {
+            capped = false;
+            break;
+          }
+        }
+        const byPosition = new Map<string, number>();
+        const ticks: Array<{ pid: string; sec: number; usd: number }> = [];
+        for (const r of rows) {
+          const pid = String(r.businessId ?? '').split('_')[0];
+          const sec = epochToSec(fin(r.createTime));
+          const usd = Number(r.change);
+          if (!pid || !Number.isFinite(usd) || sec < sinceSec) continue;
+          byPosition.set(pid, (byPosition.get(pid) ?? 0) + usd);
+          ticks.push({ pid, sec, usd });
+        }
+        return { byPosition, ticks, capped };
+      },
+      { fresh },
+    )) : null;
+    const feesWindowP = windowed ? early(readOrLast(
+      `crossex:fees-window:${Math.floor(sinceSec / 3600)}`,
+      TTL.boros,
+      async () => {
+        const bySymbol = new Map<string, number>();
+        const fills: Array<{ symbol: string; sec: number; qty: number }> = [];
+        let capped = true;
+        for (let page = 1; page <= 25; page += 1) {
+          const { body } = await deps.getClients().crossEx.listCrossexHistoryTrades({
+            page,
+            limit: PAGE_LIMIT,
+            from: sinceSec * 1000,
+          });
+          for (const f of body as Array<{ symbol?: string; fee?: string; side?: string; qty?: string; price?: string; createTime?: string }>) {
+            const sym = String(f.symbol ?? '');
+            if (!sym) continue;
+            bySymbol.set(sym, (bySymbol.get(sym) ?? 0) + Math.abs(Number(f.fee) || 0));
+            const qty = Math.abs(fin(f.qty));
+            fills.push({ symbol: sym, sec: epochToSec(fin(f.createTime)), qty: String(f.side).toUpperCase() === 'SELL' ? -qty : qty });
+          }
+          if ((body as unknown[]).length < PAGE_LIMIT) {
+            capped = false;
+            break;
+          }
+        }
+        return { bySymbol, fills, capped };
+      },
+      liveFresh,
+    )) : null;
+    const funding7dP = perpAvailable ? early(deps.cache.get(
+      `crossex:funding-7d:${Math.floor(nowSec / 3600)}`,
+      TTL.fills,
+      async () => {
+        const byPosition = new Map<string, number>();
+        for (let page = 1; page <= 25; page += 1) {
+          const { body } = await deps.getClients().crossEx.listCrossexAccountBook({
+            statementType: 'FUNDING_FEE',
+            from: trailingFromSec * 1000,
+            limit: PAGE_LIMIT,
+            page,
+          });
+          for (const r of body as Array<{ businessId?: string; change?: string; createTime?: string }>) {
+            const pid = String(r.businessId ?? '').split('_')[0];
+            const usd = Number(r.change);
+            if (!pid || !Number.isFinite(usd) || epochToSec(fin(r.createTime)) < trailingFromSec) continue;
+            byPosition.set(pid, (byPosition.get(pid) ?? 0) + usd);
+          }
+          if ((body as unknown[]).length < PAGE_LIMIT) return byPosition;
+        }
+        // Capped: an undercounted week would state a rate nobody earned.
+        return null;
+      },
+      { fresh },
+    )) : null;
+    const interestP = early(deps.cache.get(
+      `crossex:interest:${Math.floor(sinceSec / 3600)}`,
+      TTL.trades,
+      () => fetchInterestPaid(deps, sinceSec),
+      { fresh },
+    ));
+    const convertLossP = early(deps.cache.get(
+      `crossex:convert-loss:${Math.floor(sinceSec / 3600)}`,
+      TTL.trades,
+      () => fetchConvertLoss(deps, sinceSec),
+      { fresh },
+    ));
+    const rebateP = readRebateByEvent(address, sinceSec, fresh);
+
     // --- Boros reads (shared cache keys with the strategy feed) ----------
-    const marketsP = deps.cache
-      .get('boros:markets', TTL.boros, () => fetchBorosMarkets(fetchImpl), { fresh })
-      .then((r) => {
-        reads.borosMarkets = r.readAt;
-        return r.value;
-      });
     const [markets, zones, ledger] = await Promise.all([
       marketsP,
-      marketsP.then((ms) =>
-        deps.cache
-          // The account's Boros positions: one unpaced read, so a post-trade
-          // refresh (fresh=live) re-reads it too.
-          .get(`boros:collaterals:${address}`, TTL.boros, () => fetchBorosCollaterals(fetchImpl, address, ms), {
-            fresh: liveFresh,
-          })
-          .then((r) => {
-            reads.borosCollaterals = r.readAt;
-            return r.value;
-          }),
-      ),
+      zonesP,
       readLedger(address, sinceSec, fresh),
     ]);
     const settlements = settlementWindow(ledger, sinceSec);
@@ -897,7 +1028,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     // events by (marketId, timeSec). Nothing before the program start is ever
     // rebated, so the backend returns none — the client passes `sinceSec` and
     // lets the backend bound it.
-    const rebateByEvent = await readRebateByEvent(address, sinceSec, fresh);
+    const rebateByEvent = await rebateP;
 
     const marketById = new Map<number, BorosMarket>(markets.map((m) => [m.marketId, m]));
     const collateralPriceUsd = resolveCollateralPricesUsd(markets);
@@ -1020,41 +1151,9 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let feesWindow: Map<string, number> | null = null; // symbol → USD
     let ticks: { rows: Array<{ pid: string; sec: number; usd: number }>; coversFromSec: number } | null = null;
     let fills: { rows: Array<{ symbol: string; sec: number; qty: number }>; coversFromSec: number } | null = null;
-    if (perpAvailable && sinceSec > 0) {
+    if (fundingWindowP && feesWindowP) {
       try {
-        const { value, readAt } = await deps.cache.get(
-          `crossex:funding-window:${Math.floor(sinceSec / 3600)}`,
-          TTL.boros,
-          async () => {
-            const rows: Array<{ businessId?: string; change?: string; createTime?: string }> = [];
-            let capped = true;
-            for (let page = 1; page <= 25; page += 1) {
-              const { body } = await deps.getClients().crossEx.listCrossexAccountBook({
-                statementType: 'FUNDING_FEE',
-                from: sinceSec * 1000 - 3_600_000,
-                limit: PAGE_LIMIT,
-                page,
-              });
-              rows.push(...(body as typeof rows));
-              if ((body as unknown[]).length < PAGE_LIMIT) {
-                capped = false;
-                break;
-              }
-            }
-            const byPosition = new Map<string, number>();
-            const ticks: Array<{ pid: string; sec: number; usd: number }> = [];
-            for (const r of rows) {
-              const pid = String(r.businessId ?? '').split('_')[0];
-              const sec = epochToSec(fin(r.createTime));
-              const usd = Number(r.change);
-              if (!pid || !Number.isFinite(usd) || sec < sinceSec) continue;
-              byPosition.set(pid, (byPosition.get(pid) ?? 0) + usd);
-              ticks.push({ pid, sec, usd });
-            }
-            return { byPosition, ticks, capped };
-          },
-          { fresh },
-        );
+        const { value, readAt } = await fundingWindowP;
         reads.fundingWindow = readAt;
         fundingWindow = value.byPosition;
         ticks = { rows: value.ticks, coversFromSec: value.capped ? oldestOf(value.ticks) : 0 };
@@ -1069,35 +1168,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         );
       }
       try {
-        const { value, readAt } = await readOrLast(
-          `crossex:fees-window:${Math.floor(sinceSec / 3600)}`,
-          TTL.boros,
-          async () => {
-            const bySymbol = new Map<string, number>();
-            const fills: Array<{ symbol: string; sec: number; qty: number }> = [];
-            let capped = true;
-            for (let page = 1; page <= 25; page += 1) {
-              const { body } = await deps.getClients().crossEx.listCrossexHistoryTrades({
-                page,
-                limit: PAGE_LIMIT,
-                from: sinceSec * 1000,
-              });
-              for (const f of body as Array<{ symbol?: string; fee?: string; side?: string; qty?: string; price?: string; createTime?: string }>) {
-                const sym = String(f.symbol ?? '');
-                if (!sym) continue;
-                bySymbol.set(sym, (bySymbol.get(sym) ?? 0) + Math.abs(Number(f.fee) || 0));
-                const qty = Math.abs(fin(f.qty));
-                fills.push({ symbol: sym, sec: epochToSec(fin(f.createTime)), qty: String(f.side).toUpperCase() === 'SELL' ? -qty : qty });
-              }
-              if ((body as unknown[]).length < PAGE_LIMIT) {
-                capped = false;
-                break;
-              }
-            }
-            return { bySymbol, fills, capped };
-          },
-          liveFresh,
-        );
+        const { value, readAt } = await feesWindowP;
         reads.feesWindow = readAt;
         feesWindow = value.bySymbol;
         // Older fills cannot be set against newer positions.
@@ -1122,34 +1193,9 @@ export function createAssetViewBuilder(deps: AppDeps) {
      * so the week rolls forward. Null when the ledger cannot be read in full.
      */
     let funding7d: Map<string, number> | null = null; // positionId → USD
-    const trailingFromSec = nowSec - TRAILING_FUNDING_SEC;
-    if (perpAvailable) {
+    if (funding7dP) {
       try {
-        const { value } = await deps.cache.get(
-          `crossex:funding-7d:${Math.floor(nowSec / 3600)}`,
-          TTL.fills,
-          async () => {
-            const byPosition = new Map<string, number>();
-            for (let page = 1; page <= 25; page += 1) {
-              const { body } = await deps.getClients().crossEx.listCrossexAccountBook({
-                statementType: 'FUNDING_FEE',
-                from: trailingFromSec * 1000,
-                limit: PAGE_LIMIT,
-                page,
-              });
-              for (const r of body as Array<{ businessId?: string; change?: string; createTime?: string }>) {
-                const pid = String(r.businessId ?? '').split('_')[0];
-                const usd = Number(r.change);
-                if (!pid || !Number.isFinite(usd) || epochToSec(fin(r.createTime)) < trailingFromSec) continue;
-                byPosition.set(pid, (byPosition.get(pid) ?? 0) + usd);
-              }
-              if ((body as unknown[]).length < PAGE_LIMIT) return byPosition;
-            }
-            // Capped: an undercounted week would state a rate nobody earned.
-            return null;
-          },
-          { fresh },
-        );
+        const { value } = await funding7dP;
         funding7d = value;
       } catch {
         funding7d = null;
@@ -1384,13 +1430,6 @@ export function createAssetViewBuilder(deps: AppDeps) {
       );
     }
 
-    const hoursOf = async (marketId: number) =>
-      (await readOrLast(
-        `boros:funding:${marketId}`,
-        TTL.borosHistory,
-        () => fetchBorosIndicators(fetchImpl, marketId, 'u,udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
-        false,
-      )).value;
     await Promise.all(
       [...groups.values()].map(async (g) => {
         const venues = [...new Set([...g.perpOpen.map((p) => p.venue), ...g.borosOpen.flatMap((b) => b.spreadVenues ?? [b.venue])])];
@@ -1646,12 +1685,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     // without it, and says so.
     let interest: AssetViewOut['interest'] = { paidUsd: 0, byCoin: {}, coversFromSec: 0, available: false };
     try {
-      const { value, readAt } = await deps.cache.get(
-        `crossex:interest:${Math.floor(sinceSec / 3600)}`,
-        TTL.trades,
-        () => fetchInterestPaid(deps, sinceSec),
-        { fresh },
-      );
+      const { value, readAt } = await interestP;
       reads.interest = readAt;
       interest = { ...value, available: true };
       const unpriced = Object.keys(value.byCoin).filter((c) => !STABLE_COIN_RE.test(c));
@@ -1668,12 +1702,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
 
     let convertLoss: AssetViewOut['convertLoss'] = { lossUsd: 0, count: 0, coversFromSec: 0, available: false };
     try {
-      const { value, readAt } = await deps.cache.get(
-        `crossex:convert-loss:${Math.floor(sinceSec / 3600)}`,
-        TTL.trades,
-        () => fetchConvertLoss(deps, sinceSec),
-        { fresh },
-      );
+      const { value, readAt } = await convertLossP;
       reads.convertLoss = readAt;
       const { skipped, ...loss } = value;
       convertLoss = { ...loss, available: true };
