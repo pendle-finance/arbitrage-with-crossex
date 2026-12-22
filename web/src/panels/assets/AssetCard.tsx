@@ -3453,11 +3453,11 @@ function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
   const { fixedApr, floatingApr } = estimate;
   // A bar cannot draw a negative part.
   const bar = fixedApr > 0 && floatingApr > 0;
-  const usd = (perYearUsd: number) => fmtUsd(perYearUsd / 365);
-  const row = (label: ReactNode, value: string) => (
+  const usd = (perYearUsd: number) => <SignedNumber value={perYearUsd / 365} format={fmtUsd} />;
+  const row = (label: ReactNode, value: ReactNode) => (
     <div className="flex items-baseline justify-between gap-7 whitespace-nowrap">
       <span className="text-ink-300">{label}</span>
-      <span className="num">{value}</span>
+      <span className="num text-ink-400">{value}</span>
     </div>
   );
   const part = (tone: string, name: string, apr: number) => (
@@ -3474,8 +3474,8 @@ function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
           <i className="flex-1 rounded-sm bg-info" />
         </div>
       )}
-      {row(part('bg-grass', t('assetCard.estimate.fixed'), fixedApr), `${usd(estimate.fixedCarryPerYearUsd)}${t('assetCard.head.perDay')}`)}
-      {row(part('bg-info', t('assetCard.estimate.floating'), floatingApr), `≈ ${usd(estimate.floatingCarryPerYearUsd)}${t('assetCard.head.perDay')}`)}
+      {row(part('bg-grass', t('assetCard.estimate.fixed'), fixedApr), <>{usd(estimate.fixedCarryPerYearUsd)}{t('assetCard.head.perDay')}</>)}
+      {row(part('bg-info', t('assetCard.estimate.floating'), floatingApr), <>≈ {usd(estimate.floatingCarryPerYearUsd)}{t('assetCard.head.perDay')}</>)}
       {estimate.venues.length > 0 && <div className="my-0.5 border-t border-ink-600" />}
       {estimate.venues.map((v) => (
         <Fragment key={v.venue}>
@@ -3485,7 +3485,7 @@ function AprWorking({ estimate }: { estimate: UnlockedEstimate }) {
               side: sideWord(v.gapUsd > 0 ? 'LONG' : 'SHORT').toLowerCase(),
               rate: fmtPct(Math.abs(v.fundingApr)),
             }),
-            `≈ ${usd(v.carryPerYearUsd)}`,
+            <>≈ {usd(v.carryPerYearUsd)}</>,
           )}
         </Fragment>
       ))}
