@@ -84,6 +84,13 @@ type FundingMarket = { marketId: number; base: string; venue: string; spreadVenu
 const singleOf = (markets: readonly FundingMarket[], base: string, venue: string): FundingMarket | undefined =>
   markets.find((m) => m.base.toUpperCase() === base && !m.spreadVenues && normalizeVenue(m.venue) === venue);
 
+/** The hour of the last settlement. In every later hour Boros repeats the
+ * average and gives the live rate, which can have the other sign. */
+const lastSettled = (hours: readonly BorosIndicators[]): BorosIndicators | undefined => {
+  const avg = hours.at(-1)?.udma?.['7'];
+  return avg === undefined ? undefined : hours.find((h) => h.udma?.['7'] === avg);
+};
+
 /**
  * A venue's funding, longs-pay sign: the last settled rate and the 7-day
  * average. A venue with only a spread market gets its average from the other
@@ -99,8 +106,8 @@ export async function venueFunding(
 ): Promise<{ last: number | null; avg7d: number | null } | undefined> {
   const own = singleOf(markets, base, venue);
   if (own) {
-    const newest = (await hoursOf(own.marketId)).at(-1);
-    return { last: newest?.u ?? null, avg7d: newest?.udma?.['7'] ?? null };
+    const settled = lastSettled(await hoursOf(own.marketId));
+    return { last: settled?.u ?? null, avg7d: settled?.udma?.['7'] ?? null };
   }
   for (const m of markets) {
     if (m.base.toUpperCase() !== base || !m.spreadVenues) continue;
@@ -109,9 +116,9 @@ export async function venueFunding(
     const other = singleOf(markets, base, first === venue ? second : first);
     if (!other) continue;
     const [spread, others] = await Promise.all([hoursOf(m.marketId), hoursOf(other.marketId)]);
-    const gap = spread.at(-1)?.udma?.['7'];
-    const settledTs = spread.find((h) => h.udma?.['7'] === gap)?.ts;
-    const rate = others.find((h) => h.ts === settledTs)?.udma?.['7'];
+    const settled = lastSettled(spread);
+    const gap = settled?.udma?.['7'];
+    const rate = others.find((h) => h.ts === settled?.ts)?.udma?.['7'];
     return { last: null, avg7d: gap === undefined || rate === undefined ? null : first === venue ? rate + gap : rate - gap };
   }
   return undefined;

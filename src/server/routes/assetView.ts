@@ -772,14 +772,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
     ttlMs: number,
     read: () => Promise<T>,
     fresh: boolean,
-  ): Promise<{ value: T; readAt: number | null }> => {
+  ): Promise<{ value: T; readAt: number | null; stale: boolean }> => {
     try {
-      const { value, readAt } = await deps.cache.get(key, ttlMs, read, { fresh });
-      return { value, readAt };
+      return await deps.cache.get(key, ttlMs, read, { fresh });
     } catch (err) {
       const last = classifyGateError(err).category === 'rate-limited' ? deps.cache.peek<T>(key) : undefined;
       if (last === undefined) throw err;
-      return { value: last, readAt: null };
+      return { value: last, readAt: null, stale: true };
     }
   };
 
@@ -801,20 +800,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
       positions: null, closedPositions: null, borosMarkets: null, borosCollaterals: null,
       fundingWindow: null, feesWindow: null, interest: null, convertLoss: null,
     };
-    // Started together: none of these needs another's answer, except the
-    // balances, which need the markets.
-    const closedP = early(readOrLast(
-      'crossex:closed-positions',
-      TTL.boros,
-      () => fetchClosedPositions(deps),
-      liveFresh,
-    ));
-    const marketsP = early(deps.cache
+    // Started beside the Gate positions, which they do not need.
+    const marketsP = deps.cache
       .get('boros:markets', TTL.boros, () => fetchBorosMarkets(fetchImpl), { fresh })
       .then((r) => {
         reads.borosMarkets = r.readAt;
         return r.value;
-      }));
+      });
     const zonesP = early(marketsP.then((ms) =>
       deps.cache
         // The account's Boros positions: one unpaced read, so a post-trade
@@ -868,7 +860,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
     let perpClosedFromSec = 0;
     if (perpAvailable) {
       try {
-        const { value, readAt } = await closedP;
+        // After the open positions, so one that closes in between is in both, not in neither.
+        const { value, readAt } = await readOrLast(
+          'crossex:closed-positions',
+          TTL.boros,
+          () => fetchClosedPositions(deps),
+          liveFresh,
+        );
         reads.closedPositions = readAt;
         closedRows = value.rows;
         perpClosedFromSec = value.coversFromSec;
@@ -1168,11 +1166,11 @@ export function createAssetViewBuilder(deps: AppDeps) {
         );
       }
       try {
-        const { value, readAt } = await feesWindowP;
+        const { value, readAt, stale } = await feesWindowP;
         reads.feesWindow = readAt;
         feesWindow = value.bySymbol;
         // Older fills cannot be set against newer positions.
-        if (readAt !== null) fills = { rows: value.fills, coversFromSec: value.capped ? oldestOf(value.fills) : 0 };
+        if (!stale) fills = { rows: value.fills, coversFromSec: value.capped ? oldestOf(value.fills) : 0 };
         if (value.capped) {
           warnings.push(
             'The fill-history read hit its page cap before covering the whole window — windowed perp fees may be missing early fills.',
@@ -1504,7 +1502,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
           const fromSec = Math.max(sinceSec, heldFromSec);
           // A matured Boros market is known only once the settlement read reaches it.
           if (ledger.coversFromSec > fromSec) continue;
-          const onVenue = boros.filter(({ market }) => (market.spreadVenues ?? [market.venue]).some((v) => normalizeVenue(v) === perp.venue));
+          const onVenue = boros.filter(({ market }) => market.maturity + MATURITY_GRACE_SEC >= heldFromSec && (market.spreadVenues ?? [market.venue]).some((v) => normalizeVenue(v) === perp.venue));
           if (onVenue.some((b) => !b.inCoins && !b.coinUsdThen)) continue;
           perp.unhedged = unhedgedFunding({
             side: perp.side,

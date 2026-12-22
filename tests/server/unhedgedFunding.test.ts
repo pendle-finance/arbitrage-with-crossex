@@ -113,8 +113,9 @@ describe('venueFunding', () => {
   const hoursOf = async (id: number) => (averages[id] ?? []).map((avg, i) => ({ ts: NOW + i * H, u: i / 100, udma: { 7: avg } }));
   const at = (markets: ReturnType<typeof single | typeof spread>[], venue: string) => venueFunding(markets, 'BTC', venue, hoursOf);
 
-  it("is the newest hour of the venue's own market", async () => {
+  it("is the last settled hour of the venue's own market, not the live rate after it", async () => {
     expect(await at([spread(1, 'HYPERLIQUID', 'GATE'), single(3, 'GATE')], 'GATE')).toEqual({ last: 0.03, avg7d: 0.052 });
+    expect(await at([single(1, 'GATE')], 'GATE')).toEqual({ last: 0.01, avg7d: 0.0315 });
   });
 
   it('works the average out from a spread at the hour it last settled, on either side of it, and gives no last rate', async () => {
