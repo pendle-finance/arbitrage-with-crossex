@@ -57,7 +57,9 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   estimate. Both include losses from converting margin. A better conversion rate lowers total cost.
   After you abandon a run, the next can start once the last fee check or Boros retry finishes.
   Ask AI flags old profit data when the exchange fails to refresh it. The Share data with Pendle
-  box in Settings no longer has extra space under its last line.
+  box in Settings no longer has extra space under its last line. If a cancel is lost while an
+  order is being confirmed, the terminal sends it again.
+- **Security policy.** SECURITY.md says how to report a security problem and what is out of scope.
 
 ## 1.8.1 — 2026-12-15
 
