@@ -133,6 +133,11 @@ describe('venueFunding7d', () => {
     expect(await at([spread(1, 'OKX', 'HYPERLIQUID'), single(2, 'HYPERLIQUID')], 'OKX')).toBeCloseTo(0.103, 12);
   });
 
+  it('is not known when the other venue has no average at that hour', async () => {
+    const late = async (id: number) => (await averageOf(id)).slice(id === 2 ? 2 : 0);
+    expect(await venueFunding7d([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BTC', 'BYBIT', late)).toBeNull();
+  });
+
   it('tells a venue with no market from a market with no average', async () => {
     expect(await at([single(2, 'HYPERLIQUID')], 'BYBIT')).toBeUndefined();
     expect(await at([single(9, 'BYBIT')], 'BYBIT')).toBeNull();

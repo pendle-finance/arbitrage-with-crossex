@@ -269,6 +269,25 @@ describe('GET /api/asset-view/:address', () => {
     expect(eth.fundingApr7d.OKX).toBeCloseTo(150 / 1_000_000 / week, 9);
   });
 
+  it("keeps a position's own average only from a full week, when Boros tells the other exchange", async () => {
+    const bodies = borosBodies();
+    const markets = bodies['/apis/v1/markets'] as { results: { marketId: number }[] };
+    bodies['/apis/v1/markets'] = { results: markets.results.filter((m) => m.marketId === 155), total: 1, skip: 0 };
+    bodies['/apis/v1/indicators?marketId=155'] = { results: [{ ts: NOW - 3600, udma: { 7: 0.1 } }] };
+    const ratesAt = async (ageDays: number) => {
+      app = makeTestApp({ borosFetch: borosStub(bodies) });
+      mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1' }, { ...gatePositions[1], position_id: 'okx-1', create_time: String((NOW - ageDays * DAY) * 1000) }] });
+      mockGateGet('/history_positions', { body: [] });
+      mockGateGet('/history_margin_interests', { body: [] });
+      mockGateGet('/account_book', { body: [{ business_id: 'okx-1_1', change: '-50', create_time: String((NOW - DAY) * 1000), statement_type: 'FUNDING_FEE' }] });
+      const res = await get(`/api/asset-view/${ADDR}?since=0`);
+      await app!.close();
+      return res.json().data.assets.find((a: { base: string }) => a.base === 'ETH').fundingApr7d;
+    };
+    expect(await ratesAt(2)).toEqual({ HYPERLIQUID: 0.1 });
+    expect(await ratesAt(8)).toEqual({ HYPERLIQUID: 0.1, OKX: expect.closeTo(50 / 1_000_000 / (7 / 365), 9) });
+  });
+
   it('the trailing rate uses the average size of the week, and waits for a day of history', async () => {
     app = makeTestApp({ borosFetch: borosStub({ ...borosBodies(), '/apis/v1/markets': { results: [], total: 0, skip: 0 } }) });
     const [hl, okx] = gatePositions;
@@ -295,7 +314,7 @@ describe('GET /api/asset-view/:address', () => {
   });
 
   /** Hyperliquid's Boros SHORT was closed two days ago; OKX's LONG is still on. */
-  const hyperliquidUnhedged = async (coinUsdThen: number | null) => {
+  const hyperliquidUnhedged = async (coinUsdThen: number | null, change: (bodies: Record<string, unknown>) => void = () => {}) => {
     const bodies = borosBodies();
     const fills = (id: number) => bodies[`/apis/v1/accounts/position-update-events?marketId=${id}`] as { results: object[] };
     const indicators = (id: number, udma: number) => {
@@ -304,6 +323,7 @@ describe('GET /api/asset-view/:address', () => {
     indicators(155, 0.071);
     indicators(158, 0.04);
     fills(155).results.push({ marketId: 155, timestamp: NOW - 2 * DAY, fee: raw(1), pnl: raw(0), prevPositionS: raw(-1_000_000), postPositionS: '0', tradeRate: 0.08 });
+    change(bodies);
     app = makeTestApp({ borosFetch: borosStub(bodies) });
     mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1' }, { ...gatePositions[1], position_id: 'okx-1' }] });
     mockGateGet('/history_positions', { body: [] });
@@ -349,6 +369,21 @@ describe('GET /api/asset-view/:address', () => {
     expect(hl.unhedged.fundingUsd).toBeCloseTo(300 + 2 * 50, 1);
     await app!.close();
     expect((await hyperliquidUnhedged(null)).hl.unhedged).toBeNull();
+  });
+
+  it('an old market that matured before the perp was opened hides nothing, even with no price', async () => {
+    const { hl } = await hyperliquidUnhedged(1883, (bodies) => {
+      const markets = bodies['/apis/v1/markets'] as { results: { marketId: number; imData: object }[]; total: number };
+      const old = { ...markets.results[0], marketId: 99, imData: { ...markets.results[0].imData, maturity: NOW - 60 * DAY } };
+      bodies['/apis/v1/markets'] = { ...markets, results: [...markets.results, old], total: 3 };
+      const settled = bodies['/apis/v1/accounts/settlement-events'] as { results: object[] };
+      settled.results.push({ marketAcc: CROSS_USDT, marketId: 99, timestamp: NOW - 61 * DAY, positionSize: raw(1_000_000), settlement: raw(1), fee: raw(0), settlementRate: 0.07 });
+      bodies['/apis/v1/accounts/position-update-events?marketId=99'] = {
+        results: [{ marketId: 99, timestamp: NOW - 90 * DAY, fee: raw(0), pnl: raw(0), prevPositionS: '0', postPositionS: raw(-1_000_000), tradeRate: 0.08 }],
+        resumeToken: null,
+      };
+    });
+    expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
   });
 
   it('serves the Boros accounts alone, the same rows the asset view carries, with balance in the token', async () => {

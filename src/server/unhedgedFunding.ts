@@ -14,7 +14,7 @@ import { knownRate, normalizeVenue } from '../core/boros/venue';
 const DUST_OF_GAP = 0.2;
 const DUST_OF_PERP = 0.02;
 /** The settlement at maturity can post a little after it. */
-const MATURITY_GRACE_SEC = 300;
+export const MATURITY_GRACE_SEC = 300;
 
 export interface VenueHistory {
   side: 'LONG' | 'SHORT';
@@ -115,7 +115,7 @@ export async function venueFunding7d(
     const [spread, others] = await Promise.all([averageOf(m.marketId), averageOf(other.marketId)]);
     const gap = spread.at(-1)?.value;
     const settledSec = spread.find((p) => p.value === gap)?.sec;
-    const rate = (others.find((p) => p.sec === settledSec) ?? others.at(-1))?.value;
+    const rate = others.find((p) => p.sec === settledSec)?.value;
     if (gap === undefined || rate === undefined) return null;
     return first === venue ? rate + gap : rate - gap;
   }
