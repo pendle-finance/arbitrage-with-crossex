@@ -231,10 +231,9 @@ describe('GET /api/asset-view/:address', () => {
   });
 
   it("annualises each open perp's last 7 days of funding, off its own ledger rows", async () => {
-    // The floating rate an asset's estimated APR uses for its unlocked part
-    // (his call 2026-10-01): what the position REALISED over the trailing
-    // week, not the current period — and never anything older.
-    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    // The floating rate of a venue no Boros market tells: what the position
+    // realised over the trailing week, and never anything older.
+    app = makeTestApp({ borosFetch: borosStub({ ...borosBodies(), '/apis/v1/markets': { results: [], total: 0, skip: 0 } }) });
     const withIds = [
       { ...gatePositions[0], position_id: 'hl-1' },
       { ...gatePositions[1], position_id: 'okx-1' },
@@ -263,16 +262,15 @@ describe('GET /api/asset-view/:address', () => {
     const res = await get(`/api/asset-view/${ADDR}?since=0`);
     expect(res.statusCode).toBe(200);
     const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
-    const rateOf = (venue: string) =>
-      eth.perpOpen.find((l: { venue: string }) => l.venue === venue).fundingApr7d as number;
     const week = 7 / 365;
     // $700 on $1,000,000 over a week; −$150 on $1,000,000 over a week.
-    expect(rateOf('HYPERLIQUID')).toBeCloseTo(700 / 1_000_000 / week, 9);
-    expect(rateOf('OKX')).toBeCloseTo(-150 / 1_000_000 / week, 9);
+    expect(eth.fundingApr7d.HYPERLIQUID).toBeCloseTo(700 / 1_000_000 / week, 9);
+    // The LONG paid it, so the venue's rate is positive.
+    expect(eth.fundingApr7d.OKX).toBeCloseTo(150 / 1_000_000 / week, 9);
   });
 
   it('the trailing rate uses the average size of the week, and waits for a day of history', async () => {
-    app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
+    app = makeTestApp({ borosFetch: borosStub({ ...borosBodies(), '/apis/v1/markets': { results: [], total: 0, skip: 0 } }) });
     const [hl, okx] = gatePositions;
     mockGateGet('/positions', {
       body: [{ ...hl, position_id: 'hl-1' }, { ...okx, position_id: 'okx-1', create_time: String((NOW - 2 * 3600) * 1000) }],
@@ -292,15 +290,19 @@ describe('GET /api/asset-view/:address', () => {
     mockGateGet('/account_book', { body: [...[1, 2, 3, 4, 5, 6].map((d) => tick('hl-1', 100, d)), tick('okx-1', -50, 0.05)] }).persist();
     const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 20 * DAY}`);
     const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
-    const rateOf = (venue: string) => eth.perpOpen.find((l: { venue: string }) => l.venue === venue).fundingApr7d;
-    expect(rateOf('HYPERLIQUID')).toBeCloseTo(600 / 750_000 / (7 / 365), 4);
-    expect(rateOf('OKX')).toBeNull();
+    expect(eth.fundingApr7d.HYPERLIQUID).toBeCloseTo(600 / 750_000 / (7 / 365), 4);
+    expect(eth.fundingApr7d).not.toHaveProperty('OKX');
   });
 
-  it('reads what each perp settled since its Boros leg was closed, and its funding rate now', async () => {
+  /** Hyperliquid's Boros SHORT was closed two days ago; OKX's LONG is still on. */
+  const hyperliquidUnhedged = async (coinUsdThen: number | null) => {
     const bodies = borosBodies();
     const fills = (id: number) => bodies[`/apis/v1/accounts/position-update-events?marketId=${id}`] as { results: object[] };
-    // Hyperliquid's Boros SHORT was closed two days ago; OKX's LONG is still on.
+    const indicators = (id: number, udma: number) => {
+      bodies[`/apis/v1/indicators?marketId=${id}`] = { results: [{ ts: NOW - 3600, ...(coinUsdThen === null ? {} : { ap: coinUsdThen }), udma: { 7: udma } }] };
+    };
+    indicators(155, 0.071);
+    indicators(158, 0.04);
     fills(155).results.push({ marketId: 155, timestamp: NOW - 2 * DAY, fee: raw(1), pnl: raw(0), prevPositionS: raw(-1_000_000), postPositionS: '0', tradeRate: 0.08 });
     app = makeTestApp({ borosFetch: borosStub(bodies) });
     mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1' }, { ...gatePositions[1], position_id: 'okx-1' }] });
@@ -325,11 +327,28 @@ describe('GET /api/asset-view/:address', () => {
     const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 20 * DAY}`);
     const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
     const [hl, okx] = ['HYPERLIQUID', 'OKX'].map((venue) => eth.perpOpen.find((l: { venue: string }) => l.venue === venue));
+    return { eth, hl, okx };
+  };
+
+  it('reads what each perp settled since its Boros leg was closed, and its funding rate now', async () => {
+    // The coin was at $1,883 when both $1,000,000 legs were opened.
+    const { eth, hl, okx } = await hyperliquidUnhedged(1883);
     // Three payments since the close; the two before it were hedged.
     expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
     expect(okx.unhedged).toBeNull();
     // Both venues fund at 7.5% now: the SHORT receives it, the LONG pays it.
     expect([hl.fundingAprNow, okx.fundingAprNow]).toEqual([0.075, -0.075]);
+    expect(eth.fundingApr7d).toEqual({ HYPERLIQUID: 0.071, OKX: 0.04 });
+  });
+
+  it('sizes a dollar leg at the coin price when it was opened, and says nothing without that price', async () => {
+    // At $3,766 the $1,000,000 leg covered half of the 531 coins, so half of
+    // the two payments before the close was unhedged too.
+    const { hl } = await hyperliquidUnhedged(3766);
+    expect(hl.unhedged.sinceSec).toBe(NOW - 12 * DAY);
+    expect(hl.unhedged.fundingUsd).toBeCloseTo(300 + 2 * 50, 1);
+    await app!.close();
+    expect((await hyperliquidUnhedged(null)).hl.unhedged).toBeNull();
   });
 
   it('serves the Boros accounts alone, the same rows the asset view carries, with balance in the token', async () => {
@@ -386,7 +405,8 @@ describe('GET /api/asset-view/:address', () => {
     // view behind the 30-a-minute Boros pacer for minutes.
     const calls: string[] = [];
     let positionReads = 0;
-    app = makeTestApp({ borosFetch: borosStub(borosBodies(), calls) });
+    const bodies = { ...borosBodies(), '/apis/v1/indicators': { results: [{ ts: NOW - 3600, udma: { 7: 0.07 } }] } };
+    app = makeTestApp({ borosFetch: borosStub(bodies, calls) });
     gate().persist().get('/api/v4/crossex/positions').query(true).reply(200, () => {
       positionReads += 1;
       return [];

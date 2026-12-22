@@ -585,13 +585,13 @@ describe('totals & APR', () => {
 describe('the estimated APR of a book that is not fully locked', () => {
   const PX = 1900;
   // His example: 10 ETH long HL and short Gate, 6 ETH locked on each venue.
-  const book = (yuSize: number, over: { hl7d?: number | null; gate7d?: number | null } = {}) =>
+  const book = (yuSize: number, fundingApr7d: Record<string, number> = { HYPERLIQUID: 0.1, GATE: 0.04 }) =>
     group({
       priceUsd: PX,
+      fundingApr7d,
       perpOpen: [
-        // A LONG that PAID 10% a year received −10%.
-        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000, fundingApr7d: over.hl7d === undefined ? -0.1 : over.hl7d }),
-        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000, fundingApr7d: over.gate7d === undefined ? 0.04 : over.gate7d }),
+        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000}),
+        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000}),
       ],
       borosOpen: [
         boros({ marketId: 1, venue: 'HYPERLIQUID', side: 'LONG', sizeToken: yuSize, notionalUsd: yuSize * PX, entryApr: 0.08, floatingApr: 0.11, imUsd: 300 }),
@@ -612,9 +612,9 @@ describe('the estimated APR of a book that is not fully locked', () => {
     expect(e.floatingCarryPerYearUsd).toBeCloseTo(floating, 6);
     expect(e.apr).toBeCloseTo((fixed + floating) / capital, 9);
     expect(e.fixedApr + e.floatingApr).toBeCloseTo(e.apr, 12);
-    expect(e.venues.map((v) => [v.venue, v.source, Math.round(v.gapUsd)])).toEqual([
-      ['HYPERLIQUID', '7d', 4 * PX],
-      ['GATE', '7d', -4 * PX],
+    expect(e.venues.map((v) => [v.venue, v.fundingApr, Math.round(v.gapUsd)])).toEqual([
+      ['HYPERLIQUID', 0.1, 4 * PX],
+      ['GATE', 0.04, -4 * PX],
     ]);
   });
 
@@ -624,20 +624,20 @@ describe('the estimated APR of a book that is not fully locked', () => {
     expect(d.unlockedEstimate).toBeNull();
   });
 
-  it("a venue with no perp history falls back to Boros's current floating rate", () => {
-    const d = deriveAsset(book(6, { gate7d: null }), {}, 0, NOW);
-    const gate = d.unlockedEstimate!.venues.find((v) => v.venue === 'GATE')!;
-    expect(gate.source).toBe('current');
-    expect(gate.fundingApr).toBeCloseTo(-0.01, 12);
+  it('gives no estimate when one venue has no 7-day average, never the rate of the moment', () => {
+    const g = book(6, { HYPERLIQUID: 0.1 });
+    g.perpOpen[1].fundingAprNow = 0.5;
+    expect(deriveAsset(g, {}, 0, NOW).unlockedEstimate).toBeNull();
   });
 
   // Perps rolled from the October spread to November; October runs out unhedged.
   const rolled = (octSize: number) =>
     group({
       priceUsd: PX,
+      fundingApr7d: { GATE: 0.1, HYPERLIQUID: 0.07 },
       perpOpen: [
-        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000, fundingApr7d: -0.1 }),
-        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000, fundingApr7d: 0.07 }),
+        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000}),
+        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000}),
       ],
       borosOpen: [
         boros({ marketId: 58, venue: 'GATE', spreadVenues: ['GATE', 'HYPERLIQUID'], side: 'LONG', sizeToken: 30, notionalUsd: 30 * PX, entryApr: -0.0342, floatingApr: -0.03, imUsd: 150, maturity: NOW + 30 * DAY }),
@@ -672,6 +672,7 @@ describe('the estimated APR of a book that is not fully locked', () => {
   it('a book with no hedged unit keeps the whole-book estimate', () => {
     const g = group({
       priceUsd: PX,
+      fundingApr7d: { HYPERLIQUID: 0.05 },
       borosOpen: [boros({ marketId: 1, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 6, notionalUsd: 6 * PX, entryApr: 0.08, floatingApr: 0.05, imUsd: 300 })],
     });
     const e = deriveAsset(g, {}, 0, NOW).unlockedEstimate!;
@@ -681,7 +682,7 @@ describe('the estimated APR of a book that is not fully locked', () => {
   });
 
   it('no estimate when a gap has no rate at all, or a rate leg has no entry', () => {
-    const noRate = book(6, { gate7d: null });
+    const noRate = book(6, { HYPERLIQUID: 0.1 });
     noRate.borosOpen = noRate.borosOpen.filter((b) => b.venue !== 'GATE');
     expect(deriveAsset(noRate, {}, 0, NOW).unlockedEstimate).toBeNull();
 
@@ -1072,14 +1073,21 @@ describe('when a pair started', () => {
   });
 });
 
-it('a perp too young for a 7-day average is estimated at the rate now', () => {
-  const at = (venue: string, side: 'LONG' | 'SHORT', now: number) =>
-    perp({ symbol: `${venue}_FUTURE_ETH_USDT`, venue, side, qty: 10, notionalUsd: 25_000, imUsd: 2_500, fundingApr7d: null, fundingAprNow: now });
-  const d = deriveAsset(group({ priceUsd: 2_500, perpOpen: [at('GATE', 'LONG', -0.1), at('HYPERLIQUID', 'SHORT', 0.12)], borosOpen: [] }), {}, 0, NOW);
-  // 2% of $25,000 a year, on $5,000 of margin.
-  expect(d.unlockedEstimate?.apr).toBeCloseTo(0.1, 9);
-  expect(d.unlockedEstimate?.venues.map((v) => v.source)).toEqual(['current', 'current']);
-  expect(d.perpOnly[0].floating.perYearUsd).toBeCloseTo(500, 6);
+it('an unhedged pair is estimated on the two 7-day averages, whatever the rates are now', () => {
+  const BTC = 44_900;
+  const leg = (venue: string, side: 'LONG' | 'SHORT', imUsd: number, fundingAprNow: number | null) =>
+    perp({ symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1.07, notionalUsd: 1.07 * BTC, imUsd, fundingAprNow });
+  const d = deriveAsset(
+    group({ base: 'BTC', priceUsd: BTC, fundingApr7d: { BYBIT: 0.04, HYPERLIQUID: 0.0715 }, perpOpen: [leg('BYBIT', 'LONG', 1_957, null), leg('HYPERLIQUID', 'SHORT', 1_237, -0.0233)] }),
+    {},
+    0,
+    NOW,
+  );
+  // 3.15% of $48,043 a year on $3,194 of margin.
+  expect(d.perpOnly[0].floating.perYearUsd).toBeCloseTo(0.0315 * 1.07 * BTC, 6);
+  expect(d.unlockedEstimate?.apr).toBeCloseTo((0.0315 * 1.07 * BTC) / 3_194, 9);
+  expect(d.perpOnly[0].floating.long).toMatchObject({ nowApr: null, avg7dApr: -0.04 });
+  expect(d.perpOnly[0].floating.short).toMatchObject({ nowApr: -0.0233, avg7dApr: 0.0715 });
 });
 
 describe('pair timeline on a shared axis', () => {
@@ -1359,13 +1367,14 @@ describe('market-blind grouping in the model', () => {
 
   it('a held-other-way leg is left out of Current APR, on a card as in Ungrouped', () => {
     const perps = [
-      gp('GATE', 'LONG', 1, { fundingApr7d: -0.05, imUsd: 500 }),
-      gp('HYPERLIQUID', 'SHORT', 1, { fundingApr7d: 0.1, imUsd: 500 }),
+      gp('GATE', 'LONG', 1, { imUsd: 500 }),
+      gp('HYPERLIQUID', 'SHORT', 1, { imUsd: 500 }),
     ];
     const wrong = yu(5, 'HYPERLIQUID', 'LONG', 1, OCT, { entryApr: 0.08, imUsd: 7 });
-    const onCard = deriveAsset(book(perps, [wrong]), {}, 0, NOW);
+    const fundingApr7d = { GATE: 0.05, HYPERLIQUID: 0.1 };
+    const onCard = deriveAsset({ ...book(perps, [wrong]), fundingApr7d }, {}, 0, NOW);
     expect(onCard.perpOnly[0].otherWay.map((l) => l.marketId)).toEqual([5]);
-    const alone = deriveAsset(book(perps, []), {}, 0, NOW);
+    const alone = deriveAsset({ ...book(perps, []), fundingApr7d }, {}, 0, NOW);
     const e = onCard.unlockedEstimate!;
     expect(e.leftOutCapitalUsd).toBeCloseTo(7, 9);
     expect(e.fixedCarryPerYearUsd).toBeCloseTo(0, 9);
