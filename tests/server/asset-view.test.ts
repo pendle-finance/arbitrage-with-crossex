@@ -1086,6 +1086,33 @@ describe('GET /api/asset-view/:address', () => {
     expect(warnings.join(' ')).toMatch(/Convert loss may be missing early Converts/);
   });
 
+  it('starts the Gate history reads without waiting for the Boros ones', async () => {
+    let gateAsked = (): void => undefined;
+    const asked = new Promise<void>((resolve) => { gateAsked = resolve; });
+    const boros = borosStub(borosBodies());
+    app = makeTestApp({
+      borosFetch: async (url, init) => {
+        if (url.includes('/v1/markets')) await asked;
+        return boros(url, init);
+      },
+    });
+    mockGateGet('/positions', { body: gatePositions });
+    mockGateGet('/history_positions', { body: [] });
+    mockGateGet('/history_margin_interests', { body: [] });
+    gate().persist().get(/account_book/).reply(200, []);
+    gate().persist().get(/history_trades/).reply(200, () => { gateAsked(); return []; });
+
+    const res = await get(`/api/asset-view/${ADDR}?since=${NOW - DAY}`);
+    expect(res.json().data.reads.feesWindow).not.toBeNull();
+  });
+
+  it('answers with an error, and keeps running, when Boros fails while Gate is still being read', async () => {
+    app = makeTestApp({ borosFetch: async () => { throw new Error('down'); } });
+    gate().get(/\/positions/).delay(50).reply(200, gatePositions);
+    mockGateGet('/history_positions', { status: 500, body: { label: 'INTERNAL' } });
+    expect((await get(`/api/asset-view/${ADDR}?since=0`)).statusCode).toBeGreaterThanOrEqual(500);
+  });
+
   it('reports the Convert loss unavailable, with a warning, when the fill history fails', async () => {
     app = makeTestApp({ borosFetch: borosStub(borosBodies()) });
     mockGateGet('/positions', { body: gatePositions });
