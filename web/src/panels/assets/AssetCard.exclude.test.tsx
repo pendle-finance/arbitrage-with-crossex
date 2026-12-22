@@ -198,8 +198,7 @@ describe('Exclude from the card, by the DoD', () => {
     await expand(user, hedged);
     expect(textOf(hedged)).toMatch(/GateBorosLONG6 ETH/);
     const missing = await pickBorosCard(/Boros positions missing/);
-    expect(textOf(missing)).toContain('No Boros position');
-    expect(textOf(missing)).toContain('4 ETH');
+    expect(textOf(missing)).toContain('0 / 4 ETH');
   });
 
   it('menu on Perp legs missing', async () => {
@@ -257,8 +256,9 @@ describe('Exclude from the card, by the DoD', () => {
   const legTables = () => screen.getAllByRole('table').filter((t) => within(t).queryByRole('columnheader', { name: 'Initial margin' }));
   const expectLegTable = (table: HTMLElement, menuColumn: boolean) => {
     const heads = within(table).getAllByRole('columnheader');
-    // A table holding a Boros position carries a Liq. APR column too.
-    const liq = heads.some((h) => h.textContent === 'Liq. APR') ? 1 : 0;
+    // A table holding a Boros position carries a Liq. APR column too, an
+    // unhedged pair's a While unhedged one.
+    const liq = heads.some((h) => h.textContent === 'Liq. APR' || h.textContent === 'While unhedged') ? 1 : 0;
     expect(heads).toHaveLength((menuColumn ? 5 : 4) + liq);
     if (menuColumn) expect(heads[4 + liq].textContent).toBe('');
     for (const row of within(table).getAllByRole('row').slice(1)) {
@@ -687,7 +687,7 @@ describe('Exclude from the card, by the DoD', () => {
     const user = userEvent.setup();
     renderCard(groupOf([`G L ${q}`, `H S ${q}`, `H-G LONG ${q} O`], { 101: { marketId: spreadId } }), { [`boros:${spreadId}`]: 'all' });
     await showPairs(user);
-    const card = await pickBorosCard(/No Boros position/);
+    const card = await pickBorosCard(/Boros positions? missing/);
     const open = await waitFor(() => {
       const dead = opensIn(card, 'Open position').filter(isDead);
       expect(dead).toHaveLength(1);
@@ -712,7 +712,7 @@ describe('Exclude from the card, by the DoD', () => {
     const user = userEvent.setup();
     renderCard(groupOf([`G L ${q}`, `H S ${q}`, `H-G LONG ${q} O`], { 101: { marketId: spreadId } }), { [`boros:${spreadId}`]: 'all' });
     await showPairs(user);
-    const card = await pickBorosCard(/No Boros position/);
+    const card = await pickBorosCard(/Boros positions? missing/);
     const open = await waitFor(() => {
       const dead = opensIn(card, 'Open position').filter(isDead);
       expect(dead).toHaveLength(1);

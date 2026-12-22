@@ -12,7 +12,7 @@ import { parseSymbol } from '../../core/numbers';
 import { direction } from '../../core/orders';
 import { computeExposure } from '../../core/positions';
 import type { AppDeps } from '../app';
-import { AssetPrefsFile } from '../assetPrefs';
+import { AssetPrefsFile, bookKeyOf } from '../assetPrefs';
 import { TTL } from '../cache';
 import { assetViewBuilderFor, type AssetViewOut, type AssetViewReads } from '../routes/assetView';
 import { marginTiersFor } from '../routes/positions';
@@ -408,13 +408,6 @@ export function createSnapshotReader(src: SnapshotSources): SnapshotReader {
     });
     return snapshot;
   };
-}
-
-/** The Positions page keys exclusions by wallet and the masked Gate key. */
-export function bookKeyOf(wallet: string): string {
-  const key = process.env.GATE_API_KEY;
-  const masked = key ? `${key.slice(0, 4)}…${key.slice(-4)}` : 'none';
-  return `${wallet}|${masked}`.toLowerCase();
 }
 
 function legSinceOf(raw: Record<string, number>): Map<number, number> {

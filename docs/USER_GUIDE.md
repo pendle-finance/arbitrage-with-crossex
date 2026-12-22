@@ -114,7 +114,7 @@ While the limit order rests, the run window shows it on the order book. **To bes
 
 ![A coin card on the Positions tab](./CurrentPosition.png)
 
-One card per coin: **Total PnL**, **Current APR** (the fixed rate you've locked), **Current capital**, and the **liquidation chip**: the coin price at which CrossEx liquidates (amber inside a 30% move, red inside 15%).
+One card per coin: **Total PnL**, **Current APR** (the fixed rate you've locked, plus an estimate for any part with no Boros position; hover it for the split), **Current capital**, and the **liquidation chip**: the coin price at which CrossEx liquidates (amber inside a 30% move, red inside 15%).
 
 Click a pair for **Close perps**, **Close Boros**, **Roll over** and **Share**. **Fees ›** picks which perp fees count against the pair. **Exclude** (⋯ menu) takes a position out of the hedge, PnL and capital. A position tagged **Wrong side** adds risk instead of hedging it, so close it.
 

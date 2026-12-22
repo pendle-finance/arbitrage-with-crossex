@@ -41,6 +41,13 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   compare the terminal's Boros figures with the live ones. Pendle keeps that address with the
   shared data. If you turned on Share data with Pendle in 1.8.1 you are not asked again; turn it
   off in Settings to stop sharing.
+- **Pairs with no Boros position.** The card shows what the open funding is doing: the funding
+  rate on each exchange now and its 7-day average, what each perp paid or received since it lost
+  its Boros position, an estimated APR and dollars a day, and the rate you could lock now. The
+  funding since then is left out when the card is set to All time, or when the history is too long
+  to read.
+- **Current APR.** The coin card shows dollars a day next to it. The hover splits it into fixed
+  and floating, with a line for each exchange.
 - **Reduce menu.** On a pair row, Delever, Close perps and Close Boros are now one Reduce menu,
   and each line says what stays open. After a trade, Positions reads "Updating after your trade…"
   while it reads your positions again, for at most 30 seconds.
@@ -58,7 +65,10 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   After you abandon a run, the next can start once the last fee check or Boros retry finishes.
   Ask AI flags old profit data when the exchange fails to refresh it. The Share data with Pendle
   box in Settings no longer has extra space under its last line. If a cancel is lost while an
-  order is being confirmed, the terminal sends it again.
+  order is being confirmed, the terminal sends it again. A pair keeps its first start
+  date after Realize closes and opens a perp again, so its bar and its estimated APR cover the
+  whole time. In the Roll over now bar, a click on a pair scrolls to that pair, with no jump to
+  the top first.
 - **Security policy.** SECURITY.md says how to report a security problem and what is out of scope.
 
 ## 1.8.1 — 2026-12-15

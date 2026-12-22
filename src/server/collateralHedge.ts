@@ -7,11 +7,10 @@ import type { Store } from '../engine/db';
 import { fx, fxDiv, fxMax, fxMin, fxMul, fxStr, FX_ZERO, type Fx } from '../engine/fx';
 import type { PairRow } from '../engine/types';
 import type { AppDeps } from './app';
-import { AssetPrefsFile, type HedgeMark } from './assetPrefs';
+import { AssetPrefsFile, bookKeyOf, type HedgeMark } from './assetPrefs';
 import { TTL } from './cache';
 import { liveRuns, rebalanceSymbolsOf } from './runLocks';
 import { currentBorosLogin } from './sharing/service';
-import { bookKeyOf } from './sharing/snapshot';
 
 export const HEDGE_ID = 'hc-';
 export const HEDGE_CLOSE_ID = 'hx-';

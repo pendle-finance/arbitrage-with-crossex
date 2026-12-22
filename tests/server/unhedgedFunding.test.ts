@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import { unhedgedFunding, venueFundingNow, type VenueHistory } from '../../src/server/unhedgedFunding';
+
+const NOW = 1_800_000_000;
+const H = 3600;
+const DAY = 86_400;
+const ago = (sec: number) => NOW - sec;
+
+/** 10 coins LONG since day 10, $1 of funding an hour for the last 5 days. */
+const history = (over: Partial<VenueHistory> = {}): VenueHistory => ({
+  side: 'LONG',
+  perpNow: 10,
+  excluded: 0,
+  fills: [{ sec: ago(10 * DAY), qty: 10 }],
+  boros: [],
+  ticks: Array.from({ length: 120 }, (_, i) => ({ sec: ago(i * H + 60), usd: 1 })),
+  fromSec: ago(30 * DAY),
+  capped: false,
+  nowSec: NOW,
+  ...over,
+});
+
+describe('unhedgedFunding', () => {
+  it('a hedge that matured: counts from the maturity', () => {
+    const maturity = ago(2 * DAY);
+    const u = unhedgedFunding(history({ boros: [{ maturity, sec: ago(9 * DAY), qty: 10 }] }))!;
+    expect(u.gapQty).toBe(10);
+    expect(u.fundingUsd).toBe(48);
+    expect(Math.abs(u.sinceSec - maturity)).toBeLessThanOrEqual(300);
+  });
+
+  it('a hedge that was closed: counts from the close', () => {
+    const maturity = NOW + 20 * DAY;
+    const u = unhedgedFunding(history({ boros: [{ maturity, sec: ago(9 * DAY), qty: 10 }, { maturity, sec: ago(DAY), qty: -10 }] }))!;
+    expect(u).toEqual({ sinceSec: ago(DAY), gapQty: 10, fundingUsd: 24 });
+  });
+
+  it('a part close: counts only the uncovered share', () => {
+    const maturity = NOW + 20 * DAY;
+    const u = unhedgedFunding(history({ boros: [{ maturity, sec: ago(9 * DAY), qty: 10 }, { maturity, sec: ago(DAY), qty: -4 }] }))!;
+    expect(u.gapQty).toBe(4);
+    expect(u.fundingUsd).toBeCloseTo(24 * 0.4, 9);
+  });
+
+  it('never hedged: counts from the open', () => {
+    const u = unhedgedFunding(history({ fills: [{ sec: ago(3 * DAY), qty: 10 }], ticks: history().ticks.filter((t) => t.sec > ago(3 * DAY)) }))!;
+    expect(u).toEqual({ sinceSec: ago(3 * DAY), gapQty: 10, fundingUsd: 72 });
+  });
+
+  it('a perp closed and opened again at once keeps the earlier start', () => {
+    const reopened = [
+      { sec: ago(3 * DAY), qty: 10 },
+      { sec: ago(DAY) - 5, qty: -10 },
+      { sec: ago(DAY), qty: 10 },
+    ];
+    const u = unhedgedFunding(history({ fills: reopened, ticks: history().ticks.filter((t) => t.sec > ago(3 * DAY)) }))!;
+    expect(u.sinceSec).toBe(ago(3 * DAY));
+    expect(u.fundingUsd).toBe(72);
+  });
+
+  it('a SHORT perp reads the same with every sign turned', () => {
+    const maturity = NOW + 20 * DAY;
+    const u = unhedgedFunding(
+      history({ side: 'SHORT', perpNow: -10, fills: [{ sec: ago(10 * DAY), qty: -10 }], boros: [{ maturity, sec: ago(9 * DAY), qty: -10 }, { maturity, sec: ago(DAY), qty: 10 }] }),
+    )!;
+    expect(u).toEqual({ sinceSec: ago(DAY), gapQty: 10, fundingUsd: 24 });
+  });
+
+  it('nothing to report when the perp is covered, or only excluded coins are left', () => {
+    const maturity = NOW + 20 * DAY;
+    expect(unhedgedFunding(history({ boros: [{ maturity, sec: ago(9 * DAY), qty: 10 }] }))).toBeNull();
+    expect(unhedgedFunding(history({ excluded: 10 }))).toBeNull();
+  });
+
+  it('says nothing when the read stopped before the gap opened', () => {
+    expect(unhedgedFunding(history({ fills: [], capped: true }))).toBeNull();
+  });
+});
+
+describe('venueFundingNow', () => {
+  const single = (venue: string, floatingApr: number) => ({ base: 'BTC', venue, spreadVenues: null, floatingApr });
+  const spread = (a: string, b: string, floatingApr: number) => ({ base: 'BTC', venue: a, spreadVenues: [a, b] as [string, string], floatingApr });
+
+  it('reads the venue own market first', () => {
+    expect(venueFundingNow([spread('HYPERLIQUID', 'GATE', 0.5), single('GATE', 0.04)], 'BTC', 'GATE')).toBe(0.04);
+  });
+
+  it('else takes it from a spread and the other venue, on either side of the spread', () => {
+    const markets = [single('HYPERLIQUID', 0.1), spread('HYPERLIQUID', 'BYBIT', 0.03), spread('OKX', 'HYPERLIQUID', 0.02)];
+    expect(venueFundingNow(markets, 'BTC', 'BYBIT')).toBeCloseTo(0.07, 12);
+    expect(venueFundingNow(markets, 'BTC', 'OKX')).toBeCloseTo(0.12, 12);
+  });
+
+  it('is null when no market tells it', () => {
+    expect(venueFundingNow([spread('HYPERLIQUID', 'BYBIT', 0.03)], 'BTC', 'BYBIT')).toBeNull();
+    expect(venueFundingNow([single('GATE', 0.04)], 'ETH', 'GATE')).toBeNull();
+  });
+});
