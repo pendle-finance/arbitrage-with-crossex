@@ -182,6 +182,17 @@ describe('a pair with no Boros position', () => {
     expect(within(pairPanel()).getByText(/lock now:.*9\.00%/)).toHaveTextContent(/receive/i);
   });
 
+  it('opens the fees of a pair with no Boros position', async () => {
+    const view = unhedgedBook();
+    view.perpOpen.forEach((p, i) => Object.assign(p, { feesUsd: 10 + i }));
+    renderCard(view);
+    await userEvent.click(within(pairPanel()).getByRole('button', { name: /Fees/ }));
+    const fees = await screen.findByRole('dialog');
+    expect(fees).toHaveTextContent('Perp entry fees−$21.00');
+    expect(fees).toHaveTextContent('Est. perp exit fees');
+    expect(fees).toHaveTextContent('Total fees');
+  });
+
   it('a market with no mid rate offers no rate to lock', async () => {
     const market = (marketId: number, venue: string, midApr: number) => ({
       marketId, venue, base: 'ETH', symbol: `${venue}-ETH`, spreadVenues: null, maturity: Math.floor(Date.now() / 1000) + 40 * DAY,

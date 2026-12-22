@@ -270,6 +270,9 @@
     "unhedgedFunding": "<v/> funding",
     "floating": "floating",
     "partFloating": "part floating",
+    "feesIntro": "Fees on this pair. The estimate per day does not take them out.",
+    "exitTitle": "Both perps closed now, at your taker rates.",
+    "feesTotal": "Total fees",
     "floatingTitle": "Estimate: 7-day average funding on the uncovered size (the rate now under 24h), plus any locked Boros rate, over this pair's capital. Excludes price moves.",
     "lockNow": "lock now: {{rate}}",
     "lockNowTitle": "The Boros mid rate now, before fees and price impact."

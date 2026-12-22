@@ -1379,7 +1379,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
       );
     }
 
-    if (ticks !== null && fills !== null && closedAvailable && txnsComplete.every(Boolean) && ledger.coversFromSec <= sinceSec) {
+    if (ticks !== null && fills !== null && closedAvailable && txnsComplete.every(Boolean)) {
       const symbolByPid = new Map([...closedRows, ...perpPositions].map((p) => [(p as { positionId?: string }).positionId ?? '', p.symbol ?? '']));
       const exclusions = prefs.get(bookKeyOf(address)).exclusions;
       const coversFromSec = Math.max(ticks.coversFromSec, fills.coversFromSec);
@@ -1409,6 +1409,8 @@ export function createAssetViewBuilder(deps: AppDeps) {
             ).price;
           const heldFromSec = perp.held?.sinceSec ?? perp.openedAt ?? 0;
           const fromSec = Math.max(sinceSec, heldFromSec);
+          // A matured Boros market is known only once the settlement read reaches it.
+          if (ledger.coversFromSec > fromSec) continue;
           perp.unhedged = unhedgedFunding({
             side: perp.side,
             perpNow: perp.side === 'LONG' ? perp.qty : -perp.qty,
