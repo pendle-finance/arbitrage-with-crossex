@@ -6,6 +6,7 @@
  * nock — same harness as the strategy route tests.
  */
 import type { FastifyInstance } from 'fastify';
+import nock from 'nock';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CoreError } from '../../src/core/errors';
 import { Store } from '../../src/engine/db';
@@ -314,18 +315,18 @@ describe('GET /api/asset-view/:address', () => {
   });
 
   /** Hyperliquid's Boros SHORT was closed two days ago; OKX's LONG is still on. */
-  const hyperliquidUnhedged = async (coinUsdThen: number | null, change: (bodies: Record<string, unknown>) => void = () => {}) => {
+  const hyperliquidUnhedged = async (coinUsdThen: number | null, change: (bodies: Record<string, unknown>) => void = () => {}, okx: object = {}) => {
     const bodies = borosBodies();
     const fills = (id: number) => bodies[`/apis/v1/accounts/position-update-events?marketId=${id}`] as { results: object[] };
-    const indicators = (id: number, u: number, udma: number) => {
-      bodies[`/apis/v1/indicators?marketId=${id}`] = { results: [{ ts: NOW - 3600, ...(coinUsdThen === null ? {} : { ap: coinUsdThen }), u, udma: { 7: udma } }] };
+    const indicators = (id: number, day: number, week: number) => {
+      bodies[`/apis/v1/indicators?marketId=${id}`] = { results: [{ ts: NOW - 3600, ...(coinUsdThen === null ? {} : { ap: coinUsdThen }), udma: { 1: day, 7: week } }] };
     };
     indicators(155, 0.09, 0.071);
     indicators(158, 0.02, 0.04);
     fills(155).results.push({ marketId: 155, timestamp: NOW - 2 * DAY, fee: raw(1), pnl: raw(0), prevPositionS: raw(-1_000_000), postPositionS: '0', tradeRate: 0.08 });
     change(bodies);
     app = makeTestApp({ borosFetch: borosStub(bodies) });
-    mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1' }, { ...gatePositions[1], position_id: 'okx-1' }] });
+    mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1' }, { ...gatePositions[1], position_id: 'okx-1', ...okx }] });
     mockGateGet('/history_positions', { body: [] });
     mockGateGet('/history_margin_interests', { body: [] });
     mockGateGet('/history_trades', {
@@ -346,18 +347,18 @@ describe('GET /api/asset-view/:address', () => {
 
     const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 20 * DAY}`);
     const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
-    const [hl, okx] = ['HYPERLIQUID', 'OKX'].map((venue) => eth.perpOpen.find((l: { venue: string }) => l.venue === venue));
-    return { eth, hl, okx };
+    const [hlOut, okxOut] = ['HYPERLIQUID', 'OKX'].map((venue) => eth.perpOpen.find((l: { venue: string }) => l.venue === venue));
+    return { eth, hl: hlOut, okx: okxOut };
   };
 
-  it('reads what each perp settled since its Boros leg was closed, and its last funding rate', async () => {
+  it('reads what each perp settled since its Boros leg was closed, and its average funding rates', async () => {
     // The coin was at $1,883 when both $1,000,000 legs were opened.
     const { eth, hl, okx } = await hyperliquidUnhedged(1883);
     // Three payments since the close; the two before it were hedged.
     expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
     expect(okx.unhedged).toBeNull();
-    // The SHORT received Hyperliquid's last 9%, the LONG paid OKX's last 2%.
-    expect([hl.fundingAprLast, okx.fundingAprLast]).toEqual([0.09, -0.02]);
+    // Over the day the SHORT received Hyperliquid's 9%, the LONG paid OKX's 2%.
+    expect([hl.fundingApr24h, okx.fundingApr24h]).toEqual([0.09, -0.02]);
     expect(eth.fundingApr7d).toEqual({ HYPERLIQUID: 0.071, OKX: 0.04 });
   });
 
@@ -372,7 +373,7 @@ describe('GET /api/asset-view/:address', () => {
   });
 
   it('an old market that matured before the perp was opened hides nothing, even with no price', async () => {
-    const { hl } = await hyperliquidUnhedged(1883, (bodies) => {
+    const oldMarket = (bodies: Record<string, unknown>) => {
       const markets = bodies['/apis/v1/markets'] as { results: { marketId: number; imData: object }[]; total: number };
       const old = { ...markets.results[0], marketId: 99, imData: { ...markets.results[0].imData, maturity: NOW - 60 * DAY } };
       bodies['/apis/v1/markets'] = { ...markets, results: [...markets.results, old], total: 3 };
@@ -382,26 +383,31 @@ describe('GET /api/asset-view/:address', () => {
         results: [{ marketId: 99, timestamp: NOW - 90 * DAY, fee: raw(0), pnl: raw(0), prevPositionS: '0', postPositionS: raw(-1_000_000), tradeRate: 0.08 }],
         resumeToken: null,
       };
-    });
-    expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
+    };
+    const shown = { sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 };
+    expect((await hyperliquidUnhedged(1883, oldMarket)).hl.unhedged).toEqual(shown);
+    await app!.close();
+    // The coin's other perp is older than that market.
+    const older = { create_time: String((NOW - 80 * DAY) * 1000) };
+    expect((await hyperliquidUnhedged(1883, oldMarket, older)).hl.unhedged).toEqual(shown);
   });
 
-  it("reads Bybit's last rate from Bybit when Boros has only a spread there, and shows none when Bybit is down", async () => {
-    const lastRates = async (history: Record<string, unknown>) => {
-      app = makeTestApp({ borosFetch: borosStub({ ...borosBodies(), ...history }) });
-      mockGateGet('/positions', { body: [gatePositions[0], { ...gatePositions[1], symbol: 'BYBIT_FUTURE_ETH_USDT' }] });
+  it('says nothing about the uncovered part when Gate answers with a rate limit and only old fills are left', async () => {
+    expect((await hyperliquidUnhedged(1883)).hl.unhedged).not.toBeNull();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 40_000 });
+    try {
+      nock.cleanAll();
+      mockGateGet('/positions', { body: [{ ...gatePositions[0], position_id: 'hl-1', position_qty: '-1062' }] });
       mockGateGet('/history_positions', { body: [] });
       mockGateGet('/history_margin_interests', { body: [] });
-      mockGateGet('/account_book', { body: [] });
-      const res = await get(`/api/asset-view/${ADDR}?since=0`);
-      await app!.close();
-      const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
-      return eth.perpOpen.map((p: { fundingAprLast: number | null }) => p.fundingAprLast);
-    };
-    // 0.01% every 8 hours is 10.95% a year, and the LONG paid it.
-    const list = [NOW - 3600, NOW - 9 * 3600].map((sec) => ({ fundingRate: '0.0001', fundingRateTimestamp: String(sec * 1000) }));
-    expect(await lastRates({ '/v5/market/funding/history': { result: { list } } })).toEqual([null, expect.closeTo(-0.1095, 9)]);
-    expect(await lastRates({})).toEqual([null, null]);
+      mockGateGet('/history_trades', { status: 429, body: { label: 'TOO_MANY_REQUESTS' } }).persist();
+      mockGateGet('/account_book', { body: [] }).persist();
+      const res = await get(`/api/asset-view/${ADDR}?since=${NOW - 20 * DAY}`);
+      const [hl] = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH').perpOpen;
+      expect([hl.qty, hl.unhedged]).toEqual([1062, null]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('serves the Boros accounts alone, the same rows the asset view carries, with balance in the token', async () => {

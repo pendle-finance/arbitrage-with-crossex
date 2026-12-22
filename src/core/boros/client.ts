@@ -447,8 +447,6 @@ export async function fetchBorosMarket(fetchImpl: FetchLike, marketId: number): 
 
 export interface BorosIndicators {
   ts: number;
-  /** The last settled funding rate, longs-pay sign. */
-  u?: number;
   /** Averages of the settled rates by days, longs-pay sign. */
   udma?: Record<string, number>;
   /** The coin's USD price. */
@@ -460,7 +458,7 @@ export interface BorosIndicators {
 export async function fetchBorosIndicators(
   fetchImpl: FetchLike,
   marketId: number,
-  select: 'u,udma:7' | 'ap',
+  select: 'udma:1;7' | 'ap',
   fromSec: number,
   toSec: number,
 ): Promise<BorosIndicators[]> {

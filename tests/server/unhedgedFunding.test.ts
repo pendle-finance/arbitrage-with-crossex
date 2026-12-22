@@ -110,25 +110,25 @@ const spread = (marketId: number, a: string, b: string) => ({ marketId, base: 'B
 describe('venueFunding', () => {
   // Boros, 22 Dec: the spread last settled two hours before the newest hour.
   const averages: Record<number, number[]> = { 1: [0.0318, 0.0315, 0.0315, 0.0315], 2: [0.072, 0.0715, 0.074, 0.0748], 3: [0.05, 0.05, 0.05, 0.052] };
-  const hoursOf = async (id: number) => (averages[id] ?? []).map((avg, i) => ({ ts: NOW + i * H, u: i / 100, udma: { 7: avg } }));
+  const hoursOf = async (id: number) => (averages[id] ?? []).map((avg, i) => ({ ts: NOW + i * H, udma: { 1: avg * 2, 7: avg } }));
   const at = (markets: ReturnType<typeof single | typeof spread>[], venue: string) => venueFunding(markets, 'BTC', venue, hoursOf);
 
-  it("is the newest hour of the venue's own market", async () => {
-    expect(await at([spread(1, 'HYPERLIQUID', 'GATE'), single(3, 'GATE')], 'GATE')).toEqual({ last: 0.03, avg7d: 0.052 });
+  it("is the newest averages of the venue's own market", async () => {
+    expect(await at([spread(1, 'HYPERLIQUID', 'GATE'), single(3, 'GATE')], 'GATE')).toEqual({ avg24h: 0.104, avg7d: 0.052 });
   });
 
-  it('works the average out from a spread at the hour it last settled, on either side of it, and gives no last rate', async () => {
-    expect(await at([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BYBIT')).toEqual({ last: null, avg7d: expect.closeTo(0.04, 12) });
-    expect(await at([spread(1, 'OKX', 'HYPERLIQUID'), single(2, 'HYPERLIQUID')], 'OKX')).toEqual({ last: null, avg7d: expect.closeTo(0.103, 12) });
+  it('works both averages out from a spread at the hour it last settled, on either side of it', async () => {
+    expect(await at([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BYBIT')).toEqual({ avg24h: expect.closeTo(0.08, 12), avg7d: expect.closeTo(0.04, 12) });
+    expect(await at([spread(1, 'OKX', 'HYPERLIQUID'), single(2, 'HYPERLIQUID')], 'OKX')).toEqual({ avg24h: expect.closeTo(0.206, 12), avg7d: expect.closeTo(0.103, 12) });
   });
 
   it('knows no average when the other venue has none at that hour', async () => {
     const late = async (id: number) => (await hoursOf(id)).slice(id === 2 ? 2 : 0);
-    expect(await venueFunding([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BTC', 'BYBIT', late)).toEqual({ last: null, avg7d: null });
+    expect(await venueFunding([spread(1, 'HYPERLIQUID', 'BYBIT'), single(2, 'HYPERLIQUID')], 'BTC', 'BYBIT', late)).toEqual({ avg24h: null, avg7d: null });
   });
 
   it('tells a venue with no market from a market with no average', async () => {
     expect(await at([single(2, 'HYPERLIQUID')], 'BYBIT')).toBeUndefined();
-    expect(await at([single(9, 'BYBIT')], 'BYBIT')).toEqual({ last: null, avg7d: null });
+    expect(await at([single(9, 'BYBIT')], 'BYBIT')).toEqual({ avg24h: null, avg7d: null });
   });
 });

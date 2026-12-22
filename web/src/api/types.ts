@@ -2074,9 +2074,9 @@ export interface AssetPerpOpen {
   openedAt: number | null;
   quoteTwin?: boolean;
   held?: { sinceSec: number; bookedUsd: number; feesUsd?: number } | null;
-  /** The venue's last settled funding rate, signed for this position (+ = received).
-   * Null when neither a Boros market nor the venue tells it. */
-  fundingAprLast?: number | null;
+  /** The venue's average funding rate over 24 hours, signed for this position (+ = received).
+   * Null when no Boros market tells it. */
+  fundingApr24h?: number | null;
   /** This venue's perps with no Boros position behind them, in coins, and the
    * funding they settled since the gap opened. Null when covered or unknown. */
   unhedged?: { sinceSec: number; gapQty: number; fundingUsd: number } | null;
