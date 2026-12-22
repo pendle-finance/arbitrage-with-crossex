@@ -52,6 +52,7 @@ import {
 import { normalizeVenue, type PerpPositionLike } from '../../core/boros/venue';
 import { isSupportedCoin, SUPPORTED_COINS } from '../../core/coins';
 import { convertFill } from '../../core/convert';
+import { fetchBybitFundingNow } from '../../core/estimate/books';
 import { classifyGateError, CoreError } from '../../core/errors';
 import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
@@ -131,7 +132,7 @@ export interface AssetPerpOpenOut {
   quoteTwin: boolean;
   held: AssetPerpHeldOut | null;
   /** The venue's funding rate now, signed for this position (+ = received).
-   * Null when no Boros market tells it. */
+   * Null when neither a Boros market nor the venue tells it. */
   fundingAprNow: number | null;
   /** The part of this venue's perps with no Boros position behind it. Null
    * when all of it is covered, or when its history could not be read. */
@@ -1390,8 +1391,15 @@ export function createAssetViewBuilder(deps: AppDeps) {
         () => fetchBorosIndicator(fetchImpl, marketId, 'udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
         false,
       )).value;
-    await Promise.all(
-      [...groups.values()].map(async (g) => {
+    /** Bybit's own rate, for a coin it has no Boros market of its own for. */
+    const bybitNow = async (perp: AssetPerpOpenOut): Promise<void> => {
+      const { base, quote } = parseSymbol(perp.symbol);
+      const { value } = await deps.cache.get(`bybit:funding-now:${base}${quote}`, TTL.boros, () => fetchBybitFundingNow(fetchImpl, base, quote).catch(() => null));
+      if (value !== null) perp.fundingAprNow = perp.side === 'SHORT' ? value : -value;
+    };
+    await Promise.all([
+      ...[...groups.values()].flatMap((g) => g.perpOpen).filter((p) => p.venue === 'BYBIT' && p.fundingAprNow === null).map(bybitNow),
+      ...[...groups.values()].map(async (g) => {
         const venues = [...new Set([...g.perpOpen.map((p) => p.venue), ...g.borosOpen.flatMap((b) => b.spreadVenues ?? [b.venue])])];
         const rates = await Promise.all(venues.map((venue) => venueFunding7d(markets, g.base, venue, averageOf).catch(() => null)));
         const besideBoros = rates.some((r) => typeof r === 'number');
@@ -1406,7 +1414,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
           if (rate !== null) g.fundingApr7d[venue] = rate;
         });
       }),
-    );
+    ]);
     /** The coin's price when a dollar leg was opened; null when unreadable. */
     const coinPriceAt = async (marketId: number, sec: number): Promise<number | null> => {
       try {

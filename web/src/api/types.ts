@@ -2075,7 +2075,7 @@ export interface AssetPerpOpen {
   quoteTwin?: boolean;
   held?: { sinceSec: number; bookedUsd: number; feesUsd?: number } | null;
   /** The venue's funding rate now, signed for this position (+ = received).
-   * Null for a venue with no Boros market of its own. */
+   * Null when neither a Boros market nor the venue tells it. */
   fundingAprNow?: number | null;
   /** This venue's perps with no Boros position behind them, in coins, and the
    * funding they settled since the gap opened. Null when covered or unknown. */

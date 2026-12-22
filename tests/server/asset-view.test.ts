@@ -386,6 +386,24 @@ describe('GET /api/asset-view/:address', () => {
     expect(hl.unhedged).toEqual({ sinceSec: NOW - 2 * DAY, gapQty: 531, fundingUsd: 300 });
   });
 
+  it("reads Bybit's rate now from Bybit when Boros has only a spread there, and shows none when Bybit is down", async () => {
+    const rateNow = async (tickers: Record<string, unknown>) => {
+      app = makeTestApp({ borosFetch: borosStub({ ...borosBodies(), ...tickers }) });
+      mockGateGet('/positions', { body: [gatePositions[0], { ...gatePositions[1], symbol: 'BYBIT_FUTURE_ETH_USDT' }] });
+      mockGateGet('/history_positions', { body: [] });
+      mockGateGet('/history_margin_interests', { body: [] });
+      mockGateGet('/account_book', { body: [] });
+      const res = await get(`/api/asset-view/${ADDR}?since=0`);
+      await app!.close();
+      const eth = res.json().data.assets.find((a: { base: string }) => a.base === 'ETH');
+      return eth.perpOpen.map((p: { fundingAprNow: number | null }) => p.fundingAprNow);
+    };
+    // 0.01% every 8 hours is 10.95% a year, and the LONG pays it.
+    const list = [{ symbol: 'ETHUSDT', fundingRate: '0.0001', fundingIntervalHour: '8' }];
+    expect(await rateNow({ '/v5/market/tickers': { result: { list } } })).toEqual([0.075, expect.closeTo(-0.1095, 9)]);
+    expect(await rateNow({})).toEqual([0.075, null]);
+  });
+
   it('serves the Boros accounts alone, the same rows the asset view carries, with balance in the token', async () => {
     // The header polls this on every tab; the asset view is far heavier.
     app = makeTestApp({ borosFetch: borosStub(borosBodies()) });

@@ -5,6 +5,7 @@
  * `estimateFill` down its fallback chain.
  */
 import axios from 'axios';
+import type { FetchLike } from '../boros/client';
 import { parseSymbol } from '../numbers';
 
 export interface NormalizedBook {
@@ -470,3 +471,14 @@ export const symbolBook = (symbol: string): Promise<NormalizedBook | null> => {
   const { exchange, base, quote } = parseSymbol(symbol);
   return fetchVenueBook(exchange, base, quote);
 };
+
+/** Bybit's funding rate for the open period, a year, longs-pay sign. Read from
+ * Bybit because Boros lists no market of its own for some of its coins. */
+export async function fetchBybitFundingNow(fetchImpl: FetchLike, base: string, quote: string): Promise<number | null> {
+  const resp = await fetchImpl(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${nativeSymbol('BYBIT', base, quote)}`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  const row = ((await resp.json()) as { result?: { list?: Array<{ fundingRate?: string; fundingIntervalHour?: string }> } } | null)?.result?.list?.[0];
+  const perYear = (Number(row?.fundingRate || NaN) * 24 * 365) / Number(row?.fundingIntervalHour);
+  return Number.isFinite(perYear) ? perYear : null;
+}
