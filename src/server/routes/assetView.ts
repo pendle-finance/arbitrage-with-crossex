@@ -27,7 +27,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   createRequestPacer,
   fetchBorosCollaterals,
-  fetchBorosIndicator,
+  fetchBorosIndicators,
   fetchBorosMarketsByIds,
   fetchBorosMarkets,
   fetchBorosTransactions,
@@ -52,6 +52,7 @@ import {
 import { normalizeVenue, type PerpPositionLike } from '../../core/boros/venue';
 import { isSupportedCoin, SUPPORTED_COINS } from '../../core/coins';
 import { convertFill } from '../../core/convert';
+import { fetchBybitLastFunding } from '../../core/estimate/books';
 import { classifyGateError, CoreError } from '../../core/errors';
 import { rememberMarks } from '../../core/marks';
 import { isQuoteTwin, parseSymbol } from '../../core/numbers';
@@ -60,7 +61,7 @@ import { TTL } from '../cache';
 import { jobIdOf } from '../rebalanceJob';
 import { currentRebateClient, loggedInRoot } from '../borosRebate';
 import { AssetPrefsFile, bookKeyOf, type ExclusionEntry } from '../assetPrefs';
-import { unhedgedFunding, venueFunding7d, venueFundingNow, type UnhedgedFunding } from '../unhedgedFunding';
+import { MATURITY_GRACE_SEC, unhedgedFunding, venueFunding, type UnhedgedFunding } from '../unhedgedFunding';
 import { POOLS } from '../../core/rebalance/plan';
 import { GATE_HISTORY_FLOOR_MS, INTEREST_MAX_PAGES, INTEREST_PAGE_SIZE } from '../interestLedger';
 import { LedgerStore } from '../ledgerStore';
@@ -130,9 +131,9 @@ export interface AssetPerpOpenOut {
   openedAt: number | null;
   quoteTwin: boolean;
   held: AssetPerpHeldOut | null;
-  /** The venue's funding rate now, signed for this position (+ = received).
-   * Null when no Boros market tells it. */
-  fundingAprNow: number | null;
+  /** The venue's last settled funding rate, signed for this position (+ = received).
+   * Null when neither a Boros market nor the venue tells it. */
+  fundingAprLast: number | null;
   /** The part of this venue's perps with no Boros position behind it. Null
    * when all of it is covered, or when its history could not be read. */
   unhedged: UnhedgedFunding | null;
@@ -1099,7 +1100,8 @@ export function createAssetViewBuilder(deps: AppDeps) {
         );
         reads.feesWindow = readAt;
         feesWindow = value.bySymbol;
-        fills = { rows: value.fills, coversFromSec: value.capped ? oldestOf(value.fills) : 0 };
+        // Older fills cannot be set against newer positions.
+        if (readAt !== null) fills = { rows: value.fills, coversFromSec: value.capped ? oldestOf(value.fills) : 0 };
         if (value.capped) {
           warnings.push(
             'The fill-history read hit its page cap before covering the whole window — windowed perp fees may be missing early fills.',
@@ -1199,7 +1201,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
     const reopenBySymbol = closedAvailable ? closeAndReopenWindows(deps.engine?.store.filledLegs() ?? [], epochToSec(Date.now())) : new Map<string, CloseWindow[]>();
 
     const openFeesBySymbol = new Map<string, number>();
-    const own7d: Array<{ base: string; venue: string; rate: number; notionalUsd: number }> = [];
+    const own7d: Array<{ base: string; venue: string; rate: number; notionalUsd: number; fullWeek: boolean }> = [];
     for (const pos of perpPositions) {
       const qty = fin(pos.positionQty);
       if (qty === 0) continue;
@@ -1220,7 +1222,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
       if (pos.symbol) openFeesBySymbol.set(pos.symbol, (openFeesBySymbol.get(pos.symbol) ?? 0) + feesUsd);
       const side = (pos.positionSide ?? '').toUpperCase() === 'SHORT' || qty < 0 ? 'SHORT' : 'LONG';
       const received7d = fundingApr7dOf(pid, pos.symbol ?? '', side === 'SHORT' ? -absQty : absQty, notionalUsd, openedAt);
-      if (received7d !== null) own7d.push({ base: g.base, venue: normalizeVenue(exchange), rate: side === 'SHORT' ? received7d : -received7d, notionalUsd });
+      if (received7d !== null) own7d.push({ base: g.base, venue: normalizeVenue(exchange), rate: side === 'SHORT' ? received7d : -received7d, notionalUsd, fullWeek: openedAt !== null && nowSec - openedAt >= TRAILING_FUNDING_SEC });
       g.perpOpen.push({
         symbol: pos.symbol ?? '',
         venue: normalizeVenue(exchange),
@@ -1238,7 +1240,7 @@ export function createAssetViewBuilder(deps: AppDeps) {
         openedAt,
         quoteTwin: isQuoteTwin(exchange, quote),
         held: closedAvailable ? heldOf(closedRows, pos.symbol ?? '', side, openedAt, reopenBySymbol.get(pos.symbol ?? '') ?? [], sinceSec) : null,
-        fundingAprNow: signedFor(side, venueFundingNow(markets, base.toUpperCase(), normalizeVenue(exchange))),
+        fundingAprLast: null,
         unhedged: null,
       });
     }
@@ -1382,34 +1384,48 @@ export function createAssetViewBuilder(deps: AppDeps) {
       );
     }
 
-    const averageOf = async (marketId: number) =>
+    const hoursOf = async (marketId: number) =>
       (await readOrLast(
-        `boros:funding-7d:${marketId}`,
+        `boros:funding:${marketId}`,
         TTL.borosHistory,
-        () => fetchBorosIndicator(fetchImpl, marketId, 'udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
+        () => fetchBorosIndicators(fetchImpl, marketId, 'u,udma:7', nowSec - FUNDING_7D_POINTS_SEC, nowSec),
         false,
       )).value;
     await Promise.all(
-      [...groups.values()].flatMap((g) =>
-        [...new Set([...g.perpOpen.map((p) => p.venue), ...g.borosOpen.flatMap((b) => b.spreadVenues?.map(normalizeVenue) ?? [b.venue])])].map(async (venue) => {
-          let rate = await venueFunding7d(markets, g.base, venue, averageOf).catch(() => null);
+      [...groups.values()].map(async (g) => {
+        const venues = [...new Set([...g.perpOpen.map((p) => p.venue), ...g.borosOpen.flatMap((b) => b.spreadVenues ?? [b.venue])])];
+        const funding = await Promise.all(venues.map((venue) => venueFunding(markets, g.base, venue, hoursOf).catch(() => ({ last: null, avg7d: null }))));
+        const besideBoros = funding.some((f) => typeof f?.avg7d === 'number');
+        venues.forEach((venue, i) => {
+          let rate = funding[i]?.avg7d;
           if (rate === undefined) {
-            const mine = own7d.filter((p) => p.base === g.base && p.venue === venue);
+            // Beside a full week from Boros, a younger position's average is another window.
+            const mine = own7d.filter((p) => p.base === g.base && p.venue === venue && (p.fullWeek || !besideBoros));
             const total = mine.reduce((t, p) => t + p.notionalUsd, 0);
             rate = total > 0 ? mine.reduce((t, p) => t + p.rate * p.notionalUsd, 0) / total : null;
           }
           if (rate !== null) g.fundingApr7d[venue] = rate;
-        }),
-      ),
+        });
+        await Promise.all(
+          g.perpOpen.map(async (perp) => {
+            let last = funding[venues.indexOf(perp.venue)]?.last ?? null;
+            if (last === null && perp.venue === 'BYBIT') {
+              const { base, quote } = parseSymbol(perp.symbol);
+              last = (await deps.cache.get(`bybit:last-funding:${base}${quote}`, TTL.borosHistory, () => fetchBybitLastFunding(fetchImpl, base, quote).catch(() => null))).value;
+            }
+            perp.fundingAprLast = signedFor(perp.side, last);
+          }),
+        );
+      }),
     );
     /** The coin's price when a dollar leg was opened; null when unreadable. */
     const coinPriceAt = async (marketId: number, sec: number): Promise<number | null> => {
       try {
         const { value } = await deps.cache.get(`boros:price-at:${marketId}:${sec}`, TTL.version, async () => {
-          const [hour] = await fetchBorosIndicator(fetchImpl, marketId, 'ap', sec, sec);
+          const [hour] = await fetchBorosIndicators(fetchImpl, marketId, 'ap', sec, sec);
           // Thrown, so an hour not published yet is asked for again.
-          if (!hour) throw new CoreError(`Boros has no price for market ${marketId} at ${sec}`, 'network');
-          return hour.value;
+          if (!hour?.ap || hour.ap <= 0) throw new CoreError(`Boros has no price for market ${marketId} at ${sec}`, 'network');
+          return hour.ap;
         });
         return value;
       } catch {
@@ -1423,12 +1439,13 @@ export function createAssetViewBuilder(deps: AppDeps) {
       const coversFromSec = Math.max(ticks.coversFromSec, fills.coversFromSec);
       for (const g of groups.values()) {
         if (g.perpOpen.length === 0) continue;
+        const oldestSec = Math.min(...g.perpOpen.map((p) => p.held?.sinceSec ?? p.openedAt ?? 0));
         const held = [...txnsByToken].flatMap(([tokenId, txns]) => {
           const inCoins = BOROS_TOKEN_SYMBOLS[tokenId]?.toUpperCase() === g.base;
           const tokenUsd = tokenPrice(tokenId) ?? 0;
           return [...new Set(txns.map((t) => t.marketId))].flatMap((marketId) => {
             const market = marketById.get(marketId);
-            if (market?.base.toUpperCase() !== g.base) return [];
+            if (market?.base.toUpperCase() !== g.base || market.maturity + MATURITY_GRACE_SEC < oldestSec) return [];
             const changes = txns.filter((t) => t.marketId === marketId);
             const left = Math.abs(changes.reduce((q, t) => q + t.post - t.prev, 0));
             const size = left > 1e-9 ? left : Math.max(...changes.map((t) => Math.abs(t.post)));

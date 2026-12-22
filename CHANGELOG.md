@@ -41,14 +41,14 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   compare the terminal's Boros figures with the live ones. Pendle keeps that address with the
   shared data. If you turned on Share data with Pendle in 1.8.1 you are not asked again; turn it
   off in Settings to stop sharing.
-- **Pairs with no Boros position.** The card shows what the open funding is doing: the funding
-  rate on each exchange now and its 7-day average, what each perp paid or received since it lost
-  its Boros position, an estimated APR and dollars a day, and the rate you could lock now. The
+- **Pairs with no Boros position.** The card shows what the open funding is doing: the last
+  funding rate on each exchange and its 7-day average, what each perp paid or received since it
+  lost its Boros position, an estimated APR and dollars a day, and the rate you could lock now. The
   funding since then is left out when the card is set to All time, or when the history is too long
   to read.
 - **Current APR.** The coin card shows dollars a day under it, also when part of the coin floats.
   The hover splits it into fixed and floating, with a line for each exchange. The floating
-  part uses each exchange's 7-day average funding, from Boros.
+  part uses each exchange's 7-day average funding, from Boros where it lists the coin.
 - **Reduce menu.** On a pair row, Delever, Close perps and Close Boros are now one Reduce menu,
   and each line says what stays open. After a trade, Positions reads "Updating after your trade…"
   while it reads your positions again, for at most 30 seconds.
