@@ -825,6 +825,8 @@ export interface UnlockedEstimate {
     fundingApr: number;
     /** Signed unlocked size (perp minus rate legs, LONG +), in dollars. */
     gapUsd: number;
+    /** The rate legs are the larger side, so the gap is a Boros position with no perp behind it. */
+    onBoros: boolean;
     /** What that gap earns a year at `fundingApr`; negative = pays. */
     carryPerYearUsd: number;
   }>;
@@ -1295,7 +1297,7 @@ export function deriveAsset(
       // A LONG gap (more perp than rate leg) pays the venue's funding.
       const carryPerYearUsd = -f * gapUsd;
       floatingCarry += carryPerYearUsd;
-      venues.push({ venue: v.venue, fundingApr: f, gapUsd, carryPerYearUsd });
+      venues.push({ venue: v.venue, fundingApr: f, gapUsd, onBoros: v.perpSigned * gapUsd <= 0, carryPerYearUsd });
     }
     return {
       capitalUsd: cap,
