@@ -3503,7 +3503,7 @@ function AprWorking({
                       <div className="pl-3">
                         {prettyVenue(v.venue)}
                         <div className={note}>
-                          {t(v.source === 'current' ? 'assetCard.estimate.legNow' : 'assetCard.estimate.leg', {
+                          {t('assetCard.estimate.leg', {
                             side: sideWord(side),
                             size: fmtUsdCompact(Math.abs(v.gapUsd)),
                             rate: fixedRateText(t, side === 'SHORT' ? v.fundingApr : -v.fundingApr),
@@ -3560,13 +3560,6 @@ const LockNow = ({ apr }: { apr: number | null }) =>
     </span>
   );
 
-/**
- * Two perps that offset each other with the rate side missing behind them:
- * the hedge a roll was missed on. Drawn on the pairs list's own columns so
- * it reads as a pair that is INCOMPLETE, not as loose legs — and its one job
- * is to get the missing Boros legs opened: both at once, or the single one
- * a side still lacks (his call 2026-09-20).
- */
 function FeesLink({ title, onOpen }: { title: string; onOpen: () => void }) {
   const { t } = useTranslation();
   return (
@@ -3584,6 +3577,13 @@ function FeesLink({ title, onOpen }: { title: string; onOpen: () => void }) {
   );
 }
 
+/**
+ * Two perps that offset each other with the rate side missing behind them:
+ * the hedge a roll was missed on. Drawn on the pairs list's own columns so
+ * it reads as a pair that is INCOMPLETE, not as loose legs — and its one job
+ * is to get the missing Boros legs opened: both at once, or the single one
+ * a side still lacks (his call 2026-09-20).
+ */
 function PerpOnlyPairCard({
   pair,
   base,
@@ -3779,7 +3779,7 @@ function PerpOnlyPairCard({
               <>
                 <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium" title={t('assetCard.perpOnly.floatingTitle')}>
                   <SignedNumber value={perYearUsd / pair.imUsd} format={fmtPct} />{' '}
-                  <span className="ml-1 text-[11.5px] text-ink-400">{t(held ? 'assetCard.perpOnly.partFloating' : 'assetCard.perpOnly.floating')}</span>
+                  <span className="text-[11.5px] text-ink-400">{t(held ? 'assetCard.perpOnly.partFloating' : 'assetCard.perpOnly.floating')}</span>
                 </td>
                 <td className="num whitespace-nowrap px-3 text-right text-[14px] font-medium">
                   <span title={t('assetCard.perpOnly.floatingTitle')}>

@@ -821,9 +821,8 @@ export interface UnlockedEstimate {
   /** One row per venue with an unlocked gap — what the floating part is made of. */
   venues: Array<{
     venue: string;
-    /** The venue's funding rate, longs-pay sign (positive = longs pay shorts). */
+    /** The venue's 7-day average funding rate, longs-pay sign (positive = longs pay shorts). */
     fundingApr: number;
-    source: '7d' | 'current';
     /** Signed unlocked size (perp minus rate legs, LONG +), in dollars. */
     gapUsd: number;
     /** What that gap earns a year at `fundingApr`; negative = pays. */
@@ -1257,47 +1256,9 @@ export function deriveAsset(
   const lockedAprFwd =
     lockedOk && capitalUsd > 0 ? lockedCarryPerYearUsd / capitalUsd : null;
 
-  // Each venue's funding, longs-pay sign: from the perps held there (what
-  // a SHORT received is the rate; a LONG's is its negative), weighted by
-  // notional; else the venue's rate now, for perps too young to have one;
-  // else Boros's current floating rate on the venue's rate legs.
-  const ownFunding = (venue: string): { rate: number; source: '7d' | 'current' } | null => {
-    let num = 0;
-    let den = 0;
-    for (const p of group.perpOpen) {
-      if (p.venue !== venue || p.fundingApr7d == null || !(p.notionalUsd > 0)) continue;
-      num += (p.side === 'SHORT' ? 1 : -1) * p.fundingApr7d * p.notionalUsd;
-      den += p.notionalUsd;
-    }
-    if (den > 0) return { rate: num / den, source: '7d' };
-    const young = group.perpOpen.find((p) => p.venue === venue && p.fundingAprNow != null);
-    if (young) return { rate: (young.side === 'SHORT' ? 1 : -1) * young.fundingAprNow!, source: 'current' };
-    for (const b of group.borosOpen) {
-      if (b.venue !== venue || isSpreadLeg(b) || !Number.isFinite(b.floatingApr) || !(b.notionalUsd > 0)) continue;
-      num += b.floatingApr * b.notionalUsd;
-      den += b.notionalUsd;
-    }
-    return den > 0 ? { rate: num / den, source: 'current' } : null;
-  };
-  // A venue with only a spread leg: the spread floats at its first venue's
-  // rate minus its second's (core/boros/spread.ts), so this venue's rate is
-  // the other venue's own rate plus or minus the spread's. The asset feed
-  // carries no listed single market to read it from directly.
-  const funding = (venue: string): { rate: number; source: '7d' | 'current' } | null => {
-    const own = ownFunding(venue);
-    if (own) return own;
-    let num = 0;
-    let den = 0;
-    for (const b of group.borosOpen) {
-      if (!b.spreadVenues?.includes(venue) || !Number.isFinite(b.floatingApr) || !(b.notionalUsd > 0)) continue;
-      const [first, second] = b.spreadVenues;
-      const other = ownFunding(first === venue ? second : first);
-      if (!other) continue;
-      num += (first === venue ? other.rate + b.floatingApr : other.rate - b.floatingApr) * b.notionalUsd;
-      den += b.notionalUsd;
-    }
-    return den > 0 ? { rate: num / den, source: 'current' } : null;
-  };
+  // One 7-day window for every venue: a pair earns the difference of two
+  // rates, and an average minus a rate of the moment is no one's income.
+  const funding = (venue: string): number | null => group.fundingApr7d?.[venue] ?? null;
 
   // A book whose fixed rate cannot be quoted gets an ESTIMATE instead —
   // never in place of one that can (see UnlockedEstimate). `dropBoros` and
@@ -1338,9 +1299,9 @@ export function deriveAsset(
       const f = funding(v.venue);
       if (f === null || !Number.isFinite(gapUsd)) return null;
       // A LONG gap (more perp than rate leg) pays the venue's funding.
-      const carryPerYearUsd = -f.rate * gapUsd;
+      const carryPerYearUsd = -f * gapUsd;
       floatingCarry += carryPerYearUsd;
-      venues.push({ venue: v.venue, fundingApr: f.rate, source: f.source, gapUsd, carryPerYearUsd });
+      venues.push({ venue: v.venue, fundingApr: f, gapUsd, carryPerYearUsd });
     }
     return {
       capitalUsd: cap,
@@ -1568,13 +1529,14 @@ export function deriveAsset(
       const row = group.perpOpen.find((l) => l.symbol === p.symbol);
       const open = yu?.side === p.side ? Math.max(0, size - sizeIn(yu, unit)) : size;
       const gap = (row?.unhedged?.gapQty ?? 0) * (unit === 'base' ? 1 : group.priceUsd);
-      const rate = funding(p.venue)?.rate ?? null;
+      const rate = funding(p.venue);
+      const received = rate === null ? null : (p.side === 'SHORT' ? 1 : -1) * rate;
       return {
         open: open > 0,
-        carry: open > 0 ? (rate === null ? null : (p.side === 'SHORT' ? 1 : -1) * rate * open * px) : 0,
+        carry: open > 0 ? (received === null ? null : received * open * px) : 0,
         leg: {
           nowApr: row?.fundingAprNow ?? null,
-          avg7dApr: row?.fundingApr7d ?? null,
+          avg7dApr: received,
           // A server gap well under this pair's own means the two disagree.
           unhedged:
             row?.unhedged && open > 0 && gap >= 0.9 * open

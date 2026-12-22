@@ -47,8 +47,8 @@ be hedged with one short, and Realize, Spot loop and Roll over show the real cos
   funding since then is left out when the card is set to All time, or when the history is too long
   to read.
 - **Current APR.** The coin card shows dollars a day under it, also when part of the coin floats.
-  The hover splits it into fixed and floating, with a line for each exchange. The 7-day average
-  follows a position that changed size, and a position under 24 hours old uses the rate now.
+  The hover splits it into fixed and floating, with a line for each exchange. The floating
+  part uses each exchange's 7-day average funding, from Boros.
 - **Reduce menu.** On a pair row, Delever, Close perps and Close Boros are now one Reduce menu,
   and each line says what stays open. After a trade, Positions reads "Updating after your trade…"
   while it reads your positions again, for at most 30 seconds.
