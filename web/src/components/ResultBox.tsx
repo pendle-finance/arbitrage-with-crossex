@@ -2,10 +2,11 @@ import { Check, CircleX, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 export type ResultTone = 'done' | 'stop' | 'part';
-export interface ResultRow {
-  label: ReactNode;
-  value: ReactNode;
-}
+export type ResultValueTone = 'grey' | 'gold' | 'red';
+export type ResultValueRow = { divider?: false; label: ReactNode; value: ReactNode; valueTone?: ResultValueTone };
+export type ResultRow = { divider: true } | ResultValueRow;
+
+const VALUE_TONE: Record<ResultValueTone, string> = { grey: 'text-ink-300', gold: 'text-gold', red: 'text-guava' };
 
 const RESULT: Record<ResultTone, { box: string; text: string; Icon: LucideIcon }> = {
   done: { box: 'alert-green', text: 'text-grass', Icon: Check },
@@ -28,12 +29,16 @@ export function ResultBox({ tone, title, lines = [], rows = [] }: { tone: Result
       ))}
       {rows.length > 0 && (
         <dl className="flex flex-col gap-1 pl-5 pt-0.5">
-          {rows.map((row, i) => (
+          {rows.map((row, i) =>
+            row.divider ? (
+              <div key={i} role="separator" className="border-t border-ink-700/60" />
+            ) : (
             <div key={i} className="flex items-baseline justify-between gap-3 text-xs">
               <dt className="text-ink-300">{row.label}</dt>
-              <dd className="num text-right text-ink-50">{row.value}</dd>
+              <dd className={`num text-right ${row.valueTone ? VALUE_TONE[row.valueTone] : 'text-ink-50'}`}>{row.value}</dd>
             </div>
-          ))}
+            ),
+          )}
         </dl>
       )}
     </div>

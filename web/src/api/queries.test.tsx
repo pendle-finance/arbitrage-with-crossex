@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env, server } from '../test/server';
-import { qk, refreshAfterTrade, refreshTelegramFresh, useActiveDeals, useBorosPairContext, usePositions, useSymbolDetail } from './queries';
+import { isSettling, qk, refreshAfterTrade, refreshTelegramFresh, useActiveDeals, useBorosPairContext, usePositions, useSymbolDetail } from './queries';
 import { telegramInfo } from '../test/fixtures';
 
 const ADDRESS = '0x' + 'ab'.repeat(20);
@@ -146,6 +146,55 @@ describe('refreshAfterTrade', () => {
     const last = urls.length;
     await act(async () => vi.advanceTimersByTimeAsync(4_000));
     expect(urls.slice(last).every((q) => q === '')).toBe(true);
+  });
+
+  it('figures from before a trade, or a re-read after it, read as settling; a read after it does not', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const client = new QueryClient();
+    const before = Date.now() - 1;
+    refreshAfterTrade(client);
+    expect(isSettling({ dataUpdatedAt: before, isFetching: false, isError: false })).toBe(true);
+    expect(isSettling({ dataUpdatedAt: Date.now() + 1, isFetching: true, isError: false })).toBe(true);
+    expect(isSettling({ dataUpdatedAt: Date.now() + 1, isFetching: false, isError: false })).toBe(false);
+    // A re-read that failed is not one on its way.
+    expect(isSettling({ dataUpdatedAt: before, isFetching: false, isError: true })).toBe(false);
+    // A later poll, past the settle window, is no trade's re-read.
+    vi.advanceTimersByTime(20_000);
+    expect(isSettling({ dataUpdatedAt: Date.now(), isFetching: true, isError: false })).toBe(false);
+    // Reads that never landed stop showing as on their way.
+    expect(isSettling({ dataUpdatedAt: before, isFetching: false, isError: false })).toBe(true);
+    vi.advanceTimersByTime(10_001);
+    expect(isSettling({ dataUpdatedAt: before, isFetching: false, isError: false })).toBe(false);
+    vi.clearAllTimers();
+  });
+
+  it('ten coin cards share one Boros context read: a perp fill adds none, a Boros trade re-reads it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    server.use(
+      http.get('/api/boros/pair/context', () => {
+        reads += 1;
+        return HttpResponse.json(env(context()));
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    for (let card = 0; card < 10; card += 1) renderHook(() => useBorosPairContext(ADDRESS), { wrapper });
+    await waitFor(() => expect(reads).toBe(1));
+
+    const minute = async (fill: () => void) => {
+      const start = reads;
+      for (let tick = 0; tick < 60; tick += 1) {
+        if (tick % 2 === 0) act(() => fill());
+        await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      }
+      return reads - start;
+    };
+    const perpFills = await minute(() => refreshAfterTrade(client));
+    expect(perpFills).toBeLessThanOrEqual(5);
+    const borosTrades = await minute(() => refreshAfterTrade(client, true));
+    expect(borosTrades).toBeGreaterThanOrEqual(30);
   });
 
   it('a deal that leaves the working list refreshes the position feeds', async () => {

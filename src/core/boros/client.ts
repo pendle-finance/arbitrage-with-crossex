@@ -445,6 +445,31 @@ export async function fetchBorosMarket(fetchImpl: FetchLike, marketId: number): 
   return normalizeBorosMarket(found, Date.now() / 1000);
 }
 
+export interface BorosIndicators {
+  ts: number;
+  /** Averages of the settled rates by days, longs-pay sign. */
+  udma?: Record<string, number>;
+  /** The coin's USD price. */
+  ap?: number;
+}
+
+/** GET {gateway}/v1/indicators: one market's hourly values, oldest first, for
+ * 1 CU per value asked. Matured markets are served too. */
+export async function fetchBorosIndicators(
+  fetchImpl: FetchLike,
+  marketId: number,
+  select: 'udma:1;7' | 'ap',
+  fromSec: number,
+  toSec: number,
+): Promise<BorosIndicators[]> {
+  const body = (await requestJson(
+    fetchImpl,
+    `${BOROS_GATEWAY_BASE_URL}/v1/indicators?marketId=${marketId}&timeFrame=1h&select=${select}&startTimestamp=${fromSec}&endTimestamp=${toSec}`,
+  )) as { results?: BorosIndicators[] };
+  if (!Array.isArray(body?.results)) throw new CoreError('Boros /indicators: unexpected response shape (no results[])', 'network');
+  return body.results;
+}
+
 /**
  * The same read for many ids: up to 100 ids a call, for 2 CU. Boros leaves
  * out an id it does not serve (no 404), so the map simply lacks it.
@@ -600,7 +625,7 @@ export async function fetchBorosOrderBook(
  * marketId(3B), the marketId segment being 0xFFFFFF for a cross account. Null
  * when the handle is too short to be one.
  */
-function decodeMarketAcc(
+export function decodeMarketAcc(
   marketAcc: string,
 ): { accountId: number; tokenId: number; marketId: number; isCross: boolean } | null {
   const acc = marketAcc.replace(/^0x/i, '');

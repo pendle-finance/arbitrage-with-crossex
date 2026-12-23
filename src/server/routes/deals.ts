@@ -7,7 +7,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import type { VenueFeeRow } from '../../core/estimate/fees';
-import { CoreError, type ErrorCategory } from '../../core/errors';
+import { CoreError, plainOfLabel, type ErrorCategory } from '../../core/errors';
 import { formatRestPrice, parseSymbol } from '../../core/numbers';
 import { noPriceError, openRefusal, refusalError, shrinksHeld } from '../../core/openCheck';
 import { setLeverage } from '../../core/orders';
@@ -17,7 +17,7 @@ import { resolveDeal, type DealRequest } from '../../engine/create';
 import type { Store } from '../../engine/db';
 import { project } from '../../engine/decide';
 import { commands } from '../../engine/loop';
-import type { PairRow } from '../../engine/types';
+import type { OrderRow, PairRow } from '../../engine/types';
 import type { AppDeps } from '../app';
 import { TTL } from '../cache';
 import { DISCLAIMER_NOT_ACCEPTED, isDisclaimerAccepted } from '../disclaimer';
@@ -29,6 +29,7 @@ import { cachedTradesOf, feeReadWithin, feeRowsWithin } from '../dealFees';
 import { feesOf, repegRefusalOf } from '../slices/view';
 import { positionLimitFor } from './leverage';
 import { autoMakerLeg, readChildFees } from '../childDeals';
+import { hedgeLockText, hedgeReadText, holdHedge } from '../collateralHedge';
 
 const TRANSFER_SETTLE_MS = 5_000;
 const TRANSFER_SETTLING_TEXT = 'Deals wait until Gate takes the transfer. Try again in a few seconds.';
@@ -38,6 +39,7 @@ const usd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
 export type DealBody = Omit<DealRequest, 'makerLeg'> & {
   makerLeg?: 'auto' | 'a' | 'b';
   leverage?: { a?: number; b?: number };
+  collateral?: string;
 };
 
 export interface DealRefusal {
@@ -95,11 +97,22 @@ function restoresLeg(deps: AppDeps, id: string): boolean {
 }
 
 export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
+  const release = holdHedge(raw);
+  try {
+    return await placeDeal(deps, raw);
+  } finally {
+    release();
+  }
+}
+
+async function placeDeal(deps: AppDeps, raw: DealBody): Promise<DealOutcome> {
   if (!raw?.id) throw new CoreError('deal id is required');
   if (deps.engine!.store.getPair(raw.id)) return { id: raw.id, duplicate: true };
   const locked = plainDealLock(deps, raw.id, 'start the deal');
   if (locked) return busyRefusal(locked);
   if (transferSettling(deps)) return busyRefusal(TRANSFER_SETTLING_TEXT);
+  const hedgeLocked = hedgeLockText(deps, raw) ?? (await hedgeReadText(deps, raw));
+  if (hedgeLocked) return busyRefusal(hedgeLocked);
   const body = await withMakerLeg(deps, childCapped(deps, raw));
   const clients = deps.getClients();
   const getAccount = async () =>
@@ -215,6 +228,11 @@ export async function createDeal(deps: AppDeps, raw: DealBody): Promise<DealOutc
     return busyRefusal(`A close on ${busy} is still running. Wait for it to finish or stop it, then try again.`);
   }
   if (deps.engine!.store.getPair(row.id)) return { id: row.id, duplicate: true };
+  const hedgeLockedNow = hedgeLockText(deps, raw);
+  if (hedgeLockedNow) {
+    await restoreLeverage();
+    return busyRefusal(hedgeLockedNow);
+  }
   deps.engine!.store.createPair(row);
   deps.cache.bust('account');
   deps.engine!.wake?.();
@@ -235,6 +253,24 @@ async function dealFeesFor(deps: AppDeps, pairs: PairRow[]): Promise<DealFees> {
   return { rows, read };
 }
 
+function venueAnswerOf(raw: string | null): { label: string; message: string } {
+  if (!raw) return { label: '', message: '' };
+  try {
+    const { label, message } = (JSON.parse(raw) ?? {}) as { label?: unknown; message?: unknown };
+    return { label: typeof label === 'string' ? label : '', message: typeof message === 'string' ? message : '' };
+  } catch {
+    return { label: '', message: raw };
+  }
+}
+
+function refusalTextOf(orders: OrderRow[]): string | null {
+  const order = [...orders].reverse().find((o) => o.closeReason?.startsWith('rejected:') || o.venueReason);
+  if (!order) return null;
+  const venue = venueAnswerOf(order.venueReason);
+  const label = (order.closeReason?.startsWith('rejected:') && order.closeReason.slice('rejected:'.length)) || venue.label;
+  return plainOfLabel(label) ?? (venue.message || (label ? `Gate error ${label}.` : null));
+}
+
 function dealView(store: Store, pair: PairRow, fees: DealFees) {
   const orders = store.listOrders(pair.id);
   const resolved = orders.flatMap((order) => (order.resolvedAt === null ? [] : [order.resolvedAt]));
@@ -249,6 +285,7 @@ function dealView(store: Store, pair: PairRow, fees: DealFees) {
     avgPrice: { a: store.avgFillPrice(pair.id, 'A'), b: store.avgFillPrice(pair.id, 'B') },
     endedAt: pair.mode === 'DONE' && resolved.length > 0 ? Math.max(...resolved) : null,
     repegRefused: pair.mode === 'OPENING' && repegRefusalOf(orders) ? parseSymbol(pair.a.contract).exchange : null,
+    refusal: refusalTextOf(orders),
   };
 }
 

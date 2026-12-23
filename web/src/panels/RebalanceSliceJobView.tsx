@@ -5,6 +5,7 @@ import type { SubmitAction } from '../api/sharing';
 import type { ImUsedRow, RebalanceFixAction, RebalanceJob, RebalanceView } from '../api/types';
 import { HoldToConfirmButton } from '../components/HoldToConfirmButton';
 import { RunningIcon } from '../components/Spinner';
+import { costResultRow } from '../components/CostResult';
 import { ResultBox } from '../components/ResultBox';
 import { t } from '../i18n';
 import { localizeServerText } from '../i18n/serverMessages';
@@ -188,7 +189,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
     <RunView title={title} chip={null} firstLine={null} rows={[]} graph={null} priceBox={null} orders={[]} lines={[]} acts={null} footer={false} {...twapParts} {...props} />
   );
   const totalCostRows: RunProps['rows'] =
-    realCost === null ? [] : [{ label: sk('totalCostLabel'), value: sk('totalCost', { real: fmtUsd(realCost), est: fmtUsd(estCost) }) }];
+    realCost === null ? [] : [costResultRow({ realUsd: realCost, estUsd: estCost })];
 
   const unwind = job.unwindTarget ?? null;
   const fixHolds = () => {
@@ -249,7 +250,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
   if (then && inRoutePart(job)) {
     const whole: RunProps['rows'] =
       job.status === 'done' && realCost !== null && job.routeCostUsd !== undefined
-        ? [{ label: t('accounts.realizeTab.totalWithTransfer'), value: sk('totalCost', { real: fmtUsd(realCost + job.routeCostUsd), est: fmtUsd(estCost + (then.costUsd ?? 0)) }) }]
+        ? [costResultRow({ realUsd: realCost + job.routeCostUsd, estUsd: estCost + (then.costUsd ?? 0) - (then.priceGainUsd ?? 0), label: 'withTransfer' })]
         : [];
     return (
       <>
@@ -320,7 +321,7 @@ export function SliceJobView(props: JobViewProps & { onTab?: (tab: RebalanceTab)
 
   const feeRow = {
     label: t('trade.twap.run.feeSoFar'),
-    value: t('trade.twap.run.feeValue', { fee: fmtUsd(job.feeSoFarUsd ?? 0), est: fmtUsd(delever ? (job.estimate?.feeUsd ?? 0) : estCost) }),
+    value: t('trade.twap.run.feeValue', { fee: fmtUsd(job.feeSoFarUsd ?? 0), est: fmtUsd(job.estimate?.feeUsd ?? (delever ? 0 : estCost)) }),
   };
   const imAccount = (job.imUsedNow ?? job.imUsedStart)?.[0]?.account;
   const imNow = imOf(job.imUsedNow ?? job.imUsedStart, imAccount);

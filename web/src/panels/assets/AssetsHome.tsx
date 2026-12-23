@@ -15,6 +15,7 @@ import {
   importAssetPrefs,
   useAccount,
   useAssetPrefs,
+  isSettling,
   useAssetView,
   useAssetViewWindows,
   useBorosAgent,
@@ -28,6 +29,7 @@ import type { AssetGroup, AssetViewPrefs } from '../../api/types';
 import { EmptyState } from '../../components/EmptyState';
 import { QueryError } from '../../components/QueryError';
 import { TableSkeleton } from '../../components/Skeleton';
+import { Spinner } from '../../components/Spinner';
 import { SignedNumber } from '../../components/SignedNumber';
 import { fmtPct, fmtUsd } from '../../lib/fmt';
 import { lineFor as lineIn, liquidationLines } from '../../lib/liquidation';
@@ -35,7 +37,7 @@ import { bookKey, useBookId } from '../bookId';
 import { short } from '../HomeControls';
 import { ConnectWalletButton } from '../../components/ConnectWalletButton';
 import { isSameAddress, useActiveWallet, useTrackedAddress } from '../trackedAddress';
-import { assetIsActive, deriveAsset, SECONDS_IN_YEAR } from './assetModel';
+import { assetIsActive, deriveAsset, SECONDS_IN_YEAR, shortMarksOnly } from './assetModel';
 import { clearLegacyPrefs, dropLegacyKeys, legacyExclusionsFor, legSinceParam, readLegacyPrefs } from './assetPrefsStore';
 import { AssetCard, PortfolioBorosLegs } from './AssetCard';
 import { sizesForWholeExclusions } from './excludeLeg';
@@ -93,6 +95,10 @@ export function AssetsHome() {
   const legSince = legSinceParam(prefs.legSince);
   const query = useAssetView(address, undefined, legSince);
   const data = query.data;
+  const exclusions = useMemo(
+    () => shortMarksOnly(prefs.exclusions, (data?.assets ?? []).flatMap((g) => g.perpOpen)),
+    [prefs.exclusions, data],
+  );
   const sized = useRef(new Set<string>());
   useEffect(() => {
     if (legacy === 'moving' || !data || !prefsQuery.data) return;
@@ -147,10 +153,10 @@ export function AssetsHome() {
             storedSinceSec: stored,
             backfilling: meta?.coverage.backfilling === true,
             windowPending: stored !== undefined && !win && !windowFailed,
-            derived: deriveAsset(group, prefs.exclusions, sinceSec, meta?.nowSec ?? 0, feeRows, rebate),
+            derived: deriveAsset(group, exclusions, sinceSec, meta?.nowSec ?? 0, feeRows, rebate),
           };
         }),
-    [data, windowOn, windows.bySince, windows.errorBySince, prefs.exclusions, prefs.sinceByAsset, feeRows, rebate],
+    [data, windowOn, windows.bySince, windows.errorBySince, exclusions, prefs.sinceByAsset, feeRows, rebate],
   );
   /**
    * "Hide inactive pairs": on by default, the list shows only assets with
@@ -163,7 +169,7 @@ export function AssetsHome() {
   // Every asset's Boros legs, hidden ones included: a cross account's
   // deposit covers them all whether or not their card is shown.
   const borosLegs = useMemo(() => derived.flatMap(({ group }) => group.borosOpen.map((leg) => ({ base: group.base, leg }))), [derived]);
-  const inactive = derived.filter((a) => !assetIsActive(a.group, prefs.exclusions, data?.nowSec ?? 0));
+  const inactive = derived.filter((a) => !assetIsActive(a.group, exclusions, data?.nowSec ?? 0));
   const shown = hideInactive ? derived.filter((a) => !inactive.includes(a) || a.group.base === windowOn?.base) : derived;
 
   /* Where each coin's move liquidates the ACCOUNT. Needs margin balance,
@@ -239,11 +245,12 @@ export function AssetsHome() {
   // keeps its clock, so a young asset doesn't dilute an old one's rate.
   // Both sums cover the SAME assets: one with history but no capital would
   // add PnL to the numerator while contributing zero capital-years, which
-  // silently inflates the rate.
+  // silently inflates the rate. `roi` is null for those, and for a book that
+  // holds only the collateral hedge.
   const aprAgg = derived.reduce(
     (s, a) => {
       const d = a.derived;
-      if (d.clockStartSec === null || !data || !(d.totals.capitalUsd > 0)) return s;
+      if (d.clockStartSec === null || !data || d.roi === null) return s;
       return {
         pnl: s.pnl + d.totals.pnlUsd,
         capYears: s.capYears + d.totals.capitalUsd * ((data.nowSec - d.clockStartSec) / SECONDS_IN_YEAR),
@@ -261,6 +268,13 @@ export function AssetsHome() {
         {t('assets.home.heading')}
       </h2>
       {address && <span className="num text-xs text-ink-500">• {short(address)}</span>}
+      {/* After a trade the old figures stay up while the new ones load. */}
+      {address && isSettling(query) && (
+        <span className="flex items-center gap-1.5 self-center text-xs text-ink-400">
+          <Spinner className="h-3 w-3" />
+          {t('assets.home.updating')}
+        </span>
+      )}
       {address && (
         <label
           className="ml-auto flex cursor-pointer items-center gap-2 whitespace-nowrap text-xs text-ink-300"
@@ -292,27 +306,22 @@ export function AssetsHome() {
     );
   }
 
-  if (prefsQuery.isError || query.isError) {
-    return (
-      <section>
-        {header}
-        <QueryError
-          title={t('assets.home.loadError')}
-          error={prefsQuery.error ?? query.error}
-          onRetry={() => {
-            if (prefsQuery.isError) void prefsQuery.refetch();
-            if (query.isError) void query.refetch();
-          }}
-        />
-      </section>
-    );
-  }
+  const loadError = (prefsQuery.isError || query.isError) && (
+    <QueryError
+      title={t('assets.home.loadError')}
+      error={prefsQuery.error ?? query.error}
+      onRetry={() => {
+        if (prefsQuery.isError) void prefsQuery.refetch();
+        if (query.isError) void query.refetch();
+      }}
+    />
+  );
 
   if (!data || !prefsQuery.data) {
     return (
       <section>
         {header}
-        <TableSkeleton rows={6} cols={5} />
+        {loadError || <TableSkeleton rows={6} cols={5} />}
       </section>
     );
   }
@@ -326,6 +335,7 @@ export function AssetsHome() {
     <section>
       {/* Account health lives on Accounts; here only a warning when needed. */}
       <AccountsAlert />
+      {loadError && <div className="mb-4">{loadError}</div>}
       {prefsQuery.data.unreadable && (
         <p className="mb-4 text-xs text-ink-300">{t('assets.home.prefsUnreadable')}</p>
       )}
@@ -436,7 +446,8 @@ export function AssetsHome() {
                 save({ sinceByAsset: { [group.base]: sec !== undefined && sec >= 0 ? sec : null } })
               }
               liquidation={lineFor(group.base)}
-              exclusions={prefs.exclusions}
+              borosMargin={data.borosMargin ?? null}
+              exclusions={exclusions}
               onExclude={(key, value) => save({ exclusions: { [key]: value ?? null } })}
               legSince={prefs.legSince}
               onLegSince={(key, sec) =>

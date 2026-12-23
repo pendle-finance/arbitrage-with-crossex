@@ -1,10 +1,11 @@
 {
-  "version": "1.8.1",
+  "version": "1.8.2",
   "highlights": [
-    "Simulate returns on each opportunity: see what the locked spread earns on capital, and try other spreads, capital, leverage and fee tiers",
-    "Realize uPnL works on Lighter, Binance, OKX, Bybit and Aster, not only Hyperliquid and Gate",
-    "Clear debt runs in two steps: realize on one exchange at a time, watch how much of the debt your cash covers, then move the cash",
-    "The realize preview shows your uPnL and cash before and after",
-    "Ask AI about your own positions: turn on Share data with Pendle in Settings, off by default"
+    "Size up a Fixed Rate Pair from its own row: the wizard opens with the coin, exchanges and date set, and you type only the size to add",
+    "Hedge the BTC or ETH you keep on Boros as collateral with one short perp, from the coin card or right after an open",
+    "Realize, Spot loop and Roll over show the real cost or gain, with a live Price drift row on Maker + taker estimates",
+    "Ask AI reads a large account in full and says when it sees only part of it",
+    "Ask AI now also sends your Boros address to Pendle, when Share data with Pendle is on",
+    "Telegram alerts set up with no second wallet signature: one click, plus Start in Telegram if your wallet has no chat yet"
   ]
 }

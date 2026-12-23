@@ -5,6 +5,7 @@
  * `estimateFill` down its fallback chain.
  */
 import axios from 'axios';
+import type { FetchLike } from '../boros/client';
 import { parseSymbol } from '../numbers';
 
 export interface NormalizedBook {
@@ -17,7 +18,7 @@ export interface NormalizedBook {
 
 type Level = [number, number];
 
-const TIMEOUT_MS = 2500;
+export const TIMEOUT_MS = 2500;
 
 export const NEAR_MID = 0.02;
 
@@ -301,7 +302,7 @@ export const BOOK_VENUES: ReadonlySet<string> = new Set(Object.keys(BOOK_SOURCES
 const sizeMultCache = new Map<string, number>();
 const marketIdCache = new Map<string, string>();
 
-const HL_INFO_URL = 'https://api.hyperliquid.xyz/info';
+export const HL_INFO_URL = 'https://api.hyperliquid.xyz/info';
 const HL_COARSE_SIG_FIGS = [4, 3];
 const GATE_DEPTH_LEVELS = 300;
 const GATE_COARSE_TICKS = 10;

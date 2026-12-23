@@ -5,6 +5,7 @@ import { Trans } from 'react-i18next';
 import { ApiError } from '../../api/client';
 import { t } from '../../i18n';
 import {
+  isTelegramChecking,
   qk,
   refreshTelegramFresh,
   useCancelTelegramLink,
@@ -89,11 +90,6 @@ function syncFailure(info: TelegramInfo): string | null {
     : t('app.telegram.syncFailedSince', { time: fmtClock(error.at), since: fmtClock(info.lastSyncAt) });
 }
 
-/** A stored key the bot has not answered for yet (the server just started):
- * not "connected", which would read as a green tick and "None on". */
-const isChecking = (info: TelegramInfo | undefined): boolean =>
-  info?.state === 'connected' && info.settings === null && info.lastSyncAt === null && info.lastSyncError === null;
-
 const unlinkedOf = (info: TelegramInfo | undefined): string | null =>
   info?.connected === true && info.state === 'connected' && info.unlinkedWallet ? info.unlinkedWallet : null;
 
@@ -104,7 +100,7 @@ function stateLine(info: TelegramInfo | undefined, now: number): { text: string 
   // opened row says which wallet.
   if (unlinkedOf(info) || info.state === 'replaced' || info.state === 'removed') return { text: null, isWarn: false };
   if (!info.connected) return { text: null, isWarn: false };
-  if (isChecking(info)) return { text: t('app.telegram.checking'), isWarn: false };
+  if (isTelegramChecking(info)) return { text: t('app.telegram.checking'), isWarn: false };
   if (syncFailure(info)) return { text: t('app.telegram.lastSyncFailed'), isWarn: true };
   const alerts = alertsLabel(alertSettings(info));
   return {
@@ -138,20 +134,27 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
   const toast = useToast();
   const now = useNow(1000);
   const [phase, setPhase] = useState<Phase>('idle');
+  const [tabOpened, setTabOpened] = useState(false);
   const link = useTelegramLink(phase === 'waiting');
   const linkStatus = phase === 'waiting' ? link.data?.status : undefined;
   const unlinked = unlinkedOf(info);
-  const checking = isChecking(info);
   // Alerts are per wallet: linked to another wallet means not set up for the viewed one.
   const viewed = useTrackedAddressOptional()?.address ?? null;
+  // Unless this wallet is the one the bot has no link for: that one has its own Set up.
+  const isViewedUnlinked = unlinked !== null && viewed !== null && isSameAddress(unlinked, viewed);
+  const active = useActiveWallet();
+  // The login can change before the next read of the bot's wallet status.
+  const checking = isTelegramChecking(info) ||
+    (unlinked !== null && viewed !== null && !isViewedUnlinked && !active.viewOnly);
   const otherWallet =
-    info?.alertWallet && viewed && !isSameAddress(info.alertWallet, viewed) ? info.alertWallet : null;
+    info?.alertWallet && viewed && !isViewedUnlinked && !isSameAddress(info.alertWallet, viewed)
+      ? info.alertWallet
+      : null;
   const isConnected =
     info?.connected === true && info.state === 'connected' && unlinked === null && !checking && otherWallet === null;
   // The terminal links alerts to the wallet logged in here, but the bot page
   // signs in with the wallet the browser has connected. Viewing a wallet other
   // than the logged-in one would link one wallet and sign the other.
-  const active = useActiveWallet();
   const loginFirst = !isConnected && otherWallet === null && active.viewOnly ? viewed : null;
 
   useEffect(() => {
@@ -163,18 +166,24 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     if (linkStatus === 'none') setPhase('idle');
   }, [linkStatus, qc]);
 
-  const openBorosPage = (addWallet: boolean) => {
+  const setUp = (addWallet: boolean) => {
     p.onOpen();
-    const tab = window.open('', '_blank');
-    if (tab) tab.opener = null;
-    start.mutate(addWallet ? { addWallet: true } : undefined, {
+    // The tab opens on the answer, not in the click: the bot often links the
+    // wallet at once, and a blank tab opened up front flashed and closed. A
+    // browser can block a tab opened this late, so the page then gets a button.
+    start.mutate({ wallet: viewed, addWallet }, {
       onSuccess: (started) => {
+        if (started.url === null) {
+          setPhase('idle');
+          return;
+        }
         const pending: TelegramLinkStatus = { status: 'pending', url: started.url, expiresAt: started.expiresAt };
         qc.setQueryData(qk.telegramLink, pending);
-        if (tab) tab.location.href = started.url;
+        const tab = window.open(started.url, '_blank');
+        if (tab) tab.opener = null;
+        setTabOpened(tab !== null);
         setPhase('waiting');
       },
-      onError: () => tab?.close(),
     });
   };
 
@@ -182,8 +191,10 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
 
   const save = (body: Partial<AlertSettings>) => saveSettings.mutate(body, { onError: showError });
 
+  // Off until the first read: this makes a new key, which would drop the alerts
+  // of another wallet this terminal already serves.
   const setupButton = (
-    <button type="button" className="btn-primary w-fit" disabled={start.isPending} onClick={() => openBorosPage(false)}>
+    <button type="button" className="btn-primary w-fit" disabled={start.isPending || !info} onClick={() => setUp(false)}>
       {start.isPending && <Spinner />}
       {t('app.setup.setUp')}
       <ArrowUpRight size={12} aria-hidden className="inline" />
@@ -197,7 +208,7 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
       type="button"
       className="btn-primary num w-fit"
       disabled={start.isPending}
-      onClick={() => openBorosPage(true)}
+      onClick={() => setUp(true)}
     >
       {start.isPending && <Spinner />}
       {compact ? t('app.setup.setUp') : t('app.telegram.setUpFor', { wallet: short(wallet) })}
@@ -214,6 +225,7 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     : null;
   const startError = start.error instanceof ApiError ? start.error.message : start.error ? String(start.error) : null;
   const pageUrl = link.data?.url ?? start.data?.url ?? null;
+  const isTelegramLink = pageUrl?.startsWith('https://t.me/') === true;
 
   const disconnectLink = (
     <button
@@ -355,19 +367,30 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
     <>
       <div className="flex items-center gap-2 text-xs text-ink-300">
         <Spinner />
-        <span>{t('app.telegram.waiting')}</span>
+        <span>{isTelegramLink ? t('app.telegram.pressStart') : t('app.telegram.waiting')}</span>
       </div>
-      {pageUrl && <Ext href={pageUrl}>
-          {t('app.telegram.openAgain')} <ArrowUpRight size={12} aria-hidden className="inline" />
-        </Ext>}
-      <button
-        type="button"
-        className="btn-ghost-xs w-fit"
-        disabled={cancelLink.isPending}
-        onClick={() => cancelLink.mutate(undefined, { onSuccess: () => setPhase('idle'), onError: showError })}
-      >
-        {t('common.cancel')}
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        {pageUrl && tabOpened && (
+          <Ext href={pageUrl}>
+            {isTelegramLink ? t('app.telegram.openTelegramAgain') : t('app.telegram.openAgain')}{' '}
+            <ArrowUpRight size={12} aria-hidden className="inline" />
+          </Ext>
+        )}
+        {pageUrl && !tabOpened && (
+          <a href={pageUrl} target="_blank" rel="noreferrer" className="btn-primary w-fit">
+            {isTelegramLink ? t('app.telegram.openTelegram') : t('app.telegram.openPage')}
+            <ArrowUpRight size={12} aria-hidden className="inline" />
+          </a>
+        )}
+        <button
+          type="button"
+          className="btn w-fit"
+          disabled={cancelLink.isPending}
+          onClick={() => cancelLink.mutate(undefined, { onSuccess: () => setPhase('idle'), onError: showError })}
+        >
+          {t('common.cancel')}
+        </button>
+      </div>
     </>
   );
 
@@ -424,16 +447,11 @@ export function TelegramRow(p: SetupRowProps & { onLogIn?: () => void }) {
           </p>
         )
       }
+      // Checking, or set up for another wallet: nothing to set up yet, but the
+      // row still opens and closes.
+      canToggle={checking || otherWallet !== null}
       setupAction={
-        checking || otherWallet ? (
-          <span />
-        ) : loginFirst && phase !== 'waiting' ? (
-          loginButton
-        ) : unlinked ? (
-          addWalletButton(unlinked, true)
-        ) : (
-          setupButton
-        )
+        loginFirst && phase !== 'waiting' ? loginButton : unlinked ? addWalletButton(unlinked, true) : setupButton
       }
       skipConsequence={t('app.telegram.skip')}
     >

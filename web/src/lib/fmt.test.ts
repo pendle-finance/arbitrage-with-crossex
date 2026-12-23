@@ -14,6 +14,7 @@ import {
   fmtPrice,
   fmtSyncAge,
   fmtTokenQty,
+  fmtTokenSize,
   fmtUsd,
   fmtUsdCompact,
   groupedExact,
@@ -125,6 +126,19 @@ describe('fmtTokenQty', () => {
 
   it('degrades non-finite amounts to a dash', () => {
     expect(fmtTokenQty(NaN, 'ETH')).toBe('—');
+  });
+
+  it.each([
+    [0.612, '0.612'],
+    [142.71, '142.7'],
+    // 98 ETH apart: the tier would read "1.9k" for both.
+    [1851, '1,851'],
+    [1949.4567, '1,949.456'],
+    [999.96, '999.96'],
+    [1_500_000, '1,500,000'],
+    [NaN, '—'],
+  ])('fmtTokenSize(%f) -> %s', (amount, expected) => {
+    expect(fmtTokenSize(amount)).toBe(expected);
   });
 
   it('floors dust instead of leaking exponential notation', () => {

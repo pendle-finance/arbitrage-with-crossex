@@ -299,6 +299,12 @@ describe('RebalanceSection verdict', () => {
     expect(line(`Clearing debt recommended · Total cost ${fmtUsd(fullPlanOf(view).costUsd)} = 1 day of interest`)).not.toBeNull();
   });
 
+  it('a plan that gains reads the gain, with no days of interest', async () => {
+    const view = rebalanceViews.recommendedRealize;
+    await show({ ...view, fullPlan: { ...fullPlanOf(view), costUsd: -10.11, days: 0 } });
+    expect(line('Clearing debt recommended · Total gain $10.11')).not.toBeNull();
+  });
+
   it('recommended button primary', async () => {
     await show(rebalanceViews.recommendedRealize);
     expect(cardButtons()[0].className).toContain('btn-primary');

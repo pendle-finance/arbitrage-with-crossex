@@ -5,6 +5,7 @@ import { t } from '../i18n';
 import { fmtAbout, fmtAge, fmtUsd, num } from '../lib/fmt';
 import { ProgressBar } from './RebalanceBits';
 import { DUST, Facts, perDayText, receivingHeld, roundCountOf, roundOf, ROUTE_LABEL, SpotLines } from './RebalanceHovers';
+import { costResultRow } from '../components/CostResult';
 import { ResultBox } from '../components/ResultBox';
 import { RunningIcon } from '../components/Spinner';
 import { abandonNote, Actions, haltLine, StopBox, stopTitle, type JobViewProps } from './RebalanceJobBits';
@@ -67,7 +68,7 @@ export function MoveJobView(props: JobViewProps) {
             { label: t('accounts.rebalanceModal.route'), value: ROUTE_LABEL[job.route] },
             { label: t('accounts.rebalanceModal.took'), value: fmtAge(took) },
             ...(job.totalCostUsd != null
-              ? [{ label: t('accounts.moveCash.totalCost'), value: t('accounts.sliceRun.totalCost', { real: fmtUsd(job.totalCostUsd), est: fmtUsd(job.costUsd ?? 0) }) }]
+              ? [costResultRow({ realUsd: job.totalCostUsd, estUsd: (job.costUsd ?? 0) - (job.priceGainUsd ?? 0) })]
               : []),
             ...(notMoved > 0
               ? [{ label: t('accounts.moveCash.notMoved'), value: perDay > 0 ? t('accounts.moveCash.notMovedDaily', { amount: fmtUsd(notMoved), perDay: perDayText(perDay) }) : fmtUsd(notMoved) }]

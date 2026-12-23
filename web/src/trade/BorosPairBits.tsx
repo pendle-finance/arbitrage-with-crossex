@@ -191,7 +191,7 @@ export function GuidedMarket({
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const position = <LegPosition row={stack} sim={sim} marketId={row?.marketId ?? null} />;
+  const position = <LegPosition row={stack} sim={sim} market={row} />;
   const name = row
     ? row.name.replace(/\s+\d{1,2} [A-Za-z]{3,4} \d{4}$/, '').replace(new RegExp(`^${row.venue}\\s+`, 'i'), '')
     : '—';
@@ -232,20 +232,20 @@ export function GuidedMarket({
 
 /** One market's position, `current → resulting`, as a tile's right side:
  * "Position" over the figure. Magnitudes only; the colour carries the side.
- * `—` until the quote lands. */
+ * The size held there until the quote lands. */
 export function LegPosition({
   sim,
-  marketId,
+  market,
   row = false,
 }: {
   sim: BorosPairSimulation | null;
-  marketId: number | null;
+  market: BorosPairMarketRow | null;
   /** One line, label left and figure right: under a spread market, whose
    * long name needs the tile's whole width. */
   row?: boolean;
 }) {
   const { t } = useTranslation();
-  const leg = sim?.legs.find((l) => l.marketId === marketId) ?? null;
+  const leg = (market && sim?.legs.find((l) => l.marketId === market.marketId)) ?? null;
   const after = leg?.sizing.resultingSize ?? 0;
   return (
     <span
@@ -261,6 +261,10 @@ export function LegPosition({
             {sigGrouped(Math.abs(after))}
           </span>{' '}
           {sim?.collateral}
+        </span>
+      ) : market ? (
+        <span className="num whitespace-nowrap text-ink-50">
+          {sigGrouped(Math.abs(market.currentSize))} {market.collateral}
         </span>
       ) : (
         <span className="text-ink-500">—</span>

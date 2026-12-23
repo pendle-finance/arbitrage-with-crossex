@@ -279,6 +279,14 @@ export function decide(pair: PairRow, p: Projection, now: number, ctx: DecideCtx
     return { type: 'cancel', order: p.quarantinedOrder };
   }
 
+  // cancelRequested only says a cancel was SENT, and it can be lost. Send it
+  // again while the freeze below blocks every hedge. Never outside the freeze:
+  // a venue that refuses cancels would then hold back the hedge. Not for a
+  // quarantined maker: cancelling one closes it at its last known fill.
+  if ((p.anyPending || p.anyQuarantined) && m?.state === 'OPEN' && !m.quarantinedStatus) {
+    return { type: 'cancel', order: m };
+  }
+
   // FREEZE: never PLACE (acquire/hedge) while any order's fate is unresolved —
   // only cancels (above) bypass it.
   if (p.anyPending) return { type: 'idle', reason: 'frozen: order in doubt' };

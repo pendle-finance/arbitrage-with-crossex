@@ -144,15 +144,27 @@
     "imTitleSlice": "该部分占用的初始保证金"
   },
   "actions": {
-    "closePerpsTitle": "以只减仓方式平掉两条永续腿。共用的腿只平本组合的份额。",
     "closePerpsUsdTitle": "该市场以 USD 计量规模，请在“资金费分组”标签页平掉其永续。",
     "closePerps": "平永续",
-    "closeBorosTitle": "平掉本组合的 Boros 仓位，永续保持持仓。共用的仓位只平本组合的份额。",
     "closeBoros": "平 Boros 仓位",
     "rollOverTitle": "将 Boros 仓位移至更晚的到期日。",
     "rollOver": "展期",
     "delever": "降规模",
-    "deleverTitle": "缩小本组合：两条永续按相同币数量减少，然后减少 Boros。"
+    "sizeUp": "加仓",
+    "reduce": "减仓",
+    "reduceLabel": "缩小本组合",
+    "deleverDetail": "永续与 Boros 一起缩小",
+    "closePerpsDetail": "Boros 保持持仓",
+    "closeBorosDetail": "永续保持持仓"
+  },
+  "sizeUp": {
+    "coin": "本应用无法在 Boros 开 {{coin}}。",
+    "twoOnOneSide": "加仓要求每一边只有一个 Boros 仓位。本组合有两个。",
+    "isolated": "此 Boros 仓位使用逐仓保证金。请先在 Boros 上切换为全仓。",
+    "marketsLoading": "正在加载 Boros 市场。",
+    "marketsFailed": "Boros 市场未能加载。",
+    "opposite": "你持有 {{date}} 的反向 Boros 仓位。",
+    "noOrders": "Boros 不接受 {{date}} 的新订单。"
   },
   "legLetterLabel": "市场 {{letter}}",
   "batch": {
@@ -247,7 +259,23 @@
     "openSpreadTitle": "开 {{name}} 仓位，规模 {{size}}",
     "openBothTitle": "同时开两个 Boros 仓位 — 做多 {{long}}，做空 {{short}}，各 {{size}}",
     "openBorosLeg": "开 Boros 仓位",
-    "openBothBoros": "开两个 Boros 仓位"
+    "openBothBoros": "开两个 Boros 仓位",
+    "fundingRate": "资金费率（24 小时平均）",
+    "fundingRateTitle": "每个永续在交易所最近 24 小时结算中支付或收取的平均年化资金费率。下方为 7 天平均值。",
+    "whileUnhedged": "未对冲期间",
+    "whileUnhedgedTitle": "该永续失去 Boros 仓位后结算的资金费。仅部分覆盖时，只计未覆盖的部分。",
+    "avg7d": "7 天平均 {{rate}}",
+    "since": "自 {{date}}",
+    "unhedgedSince": "自 {{date}} 起未对冲",
+    "unhedgedFunding": "资金费 <v/>",
+    "floating": "浮动",
+    "partFloating": "部分浮动",
+    "feesIntro": "本组合的手续费。每日估算未扣除这些费用。",
+    "exitTitle": "两条永续现在按您的吃单费率平仓。",
+    "feesTotal": "手续费合计",
+    "floatingTitle": "估算：未覆盖规模 × 7 天平均资金费率，加上已锁定的 Boros 利率，除以该组合的资金。不含价格变动。",
+    "lockNow": "现在可锁定：{{rate}}",
+    "lockNowTitle": "Boros 当前中间利率，未计手续费和价格影响。"
   },
   "pending": "待定",
   "openLeg": "开仓",
@@ -391,6 +419,7 @@
     "closePriceTitle": "平仓的已实现价格盈亏。"
   },
   "bundle": {
+    "inclHedge": "含 Boros 抵押品对冲 {{usd}}",
     "completeTitle": "开 {{ask}} 以补全该分组。",
     "borosMissing": "缺 Boros 仓位",
     "perpMissing": "缺永续腿",
@@ -416,13 +445,13 @@
     "severalClosesTitle": "该仓位多次平仓并重新开仓。Gate 给出的均价无法还原其盈亏。"
   },
   "estimate": {
-    "head": "估算：该资产部分仓位为浮动利率。",
+    "fixedOnBoros": "已在 Boros 固定：{{apr}} APR，每日 {{usd}}",
     "fixed": "固定",
     "floating": "浮动",
-    "now": "当前",
-    "floatingNote": "* 浮动 = 未对冲规模 × 资金费率（7 天平均；标注“当前”的为今日值）。",
-    "leftOut": "* 不含无对冲的仓位及其 {{usd}} 保证金。",
-    "noPrice": "* 不含价格变动。"
+    "legPays": "{{venue}} {{side}}支付 {{rate}}",
+    "legReceives": "{{venue}} {{side}}收取 {{rate}}",
+    "note": "资金费率按 7 天平均计算。",
+    "leftOut": "未计入无对冲的仓位，保证金 {{usd}}。"
   },
   "overlapHeld": "{{venue}} {{side}} 在 {{dates}} 到期的市场持有 {{size}}。",
   "head": {
@@ -447,10 +476,7 @@
     "breakdown": "{{base}} 盈亏明细",
     "perLeg": "按仓位明细",
     "currentApr": "当前 APR",
-    "currentFixedTitle": "对冲当前锁定的利率，已扣除 Boros 结算手续费。显示短横表示对冲不完整。",
     "currentAprFixed": "当前 APR（固定）",
-    "perDayTitle": "按锁定利率折算的每日美元收益。",
-    "onNotional": "按名义规模",
     "perDay": "/天",
     "capitalTitle": "所有计入的仓位所需的初始保证金。",
     "currentCapital": "总占用本金",
@@ -467,7 +493,8 @@
     "closedCount_other": "{{count}} 个交易所，所有仓位已平仓或到期",
     "closedModalTitle": "已结束的资金费分组 — {{base}}",
     "closedIntro": "所有仓位都已平仓或到期的交易所。其资金费结算和已实现盈亏仍计入该资产的合计。",
-    "noLegsToPair": "没有可配对的未平仓位。"
+    "noLegsToPair": "没有可配对的未平仓位。",
+    "aprDashTitle": "显示短横表示有仓位暂无可用利率。"
   },
   "tabs": {
     "bundles": "资金费分组",
@@ -490,6 +517,7 @@
     "noPerps": "无永续"
   },
   "breakdown": {
+    "openHedge": "持仓中（{{qty}} {{base}} 抵押品对冲）",
     "title": "{{base}} — 盈亏明细",
     "open": "持仓中",
     "closedCount": "已平仓 {{n}} 笔",
@@ -517,5 +545,34 @@
     "note": "结算已扣除结算手续费。手续费指交易手续费。",
     "rebateNote": "Boros 结算手续费返佣已计入盈亏，可在您的 Boros 账户页面领取（<a>此处</a>）。"
   },
-  "estEarnings": "预估到期净利润"
+  "estEarnings": "预估到期净利润",
+  "hedgeBox": {
+    "title": "Boros 抵押品",
+    "hedged": "已对冲 <w>{{hedged}} / {{collateral}} {{coin}}</w>（<s>{{share}}</s>）",
+    "hedgedOnly": "已对冲 {{qty}} {{coin}}",
+    "borosNotLoaded": "Boros 未加载",
+    "nothingOnBoros": "空单 {{qty}} {{coin}}，Boros 上没有可对冲的抵押品",
+    "nothingOnBorosTitle": "若 {{coin}} 上涨 10%，将亏损 {{usd}}。",
+    "underTitle": "{{qty}} {{coin}} 未对冲。若 {{coin}} 下跌 10%，将亏损 {{usd}}。",
+    "overTitle": "空单多出 {{qty}} {{coin}}。若 {{coin}} 上涨 10%，多出部分将亏损 {{usd}}。",
+    "hedge": "对冲",
+    "hedging": "对冲中",
+    "headHedge": "对冲",
+    "headSize": "规模",
+    "headAvgPrice": "均价",
+    "headInitialMargin": "初始保证金",
+    "headPricePnl": "价格盈亏",
+    "pricePnlTitle": "不计入总盈亏，用于抵消 Boros 抵押品自身的价格变动。",
+    "headFunding": "资金费",
+    "headFees": "手续费",
+    "remove": "移出对冲",
+    "close": "平仓",
+    "perpsHedged": "永续已对冲",
+    "useAsHedge": "用作对冲",
+    "useAsHedgeSending": "正在发送对冲单。",
+    "useAsHedgeAllHedged": "你在 Boros 上的 {{coin}} 已全部对冲。",
+    "bundlesHedgeTitle": "Boros 抵押品对冲",
+    "closing": "平仓中",
+    "useAsHedgeClosing": "正在平掉对冲单。"
+  }
 }

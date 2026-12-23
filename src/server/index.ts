@@ -21,6 +21,7 @@ import { makeBorosApiOrderClient } from '../core/boros/borosApi';
 import type { BorosOrderClient } from '../core/boros/orders';
 import { TtlCache, TTL } from './cache';
 import { readOrCreateApiToken } from './authToken';
+import { onHedgeDealEnd, settleEndedHedgeDeals } from './collateralHedge';
 import { InterestFile } from './interestLedger';
 import { JobFile, TransferFile } from './rebalanceJob';
 import { needsAwake, startKeepAwake } from './keepAwake';
@@ -41,7 +42,7 @@ import { assetViewBuilderFor } from './routes/assetView';
 import { configuredRoot, createPairPricer } from './routes/borosPair';
 import { readInstallInfo, readLocalVersion } from './version';
 import { readAgentApproval } from './borosAgentApproval';
-import { createSharingService } from './sharing/service';
+import { createSharingService, currentBorosLogin } from './sharing/service';
 import { createReconciler, type Reconciler } from './sharing/reconcile';
 import { reconcileSources } from './sharing/reconcileSources';
 import { type SnapshotReader, snapshotReaderFor } from './sharing/snapshot';
@@ -153,7 +154,8 @@ const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { curre
     store,
     venue: gateVenue(getClients),
     clock: { now: () => Date.now() },
-    onFinish: () => {
+    onFinish: (pairId) => {
+      onHedgeDealEnd(store, dataDir, pairId);
       telegramSync.requestSync('deal');
       sharing.nudge();
       keepAwake.current?.update();
@@ -165,6 +167,7 @@ const keepAwake: { current: ReturnType<typeof startKeepAwake> | null } = { curre
     },
   };
   engine = { store, venue: loopDeps.venue, clock: loopDeps.clock };
+  settleEndedHedgeDeals(store, dataDir);
 
   // A TWAP an older build saved as the rebalance job moves to twaps.json
   // first; then every TWAP that was running stops its slice and halts.
@@ -273,6 +276,7 @@ const telegramLink = createTelegramLink({
     telegramSync.requestSync('linked');
   },
   onRestored: () => telegramSync.requestSync('restored'),
+  agent: currentBorosLogin,
 });
 
 const transferJobs = new TransferFile(dataDir);
@@ -371,7 +375,10 @@ const appDeps = {
       telegramSync.requestSync('login');
       sharing.loginChanged();
     },
-    onLoginChanged: () => sharing.loginChanged(),
+    onLoginChanged: () => {
+      sharing.loginChanged();
+      void telegramLink.cancel();
+    },
   },
   credentials: {
     envPath,

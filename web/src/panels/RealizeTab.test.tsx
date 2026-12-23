@@ -12,7 +12,7 @@ import { accountBodies, accountHandler, realizeCustomPlan, rebalanceViews, trans
 import { env, server } from '../test/server';
 import { renderWithClient } from '../test/utils';
 import { RealizeTab } from './RealizeTab';
-import { twapQueryOf } from './realizeTabCost';
+import { capOf, costOf, legCostsOf, shownCostOf, twapQueryOf } from './realizeTabCost';
 import { TrackedAddressProvider } from './trackedAddress';
 import { shownTwapDuration } from '../test/twapDuration';
 import { twapImpactFigures, twapSplits } from '../test/twapImpact';
@@ -351,6 +351,70 @@ async function typeCustom(text: string) {
 }
 
 describe('RealizeTab amounts', () => {
+  it('Maker + taker shows Price drift inside Total cost and sends it; Taker + taker shows none', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const lead = owner.realize!.clearDebt!.legs[0]!;
+    const legs = [{ ...lead, convert: null, closeFeeUsd: 8, closeMakerFeeUsd: 2, reopenFeeUsd: 8, closeImpactUsd: 1, reopenImpactUsd: 1, driftUsd: 5.96 }];
+    const plan: RealizePlan = { legs, refused: null, estimates: { maker: { feeUsd: 10, impactUsd: 1, totalUsd: 11 }, market: { feeUsd: 16, impactUsd: 2, totalUsd: 18 } } };
+    const { sent } = render({ ...owner, realize: { ...owner.realize!, clearDebt: plan, all: plan, slices: { clearDebt: null, all: null, custom: null } } }, () => twapOf([lead], [12], 41.5));
+    const rowOf = (label: string) => screen.getByText(label).closest('div')!;
+    await waitFor(() => expect(rowOf('Price drift')).toHaveTextContent('$5.96'));
+    expect(rowOf('Price drift').querySelector('.lucide-equal-approximately')).not.toBeNull();
+    expect(rowOf('Total cost')).toHaveTextContent('$16.96');
+    const [maker, market] = within(screen.getByRole('radiogroup', { name: 'How to fill' })).getAllByRole('radio');
+    expect(maker).toHaveTextContent('$17');
+    expect(market).toHaveTextContent('$18');
+    await userEvent.hover(screen.getByText('Price drift'));
+    expect(await screen.findByText(/Not a fee\. Price move between the close and the reopen\.\s+Usually under \$18\./)).toBeInTheDocument();
+    await userEvent.unhover(screen.getByText('Price drift'));
+    const hold = screen.getByRole('button', { name: /^Hold to realize/ });
+    await waitFor(() => expect(hold).toBeEnabled());
+    fireEvent.pointerDown(hold);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.costUsd).toBeCloseTo(16.96, 6);
+    await userEvent.click(market!);
+    await waitFor(() => expect(rowOf('Total cost')).toHaveTextContent('$18.00'));
+    expect(screen.queryByText('Price drift')).toBeNull();
+  });
+
+  it('Price impact shows the average of the reads, and the start sends the cost of the last read', async () => {
+    const owner = rebalanceViews.ownerAccount;
+    const lead = owner.realize!.clearDebt!.legs[0]!;
+    const viewAt = (impactUsd: number): RebalanceView => {
+      const legs = [{ ...lead, convert: null, closeMakerFeeUsd: 2, reopenFeeUsd: 6, closeImpactUsd: 0, reopenImpactUsd: impactUsd }];
+      const plan: RealizePlan = { legs, refused: null, estimates: { maker: { feeUsd: 8, impactUsd, totalUsd: 8 + impactUsd }, market: { feeUsd: 12, impactUsd, totalUsd: 12 + impactUsd } } };
+      return { ...owner, realize: { ...owner.realize!, clearDebt: plan, all: plan, slices: { clearDebt: null, all: null, custom: null } } };
+    };
+    let count = 0;
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      const { sent, asked } = render(viewAt(0.86), () => twapOf([lead], [12], 41.5));
+      const rowOf = (label: string) => screen.getByText(label).closest('div')!;
+      await waitFor(() => expect(asked).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Hold to realize/ })).toBeEnabled());
+      server.use(
+        http.get('/api/rebalance', () => {
+          count += 1;
+          return HttpResponse.json(env(viewAt(5.31)));
+        }),
+      );
+      for (const seen of [1, 2]) {
+        await act(() => vi.advanceTimersByTimeAsync(10_100));
+        await waitFor(() => expect(count).toBe(seen));
+      }
+      await waitFor(() => expect(rowOf('Price impact')).toHaveTextContent(fmtUsd((0.86 + 5.31 + 5.31) / 3)));
+      expect(rowOf('Total cost')).toHaveTextContent(fmtUsd(8 + (0.86 + 5.31 + 5.31) / 3));
+      const hold = screen.getByRole('button', { name: /^Hold to realize/ });
+      await waitFor(() => expect(hold).toBeEnabled());
+      fireEvent.pointerDown(hold);
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]!.costUsd).toBeCloseTo(8 + 5.31, 6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the steps fold sits right after Orders and before Cost, and a funded realize shows no Can it fund?', async () => {
     renderCustom(rebalanceViews.ownerAccount, (usd) => realizeCustomPlan(usd));
     const orders = screen.getByRole('radiogroup', { name: 'How to fill' });
@@ -646,6 +710,40 @@ describe('RealizeTab steps', () => {
     expect(feeRow).toHaveTextContent(fmtUsd(convert.feeUsd + otherFees));
     const group = screen.getByRole('rowgroup', { name: WALLET_LABEL[keyOf(target)] });
     expect(group).toHaveTextContent(sigGrouped(borrow - (amount - convert.feeUsd) - others));
+  });
+});
+
+describe('capOf', () => {
+  it('a Custom amount can ask for all of it, drift or no drift', () => {
+    const plan = { legs: [{ realizedUsd: 400 }], refused: null, estimates: {} } as unknown as RealizePlan;
+    const cost = { feeUsd: 180, convertUsd: 0, impactUsd: 10 };
+    expect(capOf(plan, { ...cost, driftUsd: 98.82, totalUsd: 288.82 })).toBeCloseTo(210, 6);
+    expect(capOf(plan, { ...cost, driftUsd: 0, totalUsd: 190 })).toBe(210);
+  });
+});
+
+describe('shownCostOf', () => {
+  const costAt = (impactUsd: number, feeUsd: number) => ({ feeUsd, convertUsd: 0, impactUsd, driftUsd: 0, totalUsd: feeUsd + impactUsd });
+
+  it('shows the average while a start now costs about the same', () => {
+    expect(shownCostOf(costAt(8.9, 37.66), 2.88).totalUsd).toBeCloseTo(40.54, 6);
+    expect(shownCostOf(costAt(5.31, 4), 0.86).totalUsd).toBeCloseTo(4.86, 6);
+    expect(shownCostOf(costAt(100, 700), 1_300).totalUsd).toBe(2_000);
+  });
+
+  it('shows the live cost when the book has thinned and a start now costs far more', () => {
+    expect(shownCostOf(costAt(1_300, 700), 300).totalUsd).toBe(2_000);
+  });
+});
+
+describe('legCostsOf', () => {
+  it('a sliced run splits its price impact over the legs by what each whole order walks, and none goes below its fees', () => {
+    const lead = rebalanceViews.ownerAccount.realize!.clearDebt!.legs[0]!;
+    const leg = (over: Partial<RealizeLeg>): RealizeLeg => ({ ...lead, convert: null, closeMakerFeeUsd: 20, reopenFeeUsd: 60, closeImpactUsd: 0, reopenImpactUsd: 900, ...over });
+    const legs = [leg({}), leg({ symbol: 'HYPERLIQUID_FUTURE_BTC_USDC', reopenImpactUsd: 300, driftUsd: 5 })];
+    const estimate = { feeUsd: 160, impactUsd: 120, totalUsd: 280 };
+    const plan: RealizePlan = { legs, refused: null, estimates: { maker: estimate, market: estimate } };
+    expect(legCostsOf(plan, 'maker', costOf(plan, 'maker', null))).toEqual([80 + 90, 80 + 30 + 5]);
   });
 });
 

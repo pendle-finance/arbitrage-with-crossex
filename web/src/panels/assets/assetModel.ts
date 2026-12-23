@@ -300,7 +300,7 @@ export function excludedFraction(ex: Exclusions, key: string, legQty: number): n
 
 /**
  * An asset is ACTIVE while it still carries an open leg the farm counts: any
- * open perp (perps are never excluded), or an open Boros leg that is not
+ * open perp (a collateral hedge too), or an open Boros leg that is not
  * wholly set aside. Hedged or not makes no difference — an unhedged leg is
  * the one most worth seeing. History alone does not make an asset active.
  *
@@ -350,6 +350,56 @@ export function keptSlice(
   const at = exclusionAt(ex[key]);
   if (entry === null || keep <= 0 || at === null || f <= 0) return { keep, entry, at };
   return { keep, entry: (entry - f * at) / keep, at };
+}
+
+export function shortMarksOnly(exclusions: Exclusions, perpOpen: readonly AssetPerpOpen[]): Exclusions {
+  const longs = perpOpen.filter((l) => l.side === 'LONG' && exclusions[perpKey(l.symbol)] !== undefined);
+  if (longs.length === 0) return exclusions;
+  const kept = { ...exclusions };
+  for (const l of longs) delete kept[perpKey(l.symbol)];
+  return kept;
+}
+
+export interface UnhedgedPart {
+  keep: number;
+  qty: number;
+  notionalUsd: number;
+  fundingUsd: number;
+  feesUsd: number;
+  imUsd: number;
+  upnlUsd: number;
+}
+
+export function unhedgedPartOf(leg: AssetPerpOpen, exclusions: Exclusions): UnhedgedPart {
+  const mark = exclusions[perpKey(leg.symbol)];
+  const slice = keptSlice(exclusions, perpKey(leg.symbol), leg.qty, leg.entryPrice);
+  const { keep } = slice;
+  const at = slice.at ?? (typeof mark === 'object' ? leg.entryPrice : null);
+  const sign = leg.side === 'LONG' ? 1 : -1;
+  return {
+    keep,
+    qty: leg.qty * keep,
+    notionalUsd: leg.notionalUsd * keep,
+    fundingUsd: leg.fundingUsd * keep,
+    feesUsd: leg.feesUsd * keep,
+    imUsd: leg.imUsd * keep,
+    upnlUsd: at !== null && leg.markPrice > 0 ? leg.upnlUsd - sign * (1 - keep) * leg.qty * (leg.markPrice - at) : leg.upnlUsd * keep,
+  };
+}
+
+/** The collateral hedge's slice of a perp: a marked part of a short. Its
+ * funding, fees and margin count in the card's totals; its price PnL does
+ * not, like the Boros balance it covers. Null for a leg with no hedge. */
+export interface HedgeSlice {
+  fundingUsd: number;
+  feesUsd: number;
+  imUsd: number;
+}
+
+export function hedgeSliceOf(leg: AssetPerpOpen, exclusions: Exclusions): HedgeSlice | null {
+  if (leg.side !== 'SHORT' || exclusionQty(exclusions[perpKey(leg.symbol)]) === null) return null;
+  const kept = unhedgedPartOf(leg, exclusions);
+  return { fundingUsd: leg.fundingUsd - kept.fundingUsd, feesUsd: leg.feesUsd - kept.feesUsd, imUsd: leg.imUsd - kept.imUsd };
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +486,8 @@ export interface AssetTotals {
    * day a leg matures. `pnlUsd === carryGrossUsd − costUsd` by algebra.
    */
   costUsd: number;
-  /** Σ current initial margin across both sides, after exclusions. */
+  /** Σ current initial margin across both sides, after exclusions. The
+   * collateral hedge's margin counts: it is capital the book ties up. */
   capitalUsd: number;
   /** Mark value of the open Boros rate streams — info, not in pnlUsd. */
   mtmUsd: number;
@@ -444,6 +495,12 @@ export interface AssetTotals {
     perpUpnlUsd: number;
     perpFundingUsd: number;
     perpFeesUsd: number;
+    /** Funding and fees of the shorts marked as the Boros collateral hedge.
+     * Their price PnL stays out, like the balance they cover; what holding the
+     * hedge earned or cost counts. Inside pnlUsd, carry and cost; the hedge's
+     * margin is inside capitalUsd. */
+    hedgeFundingUsd: number;
+    hedgeFeesUsd: number;
     perpClosedPnlUsd: number;
     /** Net of settle fees (venue reports net). */
     borosSettleUsd: number;
@@ -533,7 +590,8 @@ export interface PairEstimate {
    * amortize over hedgedSince → soonest maturity — the position's full
    * hedged life, not the remaining days. Null when no leg start is known. */
   hedgedSinceSec: number | null;
-  /** The LATER of the two perp legs' open times; null when unknown. */
+  /** The LATER of the two perp legs' open times, a Realize reopen counted as
+   * the same position; null when unknown. */
   perpOpenedSec: number | null;
   /** The EARLIEST first settlement/trade among the pair's Boros legs — the
    * hourly-granular proxy for when the rate side went on; null if unknown. */
@@ -581,6 +639,8 @@ export interface PendingLeg {
    * rebate — what a unit's spread is net of, as a 4-leg pair's is. */
   settleFeeApr?: number;
   imUsd: number;
+  /** Trade fees paid on this slice. */
+  feesUsd?: number;
   /** Fraction of the venue leg (after exclusions) that no unit claimed —
    * 1 when the whole leg is pending. A close from the ungrouped list is
    * capped at this slice, so a leg partly in a pair keeps the pair's share. */
@@ -604,6 +664,9 @@ export interface UnpairedPerp {
   notionalUsd: number;
   unit: 'base' | 'usd';
   imUsd: number;
+  /** Trading fees paid on the slice, and what closing it at the taker rate costs. */
+  feesUsd: number;
+  exitFeeUsd: number;
   share: number;
   quoteTwin: boolean;
 }
@@ -616,7 +679,25 @@ export interface UnpairedPerp {
  * can say exactly that, and offer to open what is missing, instead of
  * listing four anonymous rows under "ungrouped" (his call 2026-09-20).
  */
+export interface FloatingLeg {
+  /** Funding rates, signed for this perp: + = received. */
+  avg24hApr: number | null;
+  avg7dApr: number | null;
+  /** This pair's share of the funding settled since the gap opened; null when
+   * the perp is covered or its history is not known. */
+  unhedged: { sinceSec: number; fundingUsd: number } | null;
+}
+
 export interface PerpOnlyPair {
+  floating: {
+    long: FloatingLeg;
+    short: FloatingLeg;
+    /** What the pair earns a year at the floating rates, a held Boros leg at
+     * its fixed rate; null when a rate is not known. */
+    perYearUsd: number | null;
+    /** The gap's start and funding over both perps; null when either is not known. */
+    unhedged: { sinceSec: number; fundingUsd: number } | null;
+  };
   /** Unique and stable across refreshes: the two perp symbols, the held rate
    * legs' market ids (or 'none'), and an index. One perp unit splits into
    * several parts at the same two venues, so the venues alone repeat. */
@@ -727,6 +808,8 @@ export interface BorosOnlyPair {
  * funding and can turn negative.
  */
 export interface UnlockedEstimate {
+  /** The capital every rate here is over. */
+  capitalUsd: number;
   /** (fixed + floating) / capital. */
   apr: number;
   fixedApr: number;
@@ -738,11 +821,12 @@ export interface UnlockedEstimate {
   /** One row per venue with an unlocked gap — what the floating part is made of. */
   venues: Array<{
     venue: string;
-    /** The venue's funding rate, longs-pay sign (positive = longs pay shorts). */
+    /** The venue's 7-day average funding rate, longs-pay sign (positive = longs pay shorts). */
     fundingApr: number;
-    source: '7d' | 'current';
     /** Signed unlocked size (perp minus rate legs, LONG +), in dollars. */
     gapUsd: number;
+    /** The rate legs are the larger side, so the gap is a Boros position with no perp behind it. */
+    onBoros: boolean;
     /** What that gap earns a year at `fundingApr`; negative = pays. */
     carryPerYearUsd: number;
   }>;
@@ -782,10 +866,6 @@ export interface AssetDerived {
   /** Each covered Boros leg's fixed carry accrued to ITS maturity — the
    * farm's deterministic future PnL from now. */
   lockedToMaturityUsd: number | null;
-  /** Σ |notional| of the legs behind lockedCarryPerYearUsd — so the locked
-   * rate can also be quoted ON NOTIONAL (the cross-farm comparison basis),
-   * not only on margin. */
-  lockedNotionalUsd: number | null;
   /**
    * The APR a book that is NOT fully locked earns, estimated — only ever set
    * where `lockedAprFwd` is null, so a book that shows its fixed rate keeps
@@ -1024,20 +1104,26 @@ export function deriveAsset(
   let perpUpnlUsd = 0;
   let perpFundingUsd = 0;
   let perpFeesUsd = 0;
+  let hedgeFundingUsd = 0;
+  let hedgeFeesUsd = 0;
+  let hedgeImUsd = 0;
   let capitalUsd = 0;
   let mtmUsd = 0;
   for (const l of group.perpOpen) {
-    const { keep, at } = keptSlice(exclusions, perpKey(l.symbol), l.qty, l.entryPrice);
-    if (keep <= 0) continue;
+    const part = unhedgedPartOf(l, exclusions);
     // A slice carved out at its own price hands back exactly ITS
     // mark-to-market, not a pro-rata share of the venue's blended figure.
-    perpUpnlUsd +=
-      at !== null && l.markPrice > 0
-        ? l.upnlUsd - (l.side === 'LONG' ? 1 : -1) * (1 - keep) * l.qty * (l.markPrice - at)
-        : l.upnlUsd * keep;
-    perpFundingUsd += l.fundingUsd * keep;
-    perpFeesUsd += l.feesUsd * keep;
-    capitalUsd += l.imUsd * keep;
+    perpUpnlUsd += part.upnlUsd;
+    perpFundingUsd += part.fundingUsd;
+    perpFeesUsd += part.feesUsd;
+    capitalUsd += part.imUsd;
+    const hedge = hedgeSliceOf(l, exclusions);
+    if (hedge) {
+      hedgeFundingUsd += hedge.fundingUsd;
+      hedgeFeesUsd += hedge.feesUsd;
+      hedgeImUsd += hedge.imUsd;
+      capitalUsd += hedge.imUsd;
+    }
   }
   // Closed rows and history sums cannot be split pro-rata (nothing attributes
   // a fraction of a finished position), so only a FULL exclusion of the same
@@ -1084,10 +1170,12 @@ export function deriveAsset(
     perpClosedPnlUsd +
     borosSettleUsd +
     borosTradePnlUsd +
-    borosRebateUsd;
+    borosRebateUsd +
+    hedgeFundingUsd -
+    hedgeFeesUsd;
   // The same sum, regrouped the way a trader reads it (identical by algebra).
-  const perpFundingAllUsd = perpFundingUsd + closedFundingUsd;
-  const perpFeesAllUsd = perpFeesUsd + closedFeesUsd;
+  const perpFundingAllUsd = perpFundingUsd + closedFundingUsd + hedgeFundingUsd;
+  const perpFeesAllUsd = perpFeesUsd + closedFeesUsd + hedgeFeesUsd;
   const priceResidualUsd = perpUpnlUsd + closedPriceUsd;
   // The rebate is carry — it gives back part of the settlement fee that lives
   // inside net settlement carry.
@@ -1113,18 +1201,20 @@ export function deriveAsset(
   const clockStartSec =
     group.earliestSec !== null ? Math.max(sinceSec, group.earliestSec) : sinceSec > 0 ? sinceSec : null;
   const elapsedSec = clockStartSec !== null ? nowSec - clockStartSec : 0;
+  // A book that holds only the collateral hedge has margin but no strategy:
+  // a rate on that margin alone would set the whole history against it.
+  const rated = capitalUsd - hedgeImUsd > 0;
   const aprEst =
-    clockStartSec !== null && elapsedSec > 3600 && capitalUsd > 0
+    clockStartSec !== null && elapsedSec > 3600 && rated
       ? pnlUsd / capitalUsd / (elapsedSec / SECONDS_IN_YEAR)
       : null;
   // APRs show at any capital (his call 2026-12-04): only no capital at all has none.
-  const roi = capitalUsd > 0 ? pnlUsd / capitalUsd : null;
+  const roi = rated ? pnlUsd / capitalUsd : null;
 
   // Forward locked numbers — deterministic only where the hedge holds.
   const coveredVenues = new Set([...byVenue.values()].filter((v) => v.coveredLoose).map((v) => v.venue));
   let lockedCarryPerYearUsd = 0;
   let lockedToMaturityUsd = 0;
-  let lockedNotionalUsd = 0;
   let anyLocked = false;
   let hasUnknownRate = false;
   for (const l of group.borosOpen) {
@@ -1154,7 +1244,6 @@ export function deriveAsset(
       rebatedSettleApr(l.settleFeeApr ?? 0, rebate, l.marketId) * l.notionalUsd * keep;
     lockedCarryPerYearUsd += perYear;
     lockedToMaturityUsd += (perYear * (l.maturity - nowSec)) / SECONDS_IN_YEAR;
-    lockedNotionalUsd += l.notionalUsd * keep;
   }
   // "Locked" means the whole book is: a venue with a missing or short leg
   // has no deterministic carry to quote, however good the covered half.
@@ -1162,6 +1251,10 @@ export function deriveAsset(
     anyLocked && !hasUnknownRate && deltaNeutralLoose && [...byVenue.values()].every((v) => v.coveredLoose);
   const lockedAprFwd =
     lockedOk && capitalUsd > 0 ? lockedCarryPerYearUsd / capitalUsd : null;
+
+  // One 7-day window for every venue: a pair earns the difference of two
+  // rates, and an average minus a rate of the moment is no one's income.
+  const funding = (venue: string): number | null => group.fundingApr7d?.[venue] ?? null;
 
   // A book whose fixed rate cannot be quoted gets an ESTIMATE instead —
   // never in place of one that can (see UnlockedEstimate). `dropBoros` and
@@ -1171,7 +1264,7 @@ export function deriveAsset(
     if (group.perpOpen.length === 0 && group.borosOpen.length === 0) return null;
     const leftOutCapitalUsd = [...dropBoros, ...dropPerps].reduce((t, l) => t + l.imUsd, 0);
     const cap = capitalUsd - leftOutCapitalUsd;
-    if (!(cap > 0)) return null;
+    if (!(cap - hedgeImUsd > 0)) return null;
     const droppedShare = new Map<number, number>();
     const droppedGap = new Map<string, number>();
     const addGap = (venue: string, signed: number) => droppedGap.set(venue, (droppedGap.get(venue) ?? 0) + signed);
@@ -1192,44 +1285,6 @@ export function deriveAsset(
         (l.side === 'SHORT' ? 1 : -1) * slice.entry * l.notionalUsd * keep -
         rebatedSettleApr(l.settleFeeApr ?? 0, rebate, l.marketId) * l.notionalUsd * keep;
     }
-    // Each venue's funding, longs-pay sign: from the perps held there (what
-    // a SHORT received is the rate; a LONG's is its negative), weighted by
-    // notional; else Boros's current floating rate on the venue's rate legs.
-    const ownFunding = (venue: string): { rate: number; source: '7d' | 'current' } | null => {
-      let num = 0;
-      let den = 0;
-      for (const p of group.perpOpen) {
-        if (p.venue !== venue || p.fundingApr7d == null || !(p.notionalUsd > 0)) continue;
-        num += (p.side === 'SHORT' ? 1 : -1) * p.fundingApr7d * p.notionalUsd;
-        den += p.notionalUsd;
-      }
-      if (den > 0) return { rate: num / den, source: '7d' };
-      for (const b of group.borosOpen) {
-        if (b.venue !== venue || isSpreadLeg(b) || !Number.isFinite(b.floatingApr) || !(b.notionalUsd > 0)) continue;
-        num += b.floatingApr * b.notionalUsd;
-        den += b.notionalUsd;
-      }
-      return den > 0 ? { rate: num / den, source: 'current' } : null;
-    };
-    // A venue with only a spread leg: the spread floats at its first venue's
-    // rate minus its second's (core/boros/spread.ts), so this venue's rate is
-    // the other venue's own rate plus or minus the spread's. The asset feed
-    // carries no listed single market to read it from directly.
-    const funding = (venue: string): { rate: number; source: '7d' | 'current' } | null => {
-      const own = ownFunding(venue);
-      if (own) return own;
-      let num = 0;
-      let den = 0;
-      for (const b of group.borosOpen) {
-        if (!b.spreadVenues?.includes(venue) || !Number.isFinite(b.floatingApr) || !(b.notionalUsd > 0)) continue;
-        const [first, second] = b.spreadVenues;
-        const other = ownFunding(first === venue ? second : first);
-        if (!other) continue;
-        num += (first === venue ? other.rate + b.floatingApr : other.rate - b.floatingApr) * b.notionalUsd;
-        den += b.notionalUsd;
-      }
-      return den > 0 ? { rate: num / den, source: 'current' } : null;
-    };
     const px = unit === 'base' ? group.priceUsd : 1;
     const venues: UnlockedEstimate['venues'] = [];
     let floatingCarry = 0;
@@ -1240,11 +1295,12 @@ export function deriveAsset(
       const f = funding(v.venue);
       if (f === null || !Number.isFinite(gapUsd)) return null;
       // A LONG gap (more perp than rate leg) pays the venue's funding.
-      const carryPerYearUsd = -f.rate * gapUsd;
+      const carryPerYearUsd = -f * gapUsd;
       floatingCarry += carryPerYearUsd;
-      venues.push({ venue: v.venue, fundingApr: f.rate, source: f.source, gapUsd, carryPerYearUsd });
+      venues.push({ venue: v.venue, fundingApr: f, gapUsd, onBoros: v.perpSigned * gapUsd <= 0, carryPerYearUsd });
     }
     return {
+      capitalUsd: cap,
       apr: (fixedCarry + floatingCarry) / cap,
       fixedApr: fixedCarry / cap,
       floatingApr: floatingCarry / cap,
@@ -1285,6 +1341,8 @@ export function deriveAsset(
     const total = at.reduce((t, l) => t + legSize(l), 0);
     return total > 0 ? at.map((l) => ({ l, share: size / total })) : [];
   };
+  /** Fees over the time the position is held, as its start date counts it. */
+  const heldFeesUsd = (l: AssetPerpOpen) => l.feesUsd + (l.held?.feesUsd ?? 0);
   const unpairedOf = (l: AssetPerpOpen, share: number): UnpairedPerp => {
     const f = keepOf(l) * share;
     return {
@@ -1295,6 +1353,8 @@ export function deriveAsset(
       notionalUsd: l.notionalUsd * f,
       unit,
       imUsd: l.imUsd * f,
+      feesUsd: heldFeesUsd(l) * f,
+      exitFeeUsd: l.notionalUsd * f * (takerOf(l.symbol) ?? FALLBACK_TAKER_RATE),
       share: f,
       quoteTwin: l.quoteTwin ?? false,
     };
@@ -1304,7 +1364,7 @@ export function deriveAsset(
     const [first, ...rest] = perpSharesOf(row.venue, row.side, row.size).map(({ l, share }) => unpairedOf(l, share));
     if (!first) return null;
     return rest.reduce(
-      (t, p) => ({ ...t, sizeBase: t.sizeBase + p.sizeBase, notionalUsd: t.notionalUsd + p.notionalUsd, imUsd: t.imUsd + p.imUsd }),
+      (t, p) => ({ ...t, sizeBase: t.sizeBase + p.sizeBase, notionalUsd: t.notionalUsd + p.notionalUsd, imUsd: t.imUsd + p.imUsd, feesUsd: t.feesUsd + p.feesUsd, exitFeeUsd: t.exitFeeUsd + p.exitFeeUsd }),
       first,
     );
   };
@@ -1325,6 +1385,7 @@ export function deriveAsset(
       lockedApr: entry === null ? null : (b.side === 'SHORT' ? 1 : -1) * entry,
       settleFeeApr: rebatedSettleApr(b.settleFeeApr ?? 0, rebate, b.marketId),
       imUsd: b.imUsd * f,
+      feesUsd: (histByMarket.get(b.marketId)?.tradeFeeUsd ?? 0) * f,
       share: kept > 0 ? size / kept : 0,
       rowSizeToken: sameSize(token, b.sizeToken) ? b.sizeToken : Number(token.toPrecision(12)),
       ...(wrongSide ? { wrongSide } : {}),
@@ -1357,9 +1418,12 @@ export function deriveAsset(
       cap += l.imUsd * f;
       notionalUsd += l.notionalUsd * f;
       exitFeeUsd += l.notionalUsd * f * (takerOf(l.symbol) ?? FALLBACK_TAKER_RATE);
-      perpFeesPaidUsd += l.feesUsd * f;
-      legStart(l.openedAt);
-      perpOpened = Math.max(perpOpened, l.openedAt ?? 0);
+      const feesUsd = heldFeesUsd(l);
+      perpFeesPaidUsd += feesUsd * f;
+      // Gate restarts openedAt when Realize closes and reopens the perp.
+      const perpSince = l.held?.sinceSec ?? l.openedAt;
+      legStart(perpSince);
+      perpOpened = Math.max(perpOpened, perpSince ?? 0);
       legs.push({
         venue: l.venue,
         kind: 'perp',
@@ -1369,7 +1433,7 @@ export function deriveAsset(
         sizeBase: l.qty * f,
         notionalUsd: l.notionalUsd * f,
         lockedApr: null,
-        feesUsd: l.feesUsd * f,
+        feesUsd: feesUsd * f,
         symbol: l.symbol,
         maturity: 0,
         imUsd: l.imUsd * f,
@@ -1455,6 +1519,46 @@ export function deriveAsset(
   const cardDates = result.cards.flatMap((c) => (c.maturity === null ? [] : [c.maturity]));
   const latestCardDate = cardDates.length > 0 ? Math.max(...cardDates) : null;
 
+  const floatingOf = (long: UnpairedPerp, short: UnpairedPerp, size: number, yu: PendingLeg | null): PerpOnlyPair['floating'] => {
+    const px = unit === 'base' ? group.priceUsd : 1;
+    const legOf = (p: UnpairedPerp) => {
+      const row = group.perpOpen.find((l) => l.symbol === p.symbol);
+      const open = yu?.side === p.side ? Math.max(0, size - sizeIn(yu, unit)) : size;
+      const gap = (row?.unhedged?.gapQty ?? 0) * (unit === 'base' ? 1 : group.priceUsd);
+      const rate = funding(p.venue);
+      const received = rate === null ? null : (p.side === 'SHORT' ? 1 : -1) * rate;
+      return {
+        open: open > 0,
+        carry: open > 0 ? (received === null ? null : received * open * px) : 0,
+        leg: {
+          avg24hApr: row?.fundingApr24h ?? null,
+          avg7dApr: received,
+          // A server gap well under this pair's own means the two disagree.
+          unhedged:
+            row?.unhedged && open > 0 && gap >= 0.9 * open
+              ? { sinceSec: row.unhedged.sinceSec, fundingUsd: row.unhedged.fundingUsd * Math.min(1, open / gap) }
+              : null,
+        },
+      };
+    };
+    const sides = [legOf(long), legOf(short)];
+    const fixed = yu ? (yu.lockedApr === null ? null : (yu.lockedApr - (yu.settleFeeApr ?? 0)) * yu.notionalUsd) : 0;
+    const carries = [fixed, ...sides.map((s) => s.carry)];
+    const gaps = sides.filter((s) => s.open).map((s) => s.leg.unhedged);
+    return {
+      long: sides[0].leg,
+      short: sides[1].leg,
+      perYearUsd: carries.includes(null) ? null : carries.reduce<number>((t, c) => t + (c ?? 0), 0),
+      unhedged:
+        gaps.length === 0 || gaps.includes(null)
+          ? null
+          : {
+              sinceSec: Math.min(...gaps.map((g) => g?.sinceSec ?? Infinity)),
+              fundingUsd: gaps.reduce((t, g) => t + (g?.fundingUsd ?? 0), 0),
+            },
+    };
+  };
+
   const pairs: PairEstimate[] = [];
   const perpOnly: PerpOnlyPair[] = [];
   const borosOnly: BorosOnlyPair[] = [];
@@ -1498,9 +1602,10 @@ export function deriveAsset(
     const heldTotal = borosLegs.reduce((t, y) => t + sizeIn(y, y.unit), 0);
     const parts = borosLegs.length > 0 ? borosLegs.map((y) => ({ y, f: heldTotal > 0 ? sizeIn(y, y.unit) / heldTotal : 1 })) : [{ y: null, f: 1 }];
     parts.forEach(({ y, f }, i) => {
-      const scale = (p: UnpairedPerp): UnpairedPerp => ({ ...p, sizeBase: p.sizeBase * f, notionalUsd: p.notionalUsd * f, imUsd: p.imUsd * f, share: p.share * f });
+      const scale = (p: UnpairedPerp): UnpairedPerp => ({ ...p, sizeBase: p.sizeBase * f, notionalUsd: p.notionalUsd * f, imUsd: p.imUsd * f, feesUsd: p.feesUsd * f, exitFeeUsd: p.exitFeeUsd * f, share: p.share * f });
       const long = scale(longPerp);
       const short = scale(shortPerp);
+      const size = card.size * f;
       const base = `${long.symbol}:${short.symbol}:${y?.marketId ?? 'none'}`;
       const n = keyCount.get(base) ?? 0;
       keyCount.set(base, n + 1);
@@ -1510,7 +1615,8 @@ export function deriveAsset(
         shortVenue: card.shortVenue,
         long,
         short,
-        size: card.size * f,
+        size,
+        floating: floatingOf(long, short, size, y),
         unit,
         notionalUsd: long.notionalUsd + short.notionalUsd,
         imUsd: long.imUsd + short.imUsd + (y?.imUsd ?? 0),
@@ -1592,6 +1698,8 @@ export function deriveAsset(
         perpUpnlUsd,
         perpFundingUsd,
         perpFeesUsd,
+        hedgeFundingUsd,
+        hedgeFeesUsd,
         perpClosedPnlUsd,
         borosSettleUsd,
         borosSettleFeeUsd,
@@ -1613,7 +1721,6 @@ export function deriveAsset(
     unlockedEstimate,
     lockedAprFwd,
     lockedToMaturityUsd: lockedOk ? lockedToMaturityUsd : null,
-    lockedNotionalUsd: lockedOk && lockedNotionalUsd > 0 ? lockedNotionalUsd : null,
     pairs,
     perpOnly,
     borosOnly,

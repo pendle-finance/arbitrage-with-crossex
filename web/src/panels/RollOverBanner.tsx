@@ -85,6 +85,20 @@ export function RollOverBanner({ onShowPositions }: { onShowPositions: () => voi
   // The rest are named in the hover, never dropped silently.
   const shown = reasons.slice(0, MAX_REASONS);
   const extra = reasons.length - shown.length;
+  const show = (key: string) => {
+    onShowPositions();
+    api?.requestShow(key);
+  };
+  const first = (reasons[0] ?? signals[0]).key;
+  const allPairs = signals
+    .map((s) =>
+      t('opportunities.roll.bannerTitle', {
+        asset: s.asset,
+        pair: `${prettyVenue(s.longVenue)}/${prettyVenue(s.shortVenue)}`,
+        date: fmtDateLocal(s.maturity),
+      }),
+    )
+    .join(' · ');
 
   return (
     <div
@@ -92,59 +106,48 @@ export function RollOverBanner({ onShowPositions }: { onShowPositions: () => voi
       className={`border-b ${loud ? 'border-emerald-400/50 bg-emerald-500/10' : 'border-ink-800 bg-ink-950/60'}`}
     >
       <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-x-4 gap-y-1.5 px-5 py-2">
-        <button
-          type="button"
-          className={`flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5 rounded text-left transition-colors ${
-            loud ? 'text-[13px] text-ink-50 hover:text-white' : 'text-xs text-ink-400 hover:text-ink-200'
-          }`}
-          title={signals
-            .map((s) =>
-              t('opportunities.roll.bannerTitle', {
-                asset: s.asset,
-                pair: `${prettyVenue(s.longVenue)}/${prettyVenue(s.shortVenue)}`,
-                date: fmtDateLocal(s.maturity),
-              }),
-            )
-            .join(' · ')}
-          onClick={() => {
-            // Both: switch to Positions, and ask the cards there to open the
-            // rollable pairs and scroll the first one into view.
-            onShowPositions();
-            api?.requestShow();
-          }}
-        >
-          {loud ? (
-            <>
-              <span className="font-semibold">{t('opportunities.roll.rollNow')}</span>
-              <span aria-hidden className="h-4 w-px bg-emerald-400/40" />
-              {shown.map((r) => (
-                <span key={r.key} className="num rounded border border-emerald-400/30 bg-emerald-400/[0.07] px-2 py-0.5 text-[12px] text-ink-100">
-                  {r.node}
-                </span>
-              ))}
-              {extra > 0 && (
-                <span
-                  className="num rounded border border-emerald-400/20 px-2 py-0.5 text-[12px] text-ink-300"
-                  title={reasons.slice(MAX_REASONS).map((r) => r.plain).join('\n')}
-                >
-                  {t('opportunities.roll.more', { n: extra })}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="font-medium">
-              {t('opportunities.roll.due', { count: signals.length })}
+        {loud ? (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-ink-50">
+            <span className="font-semibold" title={allPairs}>
+              {t('opportunities.roll.rollNow')}
             </span>
-          )}
-        </button>
+            <span aria-hidden className="h-4 w-px bg-emerald-400/40" />
+            {shown.map((r) => (
+              <button
+                key={r.key}
+                type="button"
+                className="num rounded border border-emerald-400/30 bg-emerald-400/[0.07] px-2 py-0.5 text-left text-[12px] text-ink-100 transition-colors hover:border-emerald-400/60 hover:bg-emerald-400/[0.14]"
+                onClick={() => show(r.key)}
+              >
+                {r.node}
+              </button>
+            ))}
+            {extra > 0 && (
+              <button
+                type="button"
+                className="num rounded border border-emerald-400/20 px-2 py-0.5 text-[12px] text-ink-300 transition-colors hover:border-emerald-400/50 hover:text-ink-100"
+                title={reasons.slice(MAX_REASONS).map((r) => r.plain).join('\n')}
+                onClick={() => show(reasons[MAX_REASONS].key)}
+              >
+                {t('opportunities.roll.more', { n: extra })}
+              </button>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="min-w-0 flex-1 rounded text-left text-xs font-medium text-ink-400 transition-colors hover:text-ink-200"
+            title={allPairs}
+            onClick={() => show(first)}
+          >
+            {t('opportunities.roll.due', { count: signals.length })}
+          </button>
+        )}
         <RollGuidePill open={guideOpen} onOpenChange={setGuideOpen} loud={loud} />
         <button
           type="button"
           className={`shrink-0 whitespace-nowrap text-xs ${loud ? 'text-ink-100 hover:text-white' : 'text-ink-500 hover:text-ink-300'}`}
-          onClick={() => {
-            onShowPositions();
-            api?.requestShow();
-          }}
+          onClick={() => show(first)}
         >
           {t('opportunities.roll.showMe')}
         </button>

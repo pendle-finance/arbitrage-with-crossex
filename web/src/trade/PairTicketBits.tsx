@@ -12,7 +12,7 @@ import { ListPicker } from '../components/ListPicker';
 import { SwapButton } from '../components/SwapButton';
 import { SpreadIcon, VenueIcon } from '../components/AssetIcon';
 import { SignedNumber } from '../components/SignedNumber';
-import { bpsOf, fmtAge, fmtPct, fmtPctTrim, fmtUsd, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
+import { bpsOf, fmtAge, fmtPct, fmtPctTrim, fmtUsd, groupedExact, padTwo, parseSymbol, prettyVenue, qtyGrouped, sigGrouped } from '../lib/fmt';
 import { useNow } from '../lib/useNow';
 import { type CostLeg, type CostParts, estFeeOf, legNotional, PreviewFallback, SlippageBadge, ViolationList } from './previewBits';
 import { Check, ChevronDown, CircleAlert, Info, RotateCw, TriangleAlert, X } from 'lucide-react';
@@ -47,20 +47,22 @@ export function EstimateRow({
   value,
   title,
   strong,
+  wrap,
 }: {
   label: ReactNode;
   sub?: ReactNode;
   value: ReactNode;
   title?: string;
   strong?: boolean;
+  wrap?: boolean;
 }) {
   return (
-    <div className="flex items-baseline justify-between gap-3">
+    <div className={`flex items-baseline justify-between ${wrap ? 'flex-wrap gap-x-3' : 'gap-3'}`}>
       <span className="flex items-baseline gap-1.5 text-[12px] text-ink-200" title={title}>
         <span>{label}</span>
         {sub && <span className="text-[11px] text-ink-400">{sub}</span>}
       </span>
-      <span className={`num text-right text-[12.5px] ${strong ? 'font-semibold text-ink-50' : 'text-ink-50'}`}>{value}</span>
+      <span className={`num text-right text-[12.5px] ${wrap ? 'ml-auto whitespace-nowrap ' : ''}${strong ? 'font-semibold text-ink-50' : 'text-ink-50'}`}>{value}</span>
     </div>
   );
 }
@@ -401,12 +403,20 @@ export type FundShort = {
 
 const ceilAt = (n: number, dp: number): number => Math.ceil(n * 10 ** dp - 1e-9) / 10 ** dp;
 
-export function fundAmountText(n: number, short: Pick<FundShort, 'coin' | 'usdPerCoin'>, roundUp = false): string {
+/** `exact` shows every decimal, for rows whose rounding would hide a shortfall. */
+export function fundAmountText(n: number, short: Pick<FundShort, 'coin' | 'usdPerCoin'>, roundUp = false, exact = false): string {
+  if (exact) return fundExactText(n, short);
   if (short.coin === null) return fmtUsd(roundUp ? ceilAt(n, 2) : n);
   const v = roundUp ? ceilAt(n, n >= 1000 ? 2 : n >= 1 ? 4 : 6) : n;
   if (short.usdPerCoin === null) return `${sigGrouped(v)} ${short.coin}`;
   const usd = v * short.usdPerCoin;
   return `${sigGrouped(v)} ${short.coin} ≈ ${fmtUsd(usd, Math.abs(usd) < 100 ? 2 : 0)}`;
+}
+
+function fundExactText(n: number, short: Pick<FundShort, 'coin' | 'usdPerCoin'>): string {
+  if (short.coin === null) return fmtUsd(n, 6);
+  const qty = `${groupedExact(n.toFixed(8).replace(/\.?0+$/, ''))} ${short.coin}`;
+  return short.usdPerCoin === null ? qty : `${qty} ≈ ${fmtUsd(n * short.usdPerCoin, 4)}`;
 }
 
 function FundShortRows({ short, many }: { short: FundShort; many: boolean }) {

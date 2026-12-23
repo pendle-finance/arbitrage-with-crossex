@@ -144,15 +144,27 @@
     "imTitleSlice": "Initial margin this part uses"
   },
   "actions": {
-    "closePerpsTitle": "Close both perp legs, reduce-only. A shared leg closes only this pair's share.",
     "closePerpsUsdTitle": "This market sizes in USD. Close its perps from the Funding Bundles tab.",
     "closePerps": "Close perps",
-    "closeBorosTitle": "Close this pair's Boros positions. The perps stay open. A shared position closes only this pair's share.",
     "closeBoros": "Close Boros",
     "rollOverTitle": "Move the Boros positions to a later maturity.",
     "rollOver": "Roll over",
     "delever": "Delever",
-    "deleverTitle": "Make this pair smaller: both perps by the same coin size, then Boros."
+    "sizeUp": "Size up",
+    "reduce": "Reduce",
+    "reduceLabel": "Reduce this pair",
+    "deleverDetail": "Shrinks perps and Boros together",
+    "closePerpsDetail": "Boros stays open",
+    "closeBorosDetail": "Perps stay open"
+  },
+  "sizeUp": {
+    "coin": "The app cannot open {{coin}} on Boros.",
+    "twoOnOneSide": "Size up needs one Boros position per side. This group has two.",
+    "isolated": "This Boros position is on isolated margin. Switch it to cross margin on Boros first.",
+    "marketsLoading": "Loading Boros markets.",
+    "marketsFailed": "Boros markets did not load.",
+    "opposite": "You hold the opposite Boros position for {{date}}.",
+    "noOrders": "Boros takes no new orders for {{date}}."
   },
   "legLetterLabel": "Market {{letter}}",
   "batch": {
@@ -247,7 +259,23 @@
     "openSpreadTitle": "Open the {{name}} position, at {{size}}",
     "openBothTitle": "Open both Boros positions together — Long {{long}}, Short {{short}}, {{size}} each",
     "openBorosLeg": "Open Boros position",
-    "openBothBoros": "Open both Boros positions"
+    "openBothBoros": "Open both Boros positions",
+    "fundingRate": "Funding, 24h avg",
+    "fundingRateTitle": "The average rate each perp paid or received over the exchange's last 24 hours of funding, per year. Below it, the 7-day average.",
+    "whileUnhedged": "While unhedged",
+    "whileUnhedgedTitle": "Funding settled since this perp lost its Boros position. A part-covered perp counts only the uncovered part.",
+    "avg7d": "7d avg {{rate}}",
+    "since": "since {{date}}",
+    "unhedgedSince": "Unhedged since {{date}}",
+    "unhedgedFunding": "<v/> funding",
+    "floating": "floating",
+    "partFloating": "part floating",
+    "feesIntro": "Fees on this pair. The estimate per day does not take them out.",
+    "exitTitle": "Both perps closed now, at your taker rates.",
+    "feesTotal": "Total fees",
+    "floatingTitle": "Estimate: 7-day average funding on the uncovered size, plus any locked Boros rate, over this pair's capital. Excludes price moves.",
+    "lockNow": "lock now: {{rate}}",
+    "lockNowTitle": "The Boros mid rate now, before fees and price impact."
   },
   "pending": "pending",
   "openLeg": "Open position",
@@ -393,6 +421,7 @@
     "closePriceTitle": "Realized price PnL on the close."
   },
   "bundle": {
+    "inclHedge": "incl. {{usd}} from Boros collateral hedge",
     "completeTitle": "Open {{ask}} to complete this bundle.",
     "borosMissing": "Boros position missing",
     "perpMissing": "Perp leg missing",
@@ -420,13 +449,13 @@
     "severalClosesTitle": "Closed and reopened more than once. Gate's averages for this position cannot rebuild its PnL."
   },
   "estimate": {
-    "head": "Estimate: part of this book floats.",
+    "fixedOnBoros": "Fixed on Boros: {{apr}} APR, {{usd}} a day",
     "fixed": "Fixed",
     "floating": "Floating",
-    "now": "now",
-    "floatingNote": "* Floating = unhedged size × funding (7-day average, or today's where marked now).",
-    "leftOut": "* Leaves out positions with no hedge and their {{usd}} margin.",
-    "noPrice": "* Excludes price moves."
+    "legPays": "{{venue}} {{side}} pays {{rate}}",
+    "legReceives": "{{venue}} {{side}} receives {{rate}}",
+    "note": "Funding uses the 7-day average.",
+    "leftOut": "Leaves out unhedged positions, {{usd}} margin."
   },
   "overlapHeld": "{{venue}} {{side}} holds {{size}} at {{dates}}.",
   "head": {
@@ -451,10 +480,7 @@
     "breakdown": "{{base}} PnL breakdown",
     "perLeg": "Per-leg breakdown",
     "currentApr": "Current APR",
-    "currentFixedTitle": "The rate the hedge locks now, net of Boros settlement fees. A dash means the hedge is incomplete.",
     "currentAprFixed": "Current APR (fixed)",
-    "perDayTitle": "The locked rate in dollars per day.",
-    "onNotional": "On notional",
     "perDay": "/day",
     "capitalTitle": "Initial margin required across every counted position.",
     "currentCapital": "Current capital",
@@ -472,7 +498,8 @@
     "closedCount_other": "{{count}} venues, every position closed or matured",
     "closedModalTitle": "Closed funding bundles — {{base}}",
     "closedIntro": "Venues where every position is closed or matured. Their funding settlement and realized PnL stay in this asset's totals.",
-    "noLegsToPair": "No open positions to pair."
+    "noLegsToPair": "No open positions to pair.",
+    "aprDashTitle": "A dash means a position has no rate to read."
   },
   "tabs": {
     "bundles": "Funding Bundles",
@@ -495,6 +522,7 @@
     "noPerps": "no perps"
   },
   "breakdown": {
+    "openHedge": "open ({{qty}} {{base}} collateral hedge)",
     "title": "{{base}} — PnL breakdown",
     "open": "open",
     "closedCount": "{{n}} closed",
@@ -522,5 +550,34 @@
     "note": "Settlement is net of its fee. Fees are trade fees.",
     "rebateNote": "Boros settlement-fee rebates are added into PnL. Claim them on your Boros account page <a>here</a>."
   },
-  "estEarnings": "Est. profit at maturity"
+  "estEarnings": "Est. profit at maturity",
+  "hedgeBox": {
+    "title": "Boros collateral",
+    "hedged": "Hedged <w>{{hedged}} of {{collateral}} {{coin}}</w> (<s>{{share}}</s>)",
+    "hedgedOnly": "Hedged {{qty}} {{coin}}",
+    "borosNotLoaded": "Boros did not load",
+    "nothingOnBoros": "Short {{qty}} {{coin}}, nothing on Boros to hedge",
+    "nothingOnBorosTitle": "If {{coin}} rises 10%, it loses {{usd}}.",
+    "underTitle": "{{qty}} {{coin}} is not hedged. If {{coin}} falls 10%, it loses {{usd}}.",
+    "overTitle": "The short is {{qty}} {{coin}} too big. If {{coin}} rises 10%, that part loses {{usd}}.",
+    "hedge": "Hedge",
+    "hedging": "Hedging",
+    "headHedge": "Hedge",
+    "headSize": "Size",
+    "headAvgPrice": "Avg price",
+    "headInitialMargin": "Initial margin",
+    "headPricePnl": "Price PnL",
+    "pricePnlTitle": "Left out of Total PnL. It offsets your Boros collateral's own price move.",
+    "headFunding": "Funding",
+    "headFees": "Fees",
+    "remove": "Remove from hedge",
+    "close": "Close position",
+    "perpsHedged": "Perps hedged",
+    "useAsHedge": "Use as hedge",
+    "useAsHedgeSending": "A hedge is being sent.",
+    "useAsHedgeAllHedged": "All your {{coin}} on Boros is hedged.",
+    "bundlesHedgeTitle": "Boros collateral hedge",
+    "closing": "Closing",
+    "useAsHedgeClosing": "A hedge is being closed."
+  }
 }

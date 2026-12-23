@@ -22,6 +22,7 @@ import {
   pairPerpCloseLegs,
   pairRollDue,
   perpKey,
+  shortMarksOnly,
   SECONDS_IN_YEAR,
 } from './assetModel';
 
@@ -584,13 +585,13 @@ describe('totals & APR', () => {
 describe('the estimated APR of a book that is not fully locked', () => {
   const PX = 1900;
   // His example: 10 ETH long HL and short Gate, 6 ETH locked on each venue.
-  const book = (yuSize: number, over: { hl7d?: number | null; gate7d?: number | null } = {}) =>
+  const book = (yuSize: number, fundingApr7d: Record<string, number> = { HYPERLIQUID: 0.1, GATE: 0.04 }) =>
     group({
       priceUsd: PX,
+      fundingApr7d,
       perpOpen: [
-        // A LONG that PAID 10% a year received −10%.
-        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000, fundingApr7d: over.hl7d === undefined ? -0.1 : over.hl7d }),
-        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000, fundingApr7d: over.gate7d === undefined ? 0.04 : over.gate7d }),
+        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000}),
+        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, imUsd: 1_000}),
       ],
       borosOpen: [
         boros({ marketId: 1, venue: 'HYPERLIQUID', side: 'LONG', sizeToken: yuSize, notionalUsd: yuSize * PX, entryApr: 0.08, floatingApr: 0.11, imUsd: 300 }),
@@ -611,9 +612,9 @@ describe('the estimated APR of a book that is not fully locked', () => {
     expect(e.floatingCarryPerYearUsd).toBeCloseTo(floating, 6);
     expect(e.apr).toBeCloseTo((fixed + floating) / capital, 9);
     expect(e.fixedApr + e.floatingApr).toBeCloseTo(e.apr, 12);
-    expect(e.venues.map((v) => [v.venue, v.source, Math.round(v.gapUsd)])).toEqual([
-      ['HYPERLIQUID', '7d', 4 * PX],
-      ['GATE', '7d', -4 * PX],
+    expect(e.venues.map((v) => [v.venue, v.fundingApr, Math.round(v.gapUsd)])).toEqual([
+      ['HYPERLIQUID', 0.1, 4 * PX],
+      ['GATE', 0.04, -4 * PX],
     ]);
   });
 
@@ -623,20 +624,20 @@ describe('the estimated APR of a book that is not fully locked', () => {
     expect(d.unlockedEstimate).toBeNull();
   });
 
-  it("a venue with no perp history falls back to Boros's current floating rate", () => {
-    const d = deriveAsset(book(6, { gate7d: null }), {}, 0, NOW);
-    const gate = d.unlockedEstimate!.venues.find((v) => v.venue === 'GATE')!;
-    expect(gate.source).toBe('current');
-    expect(gate.fundingApr).toBeCloseTo(-0.01, 12);
+  it('gives no estimate when one venue has no 7-day average, never the rate of the moment', () => {
+    const g = book(6, { HYPERLIQUID: 0.1 });
+    g.perpOpen[1].fundingApr24h = 0.5;
+    expect(deriveAsset(g, {}, 0, NOW).unlockedEstimate).toBeNull();
   });
 
   // Perps rolled from the October spread to November; October runs out unhedged.
   const rolled = (octSize: number) =>
     group({
       priceUsd: PX,
+      fundingApr7d: { GATE: 0.1, HYPERLIQUID: 0.07 },
       perpOpen: [
-        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000, fundingApr7d: -0.1 }),
-        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000, fundingApr7d: 0.07 }),
+        perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000}),
+        perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 30, notionalUsd: 30 * PX, imUsd: 2_000}),
       ],
       borosOpen: [
         boros({ marketId: 58, venue: 'GATE', spreadVenues: ['GATE', 'HYPERLIQUID'], side: 'LONG', sizeToken: 30, notionalUsd: 30 * PX, entryApr: -0.0342, floatingApr: -0.03, imUsd: 150, maturity: NOW + 30 * DAY }),
@@ -671,6 +672,7 @@ describe('the estimated APR of a book that is not fully locked', () => {
   it('a book with no hedged unit keeps the whole-book estimate', () => {
     const g = group({
       priceUsd: PX,
+      fundingApr7d: { HYPERLIQUID: 0.05 },
       borosOpen: [boros({ marketId: 1, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 6, notionalUsd: 6 * PX, entryApr: 0.08, floatingApr: 0.05, imUsd: 300 })],
     });
     const e = deriveAsset(g, {}, 0, NOW).unlockedEstimate!;
@@ -680,7 +682,7 @@ describe('the estimated APR of a book that is not fully locked', () => {
   });
 
   it('no estimate when a gap has no rate at all, or a rate leg has no entry', () => {
-    const noRate = book(6, { gate7d: null });
+    const noRate = book(6, { HYPERLIQUID: 0.1 });
     noRate.borosOpen = noRate.borosOpen.filter((b) => b.venue !== 'GATE');
     expect(deriveAsset(noRate, {}, 0, NOW).unlockedEstimate).toBeNull();
 
@@ -1039,6 +1041,55 @@ describe('a roll that keeps the old legs: the further maturity takes the perps',
   });
 });
 
+describe('when a pair started', () => {
+  const PX = 2_500;
+  const rates = [
+    boros({ marketId: 1, venue: 'GATE', side: 'LONG', sizeToken: 10, notionalUsd: 10 * PX }),
+    boros({ marketId: 2, venue: 'HYPERLIQUID', side: 'SHORT', sizeToken: 10, notionalUsd: 10 * PX }),
+  ];
+  const perps = (held: AssetPerpOpen['held']) => [
+    perp({ symbol: 'GATE_FUTURE_ETH_USDT', venue: 'GATE', side: 'LONG', qty: 10, notionalUsd: 10 * PX, openedAt: NOW - 60 * DAY }),
+    perp({ symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'SHORT', qty: 10, notionalUsd: 10 * PX, openedAt: NOW - 5 * DAY, held }),
+  ];
+  const pairOf = (held: AssetPerpOpen['held']) =>
+    deriveAsset(group({ priceUsd: PX, perpOpen: perps(held), borosOpen: rates }), {}, 0, NOW).pairs[0];
+
+  it('a perp Realize closed and opened again keeps its first start', () => {
+    const p = pairOf({ sinceSec: NOW - 60 * DAY, bookedUsd: 100 });
+    expect(p.perpOpenedSec).toBe(NOW - 60 * DAY);
+    expect(p.hedgedSinceSec === null || p.hedgedSinceSec < NOW - 5 * DAY).toBe(true);
+  });
+
+  it('counts the fees of the positions it continues', () => {
+    const before = pairOf({ sinceSec: NOW - 60 * DAY, bookedUsd: 100, feesUsd: 0 });
+    const after = pairOf({ sinceSec: NOW - 60 * DAY, bookedUsd: 100, feesUsd: 900 });
+    expect(after.perpFeesPaidUsd - before.perpFeesPaidUsd).toBeCloseTo(900, 9);
+  });
+
+  it('a perp opened late starts the pair late', () => {
+    const p = pairOf(null);
+    expect(p.perpOpenedSec).toBe(NOW - 5 * DAY);
+    expect(p.hedgedSinceSec).toBe(NOW - 5 * DAY);
+  });
+});
+
+it('an unhedged pair is estimated on the two 7-day averages, whatever the rates are now', () => {
+  const BTC = 44_900;
+  const leg = (venue: string, side: 'LONG' | 'SHORT', imUsd: number, fundingApr24h: number | null) =>
+    perp({ symbol: `${venue}_FUTURE_BTC_USDT`, venue, side, qty: 1.07, notionalUsd: 1.07 * BTC, imUsd, fundingApr24h });
+  const d = deriveAsset(
+    group({ base: 'BTC', priceUsd: BTC, fundingApr7d: { BYBIT: 0.04, HYPERLIQUID: 0.0715 }, perpOpen: [leg('BYBIT', 'LONG', 1_957, null), leg('HYPERLIQUID', 'SHORT', 1_237, -0.0233)] }),
+    {},
+    0,
+    NOW,
+  );
+  // 3.15% of $48,043 a year on $3,194 of margin.
+  expect(d.perpOnly[0].floating.perYearUsd).toBeCloseTo(0.0315 * 1.07 * BTC, 6);
+  expect(d.unlockedEstimate?.apr).toBeCloseTo((0.0315 * 1.07 * BTC) / 3_194, 9);
+  expect(d.perpOnly[0].floating.long).toMatchObject({ avg24hApr: null, avg7dApr: -0.04 });
+  expect(d.perpOnly[0].floating.short).toMatchObject({ avg24hApr: -0.0233, avg7dApr: 0.0715 });
+});
+
 describe('pair timeline on a shared axis', () => {
   const T = 1_800_000_000;
   const D = 86_400;
@@ -1316,13 +1367,14 @@ describe('market-blind grouping in the model', () => {
 
   it('a held-other-way leg is left out of Current APR, on a card as in Ungrouped', () => {
     const perps = [
-      gp('GATE', 'LONG', 1, { fundingApr7d: -0.05, imUsd: 500 }),
-      gp('HYPERLIQUID', 'SHORT', 1, { fundingApr7d: 0.1, imUsd: 500 }),
+      gp('GATE', 'LONG', 1, { imUsd: 500 }),
+      gp('HYPERLIQUID', 'SHORT', 1, { imUsd: 500 }),
     ];
     const wrong = yu(5, 'HYPERLIQUID', 'LONG', 1, OCT, { entryApr: 0.08, imUsd: 7 });
-    const onCard = deriveAsset(book(perps, [wrong]), {}, 0, NOW);
+    const fundingApr7d = { GATE: 0.05, HYPERLIQUID: 0.1 };
+    const onCard = deriveAsset({ ...book(perps, [wrong]), fundingApr7d }, {}, 0, NOW);
     expect(onCard.perpOnly[0].otherWay.map((l) => l.marketId)).toEqual([5]);
-    const alone = deriveAsset(book(perps, []), {}, 0, NOW);
+    const alone = deriveAsset({ ...book(perps, []), fundingApr7d }, {}, 0, NOW);
     const e = onCard.unlockedEstimate!;
     expect(e.leftOutCapitalUsd).toBeCloseTo(7, 9);
     expect(e.fixedCarryPerYearUsd).toBeCloseTo(0, 9);
@@ -1449,5 +1501,134 @@ describe('sizes at scale', () => {
       expect(pairPerpCloseLegs(pair).map((l) => l.qty)).toEqual([qty, qty]);
       expect(pairPerpCloseLegs(pair).every((l) => !l.partial)).toBe(true);
     }
+  });
+});
+
+describe('Total PnL with an open hedge', () => {
+  const hedgeBook = (scale: number, mark: { qty: number; at?: number }) => {
+    const pairQty = 4 * scale;
+    const hedgeQty = 0.62 * scale;
+    const avg = (pairQty * 100_000 + hedgeQty * 90_000) / (pairQty + hedgeQty);
+    const g = group({
+      base: 'BTC',
+      priceUsd: 81_000,
+      perpOpen: [
+        perp({
+          symbol: 'GATE_FUTURE_BTC_USDT',
+          venue: 'GATE',
+          side: 'SHORT',
+          qty: hedgeQty,
+          entryPrice: avg,
+          markPrice: 81_000,
+          upnlUsd: hedgeQty * (avg - 81_000),
+          imUsd: 1_000 * scale,
+          fundingUsd: 0,
+        }),
+      ],
+      perpClosed: [
+        { symbol: 'GATE_FUTURE_BTC_USDT', venue: 'GATE', closedPnlUsd: pairQty * (avg - 81_000), fundingUsd: 0, feesUsd: 0, count: 1, lastClosedAt: NOW - DAY, rows: [] },
+      ],
+    });
+    return deriveAsset(g, { [perpKey('GATE_FUTURE_BTC_USDT')]: { ...mark, qty: mark.qty * scale } }, 0, NOW);
+  };
+
+  it('an open hedge leaves Total PnL exact', () => {
+    const d = hedgeBook(1, { qty: 0.62, at: 90_000 });
+    expect(d.totals.pnlUsd).toBeCloseTo(76_000, 6);
+    // The hedge's margin is capital the book ties up.
+    expect(d.totals.capitalUsd).toBeCloseTo(1_000, 6);
+  });
+
+  it('a book that holds only the hedge has no ROI and no APR', () => {
+    // $76,000 of closed-pair history over the hedge's $1,000 margin is no rate.
+    const d = hedgeBook(1, { qty: 0.62, at: 90_000 });
+    expect(d.roi).toBeNull();
+    expect(d.aprEst).toBeNull();
+    expect(d.unlockedEstimate).toBeNull();
+  });
+
+  it('holds from a $50 hedge to a $6M one', () => {
+    for (const scale of [0.001, 120]) {
+      expect(hedgeBook(scale, { qty: 0.62, at: 90_000 }).totals.pnlUsd).toBeCloseTo(76_000 * scale, 4);
+    }
+  });
+
+  it('a mark with no price counts at the average entry price', () => {
+    const d = hedgeBook(1, { qty: 0.62 });
+    const avg = (4 * 100_000 + 0.62 * 90_000) / 4.62;
+    expect(d.totals.pnlUsd).toBeCloseTo(4 * (avg - 81_000), 6);
+  });
+
+  it('a mark on a leg that is now long counts for nothing', () => {
+    const leg = { symbol: 'GATE_FUTURE_BTC_USDT', venue: 'GATE', qty: 1 };
+    const marks = { [perpKey('GATE_FUTURE_BTC_USDT')]: { qty: 0.62, at: 90_000 }, [perpKey('OKX_FUTURE_BTC_USDT')]: { qty: 0.1, at: 90_000 } };
+    expect(shortMarksOnly(marks, [perp({ ...leg, side: 'SHORT' })])).toBe(marks);
+    expect(shortMarksOnly(marks, [perp({ ...leg, side: 'LONG' })])).toEqual({ [perpKey('OKX_FUTURE_BTC_USDT')]: { qty: 0.1, at: 90_000 } });
+  });
+
+  it('a mark larger than the live short drops only the short', () => {
+    const d = hedgeBook(1, { qty: 0.9, at: 90_000 });
+    expect(d.totals.pnlUsd).toBeCloseTo(76_000, 6);
+  });
+});
+
+describe('the Boros collateral hedge in the totals', () => {
+  // 1,000 ETH short; 200 ETH of it marked as the hedge, at a price it has
+  // since fallen from: the short gained on price, the balance lost as much.
+  const short = perp({
+    symbol: 'GATE_FUTURE_ETH_USDT',
+    venue: 'GATE',
+    side: 'SHORT',
+    entryPrice: 2000,
+    markPrice: 1900,
+    upnlUsd: 100_000,
+    fundingUsd: 500,
+    feesUsd: 50,
+    imUsd: 10_000,
+  });
+  const hedged = { [perpKey(short.symbol)]: { qty: 200, at: 2000 } };
+
+  it('counts the hedge short its funding, fees and margin, but not its price PnL', () => {
+    const plain = deriveAsset(group({ perpOpen: [short] }), {}, 0, NOW).totals;
+    const marked = deriveAsset(group({ perpOpen: [short] }), hedged, 0, NOW).totals;
+    expect(marked.breakdown.hedgeFundingUsd).toBeCloseTo(100);
+    expect(marked.breakdown.hedgeFeesUsd).toBeCloseTo(10);
+    // Price: the marked 200 ETH gained 200 × $100 = $20,000, left out.
+    expect(marked.breakdown.perpUpnlUsd).toBeCloseTo(80_000);
+    expect(marked.pnlUsd).toBeCloseTo(plain.pnlUsd - 20_000);
+    expect(marked.capitalUsd).toBeCloseTo(plain.capitalUsd);
+    expect(marked.capitalUsd).toBeCloseTo(10_000);
+    // The other 800 ETH is a position to rate, over all the margin.
+    expect(deriveAsset(group({ perpOpen: [short] }), hedged, 0, NOW).roi).toBeCloseTo(marked.pnlUsd / 10_000);
+    expect(marked.carryGrossUsd - marked.costUsd).toBeCloseTo(marked.pnlUsd);
+    expect(marked.perpFundingAllUsd).toBeCloseTo(500);
+    expect(marked.perpFeesAllUsd).toBeCloseTo(50);
+  });
+
+  it('a short that is all hedge keeps its funding, fees and margin, and none of its price PnL', () => {
+    const plain = deriveAsset(group({ perpOpen: [short] }), {}, 0, NOW).totals;
+    // A mark at or above the live size: the whole short is the hedge.
+    const all = deriveAsset(group({ perpOpen: [short] }), { [perpKey(short.symbol)]: { qty: 1_500, at: 2000 } }, 0, NOW).totals;
+    expect(all.breakdown.hedgeFundingUsd).toBeCloseTo(500);
+    expect(all.breakdown.hedgeFeesUsd).toBeCloseTo(50);
+    expect(all.breakdown.perpUpnlUsd).toBeCloseTo(0);
+    expect(all.capitalUsd).toBeCloseTo(10_000);
+    expect(all.pnlUsd).toBeCloseTo(plain.pnlUsd - 100_000);
+  });
+
+  it('a bare-number mark (the older shape) counts as a hedge too', () => {
+    const marked = deriveAsset(group({ perpOpen: [short] }), { [perpKey(short.symbol)]: 200 }, 0, NOW).totals;
+    expect(marked.breakdown.hedgeFundingUsd).toBeCloseTo(100);
+    expect(marked.breakdown.hedgeFeesUsd).toBeCloseTo(10);
+    expect(marked.capitalUsd).toBeCloseTo(10_000);
+  });
+
+  it('a long leg is never the hedge, and a short excluded whole is not one either', () => {
+    const long = { ...short, side: 'LONG' as const, symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID' };
+    const longMarked = deriveAsset(group({ perpOpen: [long] }), { [perpKey(long.symbol)]: { qty: 200, at: 2000 } }, 0, NOW).totals;
+    expect(longMarked.breakdown.hedgeFundingUsd).toBe(0);
+    const whole = deriveAsset(group({ perpOpen: [short] }), { [perpKey(short.symbol)]: 'all' }, 0, NOW).totals;
+    expect(whole.breakdown.hedgeFundingUsd).toBe(0);
+    expect(whole.breakdown.hedgeFeesUsd).toBe(0);
   });
 });

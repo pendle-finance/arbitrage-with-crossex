@@ -54,6 +54,9 @@ function renderSetup() {
   return { onFinish };
 }
 
+const websiteLink = () =>
+  HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }));
+
 const row = (name: string) => screen.getByRole('region', { name });
 
 function openTelegramStep(): SetupWorld {
@@ -61,10 +64,10 @@ function openTelegramStep(): SetupWorld {
   return mockWorld({ keyConfigured: true, agent: agentStatus({ configured: true, root: WALLET }) });
 }
 
-function stubNewTab(): { location: { href: string }; opener: unknown; close: () => void } {
-  const tab = { location: { href: '' }, opener: {}, close: vi.fn() };
-  vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
-  return tab;
+function stubNewTab() {
+  const tab = { opener: {} as unknown };
+  const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+  return Object.assign(tab, { open });
 }
 
 beforeEach(() => {
@@ -346,7 +349,7 @@ describe('SetupPage · Telegram alerts', () => {
     openTelegramStep();
     const tab = stubNewTab();
     server.use(
-      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.post('/api/telegram/link', () => websiteLink()),
       http.get('/api/telegram/link', () =>
         HttpResponse.json(env({ status: 'pending', url: LINK_URL, expiresAt: Date.now() + 600_000 })),
       ),
@@ -355,9 +358,102 @@ describe('SetupPage · Telegram alerts', () => {
     await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
 
     expect(await screen.findByText('Waiting for you to confirm on the Boros notifications page')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open the page again' })).toHaveAttribute('href', LINK_URL);
-    expect(tab.location.href).toBe(LINK_URL);
+    expect(screen.getByRole('link', { name: 'Open Boros notifications again' })).toHaveAttribute('href', LINK_URL);
+    expect(tab.open).toHaveBeenCalledWith(LINK_URL, '_blank');
+    expect(tab.opener).toBeNull();
     expect(within(row('Telegram alerts')).queryByText(/\d+:\d{2}|expires|left/i)).toBeNull();
+  });
+
+  it('a Telegram link opens in a new tab and asks for Start', async () => {
+    const user = userEvent.setup();
+    openTelegramStep();
+    const tab = stubNewTab();
+    const url = 'https://t.me/boros_bot?start=ABC123';
+    const expiresAt = Date.now() + 600_000;
+    server.use(
+      http.post('/api/telegram/link', () => HttpResponse.json(env({ url, expiresAt }))),
+      http.get('/api/telegram/link', () => HttpResponse.json(env({ status: 'pending', url, expiresAt }))),
+    );
+    renderSetup();
+    await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
+
+    expect(await screen.findByText('Press Start in Telegram')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open Telegram again' })).toHaveAttribute('href', url);
+    expect(tab.open).toHaveBeenCalledWith(url, '_blank');
+    expect(screen.queryByText('Waiting for you to confirm on the Boros notifications page')).toBeNull();
+  });
+
+  it('a Telegram tab the browser blocks gets its own button', async () => {
+    const user = userEvent.setup();
+    openTelegramStep();
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const url = 'https://t.me/boros_bot?start=ABC123';
+    const expiresAt = Date.now() + 600_000;
+    server.use(
+      http.post('/api/telegram/link', () => HttpResponse.json(env({ url, expiresAt }))),
+      http.get('/api/telegram/link', () => HttpResponse.json(env({ status: 'pending', url, expiresAt }))),
+    );
+    renderSetup();
+    await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
+
+    expect(await screen.findByText('Press Start in Telegram')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open Telegram' })).toHaveAttribute('href', url);
+    expect(screen.queryByRole('link', { name: 'Open Telegram again' })).toBeNull();
+  });
+
+  it('a wallet linked at once opens no tab and reads connected', async () => {
+    const user = userEvent.setup();
+    const world = openTelegramStep();
+    const tab = stubNewTab();
+    let linkReads = 0;
+    server.use(
+      http.post('/api/telegram/link', () => {
+        world.telegram = connectedTelegram();
+        return HttpResponse.json(env({ url: null, expiresAt: null }));
+      }),
+      http.get('/api/telegram/link', () => {
+        linkReads += 1;
+        return HttpResponse.json(env({ status: 'none', url: null, expiresAt: null }));
+      }),
+    );
+    renderSetup();
+    await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
+
+    expect(await screen.findByRole('switch', { name: 'Near liquidation' })).toHaveAttribute('aria-checked', 'true');
+    expect(tab.open).not.toHaveBeenCalled();
+    expect(linkReads).toBe(0);
+  });
+
+  it('a wallet linked at once shows its settings soon after the first sync ends', async () => {
+    const user = userEvent.setup();
+    const world = openTelegramStep();
+    stubNewTab();
+    server.use(
+      http.post('/api/telegram/link', () => {
+        world.telegram = connectedTelegram({ settings: null, lastSyncAt: null, lastSyncError: null });
+        return HttpResponse.json(env({ url: null, expiresAt: null }));
+      }),
+    );
+    renderSetup();
+    await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
+    expect(await within(row('Telegram alerts')).findByText('Checking with the Telegram bot…')).toBeInTheDocument();
+
+    world.telegram = connectedTelegram();
+
+    expect(await screen.findByRole('switch', { name: 'Near liquidation' }, { timeout: 4_000 })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['after a wallet switch', { alertWallet: `0x${'1'.repeat(40)}` }],
+    ['after a restart', { settings: null, lastSyncAt: null, lastSyncError: null }],
+  ])('a wallet the bot has no link for offers Set up %s', async (_when, over) => {
+    const world = openTelegramStep();
+    world.telegram = connectedTelegram({ ...over, unlinkedWallet: WALLET });
+    renderSetup();
+
+    expect(await within(row('Telegram alerts')).findByRole('button', { name: /^Set up/ })).toBeInTheDocument();
+    expect(screen.queryByText('Checking with the Telegram bot…')).toBeNull();
+    expect(screen.queryByText(/Alerts are linked to/)).toBeNull();
   });
 
   it('connected state', async () => {
@@ -365,7 +461,7 @@ describe('SetupPage · Telegram alerts', () => {
     const world = openTelegramStep();
     stubNewTab();
     server.use(
-      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.post('/api/telegram/link', () => websiteLink()),
       http.get('/api/telegram/link', () => {
         world.telegram = connectedTelegram();
         return HttpResponse.json(env({ status: 'confirmed', url: null, expiresAt: null }));
@@ -395,7 +491,7 @@ describe('SetupPage · Telegram alerts', () => {
     openTelegramStep();
     stubNewTab();
     server.use(
-      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.post('/api/telegram/link', () => websiteLink()),
       http.get('/api/telegram/link', () => HttpResponse.json(env({ status: 'expired', url: null, expiresAt: null }))),
     );
     renderSetup();
@@ -410,7 +506,7 @@ describe('SetupPage · Telegram alerts', () => {
     openTelegramStep();
     stubNewTab();
     server.use(
-      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.post('/api/telegram/link', () => websiteLink()),
       http.get('/api/telegram/link', () => HttpResponse.json(env({ status: 'none', url: null, expiresAt: null }))),
     );
     renderSetup();
@@ -436,7 +532,7 @@ describe('SetupPage · Telegram alerts', () => {
     await user.click(await within(row('Telegram alerts')).findByRole('button', { name: 'Set up' }));
 
     expect(await screen.findByText(BOT_DOWN)).toBeInTheDocument();
-    expect(tab.close).toHaveBeenCalled();
+    expect(tab.open).not.toHaveBeenCalled();
     expect(screen.queryByText('Waiting for you to confirm on the Boros notifications page')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Finish' })).toBeNull();
     expect(onFinish).not.toHaveBeenCalled();
@@ -484,7 +580,7 @@ describe('SetupPage · share data (step 4)', () => {
         current = { ...current, asked: true };
         return HttpResponse.json(env(current));
       }),
-      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.post('/api/telegram/link', () => websiteLink()),
       http.get('/api/telegram/link', () => {
         world.telegram = connectedTelegram({ alertWallet: WALLET });
         return HttpResponse.json(env({ status: 'confirmed', url: null, expiresAt: null }));
@@ -860,7 +956,7 @@ describe('TelegramRow · cancel while waiting', () => {
     openTelegramStep();
     stubNewTab();
     server.use(
-      http.post('/api/telegram/link', () => HttpResponse.json(env({ url: LINK_URL, expiresAt: Date.now() + 600_000 }))),
+      http.post('/api/telegram/link', () => websiteLink()),
       http.get('/api/telegram/link', () => HttpResponse.json(env(pendingLink()))),
       http.delete('/api/telegram/link', onCancel),
     );

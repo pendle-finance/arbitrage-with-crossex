@@ -10,16 +10,16 @@ import { renderWithClient } from '../../test/utils';
 import { STRATEGY_STORAGE_KEY } from '../HomeControls';
 import { AssetCard } from './AssetCard';
 import { blockedReason, blockedReasons } from '../../test/blockedReason';
-import { deriveAsset } from './assetModel';
+import { deriveAsset, perpKey, type Exclusions } from './assetModel';
 import { DUST_USD } from './grouping';
 import type { BorosOpenPrefill } from '../../trade/TradeFlow';
 
-function renderCard(group: AssetGroup) {
+function renderCard(group: AssetGroup, exclusions: Exclusions = {}) {
   return renderWithClient(
     <>
       <AssetCard
         group={group}
-        derived={deriveAsset(group, {}, 0, NOW)}
+        derived={deriveAsset(group, exclusions, 0, NOW)}
         sinceSec={0}
         windowPending={false}
         storedSinceSec={undefined}
@@ -27,7 +27,7 @@ function renderCard(group: AssetGroup) {
         backfilling={false}
         supportedCoins={['ETH']}
         onChangeSince={() => {}}
-        exclusions={{}}
+        exclusions={exclusions}
         onExclude={() => {}}
       />
       <PrefillProbe />
@@ -105,6 +105,12 @@ beforeEach(() => {
 });
 
 describe('the card, by the grouping DoD', () => {
+  it('the title tag says Perps hedged', async () => {
+    renderCard(groupOf(['G L 10', 'H S 10', 'G LONG 10 O', 'H SHORT 10 O']));
+    expect(await screen.findByText(/Perps hedged/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Hedged$/)).toBeNull();
+  });
+
   it('half roll: the open goes while the old leg is held, and the ticket learns of it', async () => {
     const user = userEvent.setup();
     renderCard(groupOf(B15_HELD_TEN));
@@ -154,7 +160,7 @@ describe('the card, by the grouping DoD', () => {
     renderCard(groupOf(['G L 2', 'H S 2', ...B15_CLOSED_FOUR]));
     await showPairs(user);
     const [card] = await waitFor(() => {
-      const found = cardsTitled(/No Boros position/);
+      const found = cardsTitled(/0 \/ 2 ETH/);
       expect(found).toHaveLength(1);
       return found;
     });
@@ -200,7 +206,7 @@ describe('the card, by the grouping DoD', () => {
     const first = renderCard(groupOf(book));
     await showPairs(user);
     const [card] = await waitFor(() => {
-      const found = cardsTitled(/No Boros position/);
+      const found = cardsTitled(/0 \/ 2 ETH/);
       expect(found).toHaveLength(1);
       return found;
     });
@@ -214,7 +220,7 @@ describe('the card, by the grouping DoD', () => {
     renderCard(groupOf(book));
     await showPairs(user);
     const [again] = await waitFor(() => {
-      const found = cardsTitled(/No Boros position/);
+      const found = cardsTitled(/0 \/ 2 ETH/);
       expect(found).toHaveLength(1);
       return found;
     });
@@ -234,7 +240,8 @@ describe('the card, by the grouping DoD', () => {
       return found[0];
     });
     await expand(user, card);
-    await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(card).getByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close perps' }));
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     expect(closeQtys(seen.at(-1))).toEqual({ GATE_FUTURE_ETH_USDT: '1', HYPERLIQUID_FUTURE_ETH_USDT: undefined });
@@ -274,7 +281,8 @@ describe('the card, by the grouping DoD', () => {
       return found;
     });
     await expand(user, card);
-    await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(card).getByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close perps' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByLabelText('Close size, applied to both legs')).toHaveValue('0.949');
     expect(within(dialog).getByRole('radio', { name: '100%' })).toHaveAttribute('aria-checked', 'true');
@@ -304,7 +312,8 @@ describe('the card, by the grouping DoD', () => {
       return found[0];
     });
     await expand(user, card);
-    await user.click(within(card).getByRole('button', { name: 'Close perps' }));
+    await user.click(within(card).getByRole('button', { name: 'Reduce this pair' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Close perps' }));
     await user.click(within(await screen.findByRole('dialog')).getByRole('radio', { name: /^Taker \+ taker/ }));
     await waitFor(() => expect(seen.length).toBeGreaterThan(0), { timeout: 4000 });
     await waitFor(() =>
@@ -497,5 +506,18 @@ describe('the card, by the grouping DoD', () => {
     const free = await screen.findByRole('tooltip');
     expect(free).toHaveTextContent("Adds to the Hyperliquid perp's funding risk.");
     expect(free).not.toHaveTextContent('Close it');
+  });
+
+  it('Funding Bundles prints the whole short of a hedged perp in grey on one line', async () => {
+    const user = userEvent.setup();
+    renderCard(groupOf(['G L 10', 'H S 12', 'G LONG 10 O', 'H SHORT 10 O']), { [perpKey('HYPERLIQUID_FUTURE_ETH_USDT')]: { qty: 2, at: PX } });
+    await user.click(await screen.findByRole('tab', { name: /^Funding Bundles/ }));
+    const bundle = screen.getAllByRole('button', { name: /Hyperliquid/ }).find((b) => b.getAttribute('aria-expanded') === 'false');
+    if (bundle) await user.click(bundle);
+    const whole = await screen.findByTitle('Boros collateral hedge');
+    expect(whole).toHaveTextContent('of 12');
+    expect(whole).toHaveClass('text-ink-400');
+    expect(whole).not.toHaveClass('text-gold');
+    expect(whole.closest('td')).toHaveClass('whitespace-nowrap');
   });
 });
