@@ -22,6 +22,9 @@ export interface ChildDealView {
 }
 
 export interface TwapView {
+  singleClose?: boolean;
+  maxCloseSpread?: number;
+  spreadWait?: { qty: string; spread: number | null };
   slice: number;
   of: number;
   nextAt: number | null;
@@ -334,6 +337,9 @@ export function twapViewOf(job: Job | TwapJob, children: ChildDealView[], feeRow
   const legs = legsOf(twapLegPlans(twap), own);
   return {
     twap: {
+      singleClose: twap.singleClose,
+      maxCloseSpread: twap.maxCloseSpread,
+      spreadWait: job.status === 'running' ? twap.spreadWait : undefined,
       slice: twap.sliceIndex,
       of: Math.max(twap.slices, twap.sliceIndex),
       nextAt: twap.nextAt,

@@ -219,6 +219,64 @@ describe('twap child ids', () => {
   });
 });
 
+describe('TWAP close spread guard', () => {
+  it('checks full depth on both sides, waits without consuming a slice, and restarts the clock at equality', async () => {
+    const job = startJob(ethClose('60'), { makerLeg: 'b', takerAfterSec: null });
+    job.twap.maxCloseSpread = 0.1;
+    let depth = 2;
+    w.deps.readBook = async (symbol) => symbol.startsWith('GATE')
+      ? { ts: w.t, bids: [[100, depth], [99.9, 10]], asks: [[101, 10]] }
+      : { ts: w.t, bids: [[99, 10]], asks: [[100.1, depth], [100.2, 10]] };
+    await pass(job);
+    expect(twapViewOf(job, []).twap).toMatchObject({ slice: 0, maxCloseSpread: 0.1, spreadWait: { qty: '5', spread: 0.22 } });
+    await advance(job, T0 + 6 * MIN);
+    expect(ids()).toEqual([]);
+    depth = 5;
+    await pass(job);
+    expect(job.twap.spreadWait).toBeUndefined();
+    expect(job.twap.nextAt).toBe(T0 + 11 * MIN);
+    expect(ids()).toEqual([job.id + '-s1-1']);
+    fill(ids()[0], '2', '100');
+    await advance(job, T0 + 11 * MIN);
+    expect(job.twap.spreadWait).toEqual({ qty: '8', spread: 0.175 });
+    expect(ids()).toHaveLength(1);
+    depth = 8;
+    await pass(job);
+    expect(w.requests[1]).toMatchObject({ qty: '8', id: job.id + '-s2-1' });
+  });
+
+  it('blocks missing, failed, stale and shallow books, and honors a zero limit on a favorable spread', async () => {
+    const job = startJob(ethClose('60'));
+    job.twap.maxCloseSpread = 0;
+    const good = (): NormalizedBook => ({ ts: w.t, bids: [[101, 6]], asks: [[102, 6]] });
+    let book: NormalizedBook | null = null;
+    w.deps.readBook = async () => { throw new Error('offline'); };
+    await pass(job);
+    w.deps.readBook = async (symbol) => symbol.startsWith('GATE') ? good() : book;
+    for (book of [null, { ...good(), ts: w.t - 5000, asks: [[100, 10]] }, { ...good(), asks: [[100, 4]] }] as (NormalizedBook | null)[]) {
+      await pass(job);
+      expect(job.twap.spreadWait).toEqual({ qty: '5', spread: null });
+    }
+    expect(ids()).toEqual([]);
+    book = { ...good(), asks: [[100, 5]] };
+    await pass(job);
+    expect(ids()).toHaveLength(1);
+  });
+
+  it.each(['pause', 'stop'])('honors a manual %s during the book read', async (action) => {
+    const job = startJob(ethClose('60'));
+    job.twap.maxCloseSpread = 1;
+    w.deps.readBook = async () => {
+      if (action === 'pause') job.pauseRequested = true;
+      else job.status = 'abandoned';
+      return { ts: w.t, bids: [[100, 6]], asks: [[100.1, 6]] };
+    };
+    await pass(job);
+    expect(ids()).toEqual([]);
+    expect(job.status).toBe(action === 'pause' ? 'halted' : 'abandoned');
+  });
+});
+
 describe('twap schedule', () => {
   it('slice 1 at once with the step at 80%', async () => {
     const job = startJob(ethOpen('60'));

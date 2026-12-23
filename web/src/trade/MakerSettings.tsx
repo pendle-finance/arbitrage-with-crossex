@@ -190,6 +190,7 @@ export function MakerSettings({
   repegLocked,
   onRepeg,
   marketSlippage,
+  closeSpread,
   market = false,
   symbols = [],
   price,
@@ -213,6 +214,7 @@ export function MakerSettings({
   repegLocked: boolean;
   onRepeg: (v: number | null) => void;
   marketSlippage?: MarketSlippage;
+  closeSpread?: { value: string; invalid: boolean; onChange: (value: string) => void; coin: string; sliced: boolean };
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -242,12 +244,34 @@ export function MakerSettings({
       : slipPct !== null
         ? `${summary} · ${t('pairTicket.makerSettings.slipValue', { pct: slipPct })}`
         : summary;
+  const spreadSummary = closeSpread?.value.trim()
+    ? t('accounts.closePair.twap.spreadSummary', { limit: closeSpread.invalid ? '—' : closeSpread.value, coin: closeSpread.coin }) + ' · '
+    : '';
   const overText = capSec !== null ? t('pairTicket.makerSettings.takerOver', { max: spanText(capSec) }) : undefined;
   const presetOff = (sec: number) => capSec !== null && sec > capSec;
 
   return (
-    <FoldRow label={t('pairTicket.makerSettings.title')} summary={shown} open={open} onToggle={() => setOpen((v) => !v)}>
+    <FoldRow label={t('pairTicket.makerSettings.title')} summary={spreadSummary + shown} open={open} onToggle={() => setOpen((v) => !v)}>
       {marketSlippage && <SlippageSetting {...marketSlippage} />}
+      {closeSpread && (
+        <div className="flex flex-col gap-1.5">
+          <label className="flex items-center gap-2 text-[12px] text-ink-300">
+            <span className="flex-1">{t('accounts.closePair.twap.maxCloseSpread')}</span>
+            <input
+              className={'input num !h-8 !w-28 px-2 !text-[12px] ' + (closeSpread.invalid ? '!border-rose-500/60' : '')}
+              aria-label={t('accounts.closePair.twap.maxCloseSpread')}
+              aria-invalid={closeSpread.invalid || undefined}
+              inputMode="decimal"
+              placeholder={t('accounts.closePair.twap.noLimit')}
+              value={closeSpread.value}
+              onChange={(e) => closeSpread.onChange(e.target.value)}
+            />
+            <span className="text-ink-400">USD / {closeSpread.coin}</span>
+          </label>
+          <span className="text-[11px] text-ink-400">{t(closeSpread.sliced ? 'accounts.closePair.twap.spreadHint' : 'accounts.closePair.twap.spreadHintOnce')}</span>
+          {closeSpread.invalid && <span className="text-[11px] text-rose-300">{t('accounts.closePair.twap.spreadInvalid')}</span>}
+        </div>
+      )}
       {!market && legs && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">

@@ -272,7 +272,7 @@ function twapOwnerOf(deps: AppDeps, dealId: string): TwapJob | null {
 /** A TWAP child may not rest past the TWAP's own cap. */
 export function childDeadlineCap(deps: AppDeps, dealId: string): number | null {
   const twap = twapOwnerOf(deps, dealId)?.twap;
-  return twap ? takerAfterCapSec(twap.intervalSec) : null;
+  return twap && !twap.singleClose ? takerAfterCapSec(twap.intervalSec) : null;
 }
 
 /** The re-peg a TWAP child goes back to, or undefined for a deal no TWAP owns. */

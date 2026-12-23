@@ -199,6 +199,18 @@ describe('RecoveryBanner', () => {
     expect(openRunMock).not.toHaveBeenCalled();
   });
 
+  it('shows a conditional close without a slice counter', async () => {
+    renderTwap(twapJob({ twap: { slice: 0, of: 1, singleClose: true, makerLeg: 'a', maxCloseSpread: 0, spreadWait: { qty: '2', spread: null } } }));
+    const strip = await findBand();
+    expect(strip).toHaveTextContent('ETH spread close · Waiting for close spread');
+    expect(strip).not.toHaveTextContent(/TWAP|slice/i);
+  });
+
+  it('shows the pending slice while waiting on a close spread', async () => {
+    renderTwap(twapJob({ twap: { slice: 3, of: 12, makerLeg: 'a', maxCloseSpread: 0, spreadWait: { qty: '2', spread: null } } }));
+    expect(await findBand()).toHaveTextContent('Waiting for close spread · Slice 4 of 12');
+  });
+
   it('no deal band for a twap child', async () => {
     renderTwap(twapJob(), [makeDealView({ pair: { id: 'job1-s3-1', mode: 'OPENING' } })]);
     const alert = await findBand();

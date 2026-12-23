@@ -68,7 +68,7 @@ function withMakerLeg(req: DealRequest): DealRequest {
   };
 }
 
-function timeoutOf(req: DealRequest): number | null {
+export function timeoutOf(req: Pick<DealRequest, 'timeoutSec' | 'deadlineCapSec'>): number | null {
   if (req.timeoutSec === null) return null;
   const sec = req.timeoutSec === undefined ? TIMEOUT_DEFAULT_S : Number(req.timeoutSec);
   if (!Number.isFinite(sec) || sec < TIMEOUT_MIN_S || sec > TIMEOUT_MAX_S) {

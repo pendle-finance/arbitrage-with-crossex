@@ -247,6 +247,7 @@
     "deleverOne": "降规模 · {{what}}"
   },
   "twap": {
+    "closeAccount": "此平仓任务在本终端的 Gate 账户上运行。",
     "ownAccount": "此 TWAP 在本终端的 Gate 账户上运行。",
     "area": {
       "title": "TWAP",
@@ -344,6 +345,17 @@
       "slice": "第 {{i}} 片，共 {{n}} 片",
       "left": "预计还剩{{time}}",
       "nextSlice": "下一片",
+      "onceLocked": "已有价差平仓任务，请等它结束或手动停止。",
+      "onceTitle": "{{coin}} 价差平仓",
+      "onceSize": "待平数量（每边）",
+      "onceSpread": "整笔预估价差",
+      "onceWait": "尚未下单。关闭弹窗后仍会等待，价差达标时自动提交整笔平仓。长按停止可取消等待。",
+      "oncePausing": "正在暂停价差平仓",
+      "checkAgain": "按剩余数量重新检查价差",
+      "waitSpread": "等待平仓价差",
+      "currentSpread": "本片预估价差",
+      "noDepth": "盘口不可用或深度不足",
+      "autoContinue": "本片尚未下单，价差达标后自动继续。",
       "nextSliceWait": "下一片",
       "afterSliceEnds": "第 {{i}} 片结束后",
       "filledEach": "已成交 · 每条腿",

@@ -102,6 +102,8 @@ end: Maker + taker | A limit order on one side, each fill hedged at market. Chea
 
 With Maker + taker, **Order settings** sets **Taker after** (when whatever is still unfilled goes to market: 5m, 10m, Never or a custom time) and **Re-peg if behind** (how far the limit may fall behind the book before it moves). With TWAP on, **Taker after** applies to each slice and follows the slice interval: a change to the duration or the slice count sets it to 80% of the new interval. A TWAP takes at most one slice a minute.
 
+For paired perpetual closes, set **Max close spread** under **Order settings**, or leave it blank for no limit. With TWAP off, both maker and market closes wait for the full matched size and submit one paired close when eligible. Any unmatched size remains open. With TWAP on, before each slice the app walks both books for the full slice including carry. It subtracts the average long exit bid from the average short buyback ask in USD per coin, treating USDT and USDC at par and excluding fees. A limit of 0.10 allows spreads up to $0.10, including negative spreads. If the spread is higher or either book is unavailable or too thin, the slice waits and resumes automatically when eligible. This can extend the run. You can still pause or stop. The check only gates the start of a close or slice. Resting orders and hedges continue, so the final spread can exceed the limit.
+
 While the limit order rests, the run window shows it on the order book. **To best** moves it to the best price, or type a price to move it there. **Market order now** finishes at market, and **Hold to stop** ends the run.
 
 > **Pro tip** For a large position, open it in a few rounds (5 × $100k rather than $500k at once).

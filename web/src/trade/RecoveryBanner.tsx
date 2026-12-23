@@ -78,7 +78,7 @@ function runLabelOf(job: SliceRunJob, t: TFunction) {
     return { what: t('accounts.realizeTab.stripWhat', { coin: leg?.base ?? '' }), makerVenue: venue, hedgeVenue: venue };
   }
   const { maker, hedge, coin, shape, side } = runShapeOf(job);
-  const what = t(`trade.twap.strip.what.${shape}`, { coin, side, venue: maker?.name ?? '' });
+  const what = job.twap?.singleClose ? t('trade.twap.run.onceTitle', { coin }) : t(`trade.twap.strip.what.${shape}`, { coin, side, venue: maker?.name ?? '' });
   return { what, makerVenue: maker?.name ?? '', hedgeVenue: (hedge ?? maker)?.name ?? '' };
 }
 
@@ -115,6 +115,13 @@ function stripTextOf(job: SliceRunJob, key: StripKey, t: TFunction): string {
   const venue = key === 'hedge' ? hedgeVenue : makerVenue;
   const twap = job.twap;
   if (!twap) return job.kind === 'twap' ? what : t(`trade.runStrip.${key}`, { what: stepWhatOf(job, t), venue });
+  if (twap.singleClose) {
+    if (key === 'running' && twap.spreadWait) return [what, t('trade.twap.run.waitSpread')].join(' · ');
+    return t(`trade.runStrip.${key}`, { what, venue });
+  }
+  if (key === 'running' && twap.spreadWait) {
+    return [what, t('trade.twap.run.waitSpread'), t('trade.twap.run.slice', { i: twap.slice + 1, n: twap.of })].join(' · ');
+  }
   const size = key === 'refused' ? (job.sizeRefusal ?? null) : null;
   return size
     ? t(`trade.twap.strip.${size.bound === 'min' ? 'underMin' : 'overMax'}`, { what, i: size.slice, venue: size.venue, limit: size.limit })
@@ -150,7 +157,7 @@ function RunStrip({ job }: { job: SliceRunJob }) {
           {icon}
           <span className="num">{text}</span>
         </span>
-        {ownAccount && job.twap && <span>{t('trade.twap.ownAccount')}</span>}
+        {ownAccount && job.twap && <span>{t(job.twap.singleClose ? 'trade.twap.closeAccount' : 'trade.twap.ownAccount')}</span>}
         <button type="button" className={`btn-ghost-xs ${tone.button}`} onClick={view}>
           {t('trade.recovery.view')}
         </button>
@@ -174,7 +181,9 @@ function useTwapEndNote(job: SliceRunJob | null | undefined) {
     if ((job.status !== 'done' && job.status !== 'abandoned') || !seenLive.current.has(id)) return;
     const { what } = runLabelOf(job, t);
     const done = job.status === 'done' && !(job.kind !== 'twap' && profitStopped(job));
-    const text = done ? t('trade.twap.strip.done', { what }) : t('trade.twap.strip.stopped', { what, i: job.twap.slice, n: job.twap.of });
+    const text = job.twap.singleClose
+      ? [what, t(done ? 'common.done' : 'common.stopped')].join(' · ')
+      : done ? t('trade.twap.strip.done', { what }) : t('trade.twap.strip.stopped', { what, i: job.twap.slice, n: job.twap.of });
     const fire = () => {
       if (document.visibilityState !== 'visible' || !seenLive.current.delete(id)) return;
       push(done ? 'success' : 'info', text);

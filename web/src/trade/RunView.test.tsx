@@ -125,6 +125,24 @@ function renderRun(j: RebalanceJob, now = NOW, deal = makeDealView({ pair: { id:
 const rowOf = (label: string): HTMLElement => screen.getByText(label).closest('div.flex.items-baseline') as HTMLElement;
 
 describe('RunView, TWAP running', () => {
+  it('shows a conditional close without a TWAP countdown and keeps stop available', () => {
+    renderRun(job({ child: null }, { singleClose: true, slice: 0, of: 1, intervalSec: 0, durationSec: 0, nextAt: null, maxCloseSpread: 0.1, spreadWait: { qty: '123.45', spread: 0.13 } }));
+    expect(screen.getByText('ETH spread close')).toBeTruthy();
+    expect(screen.getByText('123.45 ETH')).toBeTruthy();
+    expect(screen.getByText('0.13 USD / ETH')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /stop/i })).toBeTruthy();
+    expect(screen.queryByText(/Slice 1 of 1|Next slice in|TWAP/)).toBeNull();
+  });
+
+  it('shows the pending slice and the limit instead of a countdown during a spread wait', () => {
+    renderRun(job({ child: null }, { slice: 0, nextAt: null, maxCloseSpread: 0.1, spreadWait: { qty: '5', spread: 0.13 } }));
+    expect(screen.getByText('Waiting for close spread')).toBeTruthy();
+    expect(screen.getByText('Slice 1 of 12')).toBeTruthy();
+    expect(screen.getByText('0.13 USD / ETH')).toBeTruthy();
+    expect(screen.getByText(/Close spread ≤ 0.1 USD/)).toBeTruthy();
+    expect(screen.queryByText('Next slice in')).toBeNull();
+  });
+
   it('slice and next slice rows', () => {
     renderRun(job({}, { takerAfterSec: 120 }));
     expect(screen.getByText('TWAP · ETH pair open')).toBeTruthy();

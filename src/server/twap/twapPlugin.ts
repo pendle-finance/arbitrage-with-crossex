@@ -1,4 +1,6 @@
 import { prettyVenue } from '../../../web/src/lib/fmt';
+import { symbolBook } from '../../core/estimate/books';
+import { walkBook } from '../../core/estimate/fill';
 import { parseSymbol } from '../../core/numbers';
 import { isRefusedOpen } from '../../core/openCheck';
 import { restPlan, sliceBoundsOf, takerAfterCapSec, TWAP_LIMITS } from '../../core/twap';
@@ -22,6 +24,28 @@ import type { TwapJob, TwapStore } from './twapJob';
 export interface TwapEngineDeps extends SliceEngine {
   jobs: TwapStore;
   watch: SleepWatch;
+  readBook?: typeof symbolBook;
+}
+
+// Only fresh, full-depth quotes can release a slice. Never use the preview's
+// cached book, reference price or extrapolated tail for this decision.
+async function closeSpreadOf(deps: TwapEngineDeps, deal: TwapDealTemplate, qty: number): Promise<number | null> {
+  const { a, b } = deal;
+  if (!b || !a.reduceOnly || !b.reduceOnly || a.side === b.side) return null;
+  const [buy, sell] = a.side === 'BUY' ? [a, b] : [b, a];
+  const read = deps.readBook ?? symbolBook;
+  const start = deps.now();
+  const books = await Promise.all([buy, sell].map(async (leg) => read(leg.symbol))).catch(() => null);
+  const now = deps.now();
+  if (!books || now < start || now - start > 2500) return null;
+  const [buyBook, sellBook] = books;
+  if (!buyBook || !sellBook || !books.every((book) => book && book.ts >= start && book.ts <= now)) return null;
+  const ask = walkBook(buyBook.asks, qty);
+  const bid = walkBook(sellBook.bids, qty);
+  if (!ask || !bid || ask.exhausted || bid.exhausted) return null;
+  const spread = ask.avgPrice - bid.avgPrice;
+  // Remove floating point dust at an inclusive decimal limit.
+  return Number.isFinite(spread) ? Number(spread.toFixed(10)) : null;
 }
 
 /** The rest a TWAP leaves when it is under one lot every leg can trade. */
@@ -71,6 +95,7 @@ export function haltTwap(deps: TwapEngineDeps, job: TwapJob, kind: HaltKind | nu
   job.haltReason = reason;
   job.sizeRefusal = sizeRefusal;
   job.twap.nextAt = null;
+  delete job.twap.spreadWait;
   job.twap.replan = true;
   replanOf(deps, job);
   deps.jobs.write(job);
@@ -96,6 +121,7 @@ function finishTwap(deps: TwapEngineDeps, job: TwapJob): void {
   job.sizeRefusal = null;
   job.endNote = rest > FX_ZERO ? restBelowLotText(fxStr(rest), job.twap.deal.coin, job.twap.deal.b ? 2 : 1) : null;
   job.twap.nextAt = null;
+  delete job.twap.spreadWait;
   job.twap.carryQty = '0';
   job.twap.behindQty = '0';
   deps.jobs.write(job);
@@ -129,6 +155,12 @@ function replanOf(deps: TwapEngineDeps, job: TwapJob): void {
   const { twap } = job;
   const rest = restOf(deps.store, job);
   if (rest <= FX_ZERO) return;
+  if (twap.singleClose) {
+    // A manual resume checks the entire remaining quantity again, with no schedule.
+    twap.slices = twap.sliceIndex + 1;
+    twap.sliceQty = fxStr(rest);
+    return;
+  }
   const left = Math.max(1, twap.slices - twap.sliceIndex);
   const mark = markOf(deps.store, job);
   const plan = mark === null ? null : restPlan(fxStr(rest), left, twap.intervalSec, twap.deal.rules, mark);
@@ -150,7 +182,7 @@ function childRequest(job: TwapJob, slice: number, qty: Fx): DealRequest {
     qty: fxStr(qty),
     pricePolicy: 'touch',
     timeoutSec: takerAfterSec,
-    deadlineCapSec: takerAfterCapSec(intervalSec),
+    deadlineCapSec: job.twap.singleClose ? undefined : takerAfterCapSec(intervalSec),
     repegBehindBp,
     makerLeg,
   };
@@ -166,12 +198,26 @@ async function startSlice(deps: TwapEngineDeps, job: TwapJob, now: number): Prom
   }
   const { lot, maxQty } = sliceBoundsOf(twap.deal.rules);
   const rest = fxFloorToStep(restOf(deps.store, job), lot);
-  if (slice >= twap.slices && slice < TWAP_LIMITS.maxSlices && maxQty !== null && rest > maxQty) twap.slices = slice + 1;
-  const qty = carryQtyOf(rest, lot, { sliceQty: fx(twap.sliceQty), carryQty: fx(twap.carryQty), last: slice >= twap.slices, maxQty });
+  if (!twap.singleClose && slice >= twap.slices && slice < TWAP_LIMITS.maxSlices && maxQty !== null && rest > maxQty) twap.slices = slice + 1;
+  const qty = twap.singleClose ? rest : carryQtyOf(rest, lot, { sliceQty: fx(twap.sliceQty), carryQty: fx(twap.carryQty), last: slice >= twap.slices, maxQty });
   if (qty <= FX_ZERO) return finishTwap(deps, job);
   const breach = breachOf(qty, twap.deal.rules, markOf(deps.store, job), slice);
   const at = { slice, qty, rest, coin: twap.deal.coin };
   if (breach !== null) return haltSize(deps, job, breach, at);
+  if (twap.maxCloseSpread !== undefined) {
+    const spread = await closeSpreadOf(deps, twap.deal, Number(fxStr(qty)));
+    // A user can stop or pause while the two public reads are in flight.
+    if (deps.jobs.read(job.id) !== job || job.status !== 'running') return;
+    if (job.pauseRequested) return pauseTwap(deps, job);
+    if (spread === null || spread > twap.maxCloseSpread) {
+      // Poll in the same run, without consuming a slice or writing every tick.
+      twap.spreadWait = { qty: fxStr(qty), spread };
+      twap.nextAt = null;
+      return;
+    }
+    delete twap.spreadWait;
+    now = deps.now();
+  }
   const before = { behindQty: twap.behindQty, carryQty: twap.carryQty, sliceIndex: twap.sliceIndex, nextAt: twap.nextAt };
   try {
     // A missed send is taken back below, on the TWAP's own count of misses.
@@ -222,7 +268,7 @@ function haltOnHalted(deps: TwapEngineDeps, job: TwapJob, child: PairRow): void 
 
 function settleEnded(deps: TwapEngineDeps, job: TwapJob, child: PairRow): 'next' | 'stop' {
   const { twap } = job;
-  if (twap.replan) return 'next';
+  if (twap.replan || twap.spreadWait) return 'next';
   const orders = deps.store.listOrders(child.id);
   if (isRefusedForMargin(orders)) {
     haltTwap(deps, job, 'refused', `${prettyVenue(exchangeOf(child.a.contract))} refused slice ${twap.sliceIndex}: not enough margin`);
