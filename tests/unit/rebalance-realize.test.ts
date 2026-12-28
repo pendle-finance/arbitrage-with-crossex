@@ -584,6 +584,8 @@ describe('planRealize at size', () => {
       expect(Math.abs(lots - Math.round(lots)), `rung ${rung}`).toBeLessThan(1e-6);
       expect(leg.qty, `rung ${rung}`).toBeLessThanOrEqual(positionQty);
       expect(cashUsd + realizedNetUsd(leg), `rung ${rung}`).toBeGreaterThanOrEqual(moveUsd - 0.01);
+      const freed = liftPerConvert(borrowImRate) * (leg.margin?.amount ?? 0);
+      expect(25 - shortShare * rung + freed - leg.closeFeeUsd - leg.closeImpactUsd, `rung ${rung}`).toBeGreaterThanOrEqual(leg.reopenFeeUsd + leg.reopenImpactUsd);
       const amount = leg.convert?.amount ?? 0;
       expect(leg.convert?.count ?? 0, `rung ${rung}`).toBe(Math.ceil(amount / CONVERT_MAX));
       if (rung === 6_000_000) {
