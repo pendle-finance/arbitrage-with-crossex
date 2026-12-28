@@ -3,7 +3,6 @@ import { deepenBook, type NormalizedBook, sigFigsWidth, touchOf } from '../../sr
 import { walkBook } from '../../src/core/estimate/fill';
 import { floorToStep } from '../../src/core/numbers';
 import {
-  BORROW_INITIAL_MARGIN,
   bucketsFrom,
   CONVERT_MAX,
   fullPlanOf,
@@ -55,6 +54,9 @@ import {
   twoLegs,
 } from './fixtures/realize-books';
 
+/** The recorded books come from accounts where Gate held 20% of a borrow. */
+const RECORDED_IM_RATE = 0.2;
+
 const tabOf = (book: RealizeBook) => realizeTabOf(book.buckets, book.account, book.inputs, null);
 
 const fullOf = (book: RealizeBook) => fullPlanOf(book.buckets, book.account, book.inputs);
@@ -75,6 +77,7 @@ const bookInput = (book: RealizeBook, pool: 'HYPERLIQUID' | 'CROSSEX', moveUsd: 
     moveUsd,
     cashUsd: Math.max(0, payer.cash),
     borrowUsd: Math.max(0, -receiver.cash),
+    borrowImRate: RECORDED_IM_RATE,
     availableMargin: book.spec.availableMargin,
     perps: book.spec.perps,
     books: book.spec.books,
@@ -100,6 +103,7 @@ function input(over: Partial<RealizeInput>): RealizeInput {
     moveUsd: 10_000,
     cashUsd: 0,
     borrowUsd: 1_000_000,
+    borrowImRate: RECORDED_IM_RATE,
     availableMargin: 1_000_000,
     perps: [perp(OWNER_ETH, -66, 2_460, 1_821)],
     books: { [OWNER_ETH]: OWNER_HL_ETH },
@@ -142,7 +146,7 @@ describe('planRealize on the owner book', () => {
   it('converts just enough for the reopen', () => {
     const leg = ownerRealize().legs[0];
     const amount = leg.convert?.amount ?? 0;
-    const lift = liftPerConvert(BORROW_INITIAL_MARGIN);
+    const lift = liftPerConvert(RECORDED_IM_RATE);
     const closeUsd = leg.closeFeeUsd + leg.closeImpactUsd;
     const input = bookInput(ownerBook(), 'HYPERLIQUID', OWNER_EVEN_MOVE);
     const imOf = (perp: { initialMargin?: string }) => Math.abs(Number(perp.initialMargin) || 0);
@@ -150,7 +154,7 @@ describe('planRealize on the owner book', () => {
     const hedgeImUsd = input.perps
       .filter((perp) => perp !== lead && perp.symbol?.includes('_ETH_') && Math.sign(Number(perp.positionQty)) === -Math.sign(Number(lead.positionQty)))
       .reduce((total, perp) => total + imOf(perp), 0);
-    const exposureUsd = exposureUsdOf({ legImUsd: imOf(lead), hedgeImUsd, notionalUsd: Math.abs(Number(lead.positionQty)) * 1_821, debtRate: input.borrowUsd > 0 ? BORROW_INITIAL_MARGIN : 0 });
+    const exposureUsd = exposureUsdOf({ legImUsd: imOf(lead), hedgeImUsd, notionalUsd: Math.abs(Number(lead.positionQty)) * 1_821, debtRate: input.borrowUsd > 0 ? RECORDED_IM_RATE : 0 });
     const reserve = sliceReserveUsd({ qty: leg.qty, price: 1_821, marginPerCoin: 1_821 * 0.05, impactUsd: leg.reopenImpactUsd, seconds: DRIFT_DEFAULT_SEC, exposureUsd, nakedUsd: leg.qty * 1_821 });
     const passes = (converted: number) => -1_284 + converted * lift - closeUsd >= reserve;
     expect(lift).toBeCloseTo(0.2 * (1 - 0.0023) - 0.0023, 12);
@@ -206,7 +210,7 @@ describe('planRealize on the owner book', () => {
     expect(realize.refused).toBeNull();
     expect(leg.margin?.at).toBe('gap');
     expect(leg.margin?.amount ?? 0).toBeLessThanOrEqual(3_140 + leg.qty * 639);
-    expect(-1_284 + liftPerConvert(BORROW_INITIAL_MARGIN) * (leg.margin?.amount ?? 0) - leg.closeFeeUsd - leg.closeImpactUsd).toBeGreaterThanOrEqual(leg.reopenFeeUsd + leg.reopenImpactUsd);
+    expect(-1_284 + liftPerConvert(RECORDED_IM_RATE) * (leg.margin?.amount ?? 0) - leg.closeFeeUsd - leg.closeImpactUsd).toBeGreaterThanOrEqual(leg.reopenFeeUsd + leg.reopenImpactUsd);
   });
 
   it('parses the signed gate position strings', () => {
@@ -553,7 +557,10 @@ describe('planRealize and the free Hyperliquid borrow', () => {
 describe('planRealize at size', () => {
   const RUNGS = [50, 5_000, 100_000, 1_000_000, 6_000_000];
 
-  it('realize at every rung of the size ladder', () => {
+  it.each([
+    { borrowImRate: 0.2, shortShare: 0.05 },
+    { borrowImRate: 0.1, shortShare: 0.02 },
+  ])('realize at every rung of the size ladder, a borrow held at $borrowImRate', ({ borrowImRate, shortShare }) => {
     for (const rung of RUNGS) {
       const positionQty = Number((rung / ETH_MARK).toFixed(4));
       const cashUsd = 0.25 * rung;
@@ -563,7 +570,8 @@ describe('planRealize at size', () => {
           moveUsd,
           cashUsd,
           borrowUsd: rung,
-          availableMargin: 25 - 0.05 * rung,
+          borrowImRate,
+          availableMargin: 25 - shortShare * rung,
           perps: [perp(OWNER_ETH, -positionQty, ETH_MARK + 639, ETH_MARK)],
           books: { [OWNER_ETH]: HL_ETH },
         }),
@@ -576,6 +584,8 @@ describe('planRealize at size', () => {
       expect(Math.abs(lots - Math.round(lots)), `rung ${rung}`).toBeLessThan(1e-6);
       expect(leg.qty, `rung ${rung}`).toBeLessThanOrEqual(positionQty);
       expect(cashUsd + realizedNetUsd(leg), `rung ${rung}`).toBeGreaterThanOrEqual(moveUsd - 0.01);
+      const freed = liftPerConvert(borrowImRate) * (leg.margin?.amount ?? 0);
+      expect(25 - shortShare * rung + freed - leg.closeFeeUsd - leg.closeImpactUsd, `rung ${rung}`).toBeGreaterThanOrEqual(leg.reopenFeeUsd + leg.reopenImpactUsd);
       const amount = leg.convert?.amount ?? 0;
       expect(leg.convert?.count ?? 0, `rung ${rung}`).toBe(Math.ceil(amount / CONVERT_MAX));
       if (rung === 6_000_000) {
@@ -749,7 +759,7 @@ describe('realize fix round', () => {
   });
 
   it('a plan convert under 11 USDC is raised to 11 and still lifts the short', () => {
-    const lift = liftPerConvert(BORROW_INITIAL_MARGIN);
+    const lift = liftPerConvert(RECORDED_IM_RATE);
     for (const need of LADDER) {
       expect(convertToLift(0.01, lift, 11)).toBe(11);
       expect(convertToLift(0, lift, 11)).toBe(0);
@@ -860,7 +870,7 @@ function realizeBookOf(debt: number, qty: number, cash = 0): RealizeBook {
     upnl: String(profit),
     equity: String(balance + profit),
     liability: String(Math.max(0, -balance)),
-    borrowingInitialMargin: String(Math.max(0, -balance) * BORROW_INITIAL_MARGIN),
+    borrowingInitialMargin: String(Math.max(0, -balance) * RECORDED_IM_RATE),
     borrowingMaintenanceMargin: String(Math.max(0, -balance) * 0.1),
   });
   const account = {

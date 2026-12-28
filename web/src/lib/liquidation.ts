@@ -7,13 +7,12 @@ import { fmtAge, fmtUsd, num, prettyVenue } from './fmt';
  * still.
  *
  * Gate liquidates a CrossEx account when margin balance falls to maintenance
- * margin. Checked on the live account on 2026-09-07: maintenance margin is
- * the sum of every position's maintenance margin plus 10% of the USDC
- * liability, to the cent. In a hedged pair the margin balance is flat, so the
- * ratio falls only because maintenance margin grows with the move, twice
- * over: each leg's maintenance margin scales with its notional, and the
+ * margin. Maintenance margin is the sum of every position's maintenance
+ * margin plus 5% of the liability. In a hedged pair the margin balance is
+ * flat, so the ratio falls only because maintenance margin grows with the
+ * move, twice over: each leg's maintenance margin scales with its notional, and the
  * losing Hyperliquid leg drives its USDC wallet negative, which is a borrow
- * that adds 10% of itself to maintenance margin.
+ * that adds 5% of itself to maintenance margin.
  *
  * Both curves are anchored on Gate's own current figures and only the CHANGE
  * is modelled. The change in a leg's maintenance margin follows Gate's risk
@@ -34,8 +33,8 @@ export interface LiquidationLine {
  * adds to the wallet. Used to price "after the rebalance". */
 export type WalletShift = Partial<Record<string, number>>;
 
-/** Gate's maintenance margin on a borrow: 10% of the liability. */
-const BORROW_MM = 0.1;
+/** Gate's maintenance margin on a borrow: 5% of the liability. */
+const BORROW_MM = 0.05;
 
 /** Gate's quick_cal_amount is a deduction, not a charge: on a live read of /crossex/rule/risk_limits on 2026-09-21, HYPE tier 4 and tier 5 both give $21,300 at $1M. */
 export interface MarginTier {

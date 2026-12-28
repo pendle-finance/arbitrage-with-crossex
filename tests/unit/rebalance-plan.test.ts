@@ -227,14 +227,14 @@ describe('fit', () => {
 
   it('counts the initial margin of a borrow the move creates', () => {
     const moved = fit({ marginBalance: 1000, initialMargin: 100 }, 888, 0);
-    expect(moved).toBe(725.49);
-    expect(1000 - moved).toBeGreaterThanOrEqual(1.12 * (100 + moved / 5));
+    expect(moved).toBe(798.56);
+    expect(1000 - moved).toBeGreaterThanOrEqual(1.12 * (100 + moved / 10));
   });
 
   it('counts only the part of the move past the wallet equity as borrow', () => {
     const moved = fit({ marginBalance: 1000, initialMargin: 100 }, 888, 500);
-    expect(moved).toBe(816.99);
-    expect(1000 - moved).toBeGreaterThanOrEqual(1.12 * (100 + (moved - 500) / 5));
+    expect(moved).toBe(848.92);
+    expect(1000 - moved).toBeGreaterThanOrEqual(1.12 * (100 + (moved - 500) / 10));
   });
 
   it('counts no borrow when the wallet equity covers the move', () => {
@@ -242,7 +242,7 @@ describe('fit', () => {
   });
 
   it('counts the whole move as borrow when the wallet equity is below 0', () => {
-    expect(fit({ marginBalance: 1000, initialMargin: 100 }, 888, -50)).toBe(725.49);
+    expect(fit({ marginBalance: 1000, initialMargin: 100 }, 888, -50)).toBe(798.56);
   });
 });
 

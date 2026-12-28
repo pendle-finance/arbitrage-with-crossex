@@ -116,9 +116,9 @@ describe('transferPaths', () => {
   it('Max out of CrossEx counts the borrow the move creates', () => {
     const max = pathOf(transferPaths({ account: HEDGED, spot: null, coins: [] }), 'USDT', 'CROSSEX', 'SPOT').max;
     expect(max).not.toBe(888);
-    expect(max).toBe(725.49);
+    expect(max).toBe(798.56);
     const moved = max ?? 0;
-    expect(1000 - moved).toBeGreaterThanOrEqual(1.12 * (100 + moved / 5));
+    expect(1000 - moved).toBeGreaterThanOrEqual(1.12 * (100 + moved / 10));
   });
 
   it.each([

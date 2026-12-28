@@ -533,7 +533,7 @@ describe('runJob rounds at the fresh fit', () => {
     expect(h.transfers()[0]).toMatchObject({ amount: '20', from: 'CROSSEX_HYPERLIQUID', to: 'SPOT' });
   });
 
-  it('a move that would open a borrow shrinks at the fresh check, adds no Convert and keeps 3.86 as left', async () => {
+  it('a move that would open a borrow shrinks at the fresh check, adds no Convert and keeps 1.23 as left', async () => {
     const h = harness(fakeClock(), { direction: 'toUsdt', route: 'loop', steps: [round(1, 30)] }, {
       getCrossexAccount: seq(account({ marginBalance: 32, hyperliquid: 30, hyperliquidEquity: 0 })),
       createCrossexTransfer: seq(tx('x1')),
@@ -543,9 +543,9 @@ describe('runJob rounds at the fresh fit', () => {
     await h.run();
 
     expect(h.transfers()).toHaveLength(1);
-    expect(h.transfers()[0]).toMatchObject({ amount: '26.14', from: 'CROSSEX_HYPERLIQUID', to: 'SPOT' });
+    expect(h.transfers()[0]).toMatchObject({ amount: '28.77', from: 'CROSSEX_HYPERLIQUID', to: 'SPOT' });
     expect(h.jobs.read()!.steps.map((step) => step.name)).toEqual(['From Hyperliquid', 'To Gate', 'Sell USDC']);
-    expect(h.jobs.read()!.leftUsd).toBe(3.86);
+    expect(h.jobs.read()!.leftUsd).toBe(1.23);
   });
 
   it('loop stops under 11', async () => {
