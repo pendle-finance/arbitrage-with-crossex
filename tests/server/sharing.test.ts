@@ -808,7 +808,7 @@ describe('snapshot allow-list', () => {
           { symbol: 'HYPERLIQUID_FUTURE_ETH_USDC', venue: 'HYPERLIQUID', side: 'LONG', qty: 10, notionalUsd: 30000, entryPrice: 2990, markPrice: 3000, leverage: 20, upnlUsd: 100, fundingUsd: 5, feesUsd: 2, imUsd: 1500, openedAt: 1_790_000_000, quoteTwin: false, held: null, uid: SECRETS[2] },
         ],
         borosOpen: [
-          { marketId: 101, venue: 'HYPERLIQUID', spreadVenues: null, maturity: 1_798_156_800, collateral: 'WETH', side: 'SHORT', sizeToken: 10, notionalUsd: 30000, entryApr: 0.06, markApr: 0.061, floatingApr: 0.05, liquidationApr: 0.2, suggestedLiquidationApr: 0.15, toSuggestedUsd: 0, toSuggestedToken: 0, marginMode: 'cross', settleUsd: 0, mtmUsd: 0, imUsd: 900, settleFeeApr: 0.001, apiKey: SECRETS[0] },
+          { marketId: 101, venue: 'HYPERLIQUID', spreadVenues: null, maturity: 4_102_444_800, collateral: 'WETH', side: 'SHORT', sizeToken: 10, notionalUsd: 30000, entryApr: 0.06, markApr: 0.061, floatingApr: 0.05, liquidationApr: 0.2, suggestedLiquidationApr: 0.15, toSuggestedUsd: 0, toSuggestedToken: 0, marginMode: 'cross', settleUsd: 0, mtmUsd: 0, imUsd: 900, settleFeeApr: 0.001, apiKey: SECRETS[0] },
         ],
       },
     ],
