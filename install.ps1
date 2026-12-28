@@ -689,7 +689,11 @@ function Install-Service {
   #
   # The repetition has to be grafted from a -Once trigger: New-ScheduledTaskTrigger
   # will not take -RepetitionInterval together with -AtLogOn.
-  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+  # The full DOMAIN\name, never $env:USERNAME alone: when the PC and the user share a
+  # name, Windows reads the bare name as the PC and Register-ScheduledTask fails with
+  # "The parameter is incorrect. (11,19):UserId:<name>".
+  $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
   $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
     -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition
   $tick = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
@@ -699,7 +703,7 @@ function Install-Service {
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd `
     -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Hidden
-  $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($trigger, $tick) `
     -Settings $settings -Principal $principal -Force | Out-Null

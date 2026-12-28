@@ -49,6 +49,12 @@ describe('install.ps1 keeps the service alive between logons', () => {
     expect(definition(registeredTriggers()[0]).text).toMatch(/-AtLogOn\b/i);
   });
 
+  it('gives the full account name to the trigger and the principal', () => {
+    expect(body).toContain('$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name');
+    expect(definition(registeredTriggers()[0]).text).toMatch(/-User \$user$/);
+    expect(body.find((s) => s.startsWith('$principal ='))).toMatch(/-UserId \$user\s/);
+  });
+
   it('the second trigger is a time trigger that starts after install and repeats every minute', () => {
     const { text } = definition(registeredTriggers()[1]);
     expect(text).toMatch(/-Once\b/i);
