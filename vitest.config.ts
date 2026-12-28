@@ -8,6 +8,7 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           include: ['tests/unit/**/*.test.ts'],
+          setupFiles: ['tests/helpers/clock.ts'],
         },
       },
       {
@@ -15,7 +16,7 @@ export default defineConfig({
           name: 'server',
           environment: 'node',
           include: ['tests/server/**/*.test.ts'],
-          setupFiles: ['tests/server/helpers/setup.ts'],
+          setupFiles: ['tests/helpers/clock.ts', 'tests/server/helpers/setup.ts'],
         },
       },
     ],
