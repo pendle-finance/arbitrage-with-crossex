@@ -277,7 +277,7 @@ describe('liquidationLines', () => {
     expect(describeLine(lines(account(), binance)[0])).toContain('Losing leg: Binance Short.');
   });
 
-  it('matches the live account of 2026-09-07 within a percent', () => {
+  it('prices the live book of 2026-09-07 at the rate Gate holds now', () => {
     // Gate: margin balance 987.58, maintenance 61.03 (= 60.26 of positions +
     // 0.77, the 10% of the 7.66 USDC liability Gate held then). ETH: long 124.58 on
     // Binance, long 1370.48 on Gate, short 1520.43 on Hyperliquid.
