@@ -87,13 +87,13 @@ const box = (): PositionsResponse => ({
 describe('liquidationLines', () => {
   it('finds the pump that liquidates a hedged box with the short on Hyperliquid', () => {
     // Margin balance is flat. Maintenance grows 2500 per 1x of move from the
-    // legs and 25,000 per 1x from the borrow (10% of the Hyperliquid loss):
-    // 20000 = 2500 f + 25000 (f - 1)  →  f = 45000 / 27500.
+    // legs and 12,500 per 1x from the borrow (5% of the Hyperliquid loss):
+    // 20000 = 2500 f + 12500 (f - 1)  →  f = 32500 / 15000.
     const [line] = lines(account(), box());
     expect(line.base).toBe('ETH');
     expect(line.venue).toBe('Hyperliquid');
-    expect(line.move).toBeCloseTo(45000 / 27500 - 1, 4);
-    expect(line.price).toBeCloseTo(2300 * (45000 / 27500), 2);
+    expect(line.move).toBeCloseTo(32500 / 15000 - 1, 4);
+    expect(line.price).toBeCloseTo(2300 * (32500 / 15000), 2);
   });
 
   it('a Lighter leg borrows in its own USDC wallet, not the USDT wallet', () => {
@@ -103,9 +103,9 @@ describe('liquidationLines', () => {
     const assets = account().assets.map((a) => (a.exchangeType === 'HYPERLIQUID' ? { ...a, exchangeType: 'LIGHTER' } : a));
     const [line] = lines(account({ assets }), lighter);
     expect(line.venue).toBe('Lighter');
-    expect(line.move).toBeCloseTo(45000 / 27500 - 1, 4);
+    expect(line.move).toBeCloseTo(32500 / 15000 - 1, 4);
     const [covered] = lines(account({ assets }), lighter, { 'USDC/LIGHTER': 20000, 'USDT/CROSSEX': -20000 });
-    expect(covered.move).toBeCloseTo(47000 / 27500 - 1, 4);
+    expect(covered.move).toBeCloseTo(33500 / 15000 - 1, 4);
   });
 
   it('a USDC-quoted Binance leg stays in the pooled USDT wallet', () => {
@@ -122,22 +122,22 @@ describe('liquidationLines', () => {
 
   it('moves the line out when cash is shifted into the Hyperliquid USDC wallet', () => {
     // 20k of USDC cover absorbs the first 20k of loss before any borrow:
-    // 20000 = 2500 f + 0.1 (250000 (f - 1) - 20000)  →  f = 47000 / 27500.
+    // 20000 = 2500 f + 0.05 (250000 (f - 1) - 20000)  →  f = 33500 / 15000.
     const [line] = lines(account(), box(), { 'USDC/HYPERLIQUID': 20000, 'USDT/CROSSEX': -20000 });
-    expect(line.move).toBeCloseTo(47000 / 27500 - 1, 4);
+    expect(line.move).toBeCloseTo(33500 / 15000 - 1, 4);
   });
 
   it('with the Hyperliquid leg long, both directions borrow, and the nearer line wins', () => {
     const flipped = box();
     flipped.exposure[0].legs[0].side = 'SHORT';
     flipped.exposure[0].legs[1].side = 'LONG';
-    const [line] = lines(account(), flipped);
+    const [line] = lines(account({ marginBalance: '10000' }), flipped);
     // Pump: the Gate short loses, the USDT wallet spends its 20k of cash and
-    // then borrows: 20000 = 2500 f + 0.1 (250000 (f - 1) - 20000) → f = 47000 / 27500, +71%.
+    // then borrows: 10000 = 2500 f + 0.05 (250000 (f - 1) - 20000) → f = 23500 / 15000, +57%.
     // Dump: the Hyperliquid long loses and its empty USDC wallet borrows from
     // the first dollar, but the legs' own maintenance shrinks with the price:
-    // 20000 = 2500 f + 25000 (1 - f) → f = 5000 / 22500, -78%. The pump is nearer.
-    expect(line.move).toBeCloseTo(47000 / 27500 - 1, 4);
+    // 10000 = 2500 f + 12500 (1 - f) → f = 2500 / 10000, -75%. The pump is nearer.
+    expect(line.move).toBeCloseTo(23500 / 15000 - 1, 4);
   });
 
   it('finds the dump for a lone Hyperliquid long, where a pump only adds margin balance', () => {
@@ -151,8 +151,8 @@ describe('liquidationLines', () => {
     };
     const [line] = lines(account({ maintenanceMargin: '1250' }), lone);
     expect(line.venue).toBe('Hyperliquid');
-    // 20000 - 250000 (1 - f) = 1250 f + 25000 (1 - f) → f = 255000 / 273750, a 6.9% dump.
-    expect(line.move).toBeCloseTo(255000 / 273750 - 1, 4);
+    // 20000 - 250000 (1 - f) = 1250 f + 12500 (1 - f) → f = 242500 / 261250, a 7.2% dump.
+    expect(line.move).toBeCloseTo(242500 / 261250 - 1, 4);
     expect(line.move).toBeLessThan(0);
   });
 
@@ -175,13 +175,13 @@ describe('liquidationLines', () => {
     expect(liquidationSides(account(), blanked, 'ETH')).toEqual({ down: null, up: null });
   });
 
-  it('prices the $6M whale ETH hedge at +466%, and gives no line when either leg has no usable mark or maintenance', () => {
+  it('prices the $6M whale ETH hedge at +800%, and gives no line when either leg has no usable mark or maintenance', () => {
     const whaleAccount = whaleBook.account as CrossexAccount;
     const whalePositions = whaleBook.positions as PositionsResponse;
     const full = liquidationLines(whaleAccount, whalePositions)!;
     const eth = lineFor(full, 'ETH') as LiquidationLine;
-    expect(Math.round(eth.price)).toBe(14001);
-    expect(fmtMove(eth.move)).toBe('+466%');
+    expect(Math.round(eth.price)).toBe(22267);
+    expect(fmtMove(eth.move)).toBe('+800%');
     for (const symbol of ['BINANCE_FUTURE_ETH_USDT', 'HYPERLIQUID_FUTURE_ETH_USDC']) {
       for (const over of [{ markPrice: '' }, { markPrice: '0' }, { markPrice: 'NaN' }, { maintenanceMargin: '' }]) {
         const blanked = {
@@ -227,7 +227,7 @@ describe('liquidationLines', () => {
     const view = liquidationLines(account(), box())!;
     expect(view.lines).toHaveLength(1);
     expect(view.lines[0].base).toBe('ETH');
-    expect(view.lines[0].move).toBeCloseTo(45000 / 27500 - 1, 4);
+    expect(view.lines[0].move).toBeCloseTo(32500 / 15000 - 1, 4);
     expect(view.lines[0].move).not.toBeCloseTo(17500 / 276250, 2);
   });
 
@@ -279,7 +279,7 @@ describe('liquidationLines', () => {
 
   it('matches the live account of 2026-09-07 within a percent', () => {
     // Gate: margin balance 987.58, maintenance 61.03 (= 60.26 of positions +
-    // 0.77, being 10% of the 7.66 USDC liability). ETH: long 124.58 on
+    // 0.77, the 10% of the 7.66 USDC liability Gate held then). ETH: long 124.58 on
     // Binance, long 1370.48 on Gate, short 1520.43 on Hyperliquid.
     const acc = account({
       marginBalance: '987.578',
@@ -311,13 +311,13 @@ describe('liquidationLines', () => {
     };
     const view = liquidationLines(acc, live)!;
     // By hand: 926.55 of room, eaten at 25.37 (net short) + 47.0 (legs) +
-    // 152.04 (borrow) = 224.4 per 1x of ETH  →  +4.13.
+    // 76.02 (borrow) = 148.4 per 1x of ETH  →  +6.24.
     const eth = lineFor(view, 'ETH') as LiquidationLine;
-    expect(eth.move).toBeCloseTo(4.13, 1);
-    expect(eth.price).toBeCloseTo(2492.5 * 5.13, -1);
+    expect(eth.move).toBeCloseTo(6.24, 1);
+    expect(eth.price).toBeCloseTo(2492.5 * 7.244, -1);
     expect(eth.venue).toBe('Hyperliquid');
-    // HYPE: 926.55 eaten at 0.06 (net) + 13.26 (legs) + 19.94 (borrow) = 33.3 per 1x → +27.9.
-    expect((lineFor(view, 'HYPE') as LiquidationLine).move).toBeCloseTo(926.55 / 33.26, 0);
+    // HYPE: 926.55 eaten at 0.06 (net) + 13.26 (legs) + 9.97 (borrow) = 23.3 per 1x → +39.8.
+    expect((lineFor(view, 'HYPE') as LiquidationLine).move).toBeCloseTo(926.55 / 23.29, 0);
     expect(view.far).toEqual([]);
     expect(view.lines[0].base).toBe('ETH');
   });
@@ -328,12 +328,15 @@ describe('liquidationSides', () => {
     const flipped = box();
     flipped.exposure[0].legs[0].side = 'SHORT';
     flipped.exposure[0].legs[1].side = 'LONG';
-    const sides = liquidationSides(account(), flipped, 'eth');
-    expect(sides?.up?.move).toBeCloseTo(47000 / 27500 - 1, 4);
+    const thin = account({ marginBalance: '10000' });
+    const sides = liquidationSides(thin, flipped, 'eth');
+    expect(sides?.up?.move).toBeCloseTo(23500 / 15000 - 1, 4);
     expect(sides?.up).toMatchObject({ base: 'ETH', venue: 'Gate', exchange: 'GATE', side: 'short' });
-    expect(sides?.down?.move).toBeCloseTo(5000 / 22500 - 1, 4);
+    expect(sides?.down?.move).toBeCloseTo(2500 / 10000 - 1, 4);
     expect(sides?.down).toMatchObject({ base: 'ETH', venue: 'Hyperliquid', exchange: 'HYPERLIQUID', side: 'long' });
-    expect(lines(account(), flipped)[0].price).toBe(sides?.up?.price);
+    expect(lines(thin, flipped)[0].price).toBe(sides?.up?.price);
+    // On 20,000 the dump never liquidates: 2500 f + 12500 (1 - f) is 12,500 at most.
+    expect(liquidationSides(account(), flipped, 'ETH')?.down).toBeNull();
   });
 
   it('puts both lines at the mark when the account is at liquidation now', () => {
@@ -421,15 +424,15 @@ describe("Gate's maintenance margin tiers", () => {
   it('pulls the line in on a $400,000 account whose Gate HYPE leg crosses the $1,000,000 tier', () => {
     const acc = hypeAccount(400_000, 52_550);
     const box = hypeBox(750_000, 15_050);
-    expect(lines(acc, box)[0].price).toBeCloseTo(148.96, 1);
-    expect(lines(acc, box, {}, HYPE_TIERS)[0].price).toBeCloseTo(123.76, 1);
+    expect(lines(acc, box)[0].price).toBeCloseTo((40 * 437_500) / 90_050, 1);
+    expect(lines(acc, box, {}, HYPE_TIERS)[0].price).toBeCloseTo((40 * 496_200) / 135_000, 1);
   });
 
   it('pulls the line in on a $6,000,000 account, where every dollar of the move is charged at 10%', () => {
     const acc = hypeAccount(6_000_000, 721_300);
     const box = hypeBox(6_000_000, 421_300);
-    expect(lines(acc, box)[0].price).toBeCloseTo(199.8, 1);
-    expect(lines(acc, box, {}, HYPE_TIERS)[0].price).toBeCloseTo(180.77, 1);
+    expect(lines(acc, box)[0].price).toBeCloseTo((40 * 6_300_000) / 1_021_300, 1);
+    expect(lines(acc, box, {}, HYPE_TIERS)[0].price).toBeCloseTo((40 * 6_478_700) / 1_200_000, 1);
   });
 
   it('keeps the flat line when the table has no row for the coin', () => {
@@ -548,13 +551,13 @@ describe('liquidationWithShort', () => {
   });
   const binanceShort: AddedShort = { base: 'ETH', exchange: 'BINANCE', symbol: 'BINANCE_FUTURE_ETH_USDT', qty: 10, markPrice: 2300 };
   const binanceTiers: MarginTiers = { BINANCE_FUTURE_ETH_USDT: [{ from: 0, rate: 0.005, deduction: 0 }] };
-  const boxUpMove = (added: number) => (17500 - added / 200) / (added + 2500 + added / 200 + 25000 + added / 10);
+  const boxUpMove = (added: number) => (17500 - added / 200) / (added + 2500 + added / 200 + 12500 + added / 20);
 
   it('adds a short to the card estimate', () => {
     expect(liquidationWithShort(account(), box(), hyperliquidShort(0))).toEqual(liquidationLines(account(), box()));
     const [before] = lines(account(), box());
     const [after] = liquidationWithShort(account(), box(), hyperliquidShort(10))!.lines;
-    expect(after.move).toBeCloseTo(17385 / 52915, 8);
+    expect(after.move).toBeCloseTo(17385 / 39265, 8);
     expect(after.move).toBeCloseTo(boxUpMove(23000), 8);
     expect(after.price).toBeCloseTo(2300 * (1 + boxUpMove(23000)), 4);
     expect(after.price).toBeLessThan(before.price);
@@ -581,7 +584,7 @@ describe('liquidationWithShort', () => {
 
   it('adds a new leg on an exchange that holds none of the coin, charged from the tier table', () => {
     const [after] = liquidationWithShort(account(), box(), binanceShort, binanceTiers)!.lines;
-    expect(after.move).toBeCloseTo(17385 / 50615, 8);
+    expect(after.move).toBeCloseTo(17385 / 38115, 8);
     expect(after).toMatchObject({ base: 'ETH', venue: 'Hyperliquid', side: 'short' });
     expect(after.price).toBeLessThan(lines(account(), box())[0].price);
     expect(liquidationWithShort(account(), box(), { ...binanceShort, base: 'eth' }, binanceTiers)!.lines).toEqual([after]);

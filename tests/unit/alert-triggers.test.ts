@@ -43,10 +43,10 @@ describe('supported coins', () => {
 });
 
 describe('buildTriggerCoins on the owner account of 2026-09-18', () => {
-  it('owner ETH liquidation: up at $13,663 on HYPERLIQUID, no down line', () => {
+  it('owner ETH liquidation: up at $18,767 on HYPERLIQUID, no down line', () => {
     const { liquidation } = ethOf(buildTriggerCoins(account, positions));
     expect(liquidation.up?.venue).toBe('HYPERLIQUID');
-    expect(Math.abs((liquidation.up?.price ?? 0) - 13663)).toBeLessThanOrEqual(1);
+    expect(Math.abs((liquidation.up?.price ?? 0) - 18767)).toBeLessThanOrEqual(1);
     expect(liquidation.down).toBeNull();
   });
 
@@ -124,7 +124,7 @@ describe('buildTriggerCoins on a book that liquidates either way', () => {
   const asset = account.assets[0];
   const acc: CrossexAccount = {
     ...account,
-    marginBalance: '1000',
+    marginBalance: '800',
     maintenanceMargin: '200',
     assets: [
       { ...asset, coin: 'USDT', exchangeType: 'CROSSEX', equity: '500' },
@@ -151,9 +151,9 @@ describe('buildTriggerCoins on a book that liquidates either way', () => {
   it('liquidates on both sides: up on the Gate short, down on the Hyperliquid long', () => {
     const { liquidation } = ethOf(buildTriggerCoins(acc, book));
     expect(liquidation.up?.venue).toBe('GATE');
-    expect(liquidation.up?.price).toBeCloseTo(100 * (1 + 850 / 2200), 2);
+    expect(liquidation.up?.price).toBeCloseTo(100 * (1 + 625 / 1200), 2);
     expect(liquidation.down?.venue).toBe('HYPERLIQUID');
-    expect(liquidation.down?.price).toBeCloseTo(100 * (1 - 850 / 1800), 2);
+    expect(liquidation.down?.price).toBeCloseTo(100 * (1 - 625 / 800), 2);
   });
 
   it('sends no liquidation trigger for a coin whose leg has never had a mark, and still lists its legs', () => {
@@ -183,7 +183,7 @@ describe('buildTriggerCoins on a book that liquidates either way', () => {
     rememberMarks(book.positions, Date.now() - (MARK_MEMORY_MS - 5_000));
     const eth = ethOf(buildTriggerCoins(acc, blanked));
     expect(eth.liquidationUnknown).toBeUndefined();
-    expect(eth.liquidation.up?.price).toBeCloseTo(100 * (1 + 850 / 2200), 2);
+    expect(eth.liquidation.up?.price).toBeCloseTo(100 * (1 + 625 / 1200), 2);
   });
 
   it('says the liquidation is unknown once the last price is over 60 s old', () => {
@@ -256,7 +256,7 @@ describe('buildTriggerCoins with Gate risk limit tiers', () => {
   };
 
   it('sends the tiered line, nearer than the flat one, on a $400,000 account', () => {
-    expect(hypeOf(buildTriggerCoins(acc, book)).liquidation.up?.price).toBeCloseTo(148.96, 1);
-    expect(hypeOf(buildTriggerCoins(acc, book, tiers)).liquidation.up?.price).toBeCloseTo(123.76, 1);
+    expect(hypeOf(buildTriggerCoins(acc, book)).liquidation.up?.price).toBeCloseTo(194.34, 1);
+    expect(hypeOf(buildTriggerCoins(acc, book, tiers)).liquidation.up?.price).toBeCloseTo(147.02, 1);
   });
 });

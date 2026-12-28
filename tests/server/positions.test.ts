@@ -133,8 +133,8 @@ describe('GET /api/positions', () => {
 
     const flat = liquidationLines(acc, payload)!.lines[0];
     const card = liquidationLines(acc, payload, {}, payload.marginTiers)!.lines[0];
-    expect(flat.price).toBeCloseTo(148.96, 1);
-    expect(card.price).toBeCloseTo(123.76, 1);
+    expect(flat.price).toBeCloseTo(194.34, 1);
+    expect(card.price).toBeCloseTo(147.02, 1);
 
     const coins = await readTriggerCoins({
       cache,
